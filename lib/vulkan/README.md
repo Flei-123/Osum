@@ -14,17 +14,19 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkview.fi` `vksampler.fi` | views of images, samplers |
 | `vkimage.fi` | images, and the only place that knows how their pixels lie in memory; `vkimagecalls.fi` creates them |
 | `vkpixel.fi` | a color as an application gives it -> the bytes of a pixel |
-| `vkpipe.fi` `vkshader.fi` `vkvariant.fi` | pipelines and shaders |
+| `vkpipe.fi` `vkshader.fi` `vkvariant.fi` | pipelines and shaders; `vkbatch.fi` goes through the ones of one call |
 | `vkstate.fi` | fixed state of a draw: what the pipeline says and what commands put in its place |
 | `vkassembly.fi` `vkindirect.fi` | topologies; draws whose numbers stand in a buffer |
 | `vktexel.fi` | buffer views |
 | `vklayout.fi` | slot of every binding, for sets and shaders alike |
 | `vkdesc.fi` `vktemplate.fi` `vkbind.fi` | descriptor sets, and what the shaders see of them |
+| `vkcpudraw.fi` `vkscene.fi` | a draw for the CPU: finds its programs, copies its state and lets it wait for the rest of the pass |
 | `vkunit.fi` `vktextured.fi` | textures as the programs of the CPU see them; vertex and compute shaders that read some |
 | `vkpass.fi` `vksubpass.fi` `vkrendering.fi` | render passes and their subpasses, drawing without a pass object |
 | `vkattach.fi` | the attachments that are drawn to now, and clearing them |
 | `vkvertex.fi` `vkattribute.fi` | vertex input, single attributes |
 | `vktransfer.fi` `vkimagecopy.fi` `vkblit.fi` `vkcopy2.fi` | copies of buffers and images, blits with scaling |
+| `vksamples.fi` `vkresolve.fi` | how many samples a pixel may have; several samples -> one |
 | `vksync.fi` `vkquery.fi` | fences, semaphores, events; counted pixels and time stamps |
 | `vkwsi.fi` `vkcache.fi` `vkprivate.fi` | swapchain, pipeline caches, private data |
 | `vklimits.fi` `vkfeatures.fi` `vkformats.fi` `vkchain.fi` | what the driver says it can do; only what really works may stand there |
@@ -32,19 +34,22 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `intel/engine.fi` | the open GPU and the job in progress |
 | `intel/shaders.fi` `intel/draws.fi` | pipeline and draw for the GPU |
 | `intel/kernels.fi` `intel/tables.fi` | dispatch for the GPU, buffers and constants as the GPU sees them |
+| `intel/pieces.fi` | small device memory: pieces of shared GPU buffers |
 | `intel/targets.fi` `intel/textures.fi` | images and samplers as the GPU sees them |
 | `intel/blending.fi` `intel/testing.fi` | blend, depth and stencil state in numbers of the hardware |
 
 ## Rules
 
+- Draws and clears for the CPU wait in `vkscene.fi` until `vkscene.finish()`, which runs before anything else reads or writes what they use.
 - `engine.finish()` runs before the CPU touches memory a draw may have written (`touches_memory` in `vkexec.fi`, and everything in `vkimage.fi` for the CPU).
 - A render pass starts with `engine.barrier()`, so the GPU sees what the pass before wrote without the CPU waiting.
 - With a GPU all device memory is GPU memory, so the CPU renderer can take over at any draw.
 - With a GPU images lie in tiles, unless the application asked for rows or exports them. The CPU never touches them directly:
   `rows_for_cpu()` for a whole image, `transfer()` for a part. The GPU side asks with `memory_for_gpu()`; both say whether they write.
 
+- Four samples per pixel only exist without a GPU: `intel/` draws to one, and says so in `vksamples.counts()`.
 - The table of a pipeline layout (`vklayout.fi`) decides about slots. Nothing else may compute one from a binding number.
 
-Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vulkan/cts.sh` (gate `vulkancts`: cases of the Khronos test suite), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device. Speed: `tools/vulkan/bench.sh` on
+Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vulkan/cts.sh` (gate `vulkancts`: cases of the Khronos test suite), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device. Speed: `tools/vulkan/bench.sh [rounds] [threads]` on
 the CPU, `tools/vulkan/hwbench.sh DEVICE` against Mesa on a device. `tools/vulkan/hwdraw.sh DEVICE` compares every test picture drawn
 by the GPU of a device with lavapipe.

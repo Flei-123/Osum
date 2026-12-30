@@ -16,9 +16,14 @@ fn span_at(src: *mut prog.Prog) -> u32 {
     return n
 }
 
-fn same_everywhere(src: *mut prog.Prog, n: u32, moved: u64, loads: bool) -> bool {
-    let code: u32 = prog.ins_op(src, n)
-    if code > op.OP_LDIN && (code != op.OP_LDBUF || !loads) { return false }
+struct Loads { buffers: bool, shared: bool } // what may be read earlier, because the program never changes it
+
+fn may_move(code: u32, l: *mut Loads) -> bool {
+    return code <= op.OP_LDIN || (code == op.OP_LDBUF && (*l).buffers) || (code == op.OP_LDSHR && (*l).shared)
+}
+
+fn same_everywhere(src: *mut prog.Prog, n: u32, moved: u64, loads: *mut Loads) -> bool {
+    if !may_move(prog.ins_op(src, n), loads) { return false }
     var k: u32 = 0
     while k < 4 {
         let a: u32 = prog.ins_arg(src, n, k)
@@ -36,10 +41,10 @@ fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
     if moved == 0 { return false }
     rt.mem_set(moved, 0 as u8, bytes)
     let span: u32 = span_at(src)
-    let loads: bool = !prog.writes_buffers(src)
+    var loads: Loads = Loads { buffers: !prog.writes_buffers(src), shared: !prog.changes_shared(src) }
     var n: u32 = 0
     while n < (*src).n {
-        if n < span || same_everywhere(src, n, moved, loads) {
+        if n < span || same_everywhere(src, n, moved, &loads) {
             rt.st32(moved, n as usize, MOVED)
             copy(dst, src, n, map)
         }

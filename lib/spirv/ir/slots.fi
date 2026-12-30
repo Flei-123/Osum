@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/slots.fi -- which interface slot an input or output of a shader has.
+
+import spirv.spv
+import spirv.parse
+import spirv.layout
+import spirv.ir.types
+import spirv.ir.state
+
+export { slot_of }
+
+const SECOND_COLOR: u32 = 32 // slots of the first target's second color, behind those of all eight targets
+
+// interface slot of a leaf of an Input / Output variable
+fn slot_of(f: *mut state.Fe, id: u32, t: u32, leaf: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    var at: u32 = types.NOWHERE
+    if parse.builtin_of(m, id) != 0 { at = built_in(parse.builtin_of(m, id) - 1, leaf) }
+    else if parse.loc_of(m, id) != 0 {
+        at = located(first_slot(parse.loc_of(m, id) - 1, layout.decoration(m, id, spv.DEC_COMPONENT)), types.io_slot(m, (*f).leaf, t, leaf))
+        if at != types.NOWHERE && layout.decoration(m, id, spv.DEC_INDEX) == 1 { at = at + SECOND_COLOR }
+    }
+    else if parse.def_op(m, t) == spv.OP_TYPESTRUCT { at = member_slot(f, t, leaf) }
+    if at == types.NOWHERE { state.fail(f, state.F_INTERFACE) }
+    return at
+}
+
+fn built_in(b: u32, leaf: u32) -> u32 {
+    let s: u32 = types.builtin_slot(b)
+    if s == types.NOWHERE || leaf >= 8 { return types.NOWHERE }
+    return s + leaf
+}
+
+// several variables may share a location and take a part of its four components each
+fn first_slot(location: u32, component: u32) -> u32 {
+    if component == layout.NONE { return location *% 4 }
+    return location *% 4 +% (component & 3)
+}
+
+fn located(first: u32, rel: u32) -> u32 {
+    if first >= 128 || rel >= 128 - first { return types.NOWHERE }
+    return first + rel
+}
+
+// block whose members carry the decorations (gl_PerVertex, or Location per member)
+fn member_slot(f: *mut state.Fe, t: u32, leaf: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    var i: u32 = 0
+    var rest: u32 = leaf
+    while rest >= state.tab((*f).leaf, types.member(m, t, i)) {
+        rest = rest - state.tab((*f).leaf, types.member(m, t, i))
+        i = i + 1
+    }
+    let b: u32 = layout.member_builtin(m, t, i)
+    if b != layout.NONE { return built_in(b, rest) }
+    let loc: u32 = layout.member_dec(m, t, i, spv.DEC_LOCATION)
+    if loc == layout.NONE { return types.NOWHERE }
+    return located(first_slot(loc, layout.member_dec(m, t, i, spv.DEC_COMPONENT)), types.io_slot(m, (*f).leaf, types.member(m, t, i), rest))
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkbind.fi -- descriptor sets and push constants -> the buffer table the shader programs read (slots: lib/spirv/ir/README.md).
 import std.rt
+import gpu.cpu.arena
 import gpu.cpu.state
 import gpu.cpu.texture.lower
 import gpu.cpu.texture.unit
@@ -14,7 +15,7 @@ import vulkan.vktexel
 import spirv.ir.mem
 
 export {
-    Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, view_at, texels_at, sampler_at, put_buffer, SLOTS, is_private,
+    Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, view_at, texels_at, sampler_at, frozen, SLOTS, is_private,
     SETS, PUSH_BYTES,
 }
 
@@ -29,7 +30,7 @@ struct Bindings {
     set: [u64; 7],
     offset: [u64; 224], // dynamic offset per set and binding
     pushed: [u64; 16],
-    units: [u32; 2048], // records of texture.unit: of the pixel shader, then of the vertex shader
+    units: [u32; 8192], // records of texture.unit: of the pixel shader, then of the vertex shader
     pictures: [u32; 896], // see mem.SLOT_PICTURES
     numbers: [u32; 224], // see mem.SLOT_NUMBERS
     stale: bool,
@@ -86,7 +87,12 @@ fn put_memory(b: *mut Bindings, slot: u32, buffer: u64, start: u64, bytes: u64) 
     if part.at != 0 { put_buffer(b, slot, part.at, part.bytes) }
 }
 
-fn holds_view(kind: u64) -> bool { return kind == vkdesc.T_COMBINED || kind == vkdesc.T_SAMPLED }
+fn holds_view(kind: u64) -> bool { return kind == vkdesc.T_COMBINED || kind == vkdesc.T_SAMPLED || kind == vkdesc.T_PICTURE }
+
+fn is_written(b: *mut Bindings, slot: u32) -> bool {
+    let d: u64 = descriptor(b, slot)
+    return d != 0 && rt.ld64(d, 0) == vkdesc.T_PICTURE
+}
 
 fn put_words(b: *mut Bindings, slot: usize, words: *mut [u32; 4]) {
     rt.mem_copy((&(*b).pictures[slot * mem.PICTURE_WORDS as usize]) as u64, words as u64, 16)
@@ -172,12 +178,14 @@ fn describe_units(b: *mut Bindings, u: *mut lower.Units) {
         (*u).unit[k] = state.unit_new()
         var v: vkview.View = view_at(b, (*u).image[k])
         let row: u64 = texels_at(b, (*u).image[k])
+        let written: bool = is_written(b, (*u).image[k])
         if v.image != 0 {
+            if written && v.kind == state.KIND_CUBE { v.kind = state.KIND_2D } // shaders count its faces like layers
             var x: vksampler.Sampler = sampler_at(b, (*u).sampler[k])
             var r: unit.Record = vkunit.record_of(&v)
             vkunit.limit(&r, &x)
             (*u).unit[k] = vkunit.unit_of(&v, &x)
-            put_unit(b, u, k, &r, vkunit.texels_of(&v))
+            put_unit(b, u, k, &r, vkunit.texels_of(&v, written))
         }
         if row != 0 {
             var r: unit.Record = vktexel.record_of(row)
@@ -186,4 +194,48 @@ fn describe_units(b: *mut Bindings, u: *mut lower.Units) {
         }
         k = k + 1
     }
+}
+
+// ---- copies for draws that wait
+
+fn copied(memory: *mut arena.Arena, from: u64, bytes: usize) -> u64 {
+    let at: u64 = arena.take(memory, bytes)
+    if at != 0 { rt.mem_copy(at, from, bytes) }
+    return at
+}
+
+// Most draws use a few of many records. The ones between keep what the memory held, no program reads them.
+fn copied_units(b: *mut Bindings, memory: *mut arena.Arena, pixel: usize, vertex: usize) -> u64 {
+    let each: usize = unit.UNIT_BYTES as usize
+    let second: u64 = (state.MAX_UNITS * each) as u64
+    let from: u64 = (&(*b).units[0]) as u64
+    var bytes: usize = pixel * each
+    if vertex != 0 { bytes = second as usize + vertex * each }
+    let at: u64 = arena.take(memory, bytes + 1)
+    if at == 0 { return 0 }
+    rt.mem_copy(at, from, pixel * each)
+    rt.mem_copy(at + second, from + second, vertex * each)
+    return at
+}
+
+// The table with copies of everything of this driver it points to, for as long as the memory lives. 0 = out of memory
+fn frozen(b: *mut Bindings, pixel_units: usize, vertex_units: usize, memory: *mut arena.Arena) -> u64 {
+    let table: u64 = copied(memory, (*b).table, table_bytes())
+    if table == 0 { return 0 }
+    let units: u64 = copied_units(b, memory, pixel_units, vertex_units)
+    if units == 0 { return 0 }
+    rt.st64(table, (unit.UNIT_BUFFER as usize) * 2, units)
+    var records: usize = pixel_units
+    if vertex_units != 0 { records = state.MAX_UNITS + vertex_units }
+    rt.st64(table, (unit.UNIT_BUFFER as usize) * 2 + 1, (records as u64) * (unit.UNIT_BYTES as u64))
+    let private: [u32; 3] = [SLOT_PUSH, mem.SLOT_NUMBERS, mem.SLOT_PICTURES]
+    var k: usize = 0
+    while k < 3 {
+        let entry: usize = (private[k] as usize) * 2
+        let at: u64 = copied(memory, rt.ld64(table, entry), rt.ld64(table, entry + 1) as usize)
+        if at == 0 { return 0 }
+        rt.st64(table, entry, at)
+        k = k + 1
+    }
+    return table
 }

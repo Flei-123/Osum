@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/fiber.fi -- a function with a stack of its own that can stop in the middle and go on later.
+//
+//     fiber.prepare(&f, stack, bytes, body as u64, ctx)      // body: fn(u64), must not return: it ends with a last pause()
+//     fiber.resume(&f)                                       // runs body until it calls fiber.pause(&f)
+
+import std.rt
+
+export { Fiber, prepare, resume, pause }
+
+const ENTRY: usize = 0 // words at the start of a new stack
+const CONTEXT: usize = 2
+
+struct Fiber {
+    inside: u64, // stack pointer of the fiber while it waits
+    outside: u64, // stack pointer of whoever resumed it
+    body: u64,
+}
+
+// Keeps the registers a function must keep, stores its own stack pointer at `from` and goes on where `to` was left. A new stack starts with
+// the address of enter(), which finds `to` in rsi as its second argument. The gap protects what the compiler has below the stack pointer.
+fn switch(from: u64, to: u64) {
+    unsafe {
+        asm("lea rsp,[rsp-128]; push rdi; push rsi; push rbx; push rbp; push r12; push r13; push r14; push r15; lea rax,[rip+7f]; push rax; mov [rdi],rsp; mov rsp,rsi; ret; 7:; pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx; pop rsi; pop rdi; lea rsp,[rsp+128]",
+            in("rdi") from, in("rsi") to, clobber("rax"), clobber("rcx"), clobber("rdx"), clobber("r8"), clobber("r9"), clobber("r10"), clobber("r11"), clobber("memory"))
+    }
+}
+
+fn enter(from: u64, stack: u64) {
+    let f: *mut Fiber = rt.ld64(stack, CONTEXT) as *mut Fiber
+    let body: fn(u64) = (*f).body as fn(u64)
+    body(rt.ld64(stack, CONTEXT + 1))
+}
+
+fn prepare(f: *mut Fiber, stack: u64, bytes: usize, body: u64, ctx: u64) {
+    // like behind a call, the stack pointer is 8 off a multiple of 16 when enter() starts
+    let top: u64 = ((stack + (bytes as u64)) & ~(15 as u64)) - 64
+    rt.mem_set(top, 0 as u8, 64)
+    // a function value is the address of a record that starts with the code address
+    rt.st64(top, ENTRY, rt.ld64(enter as u64, 0))
+    rt.st64(top, CONTEXT, f as u64)
+    rt.st64(top, CONTEXT + 1, ctx)
+    (*f).inside = top
+    (*f).outside = 0
+    (*f).body = body
+}
+
+fn resume(f: *mut Fiber) { switch((&(*f).outside) as u64, (*f).inside) }
+fn pause(f: *mut Fiber) { switch((&(*f).inside) as u64, (*f).outside) }

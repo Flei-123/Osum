@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/team.fi -- the threads that draw. They start with the first job that is worth it and sleep between jobs.
+//
+//     team.run(work, ctx, items, most)     // work(ctx, seat, item) for every item, each one once, the caller works along
+//     team.close()                         // before the code of this library goes away
+//
+// The file a program or library is built from has to pass its new threads on, the compiler looks for this function only there:
+//
+//     fn __thread_work(kind: u64, arg: u64) -> u64 { return team.thread_work(kind, arg) }
+//
+// Without it the caller does everything alone.
+//
+// A seat is a number below team.size() that no two threads hold at the same time: memory per seat needs no lock. One job at a time.
+
+import std.rt
+import std.cpus
+import std.env
+import jobs.jobs
+
+export { run, worth, size, thread_work, close, MOST }
+
+const MOST: usize = 32
+const WORK_OF_THREAD: u64 = 500000 // instructions; about what it costs to wake one
+const VARIABLE: str = "OSUM_VULKAN_THREADS" // tests and measurements choose the number of threads with it
+const SYS_SIGPROCMASK: i64 = 14
+const SIG_SETMASK: i64 = 2
+const SIGNAL_SET_BYTES: i64 = 8
+
+struct Job { work: fn(u64, usize, u64), ctx: u64, items: u64, next: u64 }
+
+static mut SIZE: usize = 0 // 0 = not asked yet
+static mut POOL: jobs.Jobs = jobs.Jobs { blk: 0 }
+
+fn thread_work(kind: u64, arg: u64) -> u64 {
+    if kind == jobs.WORKER_KIND { return jobs.worker_main(arg) }
+    return 0
+}
+
+fn wanted() -> usize {
+    var value: rt.Buf = rt.buf_new()
+    var n: usize = 0
+    if env.get_into(VARIABLE, &value) {
+        var k: usize = 0
+        while k < rt.buf_len(&value) && k < 4 {
+            let digit: u8 = rt.buf_at(&value, k)
+            if digit >= '0' && digit <= '9' { n = n * 10 + (digit - '0') as usize }
+            k = k + 1
+        }
+    }
+    rt.buf_free(&value)
+    if n == 0 { n = cpus.cpu_count() as usize }
+    if n > MOST { return MOST }
+    return n
+}
+
+// threads that may work at once, with the caller
+fn size() -> usize {
+    if SIZE == 0 { SIZE = wanted() }
+    return SIZE
+}
+
+// Threads inherit the signal mask. A handler of the application must not run on ours: they have no thread memory of its C library.
+fn start() {
+    var none: u64 = 0
+    var all: u64 = ~none
+    var before: u64 = 0
+    syscall(SYS_SIGPROCMASK, SIG_SETMASK, (&all) as u64 as i64, (&before) as u64 as i64, SIGNAL_SET_BYTES, 0, 0)
+    POOL = jobs.create((size() - 1) as u64)
+    syscall(SYS_SIGPROCMASK, SIG_SETMASK, (&before) as u64 as i64, 0, SIGNAL_SET_BYTES, 0, 0)
+}
+
+fn close() {
+    if POOL.blk != 0 { jobs.destroy(&POOL) }
+    SIZE = 0
+}
+
+fn serve(at: u64, first: u64, end: u64) {
+    let j: *mut Job = at as *mut Job
+    let work: fn(u64, usize, u64) = (*j).work
+    var item: u64 = __atomic_add(&(*j).next, 1)
+    while item < (*j).items {
+        work((*j).ctx, first as usize, item)
+        item = __atomic_add(&(*j).next, 1)
+    }
+}
+
+// how many threads that much work is worth; work: about how many instructions
+fn worth(work: u64) -> usize {
+    let wanted: u64 = work / WORK_OF_THREAD + 1
+    if wanted > MOST as u64 { return MOST }
+    return wanted as usize
+}
+
+// most: threads that may take part
+#[allow_escape] // the job lives until parallel_for() has seen every thread leave it
+fn run(work: fn(u64, usize, u64), ctx: u64, items: u64, most: usize) {
+    var seats: usize = size()
+    if seats > most { seats = most }
+    if seats as u64 > items { seats = items as usize }
+    var j: Job = Job { work: work, ctx: ctx, items: items, next: 0 }
+    if seats > 1 && POOL.blk == 0 { start() }
+    if seats <= 1 || POOL.blk == 0 { serve((&j) as u64, 0, 1) }
+    else { jobs.parallel_for(&POOL, 0, seats as u64, 1, serve, (&j) as u64) }
+}

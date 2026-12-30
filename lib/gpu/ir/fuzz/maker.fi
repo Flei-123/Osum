@@ -13,11 +13,11 @@ const SLOTS: usize = 8
 const VARS: u32 = 6 // type of variable v: 1 + v % 3
 const ARRAY: u32 = 0
 const TABLES: u32 = 1 // the arrays from here on mostly get constants, so that opt/tables.fi has something to find
-const PITCH: usize = 14 // words per row, wider than the blocks of a span
+const PITCH: usize = 50 // words per row, wider than three blocks of the largest pixels
 
 // what the backend under test offers
 struct Limits {
-    spans: bool, // SPAN and the pixel surfaces behind it
+    spans: bool, // what only pixel programs for the CPU have: SPAN, the surfaces behind it, PACKB
     kills: bool, // KILL, otherwise RET
     outputs: u32, // slots 0..outputs-1
     defined_only: bool, // no operands that SPIR-V leaves undefined: machines differ there
@@ -117,8 +117,17 @@ fn define(m: *mut Maker, code: u32, a: *mut [u32; 3]) {
 
 fn is_approximate(code: u32) -> bool { return code == op.OP_FDIV || (code >= op.OP_FSQRT && code <= op.OP_FATAN2) }
 
+fn bytes(m: *mut Maker) {
+    var a: [u32; 4] = [pick(m, op.T_I), pick(m, op.T_I), pick(m, op.T_I), pick(m, op.T_I)]
+    add(m, prog.pack_bytes((*m).p, &a))
+}
+
 fn arithmetic(m: *mut Maker) {
     let p: *mut prog.Prog = (*m).p
+    if (*m).limits.spans && next(m, 40) == 0 {
+        bytes(m)
+        return
+    }
     let code: u32 = op.OP_FADD + next(m, op.OP_B2I - op.OP_FADD + 1)
     if !(*m).limits.approximate && is_approximate(code) { return }
     var ty: u32 = op.result_kind(code)
@@ -198,8 +207,13 @@ fn pixels(m: *mut Maker) {
     let k: u32 = next(m, 4)
     let ty: u32 = 1 + next(m, 2)
     if k == 0 { add(m, prog.emit(p, op.OP_BLOCK, op.T_I, op.NONE, op.NONE, 0)) }
-    else if k == 1 { add(m, prog.ldpix(p, ty, next(m, 2))) }
-    else { prog.stpix(p, next(m, 2), without_nan(m, pick(m, ty))) }
+    else if k == 1 { add(m, prog.ldpix(p, ty, any_pixel(m))) }
+    else { prog.stpix(p, any_pixel(m), without_nan(m, pick(m, ty))) }
+}
+
+fn any_pixel(m: *mut Maker) -> u32 {
+    let bytes: u32 = (1 as u32) << next(m, 5)
+    return prog.pixel_at(next(m, 2), bytes, next(m, (bytes + 3) / 4))
 }
 
 fn fill_table(m: *mut Maker, a: u32) {

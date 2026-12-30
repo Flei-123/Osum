@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkresolve.fi -- several samples per pixel -> one: the average of a color, the first sample of whole numbers, depth and stencil.
+import std.rt
+import gpu.cpu.raster
+import gpu.pixel.format
+import vulkan.vkblit
+import vulkan.vkcmd
+import vulkan.vkimage
+import vulkan.vkimagecopy
+import vulkan.vkview
+
+export { vkCmdResolveImage, vkCmdResolveImage2, exec_resolve, mix }
+
+const REGION: u64 = 68 // VkImageResolve
+const REGION2_BYTES: u64 = 88 // VkImageResolve2, which has type and next in front
+const REGION2_HEAD: u64 = 16
+
+// one layer; slice of the source: its first sample
+struct Work { src: u64, dst: u64, src_format: u32, dst_format: u32, from: vkimage.Part, to: vkimage.Part }
+
+fn range(at: u32, size: u32) -> vkblit.Range { return vkblit.Range { from: at as i32, to: (at + size) as i32 } }
+
+fn average(w: *mut Work) {
+    let from: *mut vkimage.Part = &(*w).from
+    let to: *mut vkimage.Part = &(*w).to
+    var b: vkblit.Blit = vkblit.Blit {
+        src: (*w).src, dst: (*w).dst, src_x: range((*from).x, (*from).w), src_y: range((*from).y, (*from).h), src_z: range((*from).slice, 1),
+        dst_x: range((*to).x, (*to).w), dst_y: range((*to).y, (*to).h), dst_z: range((*to).slice, 1), src_level: (*from).level, dst_level: (*to).level,
+        linear: false, src_format: (*w).src_format, dst_format: (*w).dst_format, samples: vkimage.samples((*w).src),
+    }
+    vkblit.run(&b)
+}
+
+fn carry_out(w: *mut Work) {
+    let f: u32 = (*w).src_format
+    if format.is_integer(f) || format.is_depth(f) { vkimagecopy.copy_part((*w).src, &(*w).from, (*w).dst, &(*w).to) } else { average(w) }
+}
+
+// at the end of a pass
+fn mix(from: *mut vkview.View, into: *mut vkview.View, layer: u32, area: *mut raster.Rect) {
+    if (*area).x0 > (*area).x1 || (*area).y0 > (*area).y1 { return }
+    var part: vkimage.Part = vkimage.Part {
+        level: (*from).level, slice: (*from).slice + layer * vkimage.samples((*from).image), x: (*area).x0 as u32, y: (*area).y0 as u32,
+        w: ((*area).x1 - (*area).x0 + 1) as u32, h: ((*area).y1 - (*area).y0 + 1) as u32,
+    }
+    var w: Work = Work { src: (*from).image, dst: (*into).image, src_format: (*from).format, dst_format: (*into).format, from: part, to: part }
+    w.to.level = (*into).level
+    w.to.slice = (*into).slice + layer
+    carry_out(&w)
+}
+
+// ---- commands
+
+// record: source, target, level and slice of both, corners of both, size
+fn record_region(cb: u64, src: u64, dst: u64, g: u64) {
+    let to: vkimagecopy.Slices = vkimagecopy.slices_of(dst, g + 28, rt.ld32(g, 13), 1)
+    var k: u32 = 0
+    while k < to.count {
+        let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_RESOLVE)
+        if r == 0 { return }
+        rt.st64(r, 1, src)
+        rt.st64(r, 2, dst)
+        let words: [u32; 10] = [
+            rt.ld32(g, 1), (rt.ld32(g, 2) + k) * vkimage.samples(src), rt.ld32(g, 8), to.first + k, rt.ld32(g, 4), rt.ld32(g, 5), rt.ld32(g, 11), rt.ld32(g, 12),
+            rt.ld32(g, 14), rt.ld32(g, 15),
+        ]
+        rt.mem_copy(r + 24, (&words[0]) as u64, 40)
+        k = k + 1
+    }
+}
+
+fn exec_resolve(rec: u64) {
+    let src: u64 = rt.ld64(rec, 1)
+    let dst: u64 = rt.ld64(rec, 2)
+    let g: u64 = rec + 24
+    var w: Work = Work {
+        src: src, dst: dst, src_format: vkimage.format_of(src), dst_format: vkimage.format_of(dst),
+        from: vkimage.Part { level: rt.ld32(g, 0), slice: rt.ld32(g, 1), x: rt.ld32(g, 4), y: rt.ld32(g, 5), w: rt.ld32(g, 8), h: rt.ld32(g, 9) },
+        to: vkimage.Part { level: rt.ld32(g, 2), slice: rt.ld32(g, 3), x: rt.ld32(g, 6), y: rt.ld32(g, 7), w: rt.ld32(g, 8), h: rt.ld32(g, 9) },
+    }
+    carry_out(&w)
+}
+
+#[export_c]
+fn vkCmdResolveImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32, count: u32, regions: u64) {
+    var i: u32 = 0
+    while i < count {
+        record_region(cb, src, dst, regions + (i as u64) * REGION)
+        i = i + 1
+    }
+}
+
+#[export_c]
+fn vkCmdResolveImage2(cb: u64, info: u64) {
+    var i: u32 = 0
+    while i < rt.ld32(info, 11) {
+        record_region(cb, rt.ld64(info, 2), rt.ld64(info, 4), rt.ld64(info, 6) + (i as u64) * REGION2_BYTES + REGION2_HEAD)
+        i = i + 1
+    }
+}

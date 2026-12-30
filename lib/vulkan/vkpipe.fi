@@ -6,6 +6,7 @@ import gpu.ir.prog
 import gpu.cpu.setup
 import gpu.cpu.state
 import vulkan.vkattribute
+import vulkan.vkbatch
 import vulkan.vkobj
 import vulkan.vkkernel
 import vulkan.vklayout
@@ -18,8 +19,6 @@ import gpu.gfx.program
 
 export { vkCreateGraphicsPipelines, vkDestroyPipeline, Pipe, Attribute, pipe_of, MAX_ATTRIBUTES }
 
-const VK_SUCCESS: i32 = 0
-const VK_INITIALIZATION_FAILED: i32 = -3
 const INFO_BYTES: u64 = 144
 const MAX_ATTRIBUTES: usize = 16
 const STAGE_VERTEX: u32 = 1
@@ -153,6 +152,12 @@ fn read_viewport(p: *mut Pipe, vp: u64) {
     if (*p).has_scissor { rt.mem_copy((&(*p).scissor[0]) as u64, cuts, 16) }
 }
 
+fn read_samples(f: *mut vkstate.Fixed, ms: u64) {
+    if ms == 0 { return }
+    if rt.ld64(ms, 4) != 0 { (*f).sample_mask = rt.ld32(rt.ld64(ms, 4), 0) }
+    (*f).pixel.alpha_covers = rt.ld32(ms, 10) != 0
+}
+
 fn read_fixed_state(p: *mut Pipe, info: u64) {
     let assembly: u64 = rt.ld64(info + 40, 0)
     if assembly != 0 {
@@ -161,6 +166,7 @@ fn read_fixed_state(p: *mut Pipe, info: u64) {
     }
     let raster: u64 = rt.ld64(info + 64, 0)
     if raster != 0 {
+        (*p).fixed.pixel.depth_clamp = rt.ld32(raster + 20, 0) != 0
         (*p).fixed.discard = rt.ld32(raster + 24, 0) != 0
         vkstate.cull_mode(&(*p).fixed.cull, rt.ld32(raster + 32, 0))
         (*p).fixed.cull.clockwise = rt.ld32(raster + 36, 0) == 1
@@ -169,6 +175,7 @@ fn read_fixed_state(p: *mut Pipe, info: u64) {
     }
     (*p).open = vkstate.open_states(rt.ld64(info + 96, 0))
     read_viewport(p, rt.ld64(info + 56, 0))
+    read_samples(&(*p).fixed, rt.ld64(info + 72, 0))
     read_depth_stencil(&(*p).fixed.pixel, rt.ld64(info + 80, 0))
     read_blend(&(*p).fixed.pixel, rt.ld64(info + 88, 0))
 }
@@ -208,15 +215,9 @@ fn build(info: u64) -> u64 {
 
 #[export_c]
 fn vkCreateGraphicsPipelines(dev: u64, cache: u64, count: u32, infos: u64, alloc: u64, out: u64) -> i32 {
-    var rc: i32 = VK_SUCCESS
-    var i: u32 = 0
-    while i < count {
-        let h: u64 = build(infos + (i as u64) * INFO_BYTES)
-        rt.st64(out, i as usize, h)
-        if h == 0 { rc = VK_INITIALIZATION_FAILED }
-        i = i + 1
-    }
-    return rc
+    var b: vkbatch.Batch = vkbatch.start(infos, INFO_BYTES, count, out)
+    while vkbatch.more(&b) { vkbatch.put(&b, build(vkbatch.info(&b))) }
+    return b.result
 }
 
 #[export_c]

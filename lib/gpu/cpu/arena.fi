@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/arena.fi -- memory that is taken piece by piece and given back all at once. Its blocks stay for the next round.
+
+import std.rt
+
+export { Arena, arena_new, take, give_back, used, reset, free }
+
+const BLOCK_BYTES: u64 = 262144
+const HEADER_BYTES: u64 = 32
+const ALIGN: u64 = 32
+// words of a header
+const NEXT: usize = 0
+const BYTES: usize = 1
+
+struct Arena { first: u64, block: u64, at: u64, end: u64, used: u64 }
+
+fn arena_new() -> Arena { return Arena { first: 0, block: 0, at: 0, end: 0, used: 0 } }
+
+fn enter(a: *mut Arena, block: u64) {
+    (*a).block = block
+    (*a).at = ((block + ALIGN - 1) & ~(ALIGN - 1)) + HEADER_BYTES
+    (*a).end = block + rt.ld64(block, BYTES)
+}
+
+fn append(a: *mut Arena, bytes: u64) -> bool {
+    var whole: u64 = BLOCK_BYTES
+    if bytes + HEADER_BYTES + ALIGN > whole { whole = bytes + HEADER_BYTES + ALIGN }
+    let block: u64 = rt.heap_alloc(whole as usize)
+    if block == 0 { return false }
+    rt.st64(block, NEXT, 0)
+    rt.st64(block, BYTES, whole)
+    if (*a).block == 0 { (*a).first = block } else { rt.st64((*a).block, NEXT, block) }
+    enter(a, block)
+    return true
+}
+
+// 32-byte aligned, not cleared; 0 = out of memory
+fn take(a: *mut Arena, bytes: usize) -> u64 {
+    let n: u64 = (bytes as u64 + ALIGN - 1) & ~(ALIGN - 1)
+    while (*a).at + n > (*a).end || (*a).block == 0 {
+        var next: u64 = 0
+        if (*a).block != 0 { next = rt.ld64((*a).block, NEXT) }
+        if next != 0 { enter(a, next) } else if !append(a, n) { return 0 }
+    }
+    let at: u64 = (*a).at
+    (*a).at = at + n
+    (*a).used = (*a).used + n
+    return at
+}
+
+// the last thing that was taken, nothing else
+fn give_back(a: *mut Arena, bytes: usize) {
+    let n: u64 = (bytes as u64 + ALIGN - 1) & ~(ALIGN - 1)
+    (*a).at = (*a).at - n
+    (*a).used = (*a).used - n
+}
+
+fn used(a: *mut Arena) -> u64 { return (*a).used }
+
+fn reset(a: *mut Arena) {
+    (*a).used = 0
+    if (*a).first != 0 { enter(a, (*a).first) }
+}
+
+fn free(a: *mut Arena) {
+    var block: u64 = (*a).first
+    while block != 0 {
+        let next: u64 = rt.ld64(block, NEXT)
+        rt.heap_free(block, rt.ld64(block, BYTES) as usize)
+        block = next
+    }
+    *a = arena_new()
+}

@@ -8,7 +8,7 @@ import gpu.ir.prog
 import gpu.pixel.format
 import gpu.pixel.pack
 
-export { Color, Raw, words, decode, encode, enabled_bits, clamp }
+export { Color, Raw, words, decode, decode_stored, scaled, number_of, largest, encode, encode_rounded, holds_bytes, enabled_bits, clamp }
 
 const ALPHA: usize = 3
 const ONE: u32 = 0x3F800000
@@ -28,7 +28,10 @@ fn ibin(p: *mut prog.Prog, code: u32, a: u32, b: u32) -> u32 { return prog.bin(p
 
 fn unsigned_bits(p: *mut prog.Prog, word: u32, bits: u32, at: u32) -> u32 {
     if bits == 32 { return word }
-    return ibin(p, op.OP_AND, ibin(p, op.OP_SHR, word, at), ((1 as u32) << bits) - 1)
+    var low: u32 = word
+    if at != 0 { low = ibin(p, op.OP_SHR, word, at) }
+    if at + bits == 32 { return low }
+    return ibin(p, op.OP_AND, low, ((1 as u32) << bits) - 1)
 }
 
 fn signed_bits(p: *mut prog.Prog, word: u32, bits: u32, at: u32) -> u32 {
@@ -85,6 +88,13 @@ fn component(p: *mut prog.Prog, f: *mut format.Format, raw: *mut Raw, k: usize) 
     return small_float(p, word, bits, at)
 }
 
+// component k of a normalized format before it is divided by largest(), as a float
+fn number_of(p: *mut prog.Prog, f: *mut format.Format, raw: *mut Raw, k: usize) -> u32 {
+    return prog.un(p, op.OP_I2F, unsigned_bits(p, (*raw).w[((*f).shift[k] / 32) as usize], (*f).bits[k], (*f).shift[k] % 32))
+}
+
+fn largest(f: *mut format.Format, k: usize) -> f32 { return (((1 as u32) << (*f).bits[k]) - 1) as f32 }
+
 fn whole(f: *mut format.Format) -> bool { return (*f).kind == format.UINT || (*f).kind == format.SINT }
 
 fn missing(p: *mut prog.Prog, f: *mut format.Format, k: usize) -> u32 {
@@ -98,6 +108,27 @@ fn decode(p: *mut prog.Prog, f: *mut format.Format, raw: *mut Raw) -> Color {
     var k: usize = 0
     while k < 4 {
         if format.has(f, k) { r.c[k] = component(p, f, raw, k) } else { r.c[k] = missing(p, f, k) }
+        k = k + 1
+    }
+    return r
+}
+
+// The same in two steps for normalized formats: a filter that works on the stored numbers needs scaled() only once.
+fn decode_stored(p: *mut prog.Prog, f: *mut format.Format, raw: *mut Raw) -> Color {
+    var r: Color = Color { c: [0 as u32; 4] }
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) { r.c[k] = number_of(p, f, raw, k) } else { r.c[k] = missing(p, f, k) }
+        k = k + 1
+    }
+    return r
+}
+
+fn scaled(p: *mut prog.Prog, f: *mut format.Format, v: *mut Color) -> Color {
+    var r: Color = *v
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) { r.c[k] = fbin(p, op.OP_FMUL, r.c[k], 1.0f / largest(f, k)) }
         k = k + 1
     }
     return r
@@ -126,18 +157,25 @@ fn stored_whole(p: *mut prog.Prog, v: u32, bits: u32, signed: bool) -> u32 {
     return unsigned_bits(p, ibin(p, op.OP_SMAX, ibin(p, op.OP_SMIN, v, most), ~most), bits, 0)
 }
 
-// v: clamped
-fn stored(p: *mut prog.Prog, f: *mut format.Format, v: u32, k: usize) -> u32 {
+// a whole byte for every component: PACKB puts them together and holds each in its range
+fn holds_bytes(f: *mut format.Format) -> bool {
+    return (*f).bytes == 4 && (*f).bits[0] == 8 && (*f).bits[1] == 8 && (*f).bits[2] == 8 && ((*f).bits[ALPHA] == 8 || (*f).bits[ALPHA] == 0)
+}
+
+// The bits of component k. NaN becomes the lower end; a byte may still be negative.
+fn stored(p: *mut prog.Prog, f: *mut format.Format, any: u32, k: usize) -> u32 {
     let bits: u32 = (*f).bits[k]
     let kind: u32 = (*f).kind
+    if kind == format.UNORM && holds_bytes(f) { return nearest(p, prog.bin(p, op.OP_FMIN, prog.fconst(p, 1.0f), any), largest(f, k)) }
+    let v: u32 = clamp(p, f, any)
     if kind == format.SNORM { return pack.pack_norm(p, v, true, bits, 0) }
     if kind == format.FLOAT { return stored_float(p, v, bits) }
     if whole(f) { return stored_whole(p, prog.un(p, op.OP_BITI, v), bits, kind == format.SINT) }
-    var x: u32 = v
-    if kind == format.SRGB && k != ALPHA { x = srgb_of_linear(p, v) }
-    let scaled: u32 = fbin(p, op.OP_FMUL, x, (((1 as u32) << bits) - 1) as f32)
-    return prog.un(p, op.OP_F2I, fbin(p, op.OP_FADD, scaled, 0.5f))
+    if kind == format.SRGB && k != ALPHA { return nearest(p, srgb_of_linear(p, v), largest(f, k)) }
+    return nearest(p, v, largest(f, k))
 }
+
+fn nearest(p: *mut prog.Prog, v: u32, scale: f32) -> u32 { return prog.un(p, op.OP_F2I, prog.tri(p, op.OP_FMAD, v, prog.fconst(p, scale), prog.fconst(p, 0.5f))) }
 
 fn rounded_up(p: *mut prog.Prog, v: u32, scale: u32) -> u32 {
     return prog.un(p, op.OP_F2I, fbin(p, op.OP_FADD, prog.bin(p, op.OP_FMUL, v, scale), 0.5f))
@@ -167,15 +205,52 @@ fn shared(p: *mut prog.Prog, v: *mut Color) -> u32 {
 }
 
 fn encode(p: *mut prog.Prog, f: *mut format.Format, v: *mut Color) -> Raw {
-    var r: Raw = Raw { w: [op.NONE; 4] }
     if (*f).kind == format.SHARED_EXPONENT {
+        var r: Raw = Raw { w: [op.NONE; 4] }
         r.w[0] = shared(p, v)
+        return r
+    }
+    var c: Color = *v
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) { c.c[k] = stored(p, f, c.c[k], k) }
+        k = k + 1
+    }
+    return packed(p, f, &c)
+}
+
+// v: number_of() of the new components plus 0.5, for normalized formats. In range unless holds_bytes()
+fn encode_rounded(p: *mut prog.Prog, f: *mut format.Format, v: *mut Color) -> Raw {
+    var c: Color = *v
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) { c.c[k] = prog.un(p, op.OP_F2I, c.c[k]) }
+        k = k + 1
+    }
+    return packed(p, f, &c)
+}
+
+fn packed_bytes(p: *mut prog.Prog, f: *mut format.Format, c: *mut Color) -> u32 {
+    var at: [u32; 4] = [prog.iconst(p, 0); 4]
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) { at[((*f).shift[k] / 8) as usize] = (*c).c[k] }
+        k = k + 1
+    }
+    return prog.pack_bytes(p, &at)
+}
+
+// c: the bits of every component
+fn packed(p: *mut prog.Prog, f: *mut format.Format, c: *mut Color) -> Raw {
+    var r: Raw = Raw { w: [op.NONE; 4] }
+    if holds_bytes(f) {
+        r.w[0] = packed_bytes(p, f, c)
         return r
     }
     var k: usize = 0
     while k < 4 {
         if format.has(f, k) {
-            let bits: u32 = stored(p, f, (*v).c[k], k)
+            let bits: u32 = (*c).c[k]
             let i: usize = ((*f).shift[k] / 32) as usize
             var moved: u32 = bits
             if (*f).shift[k] % 32 != 0 { moved = ibin(p, op.OP_SHL, bits, (*f).shift[k] % 32) }

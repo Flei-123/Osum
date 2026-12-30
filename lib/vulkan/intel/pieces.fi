@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/pieces.fi -- small device memory: pieces of shared GPU buffers, because the kernel of OrientOS maps only 256 buffers at a
+// time for all programs together, and looks at every buffer of a program for every job.
+
+import std.rt
+import gpu.i915.memory
+import gpu.i915.pool
+import vulkan.intel.engine
+
+export { fits, take, give }
+
+const MOST_BYTES: u64 = 262144 // a quarter of what the pool asks the kernel for
+const PAGE: u64 = 4096 // tiles start on a page
+
+// The kernel may lay two buffers of the pool side by side, so a piece can reach over both: harmless, they are never dropped.
+struct Shared { p: pool.Pool }
+
+static mut LOCK: u64 = 0 // applications allocate from any thread
+static mut SHARED: u64 = 0 // address of a Shared, made on first use
+
+fn whole_pages(bytes: u64) -> u64 { return (bytes + PAGE - 1) & ~(PAGE - 1) }
+
+fn fits(bytes: u64) -> bool { return bytes <= MOST_BYTES }
+
+fn carve(bytes: u64) -> u64 {
+    if SHARED == 0 {
+        SHARED = rt.heap_alloc(size_of[Shared]())
+        if SHARED == 0 { return 0 }
+        (*(SHARED as *mut Shared)).p = pool.pool_new(engine.device_of(), memory.DATA)
+    }
+    return pool.take(&(*(SHARED as *mut Shared)).p, bytes).map
+}
+
+// starts as zero; 0 = no memory. Only behind engine.present().
+fn take(bytes: u64) -> u64 {
+    let size: u64 = whole_pages(bytes)
+    thread_lock(&LOCK)
+    let at: u64 = carve(size)
+    thread_unlock(&LOCK)
+    if at != 0 { rt.mem_set(at, 0 as u8, size as usize) }
+    return at
+}
+
+// the same bytes as in take()
+fn give(at: u64, bytes: u64) {
+    thread_lock(&LOCK)
+    // memory of the zone DATA has one address for both sides
+    pool.give(&(*(SHARED as *mut Shared)).p, pool.Piece { map: at, at: at, bytes: whole_pages(bytes) })
+    thread_unlock(&LOCK)
+}

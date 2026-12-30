@@ -16,6 +16,7 @@ const MAX_INPUTS: usize = 16
 const REFERENCES: usize = 10 // places of vkattach.fi: colors, depth, stencil
 const HEAD: u64 = 16 // type and next of the structures of Vulkan 1.2
 const IMAGELESS: u32 = 1
+const DEPTH_STENCIL_RESOLVE: u32 = 1000199001 // VkStructureType
 
 // A render pass is a list of words: per attachment how color or depth and how stencil is loaded, the first subpass that uses it, a gap;
 // then the subpasses.
@@ -33,7 +34,7 @@ const VIEW_COUNT: usize = 1
 const LAYERS: usize = 2
 
 // numbers of attachments
-struct Subpass { reference: [u32; 10], input: [u32; 16] }
+struct Subpass { reference: [u32; 10], resolve: [u32; 10], input: [u32; 16] }
 
 // where the numbers stand in either version of the structures
 struct Version { attachment: u64, attachment_head: u64, subpass: u64, reference: u64, reference_head: u64, inputs: usize, colors: usize, depth: usize }
@@ -54,7 +55,7 @@ fn read_subpass(v: *mut Version, at: u64, all: u32, s: *mut Subpass) -> bool {
     let inputs: u32 = rt.ld32(at, (*v).inputs)
     let colors: u32 = rt.ld32(at, (*v).colors)
     if inputs > MAX_INPUTS as u32 || colors > MAX_COLORS { return false }
-    *s = Subpass { reference: [NO_ATTACHMENT; 10], input: [NO_ATTACHMENT; 16] }
+    *s = Subpass { reference: [NO_ATTACHMENT; 10], resolve: [NO_ATTACHMENT; 10], input: [NO_ATTACHMENT; 16] }
     var i: u32 = 0
     while i < inputs {
         (*s).input[i as usize] = reference(v, list_behind(at, (*v).inputs), i, all)
@@ -63,12 +64,27 @@ fn read_subpass(v: *mut Version, at: u64, all: u32, s: *mut Subpass) -> bool {
     i = 0
     while i < colors {
         (*s).reference[i as usize] = reference(v, list_behind(at, (*v).colors), i, all)
+        (*s).resolve[i as usize] = reference(v, rt.ld64(at, (*v).depth / 2 - 1), i, all)
         i = i + 1
     }
     let depth: u32 = reference(v, rt.ld64(at, (*v).depth / 2), 0, all)
     (*s).reference[MAX_COLORS as usize] = depth
     (*s).reference[MAX_COLORS as usize + 1] = depth
+    if (*v).reference_head != 0 { read_depth_resolve(v, rt.ld64(at, 1), all, s) }
     return true
+}
+
+// chain: what follows a subpass of Vulkan 1.2; a mode of 0 leaves that aspect alone
+fn read_depth_resolve(v: *mut Version, chain: u64, all: u32, s: *mut Subpass) {
+    var next: u64 = chain
+    while next != 0 {
+        if rt.ld32(next, 0) == DEPTH_STENCIL_RESOLVE {
+            let into: u32 = reference(v, rt.ld64(next, 3), 0, all)
+            if rt.ld32(next, 4) != 0 { (*s).resolve[MAX_COLORS as usize] = into }
+            if rt.ld32(next, 5) != 0 { (*s).resolve[MAX_COLORS as usize + 1] = into }
+        }
+        next = rt.ld64(next, 1)
+    }
 }
 
 // the address follows the count, on the next multiple of eight bytes
@@ -84,6 +100,7 @@ fn mark_uses(table: u64, s: *mut Subpass, subpass: u32) {
     var i: usize = 0
     while i < REFERENCES {
         mark_used(table, (*s).reference[i], subpass)
+        mark_used(table, (*s).resolve[i], subpass)
         if i < MAX_INPUTS { mark_used(table, (*s).input[i], subpass) }
         i = i + 1
     }

@@ -14,20 +14,27 @@ import gpu.ir.op
 
 export {
     Prog, prog_new, prog_like, prog_copy, prog_free, emit, copy_ins, ins_op, ins_ty, ins_arg, ins_imm, set_arg, set_imm, var_new, var_ty, array_new, array_ty, array_len, array_base,
-    un, bin, tri, fconst, iconst, bconst, sel, cast, ldin, stout, vget, vset, aget, aset, ldbuf, stbuf, ldshr, stshr, ldpix, stpix, tex, ctl, begin_if,
-    writes_buffers,
-    MAX_INS, MAX_TABLE, TEX_IMPLICIT, TEX_BIAS, TEX_LOD, TEX_FETCH, TEX_GATHER, TEX_QUERY, tex_mode, tex_offset, Texture, texture_new, texture,
+    un, bin, tri, pack_bytes, fconst, iconst, bconst, sel, cast, ldin, stout, vget, vset, aget, aset, ldbuf, stbuf, ldshr, stshr, ldpix, stpix, tex, ctl, begin_if,
+    contains, pixel_at, pixel_surface, pixel_bytes, pixel_word, writes_buffers, changes_shared, waits, atomic, texture_atomic, SHARED, EXCHANGE, COMPARE, atomic_kind,
+    MAX_INS, TEX_IMPLICIT, TEX_BIAS, TEX_LOD, TEX_FETCH, TEX_GATHER, TEX_QUERY, TEX_READ, texture_store, tex_mode, tex_offset, Texture, texture_new, texture,
 }
 
 const WORDS: usize = 6 // op | type << 8, a, b, c, d, imm
 const MAX_INS: u32 = 1048576
-const MAX_TABLE: u32 = 4096 // variables / arrays per program
+const MAX_VARS: u32 = 262144
+const FIRST_VARS: u32 = 1024 // room for so many at first
+const MAX_TABLE: u32 = 4096 // arrays per program
 const MAX_SCRATCH: u32 = 65536 // array elements per program
+const SHARED: u32 = 0x10000 // in imm of ATOMIC: shared memory instead of a buffer slot
+// what ATOMIC stores: the result of this arithmetic instruction, or
+const EXCHANGE: u32 = op.OP_CONST // the new value
+const COMPARE: u32 = op.OP_IEQ // the new value where the old one is the one expected
 const TEX_IMPLICIT: u32 = 0
 const TEX_BIAS: u32 = 1
 const TEX_LOD: u32 = 2
 const TEX_FETCH: u32 = 3 // integer coordinates given as floats, no filtering
 const TEX_GATHER: u32 = 4 // + component: that one of the four texels a filter would mix
+const TEX_READ: u32 = 9 // like TEX_FETCH, from an image that shaders also write; it has one level
 const TEX_QUERY: u32 = 8 // no color, but the level a read would use and the level of detail before it is limited
 
 struct Prog {
@@ -36,9 +43,11 @@ struct Prog {
     cap: u32,
     vars: u64, // u32 type per variable
     nvars: u32,
+    vars_cap: u32,
     arrays: u64, // u32 type, length, first scratch element per array
     narrays: u32,
     scratch: u32, // array elements in total
+    shared: u32, // bytes of shared memory
     full: bool, // a limit or the heap ran out: the program is incomplete and verify() refuses it
 }
 
@@ -46,8 +55,8 @@ fn prog_new() -> Prog {
     let cap: u32 = 256
     var p: Prog = Prog {
         code: rt.heap_alloc((cap as usize) * WORDS * 4), n: 0, cap: cap,
-        vars: rt.heap_alloc((MAX_TABLE as usize) * 4), nvars: 0,
-        arrays: rt.heap_alloc((MAX_TABLE as usize) * 12), narrays: 0, scratch: 0, full: false,
+        vars: rt.heap_alloc((FIRST_VARS as usize) * 4), nvars: 0, vars_cap: FIRST_VARS,
+        arrays: rt.heap_alloc((MAX_TABLE as usize) * 12), narrays: 0, scratch: 0, shared: 0, full: false,
     }
     if p.code == 0 || p.vars == 0 || p.arrays == 0 { p.full = true }
     return p
@@ -60,11 +69,14 @@ fn prog_like(src: *mut Prog) -> Prog {
         p.full = true
         return p
     }
-    rt.mem_copy(p.vars, (*src).vars, (MAX_TABLE as usize) * 4)
+    while p.vars_cap < (*src).nvars && !p.full { more_vars(&p) }
+    if p.full { return p }
+    rt.mem_copy(p.vars, (*src).vars, ((*src).nvars as usize) * 4)
     rt.mem_copy(p.arrays, (*src).arrays, (MAX_TABLE as usize) * 12)
     p.nvars = (*src).nvars
     p.narrays = (*src).narrays
     p.scratch = (*src).scratch
+    p.shared = (*src).shared
     return p
 }
 
@@ -82,7 +94,7 @@ fn prog_copy(src: *mut Prog) -> Prog {
 
 fn prog_free(p: *mut Prog) {
     if (*p).code != 0 { rt.heap_free((*p).code, ((*p).cap as usize) * WORDS * 4) }
-    if (*p).vars != 0 { rt.heap_free((*p).vars, (MAX_TABLE as usize) * 4) }
+    if (*p).vars != 0 { rt.heap_free((*p).vars, ((*p).vars_cap as usize) * 4) }
     if (*p).arrays != 0 { rt.heap_free((*p).arrays, (MAX_TABLE as usize) * 12) }
     (*p).code = 0
     (*p).vars = 0
@@ -90,13 +102,30 @@ fn prog_free(p: *mut Prog) {
     (*p).n = 0
 }
 
+// moves a table into one of twice the size; 0 = no memory, the old one stays
+fn doubled(at: u64, bytes: usize) -> u64 {
+    let next: u64 = rt.heap_alloc(bytes * 2)
+    if next == 0 { return 0 }
+    rt.mem_copy(next, at, bytes)
+    rt.heap_free(at, bytes)
+    return next
+}
+
+fn more_vars(p: *mut Prog) {
+    var next: u64 = 0
+    if (*p).vars_cap < MAX_VARS { next = doubled((*p).vars, ((*p).vars_cap as usize) * 4) }
+    if next == 0 {
+        (*p).full = true
+        return
+    }
+    (*p).vars = next
+    (*p).vars_cap = (*p).vars_cap * 2
+}
+
 fn grow(p: *mut Prog) -> bool {
     if (*p).cap >= MAX_INS { return false }
-    let bytes: usize = ((*p).cap as usize) * WORDS * 4
-    let next: u64 = rt.heap_alloc(bytes * 2)
+    let next: u64 = doubled((*p).code, ((*p).cap as usize) * WORDS * 4)
     if next == 0 { return false }
-    rt.mem_copy(next, (*p).code, bytes)
-    rt.heap_free((*p).code, bytes)
     (*p).code = next
     (*p).cap = (*p).cap * 2
     return true
@@ -155,6 +184,8 @@ fn copy_ins(p: *mut Prog, src: *mut Prog, i: u32, map: u64) -> u32 {
 
 fn un(p: *mut Prog, code: u32, a: u32) -> u32 { return emit(p, code, fixed_ty(code), a, op.NONE, 0) }
 fn bin(p: *mut Prog, code: u32, a: u32, b: u32) -> u32 { return emit(p, code, fixed_ty(code), a, b, 0) }
+fn pack_bytes(p: *mut Prog, v: *mut [u32; 4]) -> u32 { return emit_args(p, op.OP_PACKB, op.T_I, Args { a: (*v)[0], b: (*v)[1], c: (*v)[2], d: (*v)[3] }, 0) }
+
 fn tri(p: *mut Prog, code: u32, a: u32, b: u32, c: u32) -> u32 {
     return emit_args(p, code, fixed_ty(code), Args { a: a, b: b, c: c, d: op.NONE }, 0)
 }
@@ -179,10 +210,8 @@ fn ldin(p: *mut Prog, ty: u32, slot: u32) -> u32 { return emit(p, op.OP_LDIN, ty
 fn stout(p: *mut Prog, slot: u32, v: u32) { emit(p, op.OP_STOUT, ins_ty(p, v), v, op.NONE, slot) }
 
 fn var_new(p: *mut Prog, ty: u32) -> u32 {
-    if (*p).full || (*p).nvars == MAX_TABLE {
-        (*p).full = true
-        return 0
-    }
+    if !(*p).full && (*p).nvars == (*p).vars_cap { more_vars(p) }
+    if (*p).full { return 0 }
     let v: u32 = (*p).nvars
     rt.st32((*p).vars, v as usize, ty)
     (*p).nvars = v + 1
@@ -218,9 +247,14 @@ fn stbuf(p: *mut Prog, slot: u32, at: u32, x: u32) { emit(p, op.OP_STBUF, ins_ty
 fn ldshr(p: *mut Prog, ty: u32, at: u32) -> u32 { return emit(p, op.OP_LDSHR, ty, at, op.NONE, 0) }
 fn stshr(p: *mut Prog, at: u32, x: u32) { emit(p, op.OP_STSHR, ins_ty(p, x), at, x, 0) }
 
-// the 4x2 pixels of the current block, one word each
-fn ldpix(p: *mut Prog, ty: u32, surface: u32) -> u32 { return emit(p, op.OP_LDPIX, ty, op.NONE, op.NONE, surface) }
-fn stpix(p: *mut Prog, surface: u32, x: u32) { emit(p, op.OP_STPIX, ins_ty(p, x), x, op.NONE, surface) }
+// The 4x2 pixels of the current block. at: the surface, the bytes of one pixel (1, 2, 4, 8, 16) and the word in it; smaller ones are a word
+// whose upper bits read zero.
+fn pixel_at(surface: u32, bytes: u32, word: u32) -> u32 { return surface | (bytes << 8) | (word << 16) }
+fn pixel_surface(at: u32) -> u32 { return at & 255 }
+fn pixel_bytes(at: u32) -> u32 { return (at >> 8) & 255 }
+fn pixel_word(at: u32) -> u32 { return at >> 16 }
+fn ldpix(p: *mut Prog, ty: u32, at: u32) -> u32 { return emit(p, op.OP_LDPIX, ty, op.NONE, op.NONE, at) }
+fn stpix(p: *mut Prog, at: u32, x: u32) { emit(p, op.OP_STPIX, ins_ty(p, x), x, op.NONE, at) }
 
 // Texture and sampler are separate slots; a combined image sampler uses the same number twice.
 struct Texture {
@@ -244,7 +278,6 @@ fn tex_offset(imm: u32, axis: u32) -> i32 {
     return bits - 16
 }
 
-
 // Returns the red value; green, blue and alpha are the next three values. An instruction has four arguments: the fourth coordinate and the
 // reference belong to the one for green.
 fn texture(p: *mut Prog, t: *mut Texture) -> u32 {
@@ -261,15 +294,41 @@ fn texture(p: *mut Prog, t: *mut Texture) -> u32 {
     return r
 }
 
+// at: x, y, slice; color: four components, whole numbers as their bits
+fn texture_store(p: *mut Prog, image: u32, at: *mut [u32; 4], color: *mut [u32; 4]) {
+    emit_args(p, op.OP_STTEX, op.T_NONE, Args { a: (*at)[0], b: (*at)[1], c: (*at)[2], d: op.NONE }, image)
+    emit(p, op.OP_TEXC, op.T_F, (*color)[0], (*color)[1], 1)
+    emit(p, op.OP_TEXC, op.T_F, (*color)[2], (*color)[3], 2)
+}
+
+// Reads a word and stores a new one, and no other lane comes in between. Returns the old one. expected: only for COMPARE, else NONE
+fn atomic(p: *mut Prog, kind: u32, where: u32, at: u32, value: u32, expected: u32) -> u32 {
+    return emit_args(p, op.OP_ATOMIC, op.T_I, Args { a: at, b: value, c: expected, d: op.NONE }, where | (kind << 8))
+}
+fn atomic_kind(imm: u32) -> u32 { return (imm >> 8) & 255 }
+
+// the same for a texel; value and expected are the bits of whole numbers
+fn texture_atomic(p: *mut Prog, kind: u32, image: u32, at: *mut [u32; 4], value: u32, expected: u32) -> u32 {
+    let r: u32 = emit_args(p, op.OP_ATTEX, op.T_I, Args { a: (*at)[0], b: (*at)[1], c: (*at)[2], d: op.NONE }, image | (kind << 8))
+    emit(p, op.OP_TEXC, op.T_F, value, expected, 1)
+    return r
+}
+
 fn ctl(p: *mut Prog, code: u32) { emit(p, code, op.T_NONE, op.NONE, op.NONE, 0) }
 fn begin_if(p: *mut Prog, cond: u32) { emit(p, op.OP_IF, op.T_NONE, cond, op.NONE, 0) }
 
-// such a program may write the very word it reads, so its loads must stay where they are
-fn writes_buffers(p: *mut Prog) -> bool {
+fn contains(p: *mut Prog, code: u32) -> bool {
     var i: u32 = 0
     while i < (*p).n {
-        if ins_op(p, i) == op.OP_STBUF { return true }
+        if ins_op(p, i) == code { return true }
         i = i + 1
     }
     return false
 }
+
+// such a program may write the very word it reads, so its loads must stay where they are
+fn writes_buffers(p: *mut Prog) -> bool { return contains(p, op.OP_STBUF) || contains(p, op.OP_STTEX) || contains(p, op.OP_ATOMIC) || contains(p, op.OP_ATTEX) }
+
+fn changes_shared(p: *mut Prog) -> bool { return contains(p, op.OP_STSHR) || contains(p, op.OP_ATOMIC) || contains(p, op.OP_BARRIER) }
+
+fn waits(p: *mut Prog) -> bool { return contains(p, op.OP_BARRIER) }

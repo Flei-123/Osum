@@ -16,13 +16,14 @@ and the device tests in `tools/gpueu`.
 | `draw/clear.fi` | fills a part of color, depth and stencil with one value |
 | `draw/start.fi` | what is the same for all draws of a job |
 | `draw/tests.fi` | depth and stencil |
+| `draw/colors.fi` | color cache when a target moves to another image |
 | `draw/fetch.fi` `draw/shade.fi` `draw/place.fi` | vertex input, shaders and varyings, viewport and rasterizer |
 
 ## Rules
 
 - `pen.prepare()` comes before the binding tables of every draw: it may start a new state block, and offsets count from its start.
-- Every draw writes its whole state. Nothing is remembered between draws except the address ranges in `fetch.Seen` and the depth and
-  stencil buffers in `tests.Bound`.
+- Every draw writes its whole state. Nothing is remembered between draws except the address ranges in `fetch.Seen`, the depth and
+  stencil buffers in `tests.Bound` and the images of the targets in `colors.Painted`. A target without `mark` is not watched.
 - Depth must lie in `tile.Y`, stencil in `tile.stencil_mode()`. Colors and textures may be linear, but filling them is up to three times slower.
 - Draws of one job do not see what the others wrote, except their color in the same target. `pen.barrier()` changes that.
 

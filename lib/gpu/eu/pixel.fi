@@ -27,6 +27,10 @@ const WRITE_TARGET: u32 = 0x30000 // sixteen lanes
 const LAST_TARGET: u32 = 0x1000
 const MAX_TARGETS: u32 = 8
 const WRITE_EIGHT_LANES: u32 = 0x400
+const INDEX_GEN12: u32 = 1 << 12 // in the extended description
+const INDEX: u32 = 8 // byte offset in the header of Gen9
+const HEADER_REGISTERS: u32 = 2
+const WRITE_TWO_COLORS: u32 = 0x200 // eight lanes, there is no such message for sixteen
 
 // ---- what the shader needs
 
@@ -57,6 +61,7 @@ fn note(g: *mut gen.Gen, i: u32, used: *mut u32, smooth: *mut u32) {
     if c == op.OP_STBUF || c == op.OP_STSHR { (*o).writes_memory = true }
     if c == op.OP_STOUT {
         if slot == slots.FRAG_DEPTH { (*o).writes_depth = true }
+        else if slot >= slots.SECOND_COLOR && slot < slots.SECOND_COLOR + 4 { (*o).two_colors = true }
         else if slot >= MAX_TARGETS * 4 { gen.refuse(g, gen.E_UNSUPPORTED) }
         else if slot / 4 >= (*g).targets { (*g).targets = slot / 4 + 1 }
     }
@@ -65,7 +70,7 @@ fn note(g: *mut gen.Gen, i: u32, used: *mut u32, smooth: *mut u32) {
     else if slot == slots.FRAG_COORD + 2 { (*o).reads_depth = true }
     else if slot == slots.FRAG_COORD + 3 { (*o).reads_w = true }
     else if slot == slots.FRAG_COORD || slot == slots.FRAG_COORD + 1 { (*g).reads_place = true }
-    else if slot != slots.FRONT_FACING { gen.refuse(g, gen.E_UNSUPPORTED) }
+    else if slot != slots.FRONT_FACING && slot != slots.SAMPLE_BIT { gen.refuse(g, gen.E_UNSUPPORTED) }
 }
 
 fn take(at: *mut u32, wanted: bool, count: u32) -> u32 {
@@ -104,6 +109,7 @@ fn layout(g: *mut gen.Gen) -> u32 {
         note(g, i, &used, &smooth)
         i = i + 1
     }
+    if (*o).two_colors && ((*g).wide != 1 || (*g).targets != 1) { gen.refuse(g, gen.E_UNSUPPORTED) }
     attributes(g, used, smooth)
     // the barycentric unit must deliver something as soon as there is an attribute
     if (*o).ninputs != 0 && !(*o).linear { (*o).perspective = true }
@@ -202,6 +208,7 @@ fn input(g: *mut gen.Gen, i: u32) {
     let slot: u32 = prog.ins_imm((*g).p, i)
     if slot < slots.LOCATIONS * 4 { varying(g, i) }
     else if slot == slots.FRONT_FACING { front_facing(g, i) }
+    else if slot == slots.SAMPLE_BIT { gen.one(g, inst.MOV, gen.dst(g, i, inst.D), inst.imm(inst.D, 1)) } // targets have one sample
     else { coordinate(g, i, slot - slots.FRAG_COORD) }
 }
 
@@ -216,19 +223,40 @@ fn is_written(g: *mut gen.Gen, target: u32) -> bool {
     return false
 }
 
+// Blend state and write mask follow the number of the target. Gen9 only reads it from a header, a copy of g0 and g1, whose pixel mask then
+// counts instead of the predicate. Returns the registers in front of the colors.
+fn header(g: *mut gen.Gen, target: u32) -> u32 {
+    if target == 0 || (*g).gen == enc.GEN12 { return 0 }
+    let start: *mut inst.Inst = gen.one(g, inst.MOV, inst.grf(gen.MESSAGE, inst.UD), inst.grf(0, inst.UD))
+    (*start).size = 16
+    (*start).all_lanes = true
+    gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE, INDEX, inst.UD), inst.imm(inst.UD, target)))
+    if (*(*g).out).discards { gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE + 1, COVERAGE, inst.UW), inst.flag_reg(gen.LIVE))) }
+    return HEADER_REGISTERS
+}
+
 fn write(g: *mut gen.Gen, target: u32, last: bool) {
-    gen.results(g, gen.MESSAGE, target * 4, 4)
+    let ahead: u32 = header(g, target)
+    gen.results(g, gen.MESSAGE + ahead, target * 4, 4)
     var words: u32 = 4
+    var control: u32 = 0
+    if (*g).wide == 1 { control = WRITE_EIGHT_LANES }
+    if (*(*g).out).two_colors {
+        gen.results(g, gen.MESSAGE + ahead + 4, slots.SECOND_COLOR, 4)
+        words = 8
+        control = WRITE_TWO_COLORS
+    }
     if (*(*g).out).writes_depth {
-        gen.results(g, gen.MESSAGE + 4 * (*g).wide, slots.FRAG_DEPTH, 1)
-        words = 5
+        gen.results(g, gen.MESSAGE + ahead + words * (*g).wide, slots.FRAG_DEPTH, 1)
+        words = words + 1
     }
     let x: *mut inst.Inst = gen.one(g, inst.SENDC, inst.null_reg(inst.UW), inst.grf(gen.MESSAGE, inst.UD))
     (*x).function = inst.SF_RENDER
-    (*x).desc = WRITE_TARGET | target
+    (*x).desc = WRITE_TARGET | control | target
     if last { (*x).desc = (*x).desc | LAST_TARGET }
-    if (*g).wide == 1 { (*x).desc = (*x).desc | WRITE_EIGHT_LANES }
-    (*x).a_len = words * (*g).wide
+    if (*g).gen == enc.GEN12 { (*x).ex_desc = target * INDEX_GEN12 }
+    (*x).header = ahead != 0
+    (*x).a_len = ahead + words * (*g).wide
     (*x).last = last
     if (*(*g).out).discards {
         (*x).predicated = true

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/gpucpu/run.sh -- gate gpucpu: lib/gpu/cpu on the host (fill rule, clipping, edges of the picture, machine code = evaluator),
-#   then mutants of the library, each of which must turn the test red. Mutants run side by side.
+# tools/gpucpu/run.sh -- gate gpucpu: lib/gpu/cpu on the host (fill rule, clipping, edges of the picture, machine code = evaluator,
+#   one thread = many threads, programs for covered blocks = the one for all), then mutants of the library, each of which must turn the test red. Mutants run side by side.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
+export OSUM_VULKAN_THREADS=8
 build() { FIRNLIB="$1" "$FIRNC" --profile=app tools/gpucpu/test.fi -o "$2" > "$2.log" 2>&1; }
 build "$PWD/lib" "$T/test" || { echo "FAIL  build"; grep -v '^warning' "$T/test.log" | head -20; exit 1; }
 timeout 60 "$T/test" || rc=1
@@ -24,9 +25,18 @@ mutant() { # <name> <file below lib/gpu/cpu> <sed expression>
     mutant nearplane clip.fi 's/if plane == 0 { return (\*v).z }/if plane == 0 { return 1.0 }/' &
     mutant farplane clip.fi 's/if plane == 1 { return (\*v).w - (\*v).z }/if plane == 1 { return 1.0 }/' &
     mutant eyeplane clip.fi 's/^const PLANES: u32 = 7/const PLANES: u32 = 0/' &
-    mutant edgecopy surface.fi 's/if (\*w).copied\[k\] { transfer(w, t, \&(\*p).plane\[k\], k, true) }//' &
-    mutant lastpixel link.fi 's/op.OP_ILE, (\*k).along, prog.ldin(p, op.T_I, IN_LAST)/op.OP_ILT, (*k).along, prog.ldin(p, op.T_I, IN_LAST)/' &
-    mutant scissor raster.fi 's/x1: (\*r).rect.x1/x1: 100000/' &
+    mutant edgecopy surface.fi 's/transfer(w, t, &(\*p).plane\[k\], k, true)//' &
+    mutant lastpixel link.fi 's/op.OP_ILT, (\*k).along, limit(k, 1)/op.OP_ILE, (*k).along, limit(k, 1)/' &
+    mutant scissor setup.fi 's/smaller((\*limit).x1, /smaller(100000, /' &
+    mutant fillrows fill.fi 's/while y <= r.y1 {/while y < r.y1 {/' &
+    wait
+    mutant tilelist bins.fi 's/ <= 0 { return false }/ <= 4000000 { return false }/' &
+    mutant order scene.fi 's/lists: u64 = (\*batch(s, k)).lists/lists: u64 = (*batch(s, (*s).n - 1 - k)).lists/' &
+    mutant notwhole paint.fi 's/if (\*t).s\[k\] < 0 { x = (\*clip).x1 }//' &
+    mutant alleven paint.fi 's/^    return 0$/    return 1/' &
+    mutant solidedge paint.fi 's/let to: i64 = (x.whole.hi + 1) /let to: i64 = (x.whole.hi + 4) /' &
+    mutant oneseat team.fi 's/(\*j).ctx, first as usize, item/(*j).ctx, 0, item/' &
+    mutant nothreads team.fi 's/if kind == jobs.WORKER_KIND .*$//' &
     wait
 } > "$T/mutants"
 sort "$T/mutants"

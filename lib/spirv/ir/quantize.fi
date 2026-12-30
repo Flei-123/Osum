@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/quantize.fi -- OpQuantizeToF16: a float as precise and as wide as a 16 bit one. Once as instructions, once for constants.
+//
+// Works on the bits: 13 bits of the fraction go, rounded to the nearest even number. The carry may run into the exponent, which is right.
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { emit, constant }
+
+const SIGN: u32 = 0x80000000
+const INFINITE: u32 = 0x7F800000
+const LOWEST: u32 = 0x38800000 // below this there are no normal numbers: zero
+const TOO_LARGE: u32 = 0x477FF000 // rounds to infinity
+const DROPPED: u32 = 13
+const BELOW_HALF: u32 = 0xFFF
+
+fn constant(x: u32) -> u32 {
+    let sign: u32 = x & SIGN
+    let size: u32 = x & ~SIGN
+    if size > INFINITE { return x }
+    if size < LOWEST { return sign }
+    if size >= TOO_LARGE { return sign | INFINITE }
+    return sign | ((size + BELOW_HALF + ((size >> DROPPED) & 1)) >> DROPPED << DROPPED)
+}
+
+fn emit(p: *mut prog.Prog, v: u32) -> u32 {
+    let x: u32 = prog.un(p, op.OP_BITI, v)
+    let size: u32 = prog.bin(p, op.OP_AND, x, prog.iconst(p, ~SIGN))
+    let odd: u32 = prog.bin(p, op.OP_AND, prog.bin(p, op.OP_SHR, size, prog.iconst(p, DROPPED)), prog.iconst(p, 1))
+    let up: u32 = prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_IADD, size, prog.iconst(p, BELOW_HALF)), odd)
+    var r: u32 = prog.bin(p, op.OP_AND, up, prog.iconst(p, 0xFFFFFFFF >> DROPPED << DROPPED))
+    r = prog.sel(p, prog.bin(p, op.OP_ULT, size, prog.iconst(p, TOO_LARGE)), r, prog.iconst(p, INFINITE))
+    r = prog.sel(p, prog.bin(p, op.OP_ULT, size, prog.iconst(p, LOWEST)), prog.iconst(p, 0), r)
+    r = prog.sel(p, prog.bin(p, op.OP_ULT, prog.iconst(p, INFINITE), size), size, r)
+    return prog.un(p, op.OP_BITF, prog.bin(p, op.OP_OR, r, prog.bin(p, op.OP_AND, x, prog.iconst(p, SIGN))))
+}

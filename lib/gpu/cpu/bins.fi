@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/bins.fi -- the picture in tiles, and for every tile the triangles of a batch that reach it, in their order.
+//
+// Threads never share a tile, and a tile consists of whole 4x2 blocks, which is what the pixel programs read and write.
+
+import std.rt
+import gpu.cpu.arena
+import gpu.cpu.clip
+import gpu.cpu.raster
+import gpu.cpu.setup
+
+export { TILE_W, Grid, Sink, grid_new, tiles, rect_of, open, add, first, next, piece }
+
+const TILE_W: i64 = 128
+const TILE_H: i64 = 64
+const HALF: i64 = 128 // a pixel in 1 / 256
+// words of a node, and of the entry of a tile
+const NEXT: usize = 0
+const PIECE: usize = 1
+const FIRST: usize = 0
+const LAST: usize = 1
+const PAIR_BYTES: u64 = 16
+
+struct Grid { across: i64, down: i64 }
+
+struct Sink {
+    grid: Grid,
+    pieces: *mut arena.Arena,
+    lists: u64, // first and last node of every tile
+    polygon: *mut clip.Polygon, // room for one
+    work: u64, // about how many instructions its pixels take
+}
+
+fn grid_new(w: i64, h: i64) -> Grid { return Grid { across: (w + TILE_W - 1) / TILE_W, down: (h + TILE_H - 1) / TILE_H } }
+fn tiles(g: *mut Grid) -> u64 { return ((*g).across * (*g).down) as u64 }
+
+fn rect_of(g: *mut Grid, tile: u64) -> raster.Rect {
+    let x: i64 = (tile as i64) % (*g).across * TILE_W
+    let y: i64 = (tile as i64) / (*g).across * TILE_H
+    return raster.Rect { x0: x, y0: y, x1: x + TILE_W - 1, y1: y + TILE_H - 1 }
+}
+
+// lists == 0: out of memory
+fn open(g: *mut Grid, pieces: *mut arena.Arena, polygon: *mut clip.Polygon) -> Sink {
+    let bytes: usize = (tiles(g) * PAIR_BYTES) as usize
+    let lists: u64 = arena.take(pieces, bytes)
+    if lists != 0 { rt.mem_set(lists, 0 as u8, bytes) }
+    return Sink { grid: *g, pieces: pieces, lists: lists, polygon: polygon, work: 0 }
+}
+
+fn size_of_number(v: i64) -> i64 {
+    if v < 0 { return 0 - v }
+    return v
+}
+
+// false = the whole tile lies outside of an edge, at every place a sample can have
+fn reaches(t: *mut setup.Tri, r: raster.Rect) -> bool {
+    var k: usize = 0
+    while k < 3 {
+        let s: i64 = (*t).s[k]
+        let down: i64 = (*t).t[k]
+        var x: i64 = r.x0
+        var y: i64 = r.y0
+        if s > 0 { x = r.x1 }
+        if down > 0 { y = r.y1 }
+        if (*t).e[k] + s * x + down * y + (size_of_number(s) + size_of_number(down)) * HALF / 256 <= 0 { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn append(k: *mut Sink, tile: u64, p: u64) {
+    let node: u64 = arena.take((*k).pieces, PAIR_BYTES as usize)
+    if node == 0 { return }
+    rt.st64(node, NEXT, 0)
+    rt.st64(node, PIECE, p)
+    let list: u64 = (*k).lists + tile * PAIR_BYTES
+    let last: u64 = rt.ld64(list, LAST)
+    if last == 0 { rt.st64(list, FIRST, node) } else { rt.st64(last, NEXT, node) }
+    rt.st64(list, LAST, node)
+}
+
+fn add(k: *mut Sink, p: *mut raster.Piece) {
+    let t: *mut setup.Tri = &(*p).t
+    let left: i64 = (*t).x0 / TILE_W
+    let right: i64 = (*t).x1 / TILE_W
+    let bottom: i64 = (*t).y1 / TILE_H
+    var y: i64 = (*t).y0 / TILE_H
+    let alone: bool = left == right && y == bottom
+    let pixels: i64 = ((*t).x1 - (*t).x0 + 1) * ((*t).y1 - (*t).y0 + 1) / 2 + 1
+    (*k).work = (*k).work + (pixels as u64) * ((*(*(*p).r).shader).p.n as u64)
+    while y <= bottom {
+        var x: i64 = left
+        while x <= right {
+            let tile: u64 = (y * (*k).grid.across + x) as u64
+            if alone || reaches(t, rect_of(&(*k).grid, tile)) { append(k, tile, p as u64) }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// ---- reading a list, 0 = its end
+
+fn first(lists: u64, tile: u64) -> u64 { return rt.ld64(lists + tile * PAIR_BYTES, FIRST) }
+fn next(node: u64) -> u64 { return rt.ld64(node, NEXT) }
+fn piece(node: u64) -> *mut raster.Piece { return rt.ld64(node, PIECE) as *mut raster.Piece }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkvariant.fi -- the pixel shader of a pipeline, compiled once per kind of attachments and textures it is used with.
+// A variant that covers large areas gets more programs, for blocks whose pixels are all covered (link.fi: SOLID, SOLID_EVEN).
 import std.rt
 import spirv.ir.translate
+import gpu.ir.op
 import gpu.ir.prog
 import gpu.cpu.exec
 import gpu.cpu.link
@@ -9,21 +11,26 @@ import gpu.cpu.state
 import gpu.cpu.texture.lower
 import vulkan.vkshader
 
-export { Variants, Variant, open, open_empty, close, find }
+export { Variants, Variant, open, open_empty, close, find, is_full, add, solid_of }
 
 const MAX_VARIANTS: usize = 16
+const WORTH_BUILDING: u64 = 32768 // blocks; drawing so many takes longer than the compiler
 
 struct Variant {
     pixel: state.Pixel,
     units: lower.Units,
     linked: link.Linked,
     shader: exec.Exec,
+    solid: [exec.Exec; 2],
+    has_solid: [bool; 2],
+    missed: [u64; 2], // blocks each could have drawn
 }
 
 struct Variants {
     shader: prog.Prog,
     has_shader: bool,
     interpolation: [u8; 128],
+    per_sample: bool, // the shader asks which sample it runs for
     units: lower.Units, // image and sampler slots the shader reads
     n: usize,
     next: usize, // the oldest entry, replaced when the table is full
@@ -35,6 +42,7 @@ fn open(v: *mut Variants, module: u64, constants: u64, slots: u64) -> bool {
     (*v).shader = prog.prog_new()
     (*v).has_shader = true
     if !vkshader.translate_module(module, translate.FRAGMENT, constants, slots, &(*v).shader, (&(*v).interpolation[0]) as u64) { return false }
+    (*v).per_sample = link.uses(&(*v).shader, op.OP_LDIN, link.SLOT_SAMPLE_BIT)
     return lower.collect(&(*v).shader, &(*v).units)
 }
 
@@ -47,6 +55,8 @@ fn open_empty(v: *mut Variants) {
 fn drop(at: u64) {
     let e: *mut Variant = at as *mut Variant
     exec.free(&(*e).shader)
+    if (*e).has_solid[0] { exec.free(&(*e).solid[0]) }
+    if (*e).has_solid[1] { exec.free(&(*e).solid[1]) }
     rt.heap_free(at, size_of[Variant]())
 }
 
@@ -75,13 +85,30 @@ fn build(v: *mut Variants, s: *mut state.Pixel, u: *mut lower.Units) -> u64 {
     let e: *mut Variant = at as *mut Variant
     (*e).pixel = *s
     (*e).units = *u
-    let linked: bool = link.link(&(*v).shader, (&(*v).interpolation[0]) as u64, s, u, &(*e).linked)
-    if !linked { prog.prog_free(&(*e).linked.p) }
-    if !linked || !exec.build(&(*e).shader, (*e).linked.p) {
+    (*e).has_solid = [false; 2]
+    (*e).missed = [0 as u64; 2]
+    if !compile(v, e, link.ANYTHING, &(*e).linked, &(*e).shader) {
         rt.heap_free(at, size_of[Variant]())
         return 0
     }
     return at
+}
+
+fn compile(v: *mut Variants, e: *mut Variant, made_for: u32, l: *mut link.Linked, x: *mut exec.Exec) -> bool {
+    if link.link(&(*v).shader, (&(*v).interpolation[0]) as u64, &(*e).pixel, &(*e).units, made_for, l) { return exec.build(x, (*l).p) }
+    prog.prog_free(&(*l).p)
+    return false
+}
+
+// k: 1 for even triangles. Only while no thread draws. 0 = the variant has no such program (yet).
+fn solid_of(v: *mut Variants, e: *mut Variant, k: usize) -> *mut exec.Exec {
+    if !(*e).has_solid[k] && (*e).missed[k] >= WORTH_BUILDING {
+        var l: link.Linked = (*e).linked // what it takes from a triangle is the same
+        (*e).has_solid[k] = compile(v, e, link.SOLID + k as u32, &l, &(*e).solid[k])
+        (*e).missed[k] = 0
+    }
+    if (*e).has_solid[k] { return &(*e).solid[k] }
+    return 0 as *mut exec.Exec
 }
 
 fn remember(v: *mut Variants, at: u64) {
@@ -95,7 +122,7 @@ fn remember(v: *mut Variants, at: u64) {
     (*v).next = ((*v).next + 1) % MAX_VARIANTS
 }
 
-// the program for these attachments and textures, 0 = it cannot be built. Valid until the next call.
+// the program for these attachments and textures, 0 = not built yet
 fn find(v: *mut Variants, s: *mut state.Pixel, u: *mut lower.Units) -> *mut Variant {
     var i: usize = 0
     while i < (*v).n {
@@ -103,6 +130,14 @@ fn find(v: *mut Variants, s: *mut state.Pixel, u: *mut lower.Units) -> *mut Vari
         if matches(e, s, u) { return e }
         i = i + 1
     }
+    return 0 as *mut Variant
+}
+
+// add() will drop the oldest program
+fn is_full(v: *mut Variants) -> bool { return (*v).n == MAX_VARIANTS }
+
+// builds the program, 0 = that is not possible
+fn add(v: *mut Variants, s: *mut state.Pixel, u: *mut lower.Units) -> *mut Variant {
     let at: u64 = build(v, s, u)
     if at != 0 { remember(v, at) }
     return at as *mut Variant

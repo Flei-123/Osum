@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkbatch.fi -- several pipelines created by one call: which ones may be compiled at all, and what the call returns.
+import std.rt
+
+export { Batch, start, more, info, put }
+
+const VK_INITIALIZATION_FAILED: i32 = -3
+const VK_PIPELINE_COMPILE_REQUIRED: i32 = 1000297000
+// VkPipelineCreateFlagBits, at the same place for every kind of pipeline
+const FLAGS: usize = 4
+const ONLY_WITHOUT_COMPILING: u32 = 0x100
+const STOP_AT_FAILURE: u32 = 0x200
+
+struct Batch { infos: u64, bytes: u64, count: u32, out: u64, next: u32, result: i32 }
+
+fn start(infos: u64, bytes: u64, count: u32, out: u64) -> Batch {
+    if count != 0 { rt.mem_set(out, 0 as u8, count as usize * 8) }
+    return Batch { infos: infos, bytes: bytes, count: count, out: out, next: 0, result: 0 }
+}
+
+fn info(b: *mut Batch) -> u64 { return (*b).infos + ((*b).next as u64) * (*b).bytes }
+
+fn fail(b: *mut Batch, result: i32) {
+    (*b).result = result
+    let stops: bool = rt.ld32(info(b), FLAGS) & STOP_AT_FAILURE != 0
+    (*b).next = (*b).next + 1
+    if stops { (*b).next = (*b).count }
+}
+
+// goes on to the next pipeline that has to be built; caches hold no code, so what may not be compiled is never there
+fn more(b: *mut Batch) -> bool {
+    while (*b).next < (*b).count && rt.ld32(info(b), FLAGS) & ONLY_WITHOUT_COMPILING != 0 { fail(b, VK_PIPELINE_COMPILE_REQUIRED) }
+    return (*b).next < (*b).count
+}
+
+// h: the pipeline, 0 = it could not be built
+fn put(b: *mut Batch, h: u64) {
+    if h == 0 {
+        fail(b, VK_INITIALIZATION_FAILED)
+        return
+    }
+    rt.st64((*b).out, (*b).next as usize, h)
+    (*b).next = (*b).next + 1
+}

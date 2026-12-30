@@ -12,7 +12,7 @@ import vulkan.vkres
 import vulkan.vkpipe
 import vulkan.vkstate
 
-export { Source, Buffer, Indices, Batch, batch_new, batch_free, batch_start, source_new, indices_of, index_at, is_cut, place, shade, MAX_VERTICES }
+export { Source, Buffer, Indices, Batch, batch_new, batch_free, batch_start, start_instance, source_new, indices_of, index_at, is_cut, place, shade, MAX_VERTICES }
 
 const MAX_VERTICES: usize = 1024
 const MASK: usize = 4095 // entries of the vertex map - 1
@@ -32,6 +32,8 @@ struct Indices { on: bool, base: u64, count: u64, wide: bool, first: u64, offset
 struct Batch {
     n: usize, // vertices in use
     number: [u32; 1024], // vertex number per place
+    instance: [u32; 1024],
+    running: u32, // instance whose vertices are placed now
     map: u64, // u64 per entry: round << 32 | vertex number, then u32 place in a second table
     places: u64,
     round: u64,
@@ -67,8 +69,12 @@ fn batch_free(b: *mut Batch) {
 
 fn batch_start(b: *mut Batch, varyings: usize) {
     (*b).n = 0
-    (*b).round = (*b).round + 1
     (*b).stride = 16 + (varyings as u64) * 4
+}
+
+fn start_instance(b: *mut Batch, instance: u32) {
+    (*b).round = (*b).round + 1
+    (*b).running = instance
 }
 
 // address of the vertex with this number. The caller keeps n + 3 <= MAX_VERTICES per triangle.
@@ -79,6 +85,7 @@ fn place(b: *mut Batch, number: u32) -> u64 {
         rt.st64((*b).map, slot, key)
         rt.st32((*b).places, slot, (*b).n as u32)
         (*b).number[(*b).n] = number
+        (*b).instance[(*b).n] = (*b).running
         (*b).n = (*b).n + 1
     }
     return (*b).vertices + (rt.ld32((*b).places, slot) as u64) * (*b).stride
@@ -131,25 +138,25 @@ fn index_at(x: *mut Indices, k: u64) -> u32 {
     return v +% (((*x).offset & 0xFFFFFFFF) as u32)
 }
 
-fn load_attribute(b: *mut Batch, s: *mut Source, a: *mut vkpipe.Attribute, from: usize, count: usize, instance: u32) {
+fn load_attribute(b: *mut Batch, s: *mut Source, a: *mut vkpipe.Attribute, from: usize, count: usize, work: *mut exec.Work) {
     let v: *mut Buffer = &(*s).buffer[(*a).binding as usize]
     var at: [u64; 8] = [vkattribute.MISSING; 8]
     var l: usize = 0
     while l < count {
         var number: u64 = (*b).number[from + l] as u64
-        if (*v).per_instance { number = instance as u64 }
+        if (*v).per_instance { number = (*b).instance[from + l] as u64 }
         let offset: u64 = number * (*v).stride + ((*a).offset as u64)
         if offset + ((*a).loader.bytes as u64) <= (*v).size { at[l] = (*v).base + offset }
         l = l + 1
     }
-    vkattribute.load(&(*a).loader, &at, (*b).inputs + ((*a).location as u64) * 4 * (VECTOR as u64))
+    vkattribute.load(&(*a).loader, &at, (*b).inputs + ((*a).location as u64) * 4 * (VECTOR as u64), work)
 }
 
-fn load_numbers(b: *mut Batch, from: usize, count: usize, instance: u32) {
+fn load_numbers(b: *mut Batch, from: usize, count: usize) {
     var l: usize = 0
     while l < count {
         rt.st32((*b).inputs, SLOT_VERTEX_INDEX * eval.LANES + l, (*b).number[from + l])
-        rt.st32((*b).inputs, SLOT_INSTANCE_INDEX * eval.LANES + l, instance)
+        rt.st32((*b).inputs, SLOT_INSTANCE_INDEX * eval.LANES + l, (*b).instance[from + l])
         l = l + 1
     }
 }
@@ -176,7 +183,7 @@ fn collect(b: *mut Batch, l: *mut link.Linked, from: usize, count: usize) {
 }
 
 // runs the vertex shader for every vertex of the batch
-fn shade(b: *mut Batch, s: *mut Source, code: *mut exec.Exec, l: *mut link.Linked, env: *mut eval.Env, instance: u32) {
+fn shade(b: *mut Batch, s: *mut Source, code: *mut exec.Exec, l: *mut link.Linked, env: *mut eval.Env, work: *mut exec.Work) {
     (*env).inputs = (*b).inputs
     (*env).outputs = (*b).outputs
     var from: usize = 0
@@ -185,11 +192,11 @@ fn shade(b: *mut Batch, s: *mut Source, code: *mut exec.Exec, l: *mut link.Linke
         if count > eval.LANES { count = eval.LANES }
         var a: usize = 0
         while a < (*(*s).pipe).nattributes {
-            load_attribute(b, s, &(*(*s).pipe).attributes[a], from, count, instance)
+            load_attribute(b, s, &(*(*s).pipe).attributes[a], from, count, work)
             a = a + 1
         }
-        load_numbers(b, from, count, instance)
-        exec.run(code, env, ((1 as u32) << (count as u32)) - 1)
+        load_numbers(b, from, count)
+        exec.run(code, env, ((1 as u32) << (count as u32)) - 1, work)
         collect(b, l, from, count)
         from = from + count
     }

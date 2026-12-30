@@ -36,6 +36,7 @@ struct Device {
     list: u64, // exec objects of all living buffers; the first entry stays free for the batch
     count: usize,
     room: usize,
+    listing: u64, // lock of the list: buffers come and go while another thread hands over a job
     next_handle: u32, // offline only
     lost: bool, // a job hung or was refused; nothing runs any more
     // offline only: the last job, see i915.trace
@@ -46,7 +47,7 @@ struct Device {
 fn blank(fd: i64) -> Device {
     let none: Zone = Zone { next: 0, end: 0 }
     var d: Device = Device {
-        fd: fd, context: 0, chip: chip.find(0), zone: [none; 2], list: 0, count: 1, room: LIST_START, next_handle: 1, lost: false, job_at: 0, job_bytes: 0,
+        fd: fd, context: 0, chip: chip.find(0), zone: [none; 2], list: 0, count: 1, room: LIST_START, listing: 0, next_handle: 1, lost: false, job_at: 0, job_bytes: 0,
     }
     var i: usize = 0
     while i < 2 {
@@ -167,16 +168,19 @@ fn reserve(d: *mut Device, zone: usize, bytes: u64) -> u64 {
     return at
 }
 
-fn note(d: *mut Device, handle: u32, at: u64, flags: u64) -> bool { // false = no memory
-    if (*d).count == (*d).room {
-        let bytes: usize = (*d).room * LIST_WORDS * 8
-        let larger: u64 = rt.heap_alloc(bytes * 2)
-        if larger == 0 { return false }
-        rt.mem_copy(larger, (*d).list, bytes)
-        rt.heap_free((*d).list, bytes)
-        (*d).list = larger
-        (*d).room = (*d).room * 2
-    }
+fn widen(d: *mut Device) -> bool {
+    let bytes: usize = (*d).room * LIST_WORDS * 8
+    let larger: u64 = rt.heap_alloc(bytes * 2)
+    if larger == 0 { return false }
+    rt.mem_copy(larger, (*d).list, bytes)
+    rt.heap_free((*d).list, bytes)
+    (*d).list = larger
+    (*d).room = (*d).room * 2
+    return true
+}
+
+fn append(d: *mut Device, handle: u32, at: u64, flags: u64) -> bool {
+    if (*d).count == (*d).room && !widen(d) { return false }
     let entry: u64 = (*d).list + (((*d).count * LIST_WORDS * 8) as u64)
     rt.mem_set(entry, 0, LIST_WORDS * 8)
     rt.st64(entry, 0, handle as u64)
@@ -186,11 +190,24 @@ fn note(d: *mut Device, handle: u32, at: u64, flags: u64) -> bool { // false = n
     return true
 }
 
-fn forget(d: *mut Device, handle: u32) {
+fn note(d: *mut Device, handle: u32, at: u64, flags: u64) -> bool { // false = no memory
+    thread_lock(&(*d).listing)
+    let fits: bool = append(d, handle, at, flags)
+    thread_unlock(&(*d).listing)
+    return fits
+}
+
+fn remove(d: *mut Device, handle: u32) {
     var i: usize = 1
     while i < (*d).count && rt.ld64((*d).list, i * LIST_WORDS) != handle as u64 { i = i + 1 }
     if i == (*d).count { return }
     (*d).count = (*d).count - 1
     let size: usize = LIST_WORDS * 8
     rt.mem_copy((*d).list + ((i * size) as u64), (*d).list + (((*d).count * size) as u64), size)
+}
+
+fn forget(d: *mut Device, handle: u32) {
+    thread_lock(&(*d).listing)
+    remove(d, handle)
+    thread_unlock(&(*d).listing)
 }

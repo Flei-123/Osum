@@ -8,19 +8,20 @@ import gpu.pixel.codec
 import gpu.cpu.state
 import gpu.cpu.texture.texel
 import gpu.cpu.texture.read
+import gpu.cpu.texture.write
 
-export { Units, units_none, collect, find, instruction, whole }
+export { Units, units_none, touches, collect, find, instruction, whole }
 
 // pairs of image and sampler the shader uses
 struct Units {
     first: u32, // record of the first one in the buffer; the shaders of a draw share it
     n: usize,
-    image: [u32; 16],
-    sampler: [u32; 16],
-    unit: [state.Unit; 16],
+    image: [u32; 64],
+    sampler: [u32; 64],
+    unit: [state.Unit; 64],
 }
 
-fn units_none() -> Units { return Units { first: 0, n: 0, image: [0 as u32; 16], sampler: [0 as u32; 16], unit: [state.unit_new(); 16] } }
+fn units_none() -> Units { return Units { first: 0, n: 0, image: [0 as u32; 64], sampler: [0 as u32; 64], unit: [state.unit_new(); 64] } }
 
 // n = not there
 fn find(u: *mut Units, imm: u32) -> usize {
@@ -29,12 +30,21 @@ fn find(u: *mut Units, imm: u32) -> usize {
     return k
 }
 
+fn touches(code: u32) -> bool { return code == op.OP_TEX || code == op.OP_STTEX || code == op.OP_ATTEX }
+
+// image and sampler of an instruction; an image that is written has no sampler, the reads of it name the image twice
+fn key(p: *mut prog.Prog, i: u32) -> u32 {
+    let imm: u32 = prog.ins_imm(p, i)
+    if prog.ins_op(p, i) != op.OP_TEX { return (imm & 255) | ((imm & 255) << 8) }
+    return imm
+}
+
 // false = the shader needs more units than there are
 fn collect(p: *mut prog.Prog, u: *mut Units) -> bool {
     var i: u32 = 0
     while i < (*p).n {
-        if prog.ins_op(p, i) == op.OP_TEX {
-            let imm: u32 = prog.ins_imm(p, i)
+        if touches(prog.ins_op(p, i)) {
+            let imm: u32 = key(p, i)
             let k: usize = find(u, imm)
             if k == state.MAX_UNITS { return false }
             if k == (*u).n {
@@ -54,14 +64,17 @@ fn mapped(src: *mut prog.Prog, i: u32, k: u32, map: u64) -> u32 {
     return rt.ld32(map, v as usize)
 }
 
-// instruction i of src is a texture read; map: value of src -> value of p
-fn instruction(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) {
-    let imm: u32 = prog.ins_imm(src, i)
+fn unit_for(u: *mut Units, imm: u32) -> state.Unit {
     let n: usize = find(u, imm)
-    var t: state.Unit = state.unit_new()
-    if n < (*u).n { t = (*u).unit[n] }
+    if n < (*u).n { return (*u).unit[n] }
+    return state.unit_new()
+}
+
+fn read_of(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) {
+    let imm: u32 = prog.ins_imm(src, i)
+    var t: state.Unit = unit_for(u, imm)
     var c: texel.Call = texel.Call {
-        image: imm & 255, unit: (*u).first + n as u32, mode: prog.tex_mode(imm), offset: [prog.tex_offset(imm, 0), prog.tex_offset(imm, 1), prog.tex_offset(imm, 2)],
+        image: imm & 255, unit: (*u).first + find(u, imm) as u32, mode: prog.tex_mode(imm), offset: [prog.tex_offset(imm, 0), prog.tex_offset(imm, 1), prog.tex_offset(imm, 2)],
         at: [mapped(src, i, 0, map), mapped(src, i, 1, map), mapped(src, i, 2, map), mapped(src, i + 1, 1, map)], lod: mapped(src, i, 3, map),
         reference: mapped(src, i + 1, 0, map),
     }
@@ -71,6 +84,35 @@ fn instruction(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, ma
         rt.st32(map, (i as usize) + k, r.c[k])
         k = k + 1
     }
+}
+
+fn written(src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) -> texel.Call {
+    let imm: u32 = key(src, i)
+    return texel.Call {
+        image: imm & 255, unit: (*u).first + find(u, imm) as u32, mode: prog.TEX_READ, offset: [0; 3],
+        at: [mapped(src, i, 0, map), mapped(src, i, 1, map), mapped(src, i, 2, map), op.NONE], lod: op.NONE, reference: op.NONE,
+    }
+}
+
+fn write_of(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) {
+    var t: state.Unit = unit_for(u, key(src, i))
+    var c: texel.Call = written(src, i, u, map)
+    var color: codec.Color = codec.Color { c: [mapped(src, i + 1, 0, map), mapped(src, i + 1, 1, map), mapped(src, i + 2, 0, map), mapped(src, i + 2, 1, map)] }
+    write.write(p, &t, &c, &color)
+}
+
+fn atomic_of(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) {
+    var t: state.Unit = unit_for(u, key(src, i))
+    var c: texel.Call = written(src, i, u, map)
+    rt.st32(map, i as usize, write.atomic(p, &t, &c, prog.atomic_kind(prog.ins_imm(src, i)), mapped(src, i + 1, 0, map), mapped(src, i + 1, 1, map)))
+}
+
+// instruction i of src reads or writes a texture; map: value of src -> value of p
+fn instruction(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) {
+    let code: u32 = prog.ins_op(src, i)
+    if code == op.OP_TEX { read_of(p, src, i, u, map) }
+    else if code == op.OP_STTEX { write_of(p, src, i, u, map) }
+    else { atomic_of(p, src, i, u, map) }
 }
 
 // For shaders that are not linked into a pixel program. The caller frees the result, also when it is marked as full.
@@ -85,7 +127,7 @@ fn whole(src: *mut prog.Prog, u: *mut Units) -> prog.Prog {
     var i: u32 = 0
     while i < (*src).n {
         let code: u32 = prog.ins_op(src, i)
-        if code == op.OP_TEX { instruction(&p, src, i, u, map) }
+        if touches(code) { instruction(&p, src, i, u, map) }
         else if code != op.OP_TEXC { rt.st32(map, i as usize, prog.copy_ins(&p, src, i, map)) }
         i = i + 1
     }

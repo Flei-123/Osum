@@ -15,7 +15,7 @@ const LANES: usize = 8
 const SLOTS: usize = 2
 const LONG_BRANCH: u32 = 8
 
-struct Run { inputs: [u32; 16], outputs: [u32; 16] }
+struct Run { inputs: [u32; 16], outputs: [u32; 16], shared: [u32; 4] }
 
 fn environment(r: *mut Run) -> eval.Env {
     var k: usize = 0
@@ -24,10 +24,13 @@ fn environment(r: *mut Run) -> eval.Env {
         (*r).inputs[LANES + k] = (k as u32) & 1
         k = k + 1
     }
-    return eval.env_new((&(*r).inputs[0]) as u64, (&(*r).outputs[0]) as u64)
+    var e: eval.Env = eval.env_new((&(*r).inputs[0]) as u64, (&(*r).outputs[0]) as u64)
+    e.shared = (&(*r).shared[0]) as u64
+    e.shared_len = 16
+    return e
 }
 
-fn blank() -> Run { return Run { inputs: [0 as u32; 16], outputs: [0xEEEEEEEE; 16] } }
+fn blank() -> Run { return Run { inputs: [0 as u32; 16], outputs: [0xEEEEEEEE; 16], shared: [0 as u32; 4] } }
 
 fn reference(p: *mut prog.Prog) -> Run {
     var r: Run = blank()
@@ -164,11 +167,37 @@ fn nested_choices() -> bool {
     return fine && choices == 1
 }
 
+// Every second lane takes the next number and swaps itself in where the lane before it stands; a word behind the end reads 0.
+fn one_after_the_other() -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let lane: u32 = prog.ldin(&p, op.T_I, 0)
+    let one: u32 = prog.iconst(&p, 1)
+    let first: u32 = prog.var_new(&p, op.T_I)
+    let second: u32 = prog.var_new(&p, op.T_I)
+    prog.begin_if(&p, prog.bin(&p, op.OP_INE, prog.ldin(&p, op.T_I, 1), prog.iconst(&p, 0)))
+    prog.vset(&p, first, prog.atomic(&p, op.OP_IADD, prog.SHARED, prog.iconst(&p, 4), one, op.NONE))
+    let before: u32 = prog.bin(&p, op.OP_AND, prog.bin(&p, op.OP_ISUB, lane, one), prog.iconst(&p, 6))
+    let swapped: u32 = prog.atomic(&p, prog.COMPARE, prog.SHARED, prog.iconst(&p, 8), prog.bin(&p, op.OP_IADD, before, prog.iconst(&p, 2)), before)
+    prog.ctl(&p, op.OP_BARRIER)
+    let outside: u32 = prog.atomic(&p, prog.EXCHANGE, prog.SHARED, prog.iconst(&p, 16), lane, op.NONE)
+    prog.vset(&p, second, prog.bin(&p, op.OP_IADD, swapped, prog.bin(&p, op.OP_IMUL, outside, prog.iconst(&p, 100))))
+    prog.ctl(&p, op.OP_ENDIF)
+    prog.stout(&p, 0, prog.vget(&p, first))
+    prog.stout(&p, 1, prog.vget(&p, second))
+    let want: Run = Run { inputs: [0 as u32; 16], outputs: [0, 0, 0, 1, 0, 2, 0, 3, 0, 0, 0, 2, 0, 4, 0, 6], shared: [0 as u32; 4] }
+    var fine: bool = same("atomics serve one lane after the other", want, reference(&p))
+    optimize.optimize(&p)
+    fine = same("atomics as machine code", want, native(&p)) && fine
+    prog.prog_free(&p)
+    return fine
+}
+
 fn main(start: u64) -> i32 {
     var fine: bool = leave_one_by_one()
     fine = read_between_stores() && fine
     fine = overwritten_store() && fine
     fine = nested_choices() && fine
+    fine = one_after_the_other() && fine
     if fine { return 0 }
     return 1
 }

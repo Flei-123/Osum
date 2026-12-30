@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/workgroup.fi -- runs one workgroup after the other, eight invocations at a time. When the shader has barriers, each eight get a
+// stack of their own and all of them run in turns from one barrier to the next.
+
+import std.rt
+import gpu.ir.eval
+import gpu.ir.prog
+import gpu.cpu.exec
+import gpu.cpu.fiber
+
+export { Crew, nobody, open, close, inputs, start, finish }
+
+const STACK: usize = 65536 // enough for the reference evaluator, machine code needs much less
+const ALIGN: usize = 64
+
+// eight invocations
+struct Seat {
+    f: fiber.Fiber,
+    env: eval.Env,
+    code: *mut exec.Exec,
+    work: u64,
+    lanes: u32,
+    busy: bool,
+}
+
+struct Crew {
+    code: *mut exec.Exec,
+    memory: u64, // seats, each followed by its inputs, its work memory and its stack
+    each: usize,
+    seats: usize,
+    input_bytes: usize,
+    shared: u64,
+    shared_bytes: usize,
+}
+
+fn rounded(bytes: usize) -> usize { return (bytes + ALIGN - 1) / ALIGN * ALIGN }
+fn aligned(at: u64) -> u64 { return (at + (ALIGN as u64) - 1) / (ALIGN as u64) * (ALIGN as u64) }
+fn seat(c: *mut Crew, k: usize) -> *mut Seat { return (aligned((*c).memory) + (((*c).each * k) as u64)) as *mut Seat }
+fn total(c: *mut Crew) -> usize { return (*c).each * (*c).seats + ALIGN }
+
+fn nobody() -> Crew { return Crew { code: 0 as *mut exec.Exec, memory: 0, each: 0, seats: 1, input_bytes: 0, shared: 0, shared_bytes: 0 } }
+
+// slots: words per invocation the shader may read as input. env: buffers and textures. memory == 0 = out of memory
+fn open(code: *mut exec.Exec, invocations: u32, slots: usize, env: *mut eval.Env) -> Crew {
+    let p: *mut prog.Prog = &(*code).p
+    var c: Crew = Crew { code: code, memory: 0, each: 0, seats: 1, input_bytes: rounded(slots * eval.LANES * 4), shared: 0, shared_bytes: (*p).shared as usize }
+    var stack: usize = 0
+    if prog.waits(p) && (invocations as usize) > eval.LANES {
+        c.seats = ((invocations as usize) + eval.LANES - 1) / eval.LANES
+        stack = STACK
+    }
+    let work: usize = rounded(exec.work_bytes(code))
+    c.each = rounded(size_of[Seat]()) + c.input_bytes + work + stack
+    c.memory = rt.heap_alloc(total(&c))
+    if c.shared_bytes != 0 { c.shared = rt.heap_alloc(c.shared_bytes) }
+    if c.memory == 0 || (c.shared_bytes != 0 && c.shared == 0) {
+        close(&c)
+        return c
+    }
+    var k: usize = 0
+    while k < c.seats {
+        furnish(&c, k, env, work)
+        k = k + 1
+    }
+    start_over(&c)
+    return c
+}
+
+fn furnish(c: *mut Crew, k: usize, env: *mut eval.Env, work: usize) {
+    let s: *mut Seat = seat(c, k)
+    rt.mem_set(s as u64, 0 as u8, size_of[Seat]())
+    (*s).code = (*c).code
+    (*s).work = inputs(c, k) + ((*c).input_bytes as u64)
+    (*s).env = *env
+    (*s).env.inputs = inputs(c, k)
+    (*s).env.shared = (*c).shared
+    (*s).env.shared_len = (*c).shared_bytes as u32
+    if (*c).seats == 1 { return }
+    (*s).env.wait = arrive as u64
+    (*s).env.wait_ctx = s as u64
+    let stack: u64 = (*s).work + (work as u64)
+    fiber.prepare(&(*s).f, stack, STACK, body as u64, s as u64)
+}
+
+fn close(c: *mut Crew) {
+    if (*c).memory != 0 { rt.heap_free((*c).memory, total(c)) }
+    if (*c).shared != 0 { rt.heap_free((*c).shared, (*c).shared_bytes) }
+    (*c).memory = 0
+    (*c).shared = 0
+}
+
+fn place(c: *mut Crew, k: usize) -> usize {
+    if (*c).seats == 1 { return 0 }
+    return k
+}
+
+// where the k-th eight invocations read their inputs, [slot * 8 + lane]
+fn inputs(c: *mut Crew, k: usize) -> u64 { return (seat(c, place(c, k)) as u64) + (rounded(size_of[Seat]()) as u64) }
+
+fn arrive(at: u64) { fiber.pause(&(*(at as *mut Seat)).f) }
+
+// serves one workgroup after the other
+fn body(at: u64) {
+    let s: *mut Seat = at as *mut Seat
+    while true {
+        exec.run_in((*s).code, &(*s).env, (*s).lanes, (*s).work)
+        (*s).busy = false
+        fiber.pause(&(*s).f)
+    }
+}
+
+// lanes: bit set. Without barriers they run at once, else in finish()
+fn start(c: *mut Crew, k: usize, lanes: u32) {
+    let s: *mut Seat = seat(c, place(c, k))
+    (*s).lanes = lanes
+    (*s).busy = true
+    if (*c).seats != 1 { return }
+    exec.run_in((*s).code, &(*s).env, lanes, (*s).work)
+    (*s).busy = false
+}
+
+fn start_over(c: *mut Crew) { if (*c).shared != 0 { rt.mem_set((*c).shared, 0 as u8, (*c).shared_bytes) } }
+
+// the end of a workgroup
+fn finish(c: *mut Crew) {
+    var left: bool = (*c).seats != 1
+    while left {
+        left = false
+        var k: usize = 0
+        while k < (*c).seats {
+            let s: *mut Seat = seat(c, k)
+            if (*s).busy { fiber.resume(&(*s).f) }
+            if (*s).busy { left = true }
+            k = k + 1
+        }
+    }
+    start_over(c)
+}

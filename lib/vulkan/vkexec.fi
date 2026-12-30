@@ -3,16 +3,20 @@ import std.rt
 
 import vulkan.vkobj
 import vulkan.vkres
+import vulkan.vkresolve
 import vulkan.vkimagecopy
 import vulkan.vkcmd
 import vulkan.vkrender
 import vulkan.vkblit
 import vulkan.vkquery
+import vulkan.vkscene
 import vulkan.vksync
 import vulkan.vktransfer
 import vulkan.intel.engine
 
-export { vkQueueSubmit, vkQueueSubmit2, vkQueueWaitIdle, vkCmdExecuteCommands }
+export { vkQueueSubmit, vkQueueSubmit2, vkQueueWaitIdle, vkCmdExecuteCommands, close }
+
+static mut BUSY: u64 = 0 // lock: the GPU and the threads that draw belong to one submission at a time
 
 const VK_DEVICE_LOST: i32 = -4
 const TIMELINE_SUBMIT: u32 = 1000207003
@@ -67,6 +71,7 @@ fn exec_one(op: u64, rec: u64) {
     if op == vkcmd.OP_BUFFER_TO_IMAGE { vkimagecopy.exec_buffer_copy(rec, false) }
     if op == vkcmd.OP_FILL { exec_fill(rec) }
     if op == vkcmd.OP_BLIT { vkblit.exec_blit(rec) }
+    if op == vkcmd.OP_RESOLVE { vkresolve.exec_resolve(rec) }
     if op == vkcmd.OP_EVENT { vksync.exec_event(rec) }
     if op == vkcmd.OP_UPDATE { vktransfer.exec_update(rec) }
     if op == vkcmd.OP_COPY_RESULTS { vkquery.exec_copy_results(rec) }
@@ -82,7 +87,10 @@ fn exec_list(cb: u64, rs: u64) {
         let rec: u64 = list + i * (vkcmd.CMD_WORDS as u64) * 8
         let op: u64 = rt.ld64(rec, 0)
         if op == vkcmd.OP_EXECUTE { exec_list(rt.ld64(rec, 1), rs) }
-        else if touches_memory(op) { exec_one(op, rec) }
+        else if touches_memory(op) {
+            vkscene.finish()
+            exec_one(op, rec)
+        }
         else { vkrender.rs_exec(rs, op, rec) }
         i = i + 1
     }
@@ -91,6 +99,7 @@ fn exec_list(cb: u64, rs: u64) {
 fn exec_buffer(cb: u64) {
     let rs: u64 = vkrender.rs_new()
     exec_list(cb, rs)
+    vkscene.finish()
     vkrender.rs_free(rs)
 }
 
@@ -128,12 +137,15 @@ fn submit(g: u64) {
 
 #[export_c]
 fn vkQueueSubmit(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
+    thread_lock(&BUSY)
     var i: u32 = 0
     while i < count {
         submit(submits + (i as u64) * 72)
         i = i + 1
     }
-    return finish_submit(fence)
+    let r: i32 = finish_submit(fence)
+    thread_unlock(&BUSY)
+    return r
 }
 
 fn submit2(g: u64) {
@@ -153,12 +165,22 @@ fn submit2(g: u64) {
 
 #[export_c]
 fn vkQueueSubmit2(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
+    thread_lock(&BUSY)
     var i: u32 = 0
     while i < count {
         submit2(submits + (i as u64) * 64)
         i = i + 1
     }
-    return finish_submit(fence)
+    let r: i32 = finish_submit(fence)
+    thread_unlock(&BUSY)
+    return r
+}
+
+// after the last device
+fn close() {
+    thread_lock(&BUSY)
+    vkscene.close()
+    thread_unlock(&BUSY)
 }
 
 #[export_c]

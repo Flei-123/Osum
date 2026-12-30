@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/handle.fi -- which image and which sampler an id stands for. Both are named by their slot, or are an element of an array
+// that `pick` counts at run time.
+
+import spirv.spv
+import spirv.parse
+import spirv.ir.state
+import spirv.ir.mem
+import gpu.ir.op
+
+export { Handle, find, behind, element }
+
+struct Handle { image: u32, sampler: u32, pick: u32, many: u32, images: bool, samplers: bool } // the last two: which of them is picked
+
+fn fixed(image: u32, sampler: u32) -> Handle { return Handle { image: image, sampler: sampler, pick: op.NONE, many: 1, images: false, samplers: false } }
+
+fn element(h: *mut Handle, k: u32) -> Handle { return fixed((*h).image + k * (*h).images as u32, (*h).sampler + k * (*h).samplers as u32) }
+
+fn combined(f: *mut state.Fe, i: *mut Handle, s: *mut Handle) -> Handle {
+    var r: Handle = *i
+    r.sampler = (*s).image
+    r.samplers = (*s).pick != op.NONE
+    if (*s).pick == op.NONE { return r }
+    if r.images && (r.pick != (*s).pick || r.many != (*s).many) { state.fail(f, state.F_UNSUPPORTED) }
+    r.pick = (*s).pick
+    r.many = (*s).many
+    return r
+}
+
+// the image or sampler a pointer leads to
+fn behind(f: *mut state.Fe, pointer: u32) -> Handle {
+    var r: mem.Ptr = mem.resolve(f, pointer)
+    if r.index != op.NONE || r.leaf != 0 { state.fail(f, state.F_UNSUPPORTED) }
+    let s: u32 = mem.first_slot_of(f, &r)
+    let picked: bool = r.pick != op.NONE
+    if picked && (s % 32) +% r.many > 32 { state.fail(f, state.F_INTERFACE) }
+    return Handle { image: s, sampler: s, pick: r.pick, many: r.many, images: picked, samplers: picked }
+}
+
+fn find(f: *mut state.Fe, id0: u32) -> Handle {
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = mem.param_root(f, id0)
+    let p: usize = parse.def_pos(m, id)
+    let o: u32 = parse.def_op(m, id)
+    if o == spv.OP_SAMPLEDIMAGE {
+        var i: Handle = find(f, parse.w32(m, p + 3))
+        var s: Handle = find(f, parse.w32(m, p + 4))
+        return combined(f, &i, &s)
+    }
+    if o == spv.OP_IMAGE || o == spv.OP_COPYOBJECT { return find(f, parse.w32(m, p + 3)) }
+    if o != spv.OP_LOAD {
+        state.fail(f, state.F_UNSUPPORTED)
+        return fixed(0, 0)
+    }
+    return behind(f, parse.w32(m, p + 3))
+}

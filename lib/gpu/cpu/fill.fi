@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/fill.fi -- a rectangle of an attachment that gets one color. A scene does it tile by tile in front of its triangles: every
+// thread helps, and the pixels are in the cache when the triangles come.
+
+import std.rt
+import gpu.cpu.bins
+import gpu.cpu.raster
+
+export { Fill, make, paint, PATTERN_BYTES }
+
+const PATTERN_BYTES: usize = 128 * 16 // bins.TILE_W pixels
+
+struct Fill {
+    at: u64, // pixel 0, 0
+    pitch: u64,
+    bytes: u64, // of a pixel
+    rect: raster.Rect,
+    pattern: u64, // the pixels of one row of a tile
+}
+
+// pixel: the bytes to store. pattern: PATTERN_BYTES that live as long as the fill
+fn make(at: u64, pitch: u64, bytes: u64, rect: *mut raster.Rect, pixel: u64, pattern: u64) -> Fill {
+    let all: u64 = bytes * bins.TILE_W as u64
+    var k: u64 = 0
+    while k < all {
+        rt.st8(pattern, k as usize, rt.ld8(pixel, (k % bytes) as usize))
+        k = k + 1
+    }
+    return Fill { at: at, pitch: pitch, bytes: bytes, rect: *rect, pattern: pattern }
+}
+
+fn paint(f: *mut Fill, tile: *mut raster.Rect) {
+    let r: raster.Rect = raster.common(&(*f).rect, tile)
+    if r.x0 > r.x1 { return }
+    let bytes: usize = ((r.x1 - r.x0 + 1) as u64 * (*f).bytes) as usize
+    var y: i64 = r.y0
+    while y <= r.y1 {
+        rt.mem_copy((*f).at + y as u64 * (*f).pitch + r.x0 as u64 * (*f).bytes, (*f).pattern, bytes)
+        y = y + 1
+    }
+}

@@ -15,6 +15,9 @@ import spirv.ir.phi
 import spirv.ir.switch
 import spirv.ir.glsl
 import spirv.images
+import spirv.extinst
+import spirv.atomics
+import spirv.ir.atomic
 import spirv.ir.image
 import spirv.ir.picture
 import spirv.ir.length
@@ -24,8 +27,6 @@ import gpu.ir.prog
 export { entry }
 
 const MAX_CALLS: usize = 32
-const OP_LINE: u32 = 8
-const OP_NOLINE: u32 = 317
 
 // ---- branches
 
@@ -268,8 +269,8 @@ fn is_name(f: *mut state.Fe, id: u32) -> bool { return is_handle(f, id) || state
 fn instruction(f: *mut state.Fe, p: usize, o: u32) {
     let m: *mut parse.Module = (*f).m
     // pointers, image handles, undefined values and debug lines are looked up where they are used
-    if o == spv.OP_NOP || o == spv.OP_UNDEF || o == OP_LINE || o == OP_NOLINE || o == spv.OP_LOOPMERGE { return }
-    if o == spv.OP_ACCESSCHAIN || o == spv.OP_INBOUNDSACCESSCHAIN || o == spv.OP_SAMPLEDIMAGE || o == spv.OP_IMAGE { return }
+    if o == spv.OP_NOP || o == spv.OP_UNDEF || o == spv.OP_LINE || o == spv.OP_NOLINE || o == spv.OP_LOOPMERGE { return }
+    if o == spv.OP_ACCESSCHAIN || o == spv.OP_INBOUNDSACCESSCHAIN || o == spv.OP_SAMPLEDIMAGE || o == spv.OP_IMAGE || o == atomics.TEXEL_POINTER { return }
     if o == spv.OP_COPYOBJECT && is_name(f, parse.w32(m, p + 2)) { return }
     if o == spv.OP_PHI { phi.read(f, p) }
     else if o == spv.OP_VARIABLE { mem.open_local(f, p) }
@@ -279,10 +280,15 @@ fn instruction(f: *mut state.Fe, p: usize, o: u32) {
     else if o == spv.OP_STORE { mem.store(f, parse.w32(m, p + 1), parse.w32(m, p + 2)) }
     else if o == spv.OP_COPYMEMORY { mem.copy(f, parse.w32(m, p + 1), parse.w32(m, p + 2)) }
     else if o == spv.OP_FUNCTIONCALL { call(f, p) }
-    else if o == spv.OP_EXTINST { glsl.translate(f, p) }
+    else if o == spv.OP_EXTINST {
+        if !extinst.is_note(m, parse.w32(m, p + 3)) { glsl.translate(f, p) }
+    }
     else if o == spv.OP_ARRAYLENGTH { length.translate(f, p) }
     else if images.is_read(o) || o == images.QUERY_LOD { image.translate(f, p) }
+    else if o == images.WRITE { image.write(f, p) }
     else if images.is_query(o) { picture.translate(f, p) }
+    else if atomics.is_atomic(o) { atomic.translate(f, p) }
+    else if atomics.is_barrier(o) { atomic.barrier(f, p) }
     else if parse.res_kind(o) == 2 { alu.translate(f, p) }
     else { state.fail(f, state.F_UNSUPPORTED) }
 }
@@ -306,12 +312,12 @@ fn bind_param(f: *mut state.Fe, param: u32, arg: u32) {
 fn enter_function(f: *mut state.Fe, fn_id: u32, call_pos: usize) -> u32 {
     let m: *mut parse.Module = (*f).m
     var p: usize = parse.def_pos(m, fn_id)
-    p = p + parse.wc_at(m, p)
+    p = parse.behind_lines(m, p + parse.wc_at(m, p))
     var k: usize = 4
     while parse.op_at(m, p) == spv.OP_FUNCTIONPARAMETER {
         bind_param(f, parse.w32(m, p + 2), parse.w32(m, call_pos + k))
         k = k + 1
-        p = p + parse.wc_at(m, p)
+        p = parse.behind_lines(m, p + parse.wc_at(m, p))
     }
     return parse.w32(m, p + 1)
 }
@@ -382,5 +388,5 @@ fn store_result(f: *mut state.Fe, id: u32, value: u32) {
 fn entry(f: *mut state.Fe, fn_id: u32) {
     let m: *mut parse.Module = (*f).m
     let p: usize = parse.def_pos(m, fn_id)
-    region(f, parse.w32(m, p + parse.wc_at(m, p) + 1), 0)
+    region(f, parse.w32(m, parse.behind_lines(m, p + parse.wc_at(m, p)) + 1), 0)
 }

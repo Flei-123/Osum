@@ -6,6 +6,7 @@ import spirv.parse
 import spirv.images
 import spirv.ir.state
 import spirv.ir.mem
+import spirv.ir.handle
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.cpu.texture.cube
@@ -29,21 +30,40 @@ fn word(f: *mut state.Fe, slot: u32, k: u32) -> u32 {
     return prog.ldbuf((*f).p, op.T_I, mem.SLOT_PICTURES, prog.iconst((*f).p, (slot * mem.PICTURE_WORDS + k) * 4))
 }
 
+fn word_of(f: *mut state.Fe, h: *mut handle.Handle, k: u32) -> u32 {
+    if (*h).pick == op.NONE { return word(f, (*h).image, k) }
+    let p: *mut prog.Prog = (*f).p
+    let row: u32 = prog.bin(p, op.OP_IMUL, (*h).pick, prog.iconst(p, mem.PICTURE_WORDS * 4))
+    return prog.ldbuf(p, op.T_I, mem.SLOT_PICTURES, prog.bin(p, op.OP_IADD, row, prog.iconst(p, ((*h).image * mem.PICTURE_WORDS + k) * 4)))
+}
+
+// the driver counts the samples of a layer, too
+fn layers_of(f: *mut state.Fe, h: *mut handle.Handle, t: *mut images.Type) -> u32 {
+    let n: u32 = word_of(f, h, LAYERS)
+    if !(*t).many { return n }
+    return prog.bin((*f).p, op.OP_SHR, n, prog.iconst((*f).p, images.SAMPLES_SHIFT))
+}
+
 fn at_level(f: *mut state.Fe, size: u32, level: u32) -> u32 {
     if level == op.NONE { return size }
     return prog.bin((*f).p, op.OP_UMAX, prog.bin((*f).p, op.OP_SHR, size, level), prog.iconst((*f).p, 1))
 }
 
-// OpImageQuerySize, OpImageQuerySizeLod, OpImageQueryLevels
+// OpImageQuerySize, OpImageQuerySizeLod, OpImageQueryLevels, OpImageQuerySamples
 fn translate(f: *mut state.Fe, pos: usize) {
     let m: *mut parse.Module = (*f).m
     let id: u32 = parse.w32(m, pos + 2)
     let image: u32 = parse.w32(m, pos + 3)
-    let slot: u32 = mem.handle(f, image).image
-    let t: images.Type = images.type_of(m, state.type_id(f, image))
+    var h: handle.Handle = handle.find(f, image)
+    var t: images.Type = images.type_of(m, state.type_id(f, image))
     if (*f).err != 0 { return }
     if parse.op_at(m, pos) == QUERY_LEVELS {
-        state.set(f, id, 0, word(f, slot, LEVELS))
+        state.set(f, id, 0, word_of(f, &h, LEVELS))
+        state.bind(f, id)
+        return
+    }
+    if parse.op_at(m, pos) == images.QUERY_SAMPLES {
+        state.set(f, id, 0, prog.iconst((*f).p, images.SAMPLES))
         state.bind(f, id)
         return
     }
@@ -53,7 +73,7 @@ fn translate(f: *mut state.Fe, pos: usize) {
     let n: u32 = state.leaves(f, state.type_id(f, id))
     while c < n {
         let is_layer: bool = t.arrayed && c + 1 == n
-        if is_layer { state.set(f, id, c, word(f, slot, LAYERS)) } else { state.set(f, id, c, at_level(f, word(f, slot, c), level)) }
+        if is_layer { state.set(f, id, c, layers_of(f, &h, &t)) } else { state.set(f, id, c, at_level(f, word_of(f, &h, c), level)) }
         c = c + 1
     }
     state.bind(f, id)

@@ -23,6 +23,15 @@ fn front(d: *mut device.Device, handle: u32) -> usize {
     return (*d).count - 1
 }
 
+fn execute(d: *mut device.Device, handle: u32, bytes: u32) -> bool {
+    let n: usize = front(d, handle)
+    if n == 0 { return false }
+    let flags: u64 = uapi.EXEC_RENDER | uapi.EXEC_NO_RELOC | uapi.EXEC_BATCH_FIRST
+    var arg: [u64; 8] = [(*d).list + (LIST_BYTES as u64), n as u64, bytes as u64, 0, 0, flags, (*d).context as u64, 0]
+    if uapi.ioctl((*d).fd, uapi.IO_EXECBUFFER, (&arg[0]) as u64) != 0 { (*d).lost = true }
+    return !(*d).lost
+}
+
 // bytes: length of the batch, a multiple of eight
 fn run(d: *mut device.Device, batch: *mut memory.Buffer, bytes: u32) -> bool {
     if (*d).lost { return false }
@@ -31,12 +40,10 @@ fn run(d: *mut device.Device, batch: *mut memory.Buffer, bytes: u32) -> bool {
         (*d).job_bytes = bytes
         return true
     }
-    let n: usize = front(d, (*batch).handle)
-    if n == 0 { return false }
-    let flags: u64 = uapi.EXEC_RENDER | uapi.EXEC_NO_RELOC | uapi.EXEC_BATCH_FIRST
-    var arg: [u64; 8] = [(*d).list + (LIST_BYTES as u64), n as u64, bytes as u64, 0, 0, flags, (*d).context as u64, 0]
-    if uapi.ioctl((*d).fd, uapi.IO_EXECBUFFER, (&arg[0]) as u64) != 0 { (*d).lost = true }
-    return !(*d).lost
+    thread_lock(&(*d).listing)
+    let sent: bool = execute(d, (*batch).handle, bytes)
+    thread_unlock(&(*d).listing)
+    return sent
 }
 
 // false = still running after that many nanoseconds, or the GPU hung

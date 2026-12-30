@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/primitives.fi -- points, lines and triangles as vertices describe them -> clipped triangles in the lists of their tiles.
+
+import std.math
+import gpu.cpu.arena
+import gpu.cpu.bins
+import gpu.cpu.clip
+import gpu.cpu.raster
+import gpu.cpu.setup
+import gpu.cpu.words
+
+export { triangle, line, point }
+
+const POSITION_BYTES: u64 = 16
+
+fn position(v: u64, k: usize) -> f64 {
+    let c: f32 = *((v + (k as u64) * 4) as *mut f32)
+    return c as f64
+}
+
+// original vertex k
+fn place(to: *mut clip.Vertex, v: u64, k: usize) {
+    (*to).x = position(v, 0)
+    (*to).y = position(v, 1)
+    (*to).z = position(v, 2)
+    (*to).w = position(v, 3)
+    (*to).weight = [0.0; 3]
+    (*to).weight[k] = 1.0
+}
+
+fn vertex(v: u64, k: usize) -> clip.Vertex {
+    var r: clip.Vertex = clip.Vertex { x: 0.0, y: 0.0, z: 0.0, w: 0.0, weight: [0.0; 3] }
+    place(&r, v, k)
+    return r
+}
+
+fn all_inside(p: *mut clip.Polygon, clamped: bool) -> bool {
+    var k: usize = 0
+    while k < (*p).n {
+        if !clip.inside(&(*p).v[k], clamped) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+// p: convex, around its first corner. v: addresses of the vertices its weights stand for, the first one is the provoking vertex.
+fn polygon(to: *mut bins.Sink, r: *mut raster.Raster, view: *mut setup.View, cull: *mut setup.Cull, p: *mut clip.Polygon, v: *mut [u64; 3]) {
+    if !all_inside(p, (*view).clamped) { clip.clip(p, (*view).clamped) }
+    var values: [u64; 3] = [(*v)[0] + POSITION_BYTES, (*v)[1] + POSITION_BYTES, (*v)[2] + POSITION_BYTES]
+    let bytes: usize = raster.PIECE_BYTES + words.triangle_words((*(*r).linked).n) * 4
+    var m: setup.Planes = setup.Planes { perspective: [0.0; 9], linear: [0.0; 9] }
+    var k: usize = 1
+    while k + 1 < (*p).n {
+        let piece: *mut raster.Piece = arena.take((*to).pieces, bytes) as *mut raster.Piece
+        if piece as u64 == 0 { return }
+        if setup.setup(view, cull, &(*r).rect, p, k, &(*piece).t, raster.constants(piece), &m) {
+            (*piece).r = r
+            setup.attributes(&m, (*r).linked, &values, raster.constants(piece))
+            bins.add(to, piece)
+        }
+        else { arena.give_back((*to).pieces, bytes) }
+        k = k + 1
+    }
+}
+
+// v: addresses of three vertices (clip position, then the varyings in the order of Linked.slot)
+fn triangle(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
+    let p: *mut clip.Polygon = (*to).polygon
+    (*p).n = 3
+    (*p).whole = true
+    var k: usize = 0
+    while k < 3 {
+        place(&(*p).v[k], (*v)[k], k)
+        k = k + 1
+    }
+    polygon(to, r, &(*r).view, &(*r).cull, p, v)
+}
+
+fn moved(p: clip.Vertex, x: f64, y: f64) -> clip.Vertex {
+    var r: clip.Vertex = p
+    r.x = p.x + x * p.w
+    r.y = p.y + y * p.w
+    return r
+}
+
+// a strip one pixel wide; x and y = half of its width in units of the view
+fn strip(to: *mut bins.Sink, r: *mut raster.Raster, ends: *mut [clip.Vertex; 2], x: f64, y: f64, v: *mut [u64; 3]) {
+    let p: *mut clip.Polygon = (*to).polygon
+    (*p).n = 4
+    (*p).whole = false
+    (*p).v[0] = moved((*ends)[0], 0.0 - x, 0.0 - y)
+    (*p).v[1] = moved((*ends)[1], 0.0 - x, 0.0 - y)
+    (*p).v[2] = moved((*ends)[1], x, y)
+    (*p).v[3] = moved((*ends)[0], x, y)
+    var view: setup.View = (*r).view
+    view.bias.on = false
+    var cull: setup.Cull = setup.Cull { front: false, back: false, clockwise: false, only_front: true }
+    polygon(to, r, &view, &cull, p, v)
+}
+
+// v[2] is not used. The strip is cut off straight at both ends along the axis the line follows least.
+fn line(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
+    var ends: [clip.Vertex; 2] = [vertex((*v)[0], 0), vertex((*v)[1], 1)]
+    var both: [u64; 3] = [(*v)[0], (*v)[1], (*v)[0]]
+    let across: f64 = (ends[1].x / ends[1].w - ends[0].x / ends[0].w) * (*r).view.w
+    let down: f64 = (ends[1].y / ends[1].w - ends[0].y / ends[0].w) * (*r).view.h
+    if math.fabs(across) >= math.fabs(down) { strip(to, r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &both) }
+    else { strip(to, r, &ends, 1.0 / (*r).view.w, 0.0, &both) }
+}
+
+// a square of one pixel around the middle; a middle outside of the view hides all of it
+fn point(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
+    let middle: clip.Vertex = vertex((*v)[0], 0)
+    if !clip.in_view(&middle, (*r).view.clamped) { return }
+    let half: f64 = 1.0 / (*r).view.w
+    var ends: [clip.Vertex; 2] = [moved(middle, 0.0 - half, 0.0), moved(middle, half, 0.0)]
+    var same: [u64; 3] = [(*v)[0], (*v)[0], (*v)[0]]
+    strip(to, r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &same)
+}

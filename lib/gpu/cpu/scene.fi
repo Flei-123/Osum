@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/scene.fi -- draws that are collected and then carried out together, on as many threads as it is worth.
+//
+//     scene.begin(&s, w, h, make)              // size of the attachments
+//     scene.add(&s, source, work)              // a batch of primitives, in the order they were drawn
+//     scene.finish(&s, team.MOST)              // everything is in the attachments now
+//
+// First every batch is turned into triangles by make(), any number of batches at a time. Then every tile gets its triangles of all batches in
+// their order. So the picture does not depend on the number of threads, and they wait for each other only twice.
+
+import std.rt
+import gpu.cpu.arena
+import gpu.cpu.bins
+import gpu.cpu.fill
+import gpu.cpu.paint
+import gpu.cpu.raster
+import gpu.cpu.seat
+import gpu.cpu.team
+
+export { Scene, scene_new, scene_free, begin, cover, add, is_full, finish }
+
+const MAX_BATCHES: usize = 1024
+const WORK_OF_FILL: u64 = 5000 // per tile
+const MAX_FILLS: usize = 40 // ten attachments with four samples
+
+struct Batch { source: u64, lists: u64, work: u64 }
+
+struct Scene {
+    grid: bins.Grid,
+    make: fn(*mut seat.Seat, *mut bins.Sink, u64),
+    batches: u64,
+    n: usize,
+    work: u64, // to turn them into triangles
+    fill: [fill.Fill; 40], // in front of all batches
+    fills: usize,
+}
+
+fn no_make(s: *mut seat.Seat, to: *mut bins.Sink, source: u64) {}
+
+fn no_fill() -> fill.Fill { return fill.Fill { at: 0, pitch: 0, bytes: 0, rect: raster.Rect { x0: 0, y0: 0, x1: -1, y1: -1 }, pattern: 0 } }
+
+fn scene_new() -> Scene { return Scene { grid: bins.grid_new(0, 0), make: no_make, batches: rt.heap_alloc(MAX_BATCHES * size_of[Batch]()), n: 0, work: 0, fill: [no_fill(); 40], fills: 0 } }
+
+fn scene_free(s: *mut Scene) {
+    if (*s).batches != 0 { rt.heap_free((*s).batches, MAX_BATCHES * size_of[Batch]()) }
+    (*s).batches = 0
+}
+
+fn begin(s: *mut Scene, w: i64, h: i64, make: fn(*mut seat.Seat, *mut bins.Sink, u64)) {
+    (*s).grid = bins.grid_new(w, h)
+    (*s).make = make
+}
+
+fn is_full(s: *mut Scene) -> bool { return (*s).n == MAX_BATCHES }
+
+fn batch(s: *mut Scene, k: usize) -> *mut Batch { return ((*s).batches + (k * size_of[Batch]()) as u64) as *mut Batch }
+
+// after begin(), before the first add()
+fn cover(s: *mut Scene, f: fill.Fill) {
+    if (*s).fills == MAX_FILLS { finish(s, team.MOST) }
+    (*s).fill[(*s).fills] = f
+    (*s).fills = (*s).fills + 1
+}
+
+// work: about how many instructions make() takes. The caller checks is_full() first.
+fn add(s: *mut Scene, source: u64, work: u64) {
+    *batch(s, (*s).n) = Batch { source: source, lists: 0, work: 0 }
+    (*s).n = (*s).n + 1
+    (*s).work = (*s).work + work
+}
+
+fn shape(at: u64, number: usize, k: u64) {
+    let s: *mut Scene = at as *mut Scene
+    let mine: *mut seat.Seat = seat.take(number)
+    if mine as u64 == 0 { return }
+    let b: *mut Batch = batch(s, k as usize)
+    var to: bins.Sink = bins.open(&(*s).grid, &(*mine).pieces, &(*mine).polygon)
+    if to.lists == 0 { return }
+    let make: fn(*mut seat.Seat, *mut bins.Sink, u64) = (*s).make
+    make(mine, &to, (*b).source)
+    (*b).work = to.work
+    (*b).lists = to.lists
+}
+
+fn paint_tile(at: u64, number: usize, tile: u64) {
+    let s: *mut Scene = at as *mut Scene
+    let mine: *mut seat.Seat = seat.take(number)
+    if mine as u64 == 0 { return }
+    var clip: raster.Rect = bins.rect_of(&(*s).grid, tile)
+    var k: usize = 0
+    while k < (*s).fills {
+        fill.paint(&(*s).fill[k], &clip)
+        k = k + 1
+    }
+    k = 0
+    while k < (*s).n {
+        let lists: u64 = (*batch(s, k)).lists
+        var node: u64 = 0
+        if lists != 0 { node = bins.first(lists, tile) }
+        while node != 0 {
+            paint.paint(mine, bins.piece(node), &clip)
+            node = bins.next(node)
+        }
+        k = k + 1
+    }
+    seat.put_down(mine)
+}
+
+fn threads(work: u64, most: usize) -> usize {
+    if team.worth(work) > most { return most }
+    return team.worth(work)
+}
+
+// most: 1 where the order of the pixels matters, because programs write to memory
+fn finish(s: *mut Scene, most: usize) {
+    if (*s).n + (*s).fills == 0 { return }
+    team.run(shape, s as u64, (*s).n as u64, threads((*s).work, most))
+    var work: u64 = (*s).fills as u64 * bins.tiles(&(*s).grid) * WORK_OF_FILL
+    var k: usize = 0
+    while k < (*s).n {
+        work = work + (*batch(s, k)).work
+        k = k + 1
+    }
+    if work != 0 { team.run(paint_tile, s as u64, bins.tiles(&(*s).grid), threads(work, most)) }
+    seat.forget_pieces()
+    (*s).n = 0
+    (*s).fills = 0
+    (*s).work = 0
+}

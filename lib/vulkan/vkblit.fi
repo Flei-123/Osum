@@ -18,7 +18,7 @@ import vulkan.vkimagecopy
 import vulkan.vkunit
 import vulkan.vkview
 
-export { vkCmdBlitImage, exec_blit }
+export { vkCmdBlitImage, exec_blit, Blit, Range, run }
 
 const REGION: u64 = 80 // VkImageBlit
 const LINEAR: u32 = 1
@@ -41,6 +41,9 @@ struct Blit {
     src_level: u32,
     dst_level: u32,
     linear: bool,
+    src_format: u32,
+    dst_format: u32,
+    samples: u32, // slices of the source that are mixed into each one of the target
 }
 
 // Coordinates fit into 16 bits. Two layers become a range like the slices of a volume.
@@ -79,7 +82,7 @@ fn blit_of(rec: u64) -> Blit {
     return Blit {
         src: rt.ld64(rec, 1), dst: rt.ld64(rec, 2), src_x: unpacked(rt.ld32(w, 0)), src_y: unpacked(rt.ld32(w, 1)), dst_x: unpacked(rt.ld32(w, 2)),
         dst_y: unpacked(rt.ld32(w, 3)), src_z: unpacked(rt.ld32(w, 4)), dst_z: unpacked(rt.ld32(w, 5)), src_level: rt.ld32(w, 6), dst_level: rt.ld32(w, 7),
-        linear: rt.ld32(w, 8) == LINEAR,
+        linear: rt.ld32(w, 8) == LINEAR, src_format: vkimage.format_of(rt.ld64(rec, 1)), dst_format: vkimage.format_of(rt.ld64(rec, 2)), samples: 1,
     }
 }
 
@@ -88,7 +91,7 @@ fn blit_of(rec: u64) -> Blit {
 fn unit_of(b: *mut Blit) -> state.Unit {
     var t: state.Unit = state.unit_new()
     t.bound = true
-    t.format = vkimage.format_of((*b).src)
+    t.format = (*b).src_format
     if vkimage.is_volume((*b).src) { t.kind = state.KIND_3D }
     t.mag_linear = (*b).linear
     t.min_linear = (*b).linear
@@ -99,22 +102,44 @@ fn unit_of(b: *mut Blit) -> state.Unit {
     return t
 }
 
-fn build(b: *mut Blit, e: *mut exec.Exec) -> bool {
-    var p: prog.Prog = prog.prog_new()
-    var t: state.Unit = unit_of(b)
+// slice: how many behind the one the inputs name
+fn read_slice(p: *mut prog.Prog, t: *mut state.Unit, slice: u32) -> codec.Color {
+    let z: u32 = prog.bin(p, op.OP_FADD, prog.ldin(p, op.T_F, IN_Z), prog.fconst(p, slice as f32))
     var call: texel.Call = texel.Call {
-        image: IMAGE, unit: 0, mode: prog.TEX_LOD, offset: [0, 0, 0],
-        at: [prog.ldin(&p, op.T_F, IN_X), prog.ldin(&p, op.T_F, IN_Y), prog.ldin(&p, op.T_F, IN_Z), op.NONE], lod: prog.fconst(&p, 0.0f), reference: op.NONE,
+        image: IMAGE, unit: 0, mode: prog.TEX_LOD, offset: [0, 0, 0], at: [prog.ldin(p, op.T_F, IN_X), prog.ldin(p, op.T_F, IN_Y), z, op.NONE],
+        lod: prog.fconst(p, 0.0f), reference: op.NONE,
     }
-    var c: codec.Color = read.read(&p, &t, &call)
-    var f: format.Format = format.of(vkimage.format_of((*b).dst))
+    return read.read(p, t, &call)
+}
+
+fn read_mixed(p: *mut prog.Prog, b: *mut Blit) -> codec.Color {
+    var t: state.Unit = unit_of(b)
+    var sum: codec.Color = read_slice(p, &t, 0)
+    if (*b).samples == 1 { return sum }
+    var i: u32 = 1
+    while i < (*b).samples {
+        let c: codec.Color = read_slice(p, &t, i)
+        var k: usize = 0
+        while k < 4 {
+            sum.c[k] = prog.bin(p, op.OP_FADD, sum.c[k], c.c[k])
+            k = k + 1
+        }
+        i = i + 1
+    }
     var k: usize = 0
     while k < 4 {
-        c.c[k] = codec.clamp(&p, &f, c.c[k])
+        sum.c[k] = prog.bin(p, op.OP_FMUL, sum.c[k], prog.fconst(p, 1.0f / ((*b).samples as f32)))
         k = k + 1
     }
+    return sum
+}
+
+fn build(b: *mut Blit, e: *mut exec.Exec) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    var c: codec.Color = read_mixed(&p, b)
+    var f: format.Format = format.of((*b).dst_format)
     let raw: codec.Raw = codec.encode(&p, &f, &c)
-    k = 0
+    var k: usize = 0
     while k < codec.words(&f) as usize {
         prog.stout(&p, k as u32, raw.w[k])
         k = k + 1
@@ -161,9 +186,9 @@ fn store_pixels(outputs: u64, row: u64, bytes: u64, count: usize) {
     }
 }
 
-struct Run { e: exec.Exec, env: eval.Env, rows: u64, bytes: u64 }
+struct Work { e: exec.Exec, env: eval.Env, memory: exec.Work, rows: u64, bytes: u64 }
 
-fn draw_row(r: *mut Run, b: *mut Blit, y: i32) {
+fn draw_row(r: *mut Work, b: *mut Blit, y: i32) {
     let w: i32 = length((*b).dst_x)
     let row: u64 = (*r).rows + (y as u64) * (w as u64) * (*r).bytes
     var x: i32 = 0
@@ -174,7 +199,7 @@ fn draw_row(r: *mut Run, b: *mut Blit, y: i32) {
             store_float((*r).env.inputs, (IN_Y as usize) * eval.LANES + l, across((*b).src_y, (*b).dst_y, y))
             l = l + 1
         }
-        exec.run(&(*r).e, &(*r).env, exec.ALL_LANES)
+        exec.run(&(*r).e, &(*r).env, exec.ALL_LANES, &(*r).memory)
         var n: i32 = w - x
         if n > eval.LANES as i32 { n = eval.LANES as i32 }
         store_pixels((*r).env.outputs, row + (x as u64) * (*r).bytes, (*r).bytes, n as usize)
@@ -182,7 +207,7 @@ fn draw_row(r: *mut Run, b: *mut Blit, y: i32) {
     }
 }
 
-fn draw_slice(r: *mut Run, b: *mut Blit, i: i32) {
+fn draw_slice(r: *mut Work, b: *mut Blit, i: i32) {
     let volume: bool = vkimage.is_volume((*b).src)
     var z: f32 = ((*b).src_z.from + i) as f32
     if volume { z = across((*b).src_z, (*b).dst_z, i) }
@@ -203,7 +228,7 @@ fn draw_slice(r: *mut Run, b: *mut Blit, i: i32) {
     vkimage.transfer((*b).dst, &p, (*r).rows, (p.w as u64) * (*r).bytes, true)
 }
 
-fn draw(r: *mut Run, b: *mut Blit) {
+fn draw(r: *mut Work, b: *mut Blit) {
     var i: i32 = 0
     while i < length((*b).dst_z) {
         draw_slice(r, b, i)
@@ -214,7 +239,7 @@ fn draw(r: *mut Run, b: *mut Blit) {
 fn source_view(b: *mut Blit) -> vkview.View {
     var v: vkview.View = vkview.view_none()
     v.image = (*b).src
-    v.format = vkimage.format_of((*b).src)
+    v.format = (*b).src_format
     v.level = (*b).src_level
     v.levels = 1
     v.slices = vkimage.slices((*b).src)
@@ -224,15 +249,19 @@ fn source_view(b: *mut Blit) -> vkview.View {
 
 fn exec_blit(rec: u64) {
     var b: Blit = blit_of(rec)
-    let w: i32 = length(b.dst_x)
-    let h: i32 = length(b.dst_y)
-    if !vkimage.has_memory(b.src) || !vkimage.has_memory(b.dst) || w == 0 || h == 0 { return }
-    var v: vkview.View = source_view(&b)
-    var texels: vkunit.Texels = vkunit.texels_of(&v)
+    run(&b)
+}
+
+fn run(b: *mut Blit) {
+    let w: i32 = length((*b).dst_x)
+    let h: i32 = length((*b).dst_y)
+    if !vkimage.has_memory((*b).src) || !vkimage.has_memory((*b).dst) || w == 0 || h == 0 { return }
+    var v: vkview.View = source_view(b)
+    var texels: vkunit.Texels = vkunit.texels_of(&v, false)
     var record: unit.Record = vkunit.record_of(&v)
     var words: [u32; 64] = [0; 64]
     unit.store((&words[0]) as u64, &record)
-    let bytes: usize = (w as usize) * (h as usize) * (vkimage.bytes_per_unit(b.dst) as usize)
+    let bytes: usize = (w as usize) * (h as usize) * (vkimage.bytes_per_unit((*b).dst) as usize)
     // the last lanes of a row may lie behind it
     var lanes: [u32; 64] = [0; 64]
     var buffers: [u64; 508] = [0 as u64; 508] // unit.UNIT_BUFFER + 1 pairs
@@ -242,14 +271,15 @@ fn exec_blit(rec: u64) {
     buffers[unit.UNIT_BUFFER as usize * 2 + 1] = unit.UNIT_BYTES as u64
     let rows: u64 = rt.heap_alloc(bytes)
     if rows == 0 { return }
-    var r: Run = Run {
-        e: exec.nothing(), env: eval.env_new((&lanes[0]) as u64, (&lanes[32]) as u64), rows: rows, bytes: vkimage.bytes_per_unit(b.dst),
+    var r: Work = Work {
+        e: exec.nothing(), env: eval.env_new((&lanes[0]) as u64, (&lanes[32]) as u64), memory: exec.work_new(), rows: rows, bytes: vkimage.bytes_per_unit((*b).dst),
     }
     r.env.buffers = (&buffers[0]) as u64
     r.env.nbuffers = unit.UNIT_BUFFER + 1
-    if build(&b, &r.e) {
-        draw(&r, &b)
+    if build(b, &r.e) {
+        draw(&r, b)
         exec.free(&r.e)
+        exec.work_free(&r.memory)
     }
     rt.heap_free(rows, bytes)
 }

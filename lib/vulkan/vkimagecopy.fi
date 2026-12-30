@@ -10,12 +10,12 @@ import vulkan.vkpixel
 import vulkan.vkres
 
 export {
-    vkCmdCopyBufferToImage, vkCmdCopyImageToBuffer, vkCmdCopyImage, vkCmdResolveImage, vkCmdClearColorImage, vkCmdClearDepthStencilImage, exec_buffer_copy,
-    exec_image_copy, exec_clear, slices_of, Slices,
+    vkCmdCopyBufferToImage, vkCmdCopyImageToBuffer, vkCmdCopyImage, vkCmdClearColorImage, vkCmdClearDepthStencilImage, exec_buffer_copy,
+    exec_image_copy, exec_clear, copy_part, slices_of, Slices,
 }
 
 const BUFFER_REGION: u64 = 56 // VkBufferImageCopy
-const IMAGE_REGION: u64 = 68 // VkImageCopy and VkImageResolve
+const IMAGE_REGION: u64 = 68 // VkImageCopy
 const RANGE: u64 = 20 // VkImageSubresourceRange
 const REMAINING: u32 = 0xFFFFFFFF
 
@@ -26,12 +26,13 @@ fn high(x: u64) -> u32 { return (x >> 32) as u32 }
 struct Slices { first: u32, count: u32 }
 
 // layers: VkImageSubresourceLayers; z, depth: the part of a volume
+// all samples of a layer lie behind each other
 fn slices_of(image: u64, layers: u64, z: u32, depth: u32) -> Slices {
     if vkimage.is_volume(image) { return Slices { first: z, count: depth } }
-    let first: u32 = rt.ld32(layers, 2)
-    var count: u32 = rt.ld32(layers, 3)
-    if count == REMAINING { count = vkimage.slices(image) - first }
-    return Slices { first: first, count: count }
+    let samples: u32 = vkimage.samples(image)
+    let first: u32 = rt.ld32(layers, 2) * samples
+    if rt.ld32(layers, 3) == REMAINING { return Slices { first: first, count: vkimage.slices(image) - first } }
+    return Slices { first: first, count: rt.ld32(layers, 3) * samples }
 }
 
 // ---- buffers
@@ -135,12 +136,6 @@ fn vkCmdCopyImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32,
     }
 }
 
-// every image has one sample
-#[export_c]
-fn vkCmdResolveImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32, count: u32, regions: u64) {
-    vkCmdCopyImage(cb, src, src_layout, dst, dst_layout, count, regions)
-}
-
 fn part_of(place: u64, corner: u64, size: u64) -> vkimage.Part {
     return vkimage.Part { level: low(place), slice: high(place), x: low(corner), y: high(corner), w: low(size), h: high(size) }
 }
@@ -149,14 +144,19 @@ fn exec_image_copy(rec: u64) {
     let src: u64 = rt.ld64(rec, 1)
     let dst: u64 = rt.ld64(rec, 2)
     let size: u64 = rt.ld64(rec, 7)
-    let pitch: u64 = low(size) as u64 * vkimage.bytes_per_unit(src)
-    if pitch == 0 || high(size) == 0 || vkimage.bytes_per_unit(dst) != vkimage.bytes_per_unit(src) { return }
     var from: vkimage.Part = part_of(rt.ld64(rec, 3), rt.ld64(rec, 5), size)
     var to: vkimage.Part = part_of(rt.ld64(rec, 4), rt.ld64(rec, 6), size)
-    let bytes: usize = (pitch * high(size) as u64) as usize
+    copy_part(src, &from, dst, &to)
+}
+
+// both parts have the same size
+fn copy_part(src: u64, from: *mut vkimage.Part, dst: u64, to: *mut vkimage.Part) {
+    let pitch: u64 = (*from).w as u64 * vkimage.bytes_per_unit(src)
+    if pitch == 0 || (*from).h == 0 || vkimage.bytes_per_unit(dst) != vkimage.bytes_per_unit(src) { return }
+    let bytes: usize = (pitch * (*from).h as u64) as usize
     let rows: u64 = rt.heap_alloc(bytes)
     if rows == 0 { return }
-    if vkimage.transfer(src, &from, rows, pitch, false) { vkimage.transfer(dst, &to, rows, pitch, true) }
+    if vkimage.transfer(src, from, rows, pitch, false) { vkimage.transfer(dst, to, rows, pitch, true) }
     rt.heap_free(rows, bytes)
 }
 
@@ -192,13 +192,14 @@ fn vkCmdClearDepthStencilImage(cb: u64, image: u64, layout: u32, value: u64, cou
     }
 }
 
-// a volume has one layer, which is all of its slices
+// first, count: layers; a volume has one, which is all of its slices
 fn clear_level(image: u64, level: u32, first: u32, count: u32, x: *mut vkpixel.Pixel) {
     var s: sheet.Sheet = vkimage.sheet_of(image)
     let at: sheet.Place = sheet.place(&s, level, 0)
+    let samples: u32 = vkimage.samples(image)
     var end: u32 = s.slices
-    if s.volume { end = sheet.level_size(s.slices, level) } else if count < end - first { end = first + count }
-    var slice: u32 = first
+    if s.volume { end = sheet.level_size(s.slices, level) } else if count < end / samples - first { end = (first + count) * samples }
+    var slice: u32 = first * samples
     while slice < end {
         var p: vkimage.Part = vkimage.Part { level: level, slice: slice, x: 0, y: 0, w: at.width, h: at.height }
         vkpixel.fill(image, &p, x)
