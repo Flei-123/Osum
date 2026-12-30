@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/cpu/state.fi -- fixed-function state that is compiled into a pixel program. Numbers are the Vulkan enum values.
 
+import std.rt
+import gpu.pixel.format
+
 export {
-    Pixel, Blend, Face, Unit, unit_new, pixel_new, same, FORMAT_NONE, FORMAT_RGBA8, FORMAT_BGRA8, MAX_UNITS, COMPARE_NEVER, COMPARE_ALWAYS, STENCIL_KEEP,
+    Pixel, Output, Blend, Face, Unit, unit_new, pixel_new, same, same_unit, NO_FORMAT, MAX_OUTPUTS, MAX_UNITS, KIND_2D, KIND_3D, KIND_CUBE, SAME_ORDER, COMPARE_NEVER, COMPARE_ALWAYS, STENCIL_KEEP,
     WRAP_REPEAT, WRAP_MIRROR, WRAP_CLAMP, WRAP_BORDER, WRAP_MIRROR_ONCE,
 }
 
-const FORMAT_NONE: u32 = 0
-const FORMAT_RGBA8: u32 = 1
-const FORMAT_BGRA8: u32 = 2
+const NO_FORMAT: u32 = 0 // formats have the numbers of gpu.pixel.format
+const MAX_OUTPUTS: usize = 8
 const MAX_UNITS: usize = 16
 const COMPARE_NEVER: u32 = 0
 const COMPARE_ALWAYS: u32 = 7
@@ -39,26 +41,67 @@ struct Face {
     reference: u32,
 }
 
-// what one texture + sampler pair looks like; sizes and addresses stay run-time values
+const KIND_2D: u32 = 1 // also one row; layers are chosen with the coordinate behind the last one of the picture
+const KIND_3D: u32 = 2
+const KIND_CUBE: u32 = 3
+const SAME_ORDER: u32 = 0x3210 // for every component which stored one it reads, 4 bits each; 4 = zero, 5 = one
+
+// what one texture + sampler pair looks like; sizes, addresses and limits of the level stay run-time values
 struct Unit {
     bound: bool,
-    bgra: bool,
+    format: u32,
+    kind: u32,
+    order: u32,
+    levels: bool, // more than one
     mag_linear: bool,
     min_linear: bool,
+    between_levels: bool, // mixes the two nearest ones
+    limited: bool, // the sampler shifts or limits the level
+    whole_pixels: bool, // coordinates count texels instead of 0..1
     wrap_u: u32,
     wrap_v: u32,
-    border: u32, // packed RGBA8
+    wrap_w: u32,
+    border: [u32; 4], // bits of the components, only set when a wrap mode uses it
+    compares: bool,
+    compare: u32,
 }
 
-fn unit_new() -> Unit { return Unit { bound: false, bgra: false, mag_linear: false, min_linear: false, wrap_u: 0, wrap_v: 0, border: 0 } }
+fn unit_new() -> Unit {
+    return Unit {
+        bound: false, format: NO_FORMAT, kind: KIND_2D, order: SAME_ORDER, levels: false, mag_linear: false, min_linear: false, between_levels: false,
+        limited: false, whole_pixels: false, wrap_u: 0, wrap_v: 0, wrap_w: 0, border: [0 as u32; 4], compares: false, compare: COMPARE_ALWAYS,
+    }
+}
 
-struct Pixel {
-    color: u32, // FORMAT_*
-    counts: bool, // notes in the constants of the triangle that a pixel passed all tests
+fn same_words(a: u64, b: u64, bytes: usize) -> bool {
+    var i: usize = 0
+    while i < bytes / 4 {
+        if rt.ld32(a, i) != rt.ld32(b, i) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn same_unit(a: *mut Unit, b: *mut Unit) -> bool {
+    return (*a).bound == (*b).bound && (*a).format == (*b).format && (*a).kind == (*b).kind && (*a).order == (*b).order && (*a).levels == (*b).levels
+        && (*a).mag_linear == (*b).mag_linear && (*a).min_linear == (*b).min_linear && (*a).between_levels == (*b).between_levels
+        && (*a).limited == (*b).limited && (*a).whole_pixels == (*b).whole_pixels && (*a).wrap_u == (*b).wrap_u && (*a).wrap_v == (*b).wrap_v
+        && (*a).wrap_w == (*b).wrap_w && (*a).compares == (*b).compares && (*a).compare == (*b).compare
+        && same_words((&(*a).border[0]) as u64, (&(*b).border[0]) as u64, 16)
+}
+
+struct Output {
+    format: u32, // NO_FORMAT = nothing is attached there
     write_mask: u32, // bits r g b a
     blend: Blend,
+}
+
+struct Pixel {
+    output: [Output; 8],
+    counts: bool, // notes in the constants of the triangle that a pixel passed all tests
     blend_constant: [f32; 4],
     depth: bool, // attachment present and test enabled
+    depth_format: u32,
     depth_compare: u32,
     depth_write: bool,
     stencil: bool, // attachment present and test enabled
@@ -73,11 +116,10 @@ fn face_new() -> Face {
 }
 
 fn pixel_new() -> Pixel {
+    let blend: Blend = Blend { on: false, src: 1, dst: 0, op: 0, src_alpha: 1, dst_alpha: 0, op_alpha: 0 }
     return Pixel {
-        color: FORMAT_NONE, counts: false, write_mask: 15,
-        blend: Blend { on: false, src: 1, dst: 0, op: 0, src_alpha: 1, dst_alpha: 0, op_alpha: 0 },
-        blend_constant: [0.0f; 4], depth: false, depth_compare: COMPARE_ALWAYS, depth_write: false, stencil: false,
-        front: face_new(), back: face_new(),
+        output: [Output { format: NO_FORMAT, write_mask: 15, blend: blend }; 8], counts: false, blend_constant: [0.0f; 4], depth: false,
+        depth_format: format.D32_SFLOAT, depth_compare: COMPARE_ALWAYS, depth_write: false, stencil: false, front: face_new(), back: face_new(),
     }
 }
 
@@ -91,13 +133,19 @@ fn same_face(a: *mut Face, b: *mut Face) -> bool {
         && (*a).compare_mask == (*b).compare_mask && (*a).write_mask == (*b).write_mask && (*a).reference == (*b).reference
 }
 
-fn same_constant(a: *mut [f32; 4], b: *mut [f32; 4]) -> bool {
-    return (*a)[0] == (*b)[0] && (*a)[1] == (*b)[1] && (*a)[2] == (*b)[2] && (*a)[3] == (*b)[3]
+fn same_output(a: *mut Output, b: *mut Output) -> bool {
+    if (*a).format != (*b).format { return false }
+    return (*a).format == NO_FORMAT || ((*a).write_mask == (*b).write_mask && same_blend(&(*a).blend, &(*b).blend))
 }
 
 fn same(a: *mut Pixel, b: *mut Pixel) -> bool {
-    if (*a).color != (*b).color || (*a).counts != (*b).counts || (*a).write_mask != (*b).write_mask || (*a).depth != (*b).depth || (*a).stencil != (*b).stencil { return false }
-    if (*a).depth && ((*a).depth_compare != (*b).depth_compare || (*a).depth_write != (*b).depth_write) { return false }
+    if (*a).counts != (*b).counts || (*a).depth != (*b).depth || (*a).stencil != (*b).stencil { return false }
+    if (*a).depth && ((*a).depth_compare != (*b).depth_compare || (*a).depth_write != (*b).depth_write || (*a).depth_format != (*b).depth_format) { return false }
     if (*a).stencil && (!same_face(&(*a).front, &(*b).front) || !same_face(&(*a).back, &(*b).back)) { return false }
-    return same_blend(&(*a).blend, &(*b).blend) && same_constant(&(*a).blend_constant, &(*b).blend_constant)
+    var i: usize = 0
+    while i < MAX_OUTPUTS {
+        if !same_output(&(*a).output[i], &(*b).output[i]) { return false }
+        i = i + 1
+    }
+    return same_words((&(*a).blend_constant[0]) as u64, (&(*b).blend_constant[0]) as u64, 16)
 }

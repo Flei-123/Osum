@@ -17,12 +17,31 @@ import spirv.spv
 import spirv.parse
 import spirv.check
 import spirv.globals
+import spirv.images
 import spirv.operands
 import spirv.cycles
 
 export { validate }
 
-const CAP_DERIVATIVE_CONTROL: u32 = 51
+static CAPABILITIES: [u32; 10] = [
+    0, 1, // matrix, shader
+    25, // more ways to gather
+    40, // subpass inputs
+    43, 44, // rows of pixels
+    45, // arrays of cubes
+    46, // buffer views
+    50, // size of images
+    51, // coarse and fine derivatives
+]
+
+fn is_known(capability: u32) -> bool {
+    var i: usize = 0
+    while i < 10 {
+        if CAPABILITIES[i] == capability { return true }
+        i = i + 1
+    }
+    return false
+}
 
 // ------------------------------------------------------------------------------------------ module level
 
@@ -63,13 +82,13 @@ fn body_op_ok(op: u32) -> bool {
     if op == 77 || op == 78 || op == 84 || (op >= 143 && op <= 147) || (op >= 200 && op <= 205) || (op >= 207 && op <= 215) { return true }
     if op == 12 || op == 57 || (op >= 61 && op <= 63) || op == 65 || op == 66 || op == spv.OP_ARRAYLENGTH || op == spv.OP_COPYLOGICAL { return true }
     if op >= 79 && op <= 83 { return true }
-    if op == 86 || op == 87 || op == 88 { return true }
+    if op == 86 || images.is_read(op) || images.is_query(op) { return true }
     if op >= 109 && op <= 112 { return true }
     if op == 124 { return true }
     if op >= 126 && op <= 142 { return true }
     if (op >= 148 && op <= 152) || op == 154 || op == 155 || op == 156 || op == 157 { return true }
     if op >= 164 && op <= 191 { return true }
-    if op == 95 || op == 100 || (op >= 194 && op <= 199) { return true }
+    if op == 100 || (op >= 194 && op <= 199) { return true }
     return false
 }
 
@@ -128,8 +147,9 @@ fn check_function(m: *mut parse.Module, i0: usize, i1: usize, fseq: u32, lblfn: 
             i = i + 1
             continue
         }
+        if op == spv.OP_LINE || op == spv.OP_NOLINE { i = i + 1; continue }
         if !in_block { return check.bad(m, parse.E_BLOCK, pos) }
-        if op == spv.OP_LINE || op == spv.OP_NOLINE || op == spv.OP_NOP { i = i + 1; continue }
+        if op == spv.OP_NOP { i = i + 1; continue }
         // generic operand rule
         var k: usize = 1
         while k < wc {
@@ -212,7 +232,7 @@ fn check_function(m: *mut parse.Module, i0: usize, i1: usize, fseq: u32, lblfn: 
             if !check.is_type(m, t) && op != spv.OP_UNDEF { return check.bad(m, parse.E_TYPE, pos) }
             if op == spv.OP_UNDEF || op == spv.OP_EXTINST || op == spv.OP_FUNCTIONCALL || op == spv.OP_LOAD || op == spv.OP_STORE
                 || op == spv.OP_ACCESSCHAIN || op == spv.OP_INBOUNDSACCESSCHAIN || op == spv.OP_COMPOSITECONSTRUCT || op == spv.OP_COMPOSITEEXTRACT || op == spv.OP_COMPOSITEINSERT
-                || op == spv.OP_VECTORSHUFFLE || op == spv.OP_SAMPLEDIMAGE || op == spv.OP_IMAGESAMPLEIMPLICITLOD || op == spv.OP_IMAGESAMPLEEXPLICITLOD || op == spv.OP_IMAGEFETCH || op == spv.OP_IMAGE {
+                || op == spv.OP_VECTORSHUFFLE || op == spv.OP_SAMPLEDIMAGE || op == spv.OP_IMAGE || images.is_read(op) || images.is_query(op) {
                 if operands.special(m, pos, op, wc) != 0 { return (*m).err }
             } else {
                 if operands.plain(m, pos, op, wc) != 0 { return (*m).err }
@@ -240,7 +260,7 @@ fn validate(m: *mut parse.Module) -> u32 {
         if op == spv.OP_CAPABILITY {
             if seen_other { return check.bad(m, parse.E_ORDER, pos) }
             let c: u32 = parse.w32(m, pos + 1)
-            if c != spv.CAP_MATRIX && c != spv.CAP_SHADER && c != CAP_DERIVATIVE_CONTROL && c != spv.CAP_SAMPLED_BUFFER { return check.bad(m, parse.E_CAP, pos) }
+            if !is_known(c) { return check.bad(m, parse.E_CAP, pos) }
         }
         else {
             seen_other = true

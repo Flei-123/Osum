@@ -3,38 +3,38 @@
 //
 // The GPU wants tiles, the CPU renderer wants rows. An image with tiles gets a second copy in rows as soon as the CPU asks for it; each
 // side says before it starts whether it writes, and the other copy is brought up to date when it is needed. Nobody else may know the layout.
+// All levels and slices of an image share one sheet, see lib/gpu/pixel/sheet.fi; sizes and places count its units.
 import std.rt
+import gpu.i915.chip
+import gpu.pixel.format
+import gpu.pixel.sheet
 import gpu.gfx.tile
 import vulkan.vkobj
 import vulkan.vkmemory
 import vulkan.intel.engine
 
 export {
-    vkCreateImage, vkDestroyImage, vkGetImageMemoryRequirements, vkBindImageMemory, vkGetImageSubresourceLayout,
-    new_with_memory, free_with_memory, has_memory, width, height, format, bytes_per_pixel, layout_of, rows_for_cpu, memory_for_gpu, transfer, fill,
-    R8_UNORM, RGBA8_UNORM, BGRA8_UNORM, D32_SFLOAT, S8_UINT,
+    Shape, Part, shape_flat, create, destroy, bind, new_with_memory, free_with_memory, has_memory, width, height, format_of, sheet_of, is_volume, slices, plane, bytes_per_unit,
+    layout_of, row_bytes, rows_for_cpu, memory_for_gpu, transfer, required_bytes, alignment, COLOR, DEPTH, STENCIL,
 }
 
-const VK_OUT_OF_HOST_MEMORY: i32 = -1
-const VK_FORMAT_NOT_SUPPORTED: i32 = -11
-const TILING_OPTIMAL: u32 = 0
-const EXTERNAL_MEMORY_IMAGE: u32 = 1000072001 // VkStructureType
-
-// Vulkan formats
-const R8_UNORM: u32 = 9
-const RGBA8_UNORM: u32 = 37
-const BGRA8_UNORM: u32 = 44
-const D32_SFLOAT: u32 = 126
-const S8_UINT: u32 = 127
+// VkImageAspectFlagBits
+const COLOR: u32 = 1
+const DEPTH: u32 = 2
+const STENCIL: u32 = 4
 
 // fields of a K_IMAGE object
 const MEMORY: usize = 0
 const OFFSET: usize = 1
 const WIDTH: usize = 2
 const HEIGHT: usize = 3
-const FORMAT: usize = 4
+const FORMAT: usize = 4 // of what is stored: depth and stencil are two images, the second one belongs to the first
 const STATE: usize = 5 // tile mode, and which copy is out of date
 const ROWS: usize = 6 // address of the copy for the CPU, 0 = none yet
+const LEVELS: usize = 7
+const SLICES: usize = 8
+const VOLUME: usize = 9
+const SECOND: usize = 10 // the stencil of an image with depth
 
 const MODE: u64 = 0xFF
 const ROWS_OLD: u64 = 0x100
@@ -42,21 +42,39 @@ const TILES_OLD: u64 = 0x200
 
 const PLAIN_ALIGNMENT: u64 = 16
 
-// red alone is stored as a whole pixel, so that every shader reads it like the others; 0 = not supported
-fn bytes_per_pixel(format: u32) -> u64 {
-    if format == S8_UINT { return 1 }
-    if format == R8_UNORM || format == RGBA8_UNORM || format == BGRA8_UNORM || format == D32_SFLOAT { return 4 }
-    return 0
-}
+struct Shape { width: u32, height: u32, levels: u32, slices: u32, volume: bool, format: u32, tiles: bool }
+
+// a rectangle on one level of one slice, in units
+struct Part { level: u32, slice: u32, x: u32, y: u32, w: u32, h: u32 }
+
+fn shape_flat(w: u32, h: u32, f: u32) -> Shape { return Shape { width: w, height: h, levels: 1, slices: 1, volume: false, format: f, tiles: true } }
 
 fn get(h: u64, field: usize) -> u64 { return vkobj.obj_get(h, vkobj.K_IMAGE, field) }
 fn set(h: u64, field: usize, x: u64) { vkobj.obj_set(h, vkobj.K_IMAGE, field, x) }
 
 fn width(h: u64) -> u64 { return get(h, WIDTH) }
 fn height(h: u64) -> u64 { return get(h, HEIGHT) }
-fn format(h: u64) -> u32 { return get(h, FORMAT) as u32 }
-fn row_bytes(h: u64) -> u64 { return width(h) * bytes_per_pixel(format(h)) }
-fn layout_of(h: u64) -> tile.Layout { return tile.layout((get(h, STATE) & MODE) as u32, row_bytes(h), height(h)) }
+fn format_of(h: u64) -> u32 { return get(h, FORMAT) as u32 }
+fn bytes_per_unit(h: u64) -> u64 { return format.of(format_of(h)).bytes as u64 }
+
+fn is_volume(h: u64) -> bool { return get(h, VOLUME) != 0 }
+fn slices(h: u64) -> u32 { return get(h, SLICES) as u32 }
+
+fn is_gen12() -> bool { return engine.present() && engine.generation() == chip.GEN12 }
+
+fn sheet_of(h: u64) -> sheet.Sheet {
+    return sheet.sheet_new(format_of(h), width(h) as u32, height(h) as u32, get(h, LEVELS) as u32, get(h, SLICES) as u32, get(h, VOLUME) != 0, is_gen12())
+}
+
+fn row_bytes(h: u64) -> u64 {
+    var s: sheet.Sheet = sheet_of(h)
+    return sheet.row_bytes(&s)
+}
+
+fn layout_of(h: u64) -> tile.Layout {
+    var s: sheet.Sheet = sheet_of(h)
+    return tile.layout((get(h, STATE) & MODE) as u32, sheet.row_bytes(&s), sheet.rows(&s))
+}
 
 fn is_plain(h: u64) -> bool { return get(h, STATE) & MODE == tile.LINEAR as u64 }
 
@@ -73,27 +91,55 @@ fn memory_at(h: u64) -> u64 {
 
 fn has_memory(h: u64) -> bool { return memory_at(h) != 0 }
 
+// the image that stores what `aspects` names
+fn plane(h: u64, aspects: u32) -> u64 {
+    if aspects == STENCIL && get(h, SECOND) != 0 { return get(h, SECOND) }
+    return h
+}
+
 // ---- objects
 
-fn mode_for(format: u32, tiles: bool) -> u32 {
+fn mode_for(f: u32, tiles: bool) -> u32 {
     if !tiles || !engine.present() { return tile.LINEAR }
-    if format == S8_UINT { return tile.stencil_mode(engine.generation()) }
+    if f == format.S8_UINT { return tile.stencil_mode(engine.generation()) }
     return tile.Y
 }
 
-fn create(w: u64, h: u64, format: u32, tiles: bool) -> u64 {
+fn create_one(s: *mut Shape, f: u32) -> u64 {
     let image: u64 = vkobj.obj_new(vkobj.K_IMAGE)
     if image == 0 { return 0 }
-    set(image, WIDTH, w)
-    set(image, HEIGHT, h)
-    set(image, FORMAT, format as u64)
-    set(image, STATE, mode_for(format, tiles) as u64 | ROWS_OLD)
+    set(image, WIDTH, (*s).width as u64)
+    set(image, HEIGHT, (*s).height as u64)
+    set(image, LEVELS, (*s).levels as u64)
+    set(image, SLICES, (*s).slices as u64)
+    set(image, VOLUME, (*s).volume as u64)
+    set(image, FORMAT, f as u64)
+    set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD)
     return image
 }
 
+fn create(s: *mut Shape) -> u64 {
+    if (*s).format != format.D32_SFLOAT_S8_UINT { return create_one(s, (*s).format) }
+    let image: u64 = create_one(s, format.D32_SFLOAT)
+    let second: u64 = create_one(s, format.S8_UINT)
+    if image == 0 || second == 0 {
+        vkobj.obj_free(image, vkobj.K_IMAGE)
+        vkobj.obj_free(second, vkobj.K_IMAGE)
+        return 0
+    }
+    set(image, SECOND, second)
+    return image
+}
+
+fn rows_bytes(h: u64) -> usize {
+    var s: sheet.Sheet = sheet_of(h)
+    return (sheet.row_bytes(&s) * sheet.rows(&s)) as usize
+}
+
 fn destroy(h: u64) {
-    let rows: u64 = get(h, ROWS)
-    if rows != 0 { rt.heap_free(rows, (row_bytes(h) * height(h)) as usize) }
+    if h == 0 { return }
+    destroy(get(h, SECOND))
+    if get(h, ROWS) != 0 { rt.heap_free(get(h, ROWS), rows_bytes(h)) }
     vkobj.obj_free(h, vkobj.K_IMAGE)
 }
 
@@ -102,19 +148,32 @@ fn alignment(h: u64) -> u64 {
     return tile.PAGE
 }
 
-fn required_bytes(h: u64) -> u64 { return (memory_bytes(h) + PLAIN_ALIGNMENT - 1) & ~(PLAIN_ALIGNMENT - 1) }
+fn up(n: u64, step: u64) -> u64 { return (n + step - 1) / step * step }
+
+fn required_bytes(h: u64) -> u64 {
+    let own: u64 = up(memory_bytes(h), alignment(h))
+    if get(h, SECOND) == 0 { return own }
+    return own + required_bytes(get(h, SECOND))
+}
+
+fn bind(h: u64, mem: u64, offset: u64) {
+    set(h, MEMORY, mem)
+    set(h, OFFSET, offset)
+    if get(h, SECOND) != 0 { bind(get(h, SECOND), mem, offset + up(memory_bytes(h), alignment(h))) }
+}
 
 // 0 = no memory
-fn new_with_memory(w: u64, h: u64, format: u32) -> u64 {
-    if bytes_per_pixel(format) == 0 { return 0 }
-    let image: u64 = create(w, h, format, true)
+fn new_with_memory(w: u64, h: u64, f: u32) -> u64 {
+    if !format.exists(f) { return 0 }
+    var s: Shape = shape_flat(w as u32, h as u32, f)
+    let image: u64 = create(&s)
     if image == 0 { return 0 }
     let mem: u64 = vkmemory.memory_new(required_bytes(image))
     if mem == 0 {
         destroy(image)
         return 0
     }
-    set(image, MEMORY, mem)
+    bind(image, mem, 0)
     return image
 }
 
@@ -125,18 +184,25 @@ fn free_with_memory(h: u64) {
 
 // ---- pixels
 
-fn everything(h: u64) -> tile.Part { return tile.Part { x: 0, y: 0, w: row_bytes(h), h: height(h) } }
+fn mark(h: u64, old: u64) { set(h, STATE, get(h, STATE) & MODE | old) }
 
-fn mark(h: u64, old: u64) { set(h, STATE, (get(h, STATE) & MODE) | old) }
+fn everything(h: u64) -> tile.Part {
+    var s: sheet.Sheet = sheet_of(h)
+    return tile.Part { x: 0, y: 0, w: sheet.row_bytes(&s), h: sheet.rows(&s) }
+}
 
-// all pixels in rows without a gap; 0 = no memory
+// The whole sheet in rows without gaps, 0 = no memory. Draws that are still on their way to the GPU end up in it, too.
 fn rows_for_cpu(h: u64, writes: bool) -> u64 {
-    engine.finish()
     let at: u64 = memory_at(h)
-    if at == 0 || is_plain(h) { return at }
-    if get(h, ROWS) == 0 { set(h, ROWS, rt.heap_alloc((row_bytes(h) * height(h)) as usize)) }
-    let rows: u64 = get(h, ROWS)
-    if rows == 0 { return 0 }
+    if at == 0 { return 0 }
+    engine.finish()
+    if is_plain(h) { return at }
+    var rows: u64 = get(h, ROWS)
+    if rows == 0 {
+        rows = rt.heap_alloc(rows_bytes(h))
+        if rows == 0 { return 0 }
+        set(h, ROWS, rows)
+    }
     if get(h, STATE) & ROWS_OLD != 0 {
         var l: tile.Layout = layout_of(h)
         tile.copy(&l, at, everything(h), rows, row_bytes(h), false)
@@ -160,83 +226,22 @@ fn memory_for_gpu(h: u64, writes: bool) -> u64 {
     return at
 }
 
-// A part of the image from or to rows somewhere else, in whichever copy is up to date. x and w in pixels; store = into the image.
-fn transfer(h: u64, x: u64, y: u64, w: u64, rows: u64, plain: u64, pitch: u64, store: bool) {
-    let bytes: u64 = bytes_per_pixel(format(h))
-    let part: tile.Part = tile.Part { x: x * bytes, y: y, w: w * bytes, h: rows }
+// A part of the image from or to rows somewhere else, in whichever copy is up to date. false = it is not inside; store = into the image.
+fn transfer(h: u64, p: *mut Part, plain: u64, pitch: u64, store: bool) -> bool {
+    var s: sheet.Sheet = sheet_of(h)
+    if !has_memory(h) || (*p).level >= s.levels || (*p).slice >= s.slices { return false }
+    let at: sheet.Place = sheet.place(&s, (*p).level, (*p).slice)
+    if (*p).x > at.width || (*p).w > at.width - (*p).x || (*p).y > at.height || (*p).h > at.height - (*p).y { return false }
+    let bytes: u64 = bytes_per_unit(h)
+    let part: tile.Part = tile.Part { x: (at.x + (*p).x) as u64 * bytes, y: (at.y + (*p).y) as u64, w: (*p).w as u64 * bytes, h: (*p).h as u64 }
     engine.finish()
     if get(h, STATE) & TILES_OLD != 0 {
-        var in_rows: tile.Layout = tile.layout(tile.LINEAR, row_bytes(h), height(h))
+        var in_rows: tile.Layout = tile.layout(tile.LINEAR, sheet.row_bytes(&s), sheet.rows(&s))
         tile.copy(&in_rows, get(h, ROWS), part, plain, pitch, store)
-        return
+        return true
     }
     var l: tile.Layout = layout_of(h)
     tile.copy(&l, memory_at(h), part, plain, pitch, store)
     if store && !is_plain(h) { mark(h, ROWS_OLD) }
-}
-
-// the same word everywhere looks alike in every layout
-fn fill(h: u64, word: u32) {
-    let at: u64 = memory_at(h)
-    if at == 0 { return }
-    engine.finish()
-    let n: usize = (memory_bytes(h) / 4) as usize
-    var i: usize = 0
-    while i < n {
-        rt.st32(at, i, word)
-        i = i + 1
-    }
-    mark(h, ROWS_OLD)
-}
-
-// ---- API
-
-fn is_exported(info: u64) -> bool {
-    var next: u64 = rt.ld64(info + 8, 0)
-    while next != 0 {
-        if rt.ld32(next, 0) == EXTERNAL_MEMORY_IMAGE { return true }
-        next = rt.ld64(next + 8, 0)
-    }
-    return false
-}
-
-#[export_c]
-fn vkCreateImage(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let format: u32 = rt.ld32(info + 24, 0)
-    let w: u32 = rt.ld32(info + 28, 0)
-    let h: u32 = rt.ld32(info + 32, 0)
-    if bytes_per_pixel(format) == 0 { return VK_FORMAT_NOT_SUPPORTED }
-    if w == 0 || h == 0 { return VK_OUT_OF_HOST_MEMORY }
-    // whoever gets the memory from another process does not know about tiles
-    let image: u64 = create(w as u64, h as u64, format, rt.ld32(info + 52, 0) == TILING_OPTIMAL && !is_exported(info))
-    if image == 0 { return VK_OUT_OF_HOST_MEMORY }
-    rt.st64(out, 0, image)
-    return 0
-}
-
-#[export_c]
-fn vkDestroyImage(dev: u64, image: u64, alloc: u64) { destroy(image) }
-
-#[export_c]
-fn vkGetImageMemoryRequirements(dev: u64, image: u64, out: u64) {
-    rt.st64(out, 0, required_bytes(image))
-    rt.st64(out, 1, alignment(image))
-    rt.st32(out + 16, 0, 1)
-}
-
-// result: offset, size, row pitch, array pitch, depth pitch
-#[export_c]
-fn vkGetImageSubresourceLayout(dev: u64, image: u64, which: u64, out: u64) {
-    rt.mem_set(out, 0 as u8, 40)
-    rt.st64(out, 1, row_bytes(image) * height(image))
-    rt.st64(out, 2, row_bytes(image))
-}
-
-#[export_c]
-fn vkBindImageMemory(dev: u64, image: u64, mem: u64, offset: u64) -> i32 {
-    let bytes: u64 = vkobj.obj_get(mem, vkobj.K_MEMORY, 1)
-    if bytes == 0 || offset % alignment(image) != 0 || offset + memory_bytes(image) > bytes { return VK_OUT_OF_HOST_MEMORY }
-    set(image, MEMORY, mem)
-    set(image, OFFSET, offset)
-    return 0
+    return true
 }

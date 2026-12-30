@@ -3,9 +3,11 @@
 import std.rt
 import gpu.ir.eval
 import gpu.cpu.exec
+import gpu.cpu.texture.lower
 import vulkan.vkbind
 import vulkan.vkcmd
 import vulkan.vkkernel
+import vulkan.vktextured
 import vulkan.vkres
 import vulkan.intel.engine
 import vulkan.intel.kernels
@@ -54,7 +56,7 @@ fn describe_lane(inputs: u64, lane: usize, i: u32, local: *mut [u32; 3], groups:
     put(inputs, SLOT_INDEX, lane, i)
 }
 
-fn run_group(k: *mut vkkernel.Kernel, env: *mut eval.Env, groups: *mut [u32; 3], group: *mut [u32; 3]) {
+fn run_group(k: *mut vkkernel.Kernel, code: *mut exec.Exec, env: *mut eval.Env, groups: *mut [u32; 3], group: *mut [u32; 3]) {
     let total: u32 = (*k).local[0] * (*k).local[1] * (*k).local[2]
     var i: u32 = 0
     while i < total {
@@ -63,12 +65,16 @@ fn run_group(k: *mut vkkernel.Kernel, env: *mut eval.Env, groups: *mut [u32; 3],
             describe_lane((*env).inputs, lanes as usize, i + lanes, &(*k).local, groups, group)
             lanes = lanes + 1
         }
-        exec.run(&(*k).cpu, env, ((1 as u32) << lanes) - 1)
+        exec.run(code, env, ((1 as u32) << lanes) - 1)
         i = i + lanes
     }
 }
 
 fn run_on_cpu(k: *mut vkkernel.Kernel, b: *mut vkbind.Bindings, groups: *mut [u32; 3], first: *mut [u32; 3]) {
+    var units: lower.Units = (*k).cpu.units
+    vkbind.describe_units(b, &units)
+    let code: *mut exec.Exec = vktextured.find(&(*k).cpu, &units)
+    if code as u64 == 0 { return }
     let bytes: usize = SLOTS * eval.LANES * 4
     let inputs: u64 = rt.heap_alloc(bytes)
     if inputs == 0 { return }
@@ -81,7 +87,7 @@ fn run_on_cpu(k: *mut vkkernel.Kernel, b: *mut vkbind.Bindings, groups: *mut [u3
         let across: u64 = (*groups)[0] as u64
         let down: u64 = (*groups)[1] as u64
         var group: [u32; 3] = [(n % across) as u32 +% (*first)[0], (n / across % down) as u32 +% (*first)[1], (n / across / down) as u32 +% (*first)[2]]
-        run_group(k, &env, groups, &group)
+        run_group(k, code, &env, groups, &group)
         n = n + 1
     }
     rt.heap_free(inputs, bytes)

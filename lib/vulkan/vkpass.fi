@@ -1,203 +1,199 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkpass.fi -- render pass and framebuffer objects. Offsets are those of the 64-bit C structs of the Vulkan headers.
 import std.rt
 import vulkan.vkobj
-import vulkan.vkcmd
 
 export {
-    vkCreateRenderPass, vkCreateRenderPass2, vkCmdBeginRenderPass2, vkCmdEndRenderPass2, vkDestroyRenderPass, vkCreateFramebuffer, vkDestroyFramebuffer,
-    vkCmdBeginRenderPass, vkCmdEndRenderPass, vkCmdClearAttachments,
+    vkCreateRenderPass, vkCreateRenderPass2, vkDestroyRenderPass, vkCreateFramebuffer, vkDestroyFramebuffer, Subpass, subpass_of, subpasses, attachments,
+    loads, first_use, framebuffer_view, framebuffer_layers, NO_ATTACHMENT, MAX_INPUTS, REFERENCES,
 }
 
-const MAX_ATT: u32 = 8 as u32
-const HEAD: u64 = 16 // type and next of the structures of Vulkan 1.2
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const VK_INITIALIZATION_FAILED: i32 = -3
-const NONE: u64 = 0xFFFF as u64
-const FMT_DEPTH: u64 = 126
-const FMT_STENCIL: u64 = 127
+const NO_ATTACHMENT: u32 = 0xFFFFFFFF
+const MAX_COLORS: u32 = 8
+const MAX_INPUTS: usize = 16
+const REFERENCES: usize = 10 // places of vkattach.fi: colors, depth, stencil
+const HEAD: u64 = 16 // type and next of the structures of Vulkan 1.2
+const IMAGELESS: u32 = 1
 
-fn ref_index(ref_ptr: u64) -> u64 {
-    if ref_ptr == 0 as u64 { return NONE }
-    let a: u32 = rt.ld32(ref_ptr, 0)
-    if a >= MAX_ATT { return NONE }
-    return a as u64
+// A render pass is a list of words: per attachment how color or depth and how stencil is loaded, the first subpass that uses it, a gap;
+// then the subpasses.
+const ATTACHMENT_WORDS: usize = 4
+const USED: usize = 2
+const NEVER: u32 = 0xFFFFFFFF
+
+const TABLE: usize = 0
+const TABLE_BYTES: usize = 1
+const ATTACHMENTS: usize = 2
+const SUBPASSES: usize = 3
+
+const VIEWS: usize = 0
+const VIEW_COUNT: usize = 1
+const LAYERS: usize = 2
+
+// numbers of attachments
+struct Subpass { reference: [u32; 10], input: [u32; 16] }
+
+// where the numbers stand in either version of the structures
+struct Version { attachment: u64, attachment_head: u64, subpass: u64, reference: u64, reference_head: u64, inputs: usize, colors: usize, depth: usize }
+
+static FIRST_VERSION: Version = Version { attachment: 36, attachment_head: 0, subpass: 72, reference: 8, reference_head: 0, inputs: 2, colors: 6, depth: 12 }
+static SECOND_VERSION: Version =
+    Version { attachment: 56, attachment_head: 16, subpass: 88, reference: 32, reference_head: 16, inputs: 7, colors: 10, depth: 16 }
+
+fn reference(v: *mut Version, list: u64, i: u32, all: u32) -> u32 {
+    if list == 0 { return NO_ATTACHMENT }
+    let a: u32 = rt.ld32(list + (i as u64) * (*v).reference + (*v).reference_head, 0)
+    if a >= all { return NO_ATTACHMENT }
+    return a
 }
 
-// Where the numbers of a render pass stand in either version of the structures. One subpass, at most one color target; the places of the
-// color and the depth target are 0 when there is none.
-struct Shape { attachments: u64, count: u32, stride: u64, colors: u32, color: u64, depth: u64 }
-
-fn new_pass(p: *mut Shape, out: u64) -> i32 {
-    if (*p).count > MAX_ATT || (*p).colors > 1 || ((*p).count != 0 && (*p).attachments == 0) { return VK_INITIALIZATION_FAILED }
-    let h: u64 = vkobj.obj_new(vkobj.K_RENDERPASS)
-    let tab: u64 = rt.heap_alloc((MAX_ATT as usize) * 8)
-    if h == 0 || tab == 0 { return VK_OUT_OF_HOST_MEMORY }
-    rt.mem_set(tab, 0 as u8, (MAX_ATT as usize) * 8)
+// at: a subpass of the application; its counts stand in front of its lists
+fn read_subpass(v: *mut Version, at: u64, all: u32, s: *mut Subpass) -> bool {
+    let inputs: u32 = rt.ld32(at, (*v).inputs)
+    let colors: u32 = rt.ld32(at, (*v).colors)
+    if inputs > MAX_INPUTS as u32 || colors > MAX_COLORS { return false }
+    *s = Subpass { reference: [NO_ATTACHMENT; 10], input: [NO_ATTACHMENT; 16] }
     var i: u32 = 0
-    while i < (*p).count {
-        let a: u64 = (*p).attachments + (i as u64) * (*p).stride
-        rt.st64(tab, i as usize, (rt.ld32(a, 1) as u64) | ((rt.ld32(a, 3) as u64) << 32) | ((rt.ld32(a, 5) as u64) << 40))
+    while i < inputs {
+        (*s).input[i as usize] = reference(v, list_behind(at, (*v).inputs), i, all)
         i = i + 1
     }
-    var color: u64 = NONE
-    if (*p).colors == 1 { color = ref_index((*p).color) }
-    vkobj.obj_set(h, vkobj.K_RENDERPASS, 0, tab)
-    vkobj.obj_set(h, vkobj.K_RENDERPASS, 1, (*p).count as u64)
-    vkobj.obj_set(h, vkobj.K_RENDERPASS, 2, color)
-    vkobj.obj_set(h, vkobj.K_RENDERPASS, 3, ref_index((*p).depth))
+    i = 0
+    while i < colors {
+        (*s).reference[i as usize] = reference(v, list_behind(at, (*v).colors), i, all)
+        i = i + 1
+    }
+    let depth: u32 = reference(v, rt.ld64(at, (*v).depth / 2), 0, all)
+    (*s).reference[MAX_COLORS as usize] = depth
+    (*s).reference[MAX_COLORS as usize + 1] = depth
+    return true
+}
+
+// the address follows the count, on the next multiple of eight bytes
+fn list_behind(at: u64, count: usize) -> u64 { return rt.ld64(at, count / 2 + 1) }
+
+fn mark_used(table: u64, attachment: u32, subpass: u32) {
+    if attachment == NO_ATTACHMENT { return }
+    let at: usize = attachment as usize * ATTACHMENT_WORDS + USED
+    if rt.ld32(table, at) == NEVER { rt.st32(table, at, subpass) }
+}
+
+fn mark_uses(table: u64, s: *mut Subpass, subpass: u32) {
+    var i: usize = 0
+    while i < REFERENCES {
+        mark_used(table, (*s).reference[i], subpass)
+        if i < MAX_INPUTS { mark_used(table, (*s).input[i], subpass) }
+        i = i + 1
+    }
+}
+
+fn table_bytes(count: u32, subpasses: u32) -> usize { return (count as usize) * ATTACHMENT_WORDS * 4 + (subpasses as usize) * size_of[Subpass]() }
+
+fn create(v: *mut Version, info: u64, out: u64) -> i32 {
+    let count: u32 = rt.ld32(info, 5)
+    let n: u32 = rt.ld32(info, 8)
+    if n == 0 { return VK_INITIALIZATION_FAILED }
+    let bytes: usize = table_bytes(count, n)
+    let h: u64 = vkobj.obj_new(vkobj.K_RENDERPASS)
+    let table: u64 = rt.heap_alloc(bytes)
+    if h == 0 || table == 0 { return VK_OUT_OF_HOST_MEMORY }
+    vkobj.obj_set(h, vkobj.K_RENDERPASS, TABLE, table)
+    vkobj.obj_set(h, vkobj.K_RENDERPASS, TABLE_BYTES, bytes as u64)
+    vkobj.obj_set(h, vkobj.K_RENDERPASS, ATTACHMENTS, count as u64)
+    vkobj.obj_set(h, vkobj.K_RENDERPASS, SUBPASSES, n as u64)
+    var i: u32 = 0
+    while i < count {
+        let a: u64 = rt.ld64(info, 3) + (i as u64) * (*v).attachment + (*v).attachment_head
+        rt.st32(table, i as usize * ATTACHMENT_WORDS, rt.ld32(a, 3))
+        rt.st32(table, i as usize * ATTACHMENT_WORDS + 1, rt.ld32(a, 5))
+        rt.st32(table, i as usize * ATTACHMENT_WORDS + USED, NEVER)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        if !read_subpass(v, rt.ld64(info, 5) + (i as u64) * (*v).subpass, count, subpass_of(h, i)) {
+            vkDestroyRenderPass(0, h, 0)
+            return VK_INITIALIZATION_FAILED
+        }
+        mark_uses(table, subpass_of(h, i), i)
+        i = i + 1
+    }
     rt.st64(out, 0, h)
     return 0
 }
 
 #[export_c]
 fn vkCreateRenderPass(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let subpass: u64 = rt.ld64(info, 5)
-    if rt.ld32(info, 8) != 1 || subpass == 0 { return VK_INITIALIZATION_FAILED }
-    var p: Shape = Shape {
-        attachments: rt.ld64(info, 3), count: rt.ld32(info, 5), stride: 36, colors: rt.ld32(subpass, 6), color: rt.ld64(subpass, 4), depth: rt.ld64(subpass, 6),
-    }
-    return new_pass(&p, out)
-}
-
-fn behind_head(at: u64) -> u64 {
-    if at == 0 { return 0 }
-    return at + HEAD
+    var v: Version = FIRST_VERSION
+    return create(&v, info, out)
 }
 
 #[export_c]
 fn vkCreateRenderPass2(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let subpass: u64 = rt.ld64(info, 5)
-    if rt.ld32(info, 8) != 1 || subpass == 0 { return VK_INITIALIZATION_FAILED }
-    var p: Shape = Shape {
-        attachments: behind_head(rt.ld64(info, 3)), count: rt.ld32(info, 5), stride: 56, colors: rt.ld32(subpass, 10), color: behind_head(rt.ld64(subpass, 6)),
-        depth: behind_head(rt.ld64(subpass, 8)),
-    }
-    return new_pass(&p, out)
+    var v: Version = SECOND_VERSION
+    return create(&v, info, out)
 }
 
 #[export_c]
-fn vkDestroyRenderPass(dev: u64, rp: u64, alloc: u64) {
-    let tab: u64 = vkobj.obj_get(rp, vkobj.K_RENDERPASS, 0)
-    if tab != 0 as u64 { rt.heap_free(tab, (MAX_ATT as usize) * 8) }
-    vkobj.obj_free(rp, vkobj.K_RENDERPASS)
+fn vkDestroyRenderPass(dev: u64, pass: u64, alloc: u64) {
+    let table: u64 = vkobj.obj_get(pass, vkobj.K_RENDERPASS, TABLE)
+    if table != 0 { rt.heap_free(table, vkobj.obj_get(pass, vkobj.K_RENDERPASS, TABLE_BYTES) as usize) }
+    vkobj.obj_free(pass, vkobj.K_RENDERPASS)
 }
+
+fn attachments(pass: u64) -> u32 { return vkobj.obj_get(pass, vkobj.K_RENDERPASS, ATTACHMENTS) as u32 }
+fn subpasses(pass: u64) -> u32 { return vkobj.obj_get(pass, vkobj.K_RENDERPASS, SUBPASSES) as u32 }
+
+// load operation of an attachment
+fn loads(pass: u64, attachment: u32, stencil: bool) -> u32 {
+    return rt.ld32(vkobj.obj_get(pass, vkobj.K_RENDERPASS, TABLE), attachment as usize * ATTACHMENT_WORDS + stencil as usize)
+}
+
+// number of the subpass that has to clear the attachment
+fn first_use(pass: u64, attachment: u32) -> u32 {
+    return rt.ld32(vkobj.obj_get(pass, vkobj.K_RENDERPASS, TABLE), attachment as usize * ATTACHMENT_WORDS + USED)
+}
+
+fn subpass_of(pass: u64, i: u32) -> *mut Subpass {
+    let first: u64 = vkobj.obj_get(pass, vkobj.K_RENDERPASS, TABLE) + (attachments(pass) as u64) * (ATTACHMENT_WORDS as u64) * 4
+    return (first + (i as u64) * (size_of[Subpass]() as u64)) as *mut Subpass
+}
+
+// ---- framebuffers
 
 #[export_c]
 fn vkCreateFramebuffer(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let n: u32 = rt.ld32(info + 32 as u64, 0)
-    let pv: u64 = rt.ld64(info + 40 as u64, 0)
-    if n > MAX_ATT { return -3 }
-    if n != 0 as u32 && pv == 0 as u64 { return -3 }
     let h: u64 = vkobj.obj_new(vkobj.K_FRAMEBUFFER)
-    if h == 0 as u64 { return -1 }
-    let tab: u64 = rt.heap_alloc((MAX_ATT as usize) * 8)
-    rt.mem_set(tab, 0 as u8, (MAX_ATT as usize) * 8)
-    var i: u32 = 0 as u32
-    while i < n {
-        rt.st64(tab, i as usize, rt.ld64(pv, i as usize))
-        i = i + 1 as u32
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    vkobj.obj_set(h, vkobj.K_FRAMEBUFFER, LAYERS, rt.ld32(info, 14) as u64)
+    let n: u32 = rt.ld32(info, 8)
+    if n != 0 && rt.ld32(info, 4) & IMAGELESS == 0 {
+        let views: u64 = rt.heap_alloc(n as usize * 8)
+        if views == 0 {
+            vkobj.obj_free(h, vkobj.K_FRAMEBUFFER)
+            return VK_OUT_OF_HOST_MEMORY
+        }
+        rt.mem_copy(views, rt.ld64(info, 5), n as usize * 8)
+        vkobj.obj_set(h, vkobj.K_FRAMEBUFFER, VIEWS, views)
+        vkobj.obj_set(h, vkobj.K_FRAMEBUFFER, VIEW_COUNT, n as u64)
     }
-    vkobj.obj_set(h, vkobj.K_FRAMEBUFFER, 0, tab)
-    vkobj.obj_set(h, vkobj.K_FRAMEBUFFER, 1, n as u64)
-    vkobj.obj_set(h, vkobj.K_FRAMEBUFFER, 2, (rt.ld32(info + 48 as u64, 0) as u64) | ((rt.ld32(info + 52 as u64, 0) as u64) << 32 as u64))
     rt.st64(out, 0, h)
     return 0
 }
 
 #[export_c]
 fn vkDestroyFramebuffer(dev: u64, fb: u64, alloc: u64) {
-    let tab: u64 = vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, 0)
-    if tab != 0 as u64 { rt.heap_free(tab, (MAX_ATT as usize) * 8) }
+    let views: u64 = vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, VIEWS)
+    if views != 0 { rt.heap_free(views, vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, VIEW_COUNT) as usize * 8) }
     vkobj.obj_free(fb, vkobj.K_FRAMEBUFFER)
 }
 
-fn clear_at(clears: u64, nclears: u32, idx: u64) -> u64 {
-    if idx >= (nclears as u64) { return 0 as u64 }
-    return clears + idx * 16 as u64
+// 0 = the views come with the command
+fn framebuffer_view(fb: u64, i: u32) -> u64 {
+    if i as u64 >= vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, VIEW_COUNT) { return 0 }
+    return rt.ld64(vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, VIEWS), i as usize)
 }
 
-fn pack_area(info: u64) -> u64 {
-    let ax: u64 = (rt.ld32(info + 32 as u64, 0) as u64) & 0xFFFF as u64
-    let ay: u64 = (rt.ld32(info + 36 as u64, 0) as u64) & 0xFFFF as u64
-    let aw: u64 = (rt.ld32(info + 40 as u64, 0) as u64) & 0xFFFF as u64
-    let ah: u64 = (rt.ld32(info + 44 as u64, 0) as u64) & 0xFFFF as u64
-    return ax | (ay << 16 as u64) | (aw << 32 as u64) | (ah << 48 as u64)
-}
-
-#[export_c]
-fn vkCmdBeginRenderPass(cb: u64, info: u64, contents: u32) {
-    let rp: u64 = rt.ld64(info + 16 as u64, 0)
-    let fb: u64 = rt.ld64(info + 24 as u64, 0)
-    let ptab: u64 = vkobj.obj_get(rp, vkobj.K_RENDERPASS, 0)
-    let views: u64 = vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, 0)
-    if ptab == 0 as u64 || views == 0 as u64 { return }
-    let nviews: u64 = vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, 1)
-    let cidx: u64 = vkobj.obj_get(rp, vkobj.K_RENDERPASS, 2)
-    let didx: u64 = vkobj.obj_get(rp, vkobj.K_RENDERPASS, 3)
-    let nclears: u32 = rt.ld32(info + 48 as u64, 0)
-    let clears: u64 = rt.ld64(info + 56 as u64, 0)
-    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_BEGIN_RENDERING)
-    if r == 0 as u64 { return }
-    rt.st64(r, 7, pack_area(info))
-    if cidx != NONE && cidx < nviews {
-        rt.st64(r, 1, rt.ld64(views, cidx as usize))
-        let cv: u64 = clear_at(clears, nclears, cidx)
-        if cv != 0 as u64 {
-            rt.st64(r, 2, (rt.ld32(cv, 0) as u64) | ((rt.ld32(cv + 4 as u64, 0) as u64) << 32 as u64))
-            rt.st64(r, 3, (rt.ld32(cv + 8 as u64, 0) as u64) | ((rt.ld32(cv + 12 as u64, 0) as u64) << 32 as u64))
-        }
-        rt.st64(r, 4, (rt.ld64(ptab, cidx as usize) >> 32 as u64) & 0xFF as u64)
-    }
-    if didx != NONE && didx < nviews {
-        let desc: u64 = rt.ld64(ptab, didx as usize)
-        let fmt: u64 = desc & 0xFFFFFFFF as u64
-        let cv: u64 = clear_at(clears, nclears, didx)
-        if fmt == FMT_DEPTH {
-            rt.st64(r, 5, rt.ld64(views, didx as usize))
-            if cv != 0 as u64 { rt.st64(r, 6, rt.ld32(cv, 0) as u64) }
-            rt.st64(r, 4, rt.ld64(r, 4) | (((desc >> 32 as u64) & 0xFF as u64) << 8 as u64))
-        }
-        if fmt == FMT_STENCIL {
-            let s: u64 = vkcmd.rec_new(cb, vkcmd.OP_BEGIN_STENCIL)
-            if s == 0 as u64 { return }
-            rt.st64(s, 1, rt.ld64(views, didx as usize))
-            rt.st64(s, 2, (desc >> 40 as u64) & 0xFF as u64)
-            if cv != 0 as u64 { rt.st64(s, 3, rt.ld32(cv + 4 as u64, 0) as u64) }
-        }
-    }
-}
-
-#[export_c]
-fn vkCmdEndRenderPass(cb: u64) {
-    vkcmd.rec_new(cb, vkcmd.OP_END_RENDERING)
-}
-
-#[export_c]
-fn vkCmdBeginRenderPass2(cb: u64, info: u64, subpass: u64) { vkCmdBeginRenderPass(cb, info, 0) }
-#[export_c]
-fn vkCmdEndRenderPass2(cb: u64, subpass: u64) { vkCmdEndRenderPass(cb) }
-
-#[export_c]
-fn vkCmdClearAttachments(cb: u64, natt: u32, atts: u64, nrect: u32, rects: u64) {
-    var i: u32 = 0 as u32
-    while i < natt {
-        let a: u64 = atts + (i as u64) * 24 as u64
-        var j: u32 = 0 as u32
-        while j < nrect {
-            let rc: u64 = rects + (j as u64) * 24 as u64
-            let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_CLEAR_ATT)
-            if r == 0 as u64 { return }
-            rt.st64(r, 1, rt.ld32(a, 0) as u64)
-            rt.st64(r, 2, (rt.ld32(a + 8 as u64, 0) as u64) | ((rt.ld32(a + 12 as u64, 0) as u64) << 32 as u64))
-            rt.st64(r, 3, (rt.ld32(a + 16 as u64, 0) as u64) | ((rt.ld32(a + 20 as u64, 0) as u64) << 32 as u64))
-            let rx: u64 = (rt.ld32(rc, 0) as u64) & 0xFFFF as u64
-            let ry: u64 = (rt.ld32(rc + 4 as u64, 0) as u64) & 0xFFFF as u64
-            let rw: u64 = (rt.ld32(rc + 8 as u64, 0) as u64) & 0xFFFF as u64
-            let rh: u64 = (rt.ld32(rc + 12 as u64, 0) as u64) & 0xFFFF as u64
-            rt.st64(r, 4, rx | (ry << 16 as u64) | (rw << 32 as u64) | (rh << 48 as u64))
-            rt.st64(r, 5, (rt.ld32(a + 8 as u64, 0) as u64) | ((rt.ld32(a + 12 as u64, 0) as u64) << 32 as u64))
-            j = j + 1 as u32
-        }
-        i = i + 1 as u32
-    }
-}
+fn framebuffer_layers(fb: u64) -> u32 { return vkobj.obj_get(fb, vkobj.K_FRAMEBUFFER, LAYERS) as u32 }

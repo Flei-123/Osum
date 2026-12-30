@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vksubpass.fi -- render pass commands, and which attachments the running subpass draws to.
+//
+// Views and clear values are recorded per attachment in front of the beginning, so a command buffer never points at the framebuffer.
+import std.rt
+import gpu.cpu.raster
+import vulkan.vkattach
+import vulkan.vkcmd
+import vulkan.vkpass
+
+export {
+    vkCmdBeginRenderPass, vkCmdBeginRenderPass2, vkCmdNextSubpass, vkCmdNextSubpass2, vkCmdEndRenderPass, vkCmdEndRenderPass2, Pass, begin, next,
+}
+
+const ATTACHMENTS_OF_COMMAND: u32 = 1000108003 // VkStructureType
+
+struct Pass {
+    handle: u64,
+    subpass: u32,
+    area: raster.Rect,
+    layers: u32,
+    records: u64, // of the attachments: number, view, value to clear with
+}
+
+// ---- commands
+
+fn views_of_command(info: u64) -> u64 {
+    var at: u64 = rt.ld64(info, 1)
+    while at != 0 && rt.ld32(at, 0) != ATTACHMENTS_OF_COMMAND { at = rt.ld64(at, 1) }
+    return at
+}
+
+fn view_of(info: u64, i: u32) -> u64 {
+    let list: u64 = views_of_command(info)
+    if list != 0 && i < rt.ld32(list, 4) { return rt.ld64(rt.ld64(list, 3), i as usize) }
+    return vkpass.framebuffer_view(rt.ld64(info, 3), i)
+}
+
+// records per attachment: number, view, value to clear with; then pass, corner, size, layers
+#[export_c]
+fn vkCmdBeginRenderPass(cb: u64, info: u64, contents: u32) {
+    let pass: u64 = rt.ld64(info, 2)
+    var i: u32 = 0
+    while i < vkpass.attachments(pass) {
+        let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_PASS_ATTACHMENT)
+        if r == 0 { return }
+        rt.st64(r, 1, i as u64)
+        rt.st64(r, 2, view_of(info, i))
+        if i < rt.ld32(info, 12) { rt.mem_copy(r + 24, rt.ld64(info, 7) + (i as u64) * 16, 16) }
+        i = i + 1
+    }
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_BEGIN_PASS)
+    if r == 0 { return }
+    rt.st64(r, 1, pass)
+    rt.st64(r, 2, rt.ld64(info, 4))
+    rt.st64(r, 3, rt.ld64(info, 5))
+    rt.st64(r, 4, vkpass.framebuffer_layers(rt.ld64(info, 3)) as u64)
+}
+
+#[export_c]
+fn vkCmdNextSubpass(cb: u64, contents: u32) { vkcmd.rec_new(cb, vkcmd.OP_NEXT_SUBPASS) }
+#[export_c]
+fn vkCmdEndRenderPass(cb: u64) { vkcmd.rec_new(cb, vkcmd.OP_END_RENDERING) }
+
+#[export_c]
+fn vkCmdBeginRenderPass2(cb: u64, info: u64, subpass: u64) { vkCmdBeginRenderPass(cb, info, 0) }
+#[export_c]
+fn vkCmdNextSubpass2(cb: u64, subpass: u64, end: u64) { vkCmdNextSubpass(cb, 0) }
+#[export_c]
+fn vkCmdEndRenderPass2(cb: u64, subpass: u64) { vkCmdEndRenderPass(cb) }
+
+// ---- execution
+
+fn record(p: *mut Pass, i: u32) -> u64 { return (*p).records + (i as u64) * (vkcmd.CMD_WORDS as u64) * 8 }
+
+fn is_first_use(p: *mut Pass, i: u32) -> bool { return vkpass.first_use((*p).handle, i) == (*p).subpass }
+
+// attachment i takes a place; the first subpass that uses it clears it
+fn take(p: *mut Pass, a: *mut vkattach.Attachments, i: u32, place: usize) {
+    if i == vkpass.NO_ATTACHMENT { return }
+    let stencil: bool = place == vkattach.PLACE_STENCIL
+    var clear: u64 = 0
+    if is_first_use(p, i) && vkpass.loads((*p).handle, i, stencil) == vkattach.LOAD_CLEAR { clear = record(p, i) + 24 + (stencil as u64) * 4 }
+    var value: [u32; 4] = [0; 4]
+    if stencil && clear != 0 {
+        value[0] = rt.ld32(clear, 0)
+        clear = (&value[0]) as u64
+    }
+    vkattach.attach(a, place, rt.ld64(record(p, i), 2), clear)
+}
+
+// a pass may read what it is asked to clear before anybody draws there
+fn clear_inputs(p: *mut Pass, s: *mut vkpass.Subpass) {
+    var k: usize = 0
+    while k < vkpass.MAX_INPUTS {
+        let i: u32 = (*s).input[k]
+        if i != vkpass.NO_ATTACHMENT && is_first_use(p, i) && !is_target(s, i) {
+            var a: vkattach.Attachments = vkattach.attachments_none()
+            vkattach.start(&a, (*p).area, (*p).layers)
+            take(p, &a, i, 0)
+            take(p, &a, i, vkattach.PLACE_DEPTH)
+            take(p, &a, i, vkattach.PLACE_STENCIL)
+            vkattach.end(&a)
+        }
+        k = k + 1
+    }
+}
+
+fn is_target(s: *mut vkpass.Subpass, i: u32) -> bool {
+    var k: usize = 0
+    while k < vkpass.REFERENCES {
+        if (*s).reference[k] == i { return true }
+        k = k + 1
+    }
+    return false
+}
+
+fn start(p: *mut Pass, a: *mut vkattach.Attachments) {
+    if (*p).subpass >= vkpass.subpasses((*p).handle) { return }
+    let s: *mut vkpass.Subpass = vkpass.subpass_of((*p).handle, (*p).subpass)
+    clear_inputs(p, s)
+    vkattach.start(a, (*p).area, (*p).layers)
+    var place: usize = 0
+    while place < vkpass.REFERENCES {
+        take(p, a, (*s).reference[place], place)
+        place = place + 1
+    }
+}
+
+fn begin(p: *mut Pass, a: *mut vkattach.Attachments, rec: u64) {
+    (*p).handle = rt.ld64(rec, 1)
+    (*p).area = vkattach.rect_of(rt.ld64(rec, 2), rt.ld64(rec, 3))
+    (*p).layers = rt.ld64(rec, 4) as u32
+    (*p).subpass = 0
+    (*p).records = rec - (vkpass.attachments((*p).handle) as u64) * (vkcmd.CMD_WORDS as u64) * 8 // they stand right in front
+    start(p, a)
+}
+
+fn next(p: *mut Pass, a: *mut vkattach.Attachments) {
+    vkattach.end(a)
+    (*p).subpass = (*p).subpass + 1
+    start(p, a)
+}

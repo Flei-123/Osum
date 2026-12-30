@@ -5,9 +5,10 @@ into ONE pixel program (`lib/gpu/ir`) that is compiled to machine code. Used by 
 
 | file | job |
 |---|---|
-| `state.fi` | what a pixel program depends on: attachment formats, depth, stencil, blending, texture units |
+| `state.fi` | what a pixel program depends on: attachment formats, depth, stencil, blending |
 | `link.fi` | shader + state -> pixel program: coverage, interpolation, tests, texture reads, output |
-| `sample.fi` `depthstencil.fi` `blend.fi` | the parts of that program for textures, tests and colour output |
+| `depthstencil.fi` `blend.fi` | the parts of that program for tests and colour output |
+| `texture/` | texture reads as part of a program, for all kinds of shaders: `lower.fi` is the entry, `read.fi` one read, `unit.fi` what a program looks up at run time, `axis.fi` `cube.fi` `level.fi` `texel.fi` its steps |
 | `exec.fi` | optimizes and compiles a program, runs it (reference evaluator without AVX2) |
 | `clip.fi` | clips a triangle against the view volume |
 | `setup.fi` | clipped triangle -> edge functions in fixed point and plane equations |

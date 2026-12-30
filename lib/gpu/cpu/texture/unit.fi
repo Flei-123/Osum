@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/unit.fi -- what a program finds out about a texture unit at run time: one record per unit in the buffer UNIT_BUFFER.
+//
+// The texels themselves are read through the buffer slot of the image, so that a wrong size can never read outside of it.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { Record, Level, record_new, store, word_at, whole, number, level, UNIT_BUFFER, UNIT_BYTES, ROW_BYTES, SLICE_BYTES, LAYERS, LEVELS, BIAS, LOWEST, HIGHEST }
+
+const UNIT_BUFFER: u32 = 253
+const UNIT_BYTES: u32 = 256
+
+// words of a record
+const ROW_BYTES: u32 = 0
+const SLICE_BYTES: u32 = 1
+const LAYERS: u32 = 2
+const LEVELS: u32 = 3
+const BIAS: u32 = 4
+const LOWEST: u32 = 5
+const HIGHEST: u32 = 6
+const FIRST_LEVEL: u32 = 8 // width, height, depth, place of the first byte
+const LEVEL_WORDS: u32 = 4
+const MOST_LEVELS: usize = 14
+
+struct Record {
+    row_bytes: u32,
+    slice_bytes: u32,
+    layers: u32,
+    levels: u32,
+    bias: f32,
+    lowest: f32,
+    highest: f32,
+    size: [[u32; 4]; 14],
+}
+
+fn record_new() -> Record {
+    return Record { row_bytes: 0, slice_bytes: 0, layers: 1, levels: 1, bias: 0.0f, lowest: 0.0f, highest: 0.0f, size: [[0 as u32; 4]; 14] }
+}
+
+fn store(at: u64, r: *mut Record) {
+    rt.st32(at, ROW_BYTES as usize, (*r).row_bytes)
+    rt.st32(at, SLICE_BYTES as usize, (*r).slice_bytes)
+    rt.st32(at, LAYERS as usize, (*r).layers)
+    rt.st32(at, LEVELS as usize, (*r).levels)
+    *((at + (BIAS as u64) * 4) as *mut f32) = (*r).bias
+    *((at + (LOWEST as u64) * 4) as *mut f32) = (*r).lowest
+    *((at + (HIGHEST as u64) * 4) as *mut f32) = (*r).highest
+    var l: usize = 0
+    while l < (*r).levels as usize && l < MOST_LEVELS {
+        rt.mem_copy(at + (((FIRST_LEVEL as usize) + l * (LEVEL_WORDS as usize)) * 4) as u64, (&(*r).size[l][0]) as u64, 16)
+        l = l + 1
+    }
+}
+
+// ---- in programs
+
+fn word_at(p: *mut prog.Prog, ty: u32, buffer: u32, word: u32) -> u32 { return prog.ldbuf(p, ty, buffer, prog.iconst(p, word * 4)) }
+
+fn whole(p: *mut prog.Prog, unit: u32, word: u32) -> u32 { return word_at(p, op.T_I, UNIT_BUFFER, unit * (UNIT_BYTES / 4) + word) }
+fn number(p: *mut prog.Prog, unit: u32, word: u32) -> u32 { return word_at(p, op.T_F, UNIT_BUFFER, unit * (UNIT_BYTES / 4) + word) }
+
+struct Level { size: [u32; 3], first: u32 } // width, height, depth; place of the first byte
+
+// which: number of the level, NONE = the first one
+fn level(p: *mut prog.Prog, unit: u32, which: u32) -> Level {
+    var r: Level = Level { size: [0 as u32; 3], first: 0 }
+    var at: u32 = prog.iconst(p, unit * UNIT_BYTES + FIRST_LEVEL * 4)
+    if which != op.NONE { at = prog.bin(p, op.OP_IADD, at, prog.bin(p, op.OP_SHL, which, prog.iconst(p, 4))) }
+    var k: u32 = 0
+    while k < LEVEL_WORDS {
+        let v: u32 = prog.ldbuf(p, op.T_I, UNIT_BUFFER, prog.bin(p, op.OP_IADD, at, prog.iconst(p, k * 4)))
+        if k < 3 { r.size[k as usize] = v } else { r.first = v }
+        k = k + 1
+    }
+    return r
+}

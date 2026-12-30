@@ -180,27 +180,40 @@ fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
 
 fn alpha_apart(b: *mut types.Blend) -> bool { return (*b).src != (*b).src_alpha || (*b).dst != (*b).dst_alpha || (*b).how != (*b).how_alpha }
 
+fn blend_bits(b: *mut types.Blend) -> u32 {
+    if !(*b).on { return 0 }
+    return BLEND_ON | ((*b).src << 26) | ((*b).dst << 21) | ((*b).how << 18) | ((*b).src_alpha << 13) | ((*b).dst_alpha << 8) | ((*b).how_alpha << 5)
+}
+
+// the state of the first target once more, for the pixel shader
+fn summary(t: *mut types.Target, writes: bool) -> u32 {
+    let b: *mut types.Blend = &(*t).blend
+    var x: u32 = 0
+    if writes { x = 1 << 30 }
+    if !(*b).on { return x }
+    if alpha_apart(b) { x = x | (1 << 7) }
+    return x | (1 << 29) | ((*b).src_alpha << 24) | ((*b).dst_alpha << 19) | ((*b).src << 14) | ((*b).dst << 9)
+}
+
 fn color(s: *mut stream.Stream, r: *mut types.Draw) {
-    let t: stream.State = stream.state(s, 64, 64)
-    let b: *mut types.Blend = &(*r).blend
-    let off: u32 = ~(*r).write_mask
-    var entry: u32 = ((off & 1) << 2) | (off & 2) | ((off >> 2) & 1) | (off & 8)
-    var summary: u32 = 0 // of the same state, for the pixel shader
-    if (*r).write_mask & 15 != 0 { summary = 1 << 30 }
-    if (*b).on {
-        entry = entry | BLEND_ON | ((*b).src << 26) | ((*b).dst << 21) | ((*b).how << 18) | ((*b).src_alpha << 13) | ((*b).dst_alpha << 8) | ((*b).how_alpha << 5)
-        summary = summary | (1 << 29) | ((*b).src_alpha << 24) | ((*b).dst_alpha << 19) | ((*b).src << 14) | ((*b).dst << 9)
-        if alpha_apart(b) {
-            rt.st32(t.map, 0, ALPHA_APART)
-            summary = summary | (1 << 7)
-        }
+    let t: stream.State = stream.state(s, 4 + types.TARGETS as u32 * 8, 64)
+    var writes: bool = false
+    var apart: u32 = 0
+    var k: usize = 0
+    while k < types.TARGETS {
+        let x: *mut types.Target = &(*r).target[k]
+        let off: u32 = ~(*x).write_mask
+        if (*x).write_mask != 0 { writes = true }
+        if (*x).blend.on && alpha_apart(&(*x).blend) { apart = ALPHA_APART }
+        rt.st32(t.map, 1 + k * 2, blend_bits(&(*x).blend) | ((off & 1) << 2) | (off & 2) | ((off >> 2) & 1) | (off & 8))
+        rt.st32(t.map, 2 + k * 2, COLOR_CLAMP)
+        k = k + 1
     }
-    rt.st32(t.map, 1, entry)
-    rt.st32(t.map, 2, COLOR_CLAMP)
+    rt.st32(t.map, 0, apart)
     put(s, BLEND_STATE, 1, t.offset | 1)
-    put(s, PS_BLEND, 1, summary)
+    put(s, PS_BLEND, 1, summary(&(*r).target[0], writes))
     let c: stream.State = stream.state(s, 64, 64)
-    rt.mem_copy(c.map + 8, (&(*b).constant[0]) as u64, 16)
+    rt.mem_copy(c.map + 8, (&(*r).blend_constant[0]) as u64, 16)
     put(s, COLOR_CALC_STATE, 1, c.offset | 1)
 }
 

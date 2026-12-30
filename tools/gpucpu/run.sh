@@ -24,7 +24,7 @@ mutant() { # <name> <file below lib/gpu/cpu> <sed expression>
     mutant nearplane clip.fi 's/if plane == 0 { return (\*v).z }/if plane == 0 { return 1.0 }/' &
     mutant farplane clip.fi 's/if plane == 1 { return (\*v).w - (\*v).z }/if plane == 1 { return 1.0 }/' &
     mutant eyeplane clip.fi 's/^const PLANES: u32 = 7/const PLANES: u32 = 0/' &
-    mutant edgecopy surface.fi 's/if (\*w).copied\[s\] { transfer(w, t, s, true) }//' &
+    mutant edgecopy surface.fi 's/if (\*w).copied\[k\] { transfer(w, t, \&(\*p).plane\[k\], k, true) }//' &
     mutant lastpixel link.fi 's/op.OP_ILE, (\*k).along, prog.ldin(p, op.T_I, IN_LAST)/op.OP_ILT, (*k).along, prog.ldin(p, op.T_I, IN_LAST)/' &
     mutant scissor raster.fi 's/x1: (\*r).rect.x1/x1: 100000/' &
     wait

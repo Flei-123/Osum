@@ -21,39 +21,64 @@ const WM_DEPTH_STENCIL: u32 = 0x784E0002
 const TYPE_2D: u32 = 1 << 29
 const TYPE_NULL: u32 = 7 << 29
 const DEPTH_WRITE: u32 = 1 << 28
-const D32_FLOAT_GEN9: u32 = 1 << 18
-const D32_FLOAT_GEN12: u32 = 1 << 24
+const D32_FLOAT: u32 = 1
+const D16_UNORM: u32 = 5
+const R16_UNORM: u32 = 266 // what surface.Image calls it
 const STENCIL_WRITE_GEN9: u32 = 1 << 27 // in the depth buffer command
 const STENCIL_ON_GEN9: u32 = 1 << 31
+const PACKED_SHIFT: u32 = 26 // see gfx.surface
 const STENCIL_WRITE_GEN12: u32 = 1 << 28
 
 // what the job uses now; the hardware wants its caches drained before that changes
-struct Bound { any: bool, depth: u64, stencil: u64 }
+struct Bound { any: bool, depth: u64, stencil: u64, part: u32 }
 
-fn none_bound() -> Bound { return Bound { any: false, depth: 0, stencil: 0 } }
+fn none_bound() -> Bound { return Bound { any: false, depth: 0, stencil: 0, part: 0 } }
 
 fn size(i: *mut surface.Image, gen12: bool) -> u32 {
     if gen12 { return (((*i).width - 1) << 1) | (((*i).height - 1) << 17) }
     return (((*i).width - 1) << 4) | (((*i).height - 1) << 18)
 }
 
-// distance to the next layer, of which there is none
-fn layer_rows(i: *mut surface.Image) -> u32 { return ((*i).height + 63) / 64 * 16 }
+// The fields are the same for depth and for the stencil of Gen12. A draw goes to one level of one slice, see select.
+fn describe(c: u64, i: *mut surface.Image, gen12: bool) {
+    rt.st32(c, 4, rt.ld32(c, 4) | size(i, gen12))
+    rt.st32(c, 6, (*i).all_levels << PACKED_SHIFT)
+    rt.st32(c, 7, rt.ld32(c, 7) | (*i).slice_rows / 4)
+}
+
+fn select(c: u64, i: *mut surface.Image, gen12: bool) {
+    if gen12 {
+        rt.st32(c, 5, rt.ld32(c, 5) | ((*i).slice << 8))
+        rt.st32(c, 7, (*i).level << 16)
+    } else {
+        rt.st32(c, 4, (*i).level)
+        rt.st32(c, 5, rt.ld32(c, 5) | ((*i).slice << 10))
+    }
+}
+
+fn depth_format(i: *mut surface.Image, gen12: bool) -> u32 {
+    var number: u32 = D32_FLOAT
+    if (*i).at != 0 && (*i).format == R16_UNORM { number = D16_UNORM }
+    if gen12 { return number << 24 }
+    return number << 18
+}
 
 fn depth_buffer(s: *mut stream.Stream, depth: *mut surface.Image, stencil: *mut surface.Image, gen12: bool) {
     let c: u64 = stream.command(s, DEPTH_BUFFER)
-    var kind: u32 = D32_FLOAT_GEN9
-    if gen12 { kind = D32_FLOAT_GEN12 }
+    var kind: u32 = depth_format(depth, gen12)
     rt.st32(c, 5, (*(*s).d).chip.cached)
     if (*depth).at != 0 {
         kind = kind | TYPE_2D | DEPTH_WRITE | ((*depth).pitch - 1)
         base.address(c, 2, (*depth).at)
-        rt.st32(c, 4, size(depth, gen12))
-        rt.st32(c, 7, layer_rows(depth))
+        select(c, depth, gen12)
+        describe(c, depth, gen12)
     } else if (*stencil).at != 0 {
-        // the size of the drawing area comes from here even without depth
-        kind = kind | TYPE_2D
-        rt.st32(c, 4, size(stencil, gen12))
+        // on Gen9 the stencil command has no size, the drawing area comes from here even without depth
+        select(c, stencil, gen12)
+        if gen12 { kind = kind | TYPE_NULL } else {
+            kind = kind | TYPE_2D
+            rt.st32(c, 4, rt.ld32(c, 4) | size(stencil, gen12))
+        }
     } else { kind = kind | TYPE_NULL }
     if !gen12 && (*stencil).at != 0 { kind = kind | STENCIL_WRITE_GEN9 }
     rt.st32(c, 1, kind)
@@ -64,7 +89,7 @@ fn stencil_buffer(s: *mut stream.Stream, i: *mut surface.Image, gen12: bool) {
     var header: u32 = STENCIL_GEN9
     if gen12 { header = STENCIL_GEN12 }
     let c: u64 = stream.command(s, header)
-    if gen12 { rt.st32(c, 5, attributes) }
+    if gen12 { rt.st32(c, 5, attributes) } else { rt.st32(c, 1, attributes << 22) }
     if (*i).at == 0 {
         if gen12 { rt.st32(c, 1, TYPE_NULL) }
         return
@@ -72,23 +97,29 @@ fn stencil_buffer(s: *mut stream.Stream, i: *mut surface.Image, gen12: bool) {
     base.address(c, 2, (*i).at)
     if gen12 {
         rt.st32(c, 1, TYPE_2D | STENCIL_WRITE_GEN12 | ((*i).pitch - 1))
-        rt.st32(c, 4, size(i, gen12))
-        rt.st32(c, 7, layer_rows(i))
+        select(c, i, gen12)
+        describe(c, i, gen12)
     } else {
         rt.st32(c, 1, STENCIL_ON_GEN9 | (attributes << 22) | ((*i).pitch - 1))
-        rt.st32(c, 4, layer_rows(i))
+        rt.st32(c, 4, (*i).slice_rows / 4)
     }
 }
 
+fn part_of(depth: *mut surface.Image, stencil: *mut surface.Image) -> u32 {
+    var i: *mut surface.Image = stencil
+    if (*depth).at != 0 { i = depth }
+    return ((*i).slice << 4) | (*i).level
+}
+
 fn bind(s: *mut stream.Stream, now: *mut Bound, depth: *mut surface.Image, stencil: *mut surface.Image) {
-    if (*now).any && (*now).depth == (*depth).at && (*now).stencil == (*stencil).at { return }
+    if (*now).any && (*now).depth == (*depth).at && (*now).stencil == (*stencil).at && (*now).part == part_of(depth, stencil) { return }
     if (*now).any { base.drain_depth(s) }
     let gen12: bool = (*(*s).d).chip.gen == chip.GEN12
     depth_buffer(s, depth, stencil, gen12)
     stencil_buffer(s, stencil, gen12)
     rt.st32(stream.command(s, HIER_DEPTH), 1, (*(*s).d).chip.cached << 25)
     stream.command(s, CLEAR_PARAMS)
-    *now = Bound { any: true, depth: (*depth).at, stencil: (*stencil).at }
+    *now = Bound { any: true, depth: (*depth).at, stencil: (*stencil).at, part: part_of(depth, stencil) }
 }
 
 // ---- how a draw uses them

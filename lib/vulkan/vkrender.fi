@@ -2,10 +2,13 @@
 // lib/vulkan/vkrender.fi -- executes the render pass commands of a command buffer: state, then triangles into lib/gpu/cpu.
 import std.rt
 import gpu.ir.eval
+import gpu.cpu.exec
 import gpu.cpu.link
 import gpu.cpu.raster
 import gpu.cpu.setup
 import gpu.cpu.state
+import gpu.cpu.surface
+import gpu.cpu.texture.lower
 import vulkan.vkassembly
 import vulkan.vkattach
 import vulkan.vkbind
@@ -16,6 +19,8 @@ import vulkan.vkkernel
 import vulkan.vkpipe
 import vulkan.vkquery
 import vulkan.vkstate
+import vulkan.vksubpass
+import vulkan.vktextured
 import vulkan.vkvariant
 import vulkan.vkvertex
 import vulkan.intel.draws
@@ -29,6 +34,7 @@ const POINT_COMPUTE: u64 = 1
 
 struct State {
     attachments: vkattach.Attachments,
+    pass: vksubpass.Pass,
     bindings: vkbind.Bindings,
     batch: vkvertex.Batch,
     memory: raster.Memory,
@@ -48,6 +54,7 @@ struct State {
 
 // everything one draw command shares between its batches
 struct Draw {
+    vertex: *mut exec.Exec,
     indices: vkvertex.Indices,
     source: vkvertex.Source,
     variant: *mut vkvariant.Variant,
@@ -60,7 +67,7 @@ fn rs_new() -> u64 {
     if at == 0 { return 0 }
     rt.mem_set(at, 0 as u8, size_of[State]())
     let s: *mut State = at as *mut State
-    vkattach.end(&(*s).attachments)
+    (*s).attachments = vkattach.attachments_none()
     (*s).chosen = vkstate.fixed_new()
     (*s).memory = raster.memory_new()
     let ready: bool = vkbind.bindings_new(&(*s).bindings) && vkbind.bindings_new(&(*s).kernel_bindings) && vkvertex.batch_new(&(*s).batch)
@@ -139,7 +146,7 @@ fn view_of(s: *mut State) -> setup.View {
 }
 
 fn rect_of(s: *mut State) -> raster.Rect {
-    var r: raster.Rect = vkattach.area_of(&(*s).attachments, (*s).attachments.area)
+    var r: raster.Rect = (*s).attachments.area
     if !(*s).has_scissor { return r }
     let x: i64 = (*s).scissor[0] as i64
     let y: i64 = (*s).scissor[1] as i64
@@ -155,13 +162,25 @@ fn rect_of(s: *mut State) -> raster.Rect {
 fn variant_of(s: *mut State) -> *mut vkvariant.Variant {
     let v: *mut vkvariant.Variants = &(*(*s).pipe).variants
     var fixed: state.Pixel = (*s).fixed.pixel
-    fixed.color = (*s).attachments.color_format
+    var k: usize = 0
+    while k < state.MAX_OUTPUTS {
+        if fixed.output[k].write_mask != 0 { fixed.output[k].format = (*s).attachments.view[k].format }
+        k = k + 1
+    }
     fixed.counts = (*s).query != 0
-    fixed.depth = fixed.depth && (*s).attachments.depth != 0
-    fixed.stencil = fixed.stencil && (*s).attachments.stencil != 0
-    var units: link.Units = (*v).units
+    fixed.depth = fixed.depth && (*s).attachments.view[vkattach.PLACE_DEPTH].image != 0
+    fixed.depth_format = (*s).attachments.view[vkattach.PLACE_DEPTH].format
+    fixed.stencil = fixed.stencil && (*s).attachments.view[vkattach.PLACE_STENCIL].image != 0
+    var units: lower.Units = (*v).units
     vkbind.describe_units(&(*s).bindings, &units)
     return vkvariant.find(v, &fixed, &units)
+}
+
+fn vertex_of(s: *mut State) -> *mut exec.Exec {
+    let v: *mut vktextured.Shader = &(*(*s).pipe).vertex
+    var units: lower.Units = (*v).units
+    vkbind.describe_units(&(*s).bindings, &units)
+    return vktextured.find(v, &units)
 }
 
 fn environment(s: *mut State, inputs: u64, outputs: u64) -> eval.Env {
@@ -173,10 +192,10 @@ fn environment(s: *mut State, inputs: u64, outputs: u64) -> eval.Env {
 
 fn raster_of(s: *mut State, v: *mut vkvariant.Variant, env: *mut eval.Env) -> raster.Raster {
     let fixed: *mut state.Pixel = &(*v).pixel
-    let uses: [bool; 3] = [(*fixed).color != state.FORMAT_NONE, (*fixed).depth, (*fixed).stencil]
+    var target: surface.Target = vkattach.on_cpu(&(*s).attachments, fixed)
     return raster.Raster {
-        target: vkattach.on_cpu(&(*s).attachments, uses), rect: rect_of(s), view: view_of(s), cull: (*s).fixed.cull, linked: &(*v).linked, shader: &(*v).shader, env: env,
-        m: &(*s).memory, uses: uses,
+        target: target, rect: rect_of(s), view: view_of(s), cull: (*s).fixed.cull, linked: &(*v).linked, shader: &(*v).shader, env: env,
+        m: &(*s).memory, planes: surface.planes_of(&target, fixed),
     }
 }
 
@@ -198,7 +217,7 @@ fn draw_batch(s: *mut State, d: *mut Draw, t0: u64, total: u64, instance: u32) -
         }
         t = t + 1
     }
-    vkvertex.shade(b, &(*d).source, &(*(*d).variant).linked, &(*d).vertex_env, instance)
+    vkvertex.shade(b, &(*d).source, (*d).vertex, &(*(*d).variant).linked, &(*d).vertex_env, instance)
     var k: usize = 0
     while k < n {
         var v: [u64; 3] = [corners[k], 0, 0]
@@ -215,7 +234,8 @@ fn draw_on_cpu(s: *mut State, r: *mut draws.Request) {
     let v: *mut vkvariant.Variant = variant_of(s)
     if v as u64 == 0 { return }
     var pixel_env: eval.Env = environment(s, (*s).memory.inputs, 0)
-    var d: Draw = Draw { indices: *(*r).indices, source: *(*r).source, variant: v, vertex_env: environment(s, 0, 0), raster: raster_of(s, v, &pixel_env) }
+    var d: Draw = Draw { vertex: vertex_of(s), indices: *(*r).indices, source: *(*r).source, variant: v, vertex_env: environment(s, 0, 0), raster: raster_of(s, v, &pixel_env) }
+    if d.vertex as u64 == 0 { return }
     var i: u64 = 0
     while i < (*r).instances {
         draw_instance(s, &d, (*r).count, ((*r).instance + i) as u32)
@@ -243,6 +263,7 @@ fn draw(s: *mut State, rec: u64, indexed: bool) {
     (*s).fixed = (*(*s).pipe).fixed
     vkstate.merge(&(*s).fixed, (*(*s).pipe).open, &(*s).chosen)
     if (*s).fixed.discard { return }
+    vkattach.flush(&(*s).attachments)
     vkbind.refresh(&(*s).bindings)
     var offset: i64 = 0
     var instance: u64 = rt.ld64(rec, 4)
@@ -272,7 +293,7 @@ fn draw_from(s: *mut State, at: u64, indexed: bool) {
         i = i + 1
     }
     if indexed {
-        rec[4] = (rt.ld32(at, 3) as i32 as i64) as u64
+        rec[4] = (rt.ld32(at, 3) as% i32 as i64) as% u64
         rec[5] = rt.ld32(at, 4) as u64
     }
     draw(s, (&rec[0]) as u64, indexed)
@@ -291,8 +312,10 @@ fn rs_exec(at: u64, op: u64, rec: u64) {
     if at == 0 { return }
     let s: *mut State = at as *mut State
     if op == vkcmd.OP_BEGIN_RENDERING { vkattach.begin(&(*s).attachments, rec) }
+    if op == vkcmd.OP_ATTACH { vkattach.attach_record(&(*s).attachments, rec) }
+    if op == vkcmd.OP_BEGIN_PASS { vksubpass.begin(&(*s).pass, &(*s).attachments, rec) }
+    if op == vkcmd.OP_NEXT_SUBPASS { vksubpass.next(&(*s).pass, &(*s).attachments) }
     if op == vkcmd.OP_END_RENDERING { vkattach.end(&(*s).attachments) }
-    if op == vkcmd.OP_BEGIN_STENCIL { vkattach.begin_stencil(&(*s).attachments, rec) }
     if op == vkcmd.OP_CLEAR_ATT { vkattach.clear_part(&(*s).attachments, rec) }
     if op == vkcmd.OP_BIND_PIPELINE { bind_pipeline(s, rec) }
     if op == vkcmd.OP_BIND_VERTEX { bind_vertex(s, rec) }

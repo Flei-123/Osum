@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/read.fi -- texture reads as gpu.ir: addressing, filtering and format conversion become part of the program.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.codec
+import gpu.cpu.state
+import gpu.cpu.texture.unit
+import gpu.cpu.texture.axis
+import gpu.cpu.texture.cube
+import gpu.cpu.texture.texel
+import gpu.cpu.texture.level
+
+export { read }
+
+// where a read looks, the same for every level
+struct Look { at: [u32; 3], slice: u32, hit: cube.Hit } // slice of a cube: its first face
+
+struct Reader { p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, look: Look }
+
+fn whole_layer(p: *mut prog.Prog, c: *mut texel.Call, v: u32) -> u32 {
+    let number: u32 = prog.un(p, op.OP_F2I, prog.un(p, op.OP_FRINT, v))
+    let last: u32 = prog.bin(p, op.OP_ISUB, unit.whole(p, (*c).unit, unit.LAYERS), prog.iconst(p, 1))
+    return prog.bin(p, op.OP_SMAX, prog.bin(p, op.OP_SMIN, number, last), prog.iconst(p, 0))
+}
+
+fn look_at(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> Look {
+    let a: *mut [u32; 4] = &(*c).at
+    let none: cube.Hit = cube.Hit { face: 0, side: [0 as u32; 2], negative: 0, across: 0, down: 0, along: 0, at: [0 as u32; 2] }
+    var r: Look = Look { at: [(*a)[0], (*a)[1], (*a)[2]], slice: op.NONE, hit: none }
+    if (*t).kind == state.KIND_2D && (*a)[2] != op.NONE { r.slice = whole_layer(p, c, (*a)[2]) }
+    if (*t).kind != state.KIND_CUBE { return r }
+    r.hit = cube.project(p, &r.at)
+    r.at = [r.hit.at[0], r.hit.at[1], op.NONE]
+    if (*a)[3] != op.NONE { r.slice = prog.bin(p, op.OP_IMUL, whole_layer(p, c, (*a)[3]), prog.iconst(p, 6)) }
+    return r
+}
+
+// ---- one level
+
+fn wrap_of(t: *mut state.Unit, k: usize) -> u32 {
+    if (*t).kind == state.KIND_CUBE { return state.WRAP_CLAMP }
+    if k == 0 { return (*t).wrap_u }
+    if k == 1 { return (*t).wrap_v }
+    return (*t).wrap_w
+}
+
+fn axis_of(r: *mut Reader, l: *mut unit.Level, k: usize, linear: bool) -> axis.Axis {
+    var q: axis.Question = axis.Question {
+        at: (*r).look.at[k], whole_pixels: (*(*r).t).whole_pixels, wrap: wrap_of((*r).t, k), offset: (*(*r).c).offset[k], count: (*l).size[k], linear: linear,
+    }
+    return axis.find((*r).p, &q)
+}
+
+fn both(p: *mut prog.Prog, a: u32, b: u32) -> u32 {
+    if a == op.NONE { return b }
+    return prog.bin(p, op.OP_BAND, a, b)
+}
+
+struct Axes { x: axis.Axis, y: axis.Axis, z: axis.Axis, linear: bool }
+
+fn axes_of(r: *mut Reader, l: *mut unit.Level, linear: bool) -> Axes {
+    let x: axis.Axis = axis_of(r, l, 0, linear)
+    let y: axis.Axis = axis_of(r, l, 1, linear)
+    if (*(*r).t).kind != state.KIND_3D { return Axes { x: x, y: y, z: x, linear: linear } }
+    return Axes { x: x, y: y, z: axis_of(r, l, 2, linear), linear: linear }
+}
+
+// filters go on across the edges of a face
+fn place_on_cube(r: *mut Reader, l: *mut unit.Level, a: *mut Axes, s: *mut texel.Spot, i: usize, j: usize, filters: bool) {
+    let p: *mut prog.Prog = (*r).p
+    var at: cube.Texel = cube.Texel { face: (*r).look.hit.face, x: (*s).x, y: (*s).y }
+    if filters { at = cube.texel(p, &(*r).look.hit, (*a).x.counted[i], (*a).y.counted[j], (*l).size[0]) }
+    *s = texel.Spot { x: at.x, y: at.y, slice: at.face, inside: op.NONE }
+    if (*r).look.slice != op.NONE { (*s).slice = prog.bin(p, op.OP_IADD, at.face, (*r).look.slice) }
+}
+
+fn tap(r: *mut Reader, l: *mut unit.Level, a: *mut Axes, i: usize, j: usize, k: usize) -> codec.Color {
+    let t: *mut state.Unit = (*r).t
+    var s: texel.Spot = texel.Spot { x: (*a).x.number[i], y: (*a).y.number[j], slice: (*r).look.slice, inside: op.NONE }
+    if (*t).kind == state.KIND_CUBE { place_on_cube(r, l, a, &s, i, j, (*a).linear) }
+    if wrap_of(t, 0) == state.WRAP_BORDER { s.inside = (*a).x.inside[i] }
+    if wrap_of(t, 1) == state.WRAP_BORDER { s.inside = both((*r).p, s.inside, (*a).y.inside[j]) }
+    if (*t).kind == state.KIND_3D {
+        s.slice = (*a).z.number[k]
+        if wrap_of(t, 2) == state.WRAP_BORDER { s.inside = both((*r).p, s.inside, (*a).z.inside[k]) }
+    }
+    return texel.read((*r).p, t, (*r).c, l, &s)
+}
+
+fn mix(p: *mut prog.Prog, a: codec.Color, b: codec.Color, weight: u32) -> codec.Color {
+    var r: codec.Color = a
+    var k: usize = 0
+    while k < 4 {
+        r.c[k] = prog.tri(p, op.OP_FMAD, prog.bin(p, op.OP_FSUB, b.c[k], a.c[k]), weight, a.c[k])
+        k = k + 1
+    }
+    return r
+}
+
+fn square(r: *mut Reader, l: *mut unit.Level, a: *mut Axes, k: usize) -> codec.Color {
+    let top: codec.Color = mix((*r).p, tap(r, l, a, 0, 0, k), tap(r, l, a, 1, 0, k), (*a).x.weight)
+    let bottom: codec.Color = mix((*r).p, tap(r, l, a, 0, 1, k), tap(r, l, a, 1, 1, k), (*a).x.weight)
+    return mix((*r).p, top, bottom, (*a).y.weight)
+}
+
+fn at_level(r: *mut Reader, number: u32, linear: bool) -> codec.Color {
+    var l: unit.Level = unit.level((*r).p, (*(*r).c).unit, number)
+    var a: Axes = axes_of(r, &l, linear)
+    if !linear { return tap(r, &l, &a, 0, 0, 0) }
+    if (*(*r).t).kind != state.KIND_3D { return square(r, &l, &a, 0) }
+    return mix((*r).p, square(r, &l, &a, 0), square(r, &l, &a, 1), a.z.weight)
+}
+
+// ---- kinds of reads
+
+fn choose(p: *mut prog.Prog, cond: u32, yes: codec.Color, no: codec.Color) -> codec.Color {
+    var r: codec.Color = yes
+    var k: usize = 0
+    while k < 4 {
+        r.c[k] = prog.sel(p, cond, yes.c[k], no.c[k])
+        k = k + 1
+    }
+    return r
+}
+
+fn filtered(r: *mut Reader) -> codec.Color {
+    let p: *mut prog.Prog = (*r).p
+    let t: *mut state.Unit = (*r).t
+    if !level.matters(t) { return at_level(r, op.NONE, (*t).mag_linear) }
+    let which: level.Choice = level.choose(p, t, (*r).c, &(*r).look.hit)
+    var small: codec.Color = at_level(r, which.level[0], (*t).min_linear)
+    if which.weight != op.NONE { small = mix(p, small, at_level(r, which.level[1], (*t).min_linear), which.weight) }
+    if (*t).mag_linear == (*t).min_linear { return small }
+    return choose(p, which.shrinks, small, at_level(r, op.NONE, (*t).mag_linear))
+}
+
+// one component of the four texels, in the order the specification counts them
+fn gathered(r: *mut Reader, component: u32) -> codec.Color {
+    var l: unit.Level = unit.level((*r).p, (*(*r).c).unit, op.NONE)
+    var a: Axes = axes_of(r, &l, true)
+    let across: [usize; 4] = [0, 1, 1, 0]
+    let down: [usize; 4] = [1, 1, 0, 0]
+    var out: codec.Color = codec.Color { c: [0 as u32; 4] }
+    var k: usize = 0
+    while k < 4 {
+        var v: codec.Color = tap(r, &l, &a, across[k], down[k], 0)
+        out.c[k] = texel.ordered((*r).p, (*r).t, &v, component)
+        k = k + 1
+    }
+    return out
+}
+
+fn below(p: *mut prog.Prog, all: u32, v: u32, count: u32) -> u32 { return both(p, all, prog.bin(p, op.OP_ULT, v, count)) }
+
+// whole numbers given as floats; outside of the image everything reads 0
+fn fetched(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.Color {
+    var number: [u32; 4] = [op.NONE; 4]
+    var k: usize = 0
+    while k < 3 {
+        if (*c).at[k] != op.NONE { number[k] = prog.bin(p, op.OP_IADD, prog.un(p, op.OP_F2I, (*c).at[k]), prog.iconst(p, (*c).offset[k] as% u32)) }
+        k = k + 1
+    }
+    let which: u32 = prog.un(p, op.OP_F2I, (*c).lod)
+    var inside: u32 = below(p, op.NONE, which, unit.whole(p, (*c).unit, unit.LEVELS))
+    var wanted: u32 = op.NONE
+    if (*t).levels { wanted = prog.sel(p, inside, which, prog.iconst(p, 0)) }
+    var l: unit.Level = unit.level(p, (*c).unit, wanted)
+    inside = below(p, below(p, inside, number[0], l.size[0]), number[1], l.size[1])
+    if number[2] != op.NONE {
+        var slices: u32 = l.size[2]
+        if (*t).kind == state.KIND_2D { slices = unit.whole(p, (*c).unit, unit.LAYERS) }
+        inside = below(p, inside, number[2], slices)
+    }
+    var s: texel.Spot = texel.Spot { x: number[0], y: number[1], slice: number[2], inside: op.NONE }
+    let zero: u32 = prog.fconst(p, 0.0f)
+    return choose(p, inside, texel.read(p, t, c, &l, &s), codec.Color { c: [zero; 4] })
+}
+
+fn read(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.Color {
+    if !(*t).bound { return texel.nothing(p) }
+    var v: codec.Color = codec.Color { c: [0 as u32; 4] }
+    if (*c).mode == prog.TEX_FETCH { v = fetched(p, t, c) }
+    else {
+        var r: Reader = Reader { p: p, t: t, c: c, look: look_at(p, t, c) }
+        if (*c).mode == prog.TEX_QUERY {
+            let l: [u32; 2] = level.query(p, t, c, &r.look.hit)
+            return codec.Color { c: [l[0], l[1], l[0], l[0]] }
+        }
+        if (*c).mode >= prog.TEX_GATHER { return gathered(&r, (*c).mode - prog.TEX_GATHER) }
+        v = filtered(&r)
+    }
+    var out: codec.Color = v
+    var k: u32 = 0
+    while k < 4 {
+        out.c[k as usize] = texel.ordered(p, t, &v, k)
+        k = k + 1
+    }
+    return out
+}

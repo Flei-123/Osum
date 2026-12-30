@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/clears.fi -- clears attachments on the GPU.
+import gpu.cpu.raster
+import gpu.gfx.draw.clear
+import gpu.gfx.draw.types
+import vulkan.vkview
+import vulkan.intel.engine
+import vulkan.intel.targets
+
+export { clear }
+
+const PLACE_DEPTH: u32 = 8
+const PLACE_STENCIL: u32 = 9
+const COLORS: u32 = 0xFF
+
+fn is_wanted(places: u32, k: u32) -> bool { return (places >> k) & 1 != 0 }
+
+fn all_supported(views: *mut [vkview.View; 10], places: u32) -> bool {
+    var k: u32 = 0
+    while k < 10 {
+        if is_wanted(places, k) && (*views)[k as usize].image != 0 && !targets.is_supported(&(*views)[k as usize]) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn number(bits: u32) -> f32 {
+    var b: u32 = bits
+    return *((&b) as u64 as *mut f32)
+}
+
+// one color with depth and stencil
+fn group(c: *mut clear.Clear, views: *mut [vkview.View; 10], places: u32, layer: u32, values: *mut [[u32; 4]; 10]) -> bool {
+    var k: u32 = 0
+    while k < PLACE_DEPTH {
+        if is_wanted(places, k) && (*views)[k as usize].image != 0 {
+            (*c).color = targets.target(&(*views)[k as usize], layer, true)
+            (*c).share = [number((*values)[k as usize][0]), number((*values)[k as usize][1]), number((*values)[k as usize][2]), number((*values)[k as usize][3])]
+        }
+        k = k + 1
+    }
+    if is_wanted(places, PLACE_DEPTH) && (*views)[PLACE_DEPTH as usize].image != 0 { (*c).depth = targets.target(&(*views)[PLACE_DEPTH as usize], layer, true) }
+    if is_wanted(places, PLACE_STENCIL) && (*views)[PLACE_STENCIL as usize].image != 0 { (*c).stencil = targets.target(&(*views)[PLACE_STENCIL as usize], layer, true) }
+    (*c).distance = number((*values)[PLACE_DEPTH as usize][0])
+    (*c).mark = (*values)[PLACE_STENCIL as usize][0] & 255
+    if (*c).color.at == 0 && (*c).depth.at == 0 && (*c).stencil.at == 0 { return true }
+    return engine.clear_images(c)
+}
+
+// false = the CPU has to do it, all of it
+fn clear(views: *mut [vkview.View; 10], places: u32, w: u32, h: u32, r: *mut raster.Rect, layer: u32, values: *mut [[u32; 4]; 10]) -> bool {
+    if !engine.present() || !all_supported(views, places) { return false }
+    let area: types.Area = types.Area { x0: (*r).x0, y0: (*r).y0, x1: (*r).x1, y1: (*r).y1 }
+    var rest: u32 = places
+    while rest != 0 {
+        let color: u32 = rest & COLORS
+        let now: u32 = (color & (~color +% 1)) | (rest & ~COLORS)
+        var c: clear.Clear = clear.clear_new(w, h, area)
+        if !group(&c, views, now, layer, values) { return false }
+        rest = rest & ~now
+    }
+    return true
+}

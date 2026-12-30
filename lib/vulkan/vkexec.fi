@@ -3,7 +3,7 @@ import std.rt
 
 import vulkan.vkobj
 import vulkan.vkres
-import vulkan.vkimage
+import vulkan.vkimagecopy
 import vulkan.vkcmd
 import vulkan.vkrender
 import vulkan.vkblit
@@ -16,22 +16,6 @@ export { vkQueueSubmit, vkQueueSubmit2, vkQueueWaitIdle, vkCmdExecuteCommands }
 
 const VK_DEVICE_LOST: i32 = -4
 const TIMELINE_SUBMIT: u32 = 1000207003
-
-fn float_at(p: u64, k: usize) -> f32 { return *((p + (k as u64) * 4) as *mut f32) }
-
-fn clear_pixel(format: u32, rec: u64) -> u32 {
-    let r: u32 = vkres.unorm8(float_at(rec + 16, 0))
-    let g: u32 = vkres.unorm8(float_at(rec + 16, 1))
-    let b: u32 = vkres.unorm8(float_at(rec + 16, 2))
-    let a: u32 = vkres.unorm8(float_at(rec + 16, 3))
-    if format == vkimage.BGRA8_UNORM { return b | (g << 8 as u32) | (r << 16 as u32) | (a << 24 as u32) }
-    return r | (g << 8 as u32) | (b << 16 as u32) | (a << 24 as u32)
-}
-
-fn exec_clear(rec: u64) {
-    let image: u64 = rt.ld64(rec, 1)
-    vkimage.fill(image, clear_pixel(vkimage.format(image), rec))
-}
 
 fn buf_range_ok(buf: u64, off: u64, len: u64) -> bool {
     let size: u64 = vkobj.obj_get(buf, vkobj.K_BUFFER, 2)
@@ -72,64 +56,21 @@ fn exec_fill(rec: u64) {
     }
 }
 
-// red alone is one byte in a buffer and a whole pixel in an image
-fn copy_red(image: u64, x: u64, y: u64, w: u64, h: u64, bytes: u64, pitch: u64, to_buffer: bool) {
-    let line: u64 = rt.heap_alloc((w * 4) as usize)
-    if line == 0 { return }
-    var row: u64 = 0
-    while row < h {
-        let at: u64 = bytes + row * pitch
-        if to_buffer { vkimage.transfer(image, x, y + row, w, 1, line, w * 4, false) }
-        var i: usize = 0
-        while i < w as usize {
-            if to_buffer { rt.st8(at, i, rt.ld8(line, i * 4)) } else { rt.st32(line, i, (rt.ld8(at, i) as u32) | 0xFF000000) }
-            i = i + 1
-        }
-        if !to_buffer { vkimage.transfer(image, x, y + row, w, 1, line, w * 4, true) }
-        row = row + 1
-    }
-    rt.heap_free(line, (w * 4) as usize)
-}
-
-// record: image, buffer, offset, pixels per row in the buffer (0 = w), x and y, w and h
-fn exec_image_copy(rec: u64, to_buffer: bool) {
-    let image: u64 = rt.ld64(rec, 1)
-    let buffer: u64 = rt.ld64(rec, 2)
-    let offset: u64 = rt.ld64(rec, 3)
-    var row_pixels: u64 = rt.ld64(rec, 4) & 0xFFFFFFFF
-    let x: u64 = rt.ld64(rec, 5) & 0xFFFFFFFF
-    let y: u64 = rt.ld64(rec, 5) >> 32
-    let w: u64 = rt.ld64(rec, 6) & 0xFFFFFFFF
-    let h: u64 = rt.ld64(rec, 6) >> 32
-    let base: u64 = vkres.buffer_at(buffer)
-    if !vkimage.has_memory(image) || base == 0 || w == 0 || h == 0 { return }
-    if x + w > vkimage.width(image) || y + h > vkimage.height(image) { return }
-    if row_pixels == 0 { row_pixels = w }
-    if row_pixels < w { return }
-    let red: bool = vkimage.format(image) == vkimage.R8_UNORM
-    var each: u64 = vkimage.bytes_per_pixel(vkimage.format(image))
-    if red { each = 1 }
-    if !buf_range_ok(buffer, offset, ((h - 1) * row_pixels + w) * each) { return }
-    if red { copy_red(image, x, y, w, h, base + offset, row_pixels, to_buffer) }
-    else { vkimage.transfer(image, x, y, w, h, base + offset, row_pixels * each, !to_buffer) }
-}
-
 // commands the CPU always carries out itself, on memory that earlier draws may still be writing
 fn touches_memory(op: u64) -> bool { return op <= vkcmd.OP_FILL || op == vkcmd.OP_BLIT || op >= vkcmd.OP_EVENT }
 
 fn exec_one(op: u64, rec: u64) {
     engine.finish()
-    if op == vkcmd.OP_CLEAR { exec_clear(rec) }
+    if op == vkcmd.OP_CLEAR { vkimagecopy.exec_clear(rec) }
     if op == vkcmd.OP_COPY_BUFFER { exec_copy_buffer(rec) }
-    if op == vkcmd.OP_IMAGE_TO_BUFFER { exec_image_copy(rec, true) }
-    if op == vkcmd.OP_BUFFER_TO_IMAGE { exec_image_copy(rec, false) }
+    if op == vkcmd.OP_IMAGE_TO_BUFFER { vkimagecopy.exec_buffer_copy(rec, true) }
+    if op == vkcmd.OP_BUFFER_TO_IMAGE { vkimagecopy.exec_buffer_copy(rec, false) }
     if op == vkcmd.OP_FILL { exec_fill(rec) }
     if op == vkcmd.OP_BLIT { vkblit.exec_blit(rec) }
     if op == vkcmd.OP_EVENT { vksync.exec_event(rec) }
     if op == vkcmd.OP_UPDATE { vktransfer.exec_update(rec) }
     if op == vkcmd.OP_COPY_RESULTS { vkquery.exec_copy_results(rec) }
-    if op == vkcmd.OP_COPY_IMAGE { vktransfer.exec_copy_image(rec) }
-    if op == vkcmd.OP_CLEAR_DEPTH_STENCIL { vktransfer.exec_clear_depth_stencil(rec) }
+    if op == vkcmd.OP_COPY_IMAGE { vkimagecopy.exec_image_copy(rec) }
 }
 
 // a secondary command buffer goes on in the render pass of the one that calls it

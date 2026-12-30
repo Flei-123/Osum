@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/cube.fi -- a direction -> the face of a cube it hits and the place on that face.
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { Hit, Texel, project, slopes, texel }
+
+struct Hit {
+    face: u32, // 0..5: +x -x +y -y +z -z
+    side: [u32; 2], // conditions: the largest component is z, otherwise y
+    negative: u32, // condition: it points away
+    across: u32, // direction along the face, not divided yet
+    down: u32,
+    along: u32, // length of the largest component
+    at: [u32; 2], // 0..1
+}
+
+fn neg(p: *mut prog.Prog, v: u32) -> u32 { return prog.un(p, op.OP_FNEG, v) }
+
+fn by_side(p: *mut prog.Prog, h: *mut Hit, x: u32, y: u32, z: u32) -> u32 { return prog.sel(p, (*h).side[0], z, prog.sel(p, (*h).side[1], y, x)) }
+
+// the two directions of a face, table of the Vulkan specification
+fn across(p: *mut prog.Prog, h: *mut Hit, d: *mut [u32; 3]) -> u32 {
+    let from_x: u32 = prog.sel(p, (*h).negative, (*d)[2], neg(p, (*d)[2]))
+    let from_z: u32 = prog.sel(p, (*h).negative, neg(p, (*d)[0]), (*d)[0])
+    return by_side(p, h, from_x, (*d)[0], from_z)
+}
+
+fn down(p: *mut prog.Prog, h: *mut Hit, d: *mut [u32; 3]) -> u32 {
+    let from_y: u32 = prog.sel(p, (*h).negative, neg(p, (*d)[2]), (*d)[2])
+    return by_side(p, h, neg(p, (*d)[1]), from_y, neg(p, (*d)[1]))
+}
+
+fn project(p: *mut prog.Prog, d: *mut [u32; 3]) -> Hit {
+    let zero: u32 = prog.fconst(p, 0.0f)
+    let x: u32 = prog.un(p, op.OP_FABS, (*d)[0])
+    let y: u32 = prog.un(p, op.OP_FABS, (*d)[1])
+    let z: u32 = prog.un(p, op.OP_FABS, (*d)[2])
+    let is_z: u32 = prog.bin(p, op.OP_FLE, prog.bin(p, op.OP_FMAX, x, y), z)
+    var h: Hit = Hit { face: 0, side: [is_z, prog.bin(p, op.OP_FLE, x, y)], negative: 0, across: 0, down: 0, along: 0, at: [0 as u32; 2] }
+    h.negative = prog.bin(p, op.OP_FLT, by_side(p, &h, (*d)[0], (*d)[1], (*d)[2]), zero)
+    h.along = by_side(p, &h, x, y, z)
+    h.across = across(p, &h, d)
+    h.down = down(p, &h, d)
+    let axis: u32 = by_side(p, &h, prog.iconst(p, 0), prog.iconst(p, 2), prog.iconst(p, 4))
+    h.face = prog.bin(p, op.OP_IADD, axis, prog.un(p, op.OP_B2I, h.negative))
+    h.at = [on_face(p, h.across, h.along), on_face(p, h.down, h.along)]
+    return h
+}
+
+struct Texel { face: u32, x: u32, y: u32 }
+
+fn from_middle(p: *mut prog.Prog, i: u32, count: u32) -> u32 {
+    let twice: u32 = prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_SHL, i, prog.iconst(p, 1)), prog.iconst(p, 1))
+    return prog.un(p, op.OP_I2F, prog.bin(p, op.OP_ISUB, twice, count))
+}
+
+fn number(p: *mut prog.Prog, v: u32, count: u32) -> u32 {
+    let last: u32 = prog.bin(p, op.OP_ISUB, count, prog.iconst(p, 1))
+    let i: u32 = prog.bin(p, op.OP_SAR, prog.bin(p, op.OP_IADD, prog.un(p, op.OP_F2I, v), last), prog.iconst(p, 1))
+    return prog.bin(p, op.OP_SMAX, prog.bin(p, op.OP_SMIN, i, last), prog.iconst(p, 0))
+}
+
+// A texel of the face that was hit, or up to one step outside of it: that one lies on a neighbouring face. Its middle, seen as a direction,
+// is projected again; whole numbers in halves of a texel make that exact.
+fn texel(p: *mut prog.Prog, h: *mut Hit, x: u32, y: u32, count: u32) -> Texel {
+    let s: u32 = from_middle(p, x, count)
+    let t: u32 = from_middle(p, y, count)
+    let edge: u32 = prog.un(p, op.OP_I2F, count)
+    let along: u32 = prog.sel(p, (*h).negative, neg(p, edge), edge)
+    let turned_s: u32 = prog.sel(p, (*h).negative, neg(p, s), s)
+    var d: [u32; 3] = [
+        by_side(p, h, along, s, turned_s), by_side(p, h, neg(p, t), along, neg(p, t)),
+        by_side(p, h, neg(p, turned_s), prog.sel(p, (*h).negative, neg(p, t), t), along),
+    ]
+    let there: Hit = project(p, &d)
+    return Texel { face: there.face, x: number(p, there.across, count), y: number(p, there.down, count) }
+}
+
+fn on_face(p: *mut prog.Prog, v: u32, along: u32) -> u32 {
+    let half: u32 = prog.fconst(p, 0.5f)
+    return prog.tri(p, op.OP_FMAD, prog.bin(p, op.OP_FDIV, v, along), half, half)
+}
+
+// How the place on the face changes when the direction changes by `step`. The differences of the places themselves are useless where
+// neighbouring pixels hit different faces.
+fn slopes(p: *mut prog.Prog, h: *mut Hit, step: *mut [u32; 3]) -> [u32; 2] {
+    let signed: u32 = by_side(p, h, (*step)[0], (*step)[1], (*step)[2])
+    let along: u32 = prog.sel(p, (*h).negative, neg(p, signed), signed)
+    let scale: u32 = prog.bin(p, op.OP_FDIV, prog.fconst(p, 0.5f), (*h).along)
+    return [slope(p, h, across(p, h, step), (*h).across, along, scale), slope(p, h, down(p, h, step), (*h).down, along, scale)]
+}
+
+fn slope(p: *mut prog.Prog, h: *mut Hit, step: u32, value: u32, along: u32, scale: u32) -> u32 {
+    let turned: u32 = prog.bin(p, op.OP_FMUL, prog.bin(p, op.OP_FDIV, value, (*h).along), along)
+    return prog.bin(p, op.OP_FMUL, prog.bin(p, op.OP_FSUB, step, turned), scale)
+}

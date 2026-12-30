@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkshader.fi -- shader modules and their translation into gpu.ir.
 import std.rt
+import std.io
 import spirv.parse
 import spirv.validate
 import spirv.ir.specialize
@@ -53,15 +54,30 @@ fn open_module(module: u64, constants: u64, m: *mut parse.Module) -> bool {
     if own == 0 { return false }
     rt.mem_copy(own, words, size)
     specialize.apply(own, size / 4, constants)
-    let fine: bool = parse.module_open(m, own, size / 4) == 0 && validate.validate(m) == 0
+    var code: u32 = parse.module_open(m, own, size / 4)
+    if code == 0 { code = validate.validate(m) }
     rt.heap_free(own, size)
-    return fine
+    if code != 0 { explain(m, code, (*m).err_pos as usize) }
+    return code == 0
+}
+
+// for whoever wonders why a pipeline could not be created
+fn explain(m: *mut parse.Module, code: u32, pos: usize) {
+    var opcode: u32 = 0
+    if pos != 0 { opcode = parse.op_at(m, pos) }
+    io.fmt_eprint(f"nunatak: shader refused, reason {code} at instruction {opcode} in word {pos}\n")
+}
+
+fn translated(m: *mut parse.Module, model: u32, slots: u64, p: *mut prog.Prog) -> bool {
+    let r: translate.Result = translate.translate(m, model, slots, p)
+    if r.code != 0 { explain(m, r.code, r.at as usize) }
+    return r.code == 0
 }
 
 // slots: vklayout.table. model: translate.VERTEX or FRAGMENT; interpolation: interface.SLOTS bytes or 0. The caller frees p, also after a failure.
 fn translate_module(module: u64, model: u32, constants: u64, slots: u64, p: *mut prog.Prog, interpolation: u64) -> bool {
     var m: parse.Module = parse.module_zero()
-    var ok: bool = open_module(module, constants, &m) && translate.translate(&m, model, slots, p).code == 0
+    var ok: bool = open_module(module, constants, &m) && translated(&m, model, slots, p)
     if ok && interpolation != 0 { ok = interface.interpolation(&m, interpolation) }
     parse.module_close(&m)
     return ok
@@ -70,7 +86,7 @@ fn translate_module(module: u64, model: u32, constants: u64, slots: u64, p: *mut
 // a compute shader and the size of its workgroups
 fn translate_kernel(module: u64, constants: u64, slots: u64, p: *mut prog.Prog, local: *mut [u32; 3]) -> bool {
     var m: parse.Module = parse.module_zero()
-    let ok: bool = open_module(module, constants, &m) && translate.translate(&m, translate.COMPUTE, slots, p).code == 0
+    let ok: bool = open_module(module, constants, &m) && translated(&m, translate.COMPUTE, slots, p)
     if ok { *local = workgroup.local_size(&m) }
     parse.module_close(&m)
     return ok

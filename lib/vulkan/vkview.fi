@@ -1,40 +1,133 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkview.fi -- image views: which part of an image somebody means, and in which format. Samplers: vksampler.fi.
 import std.rt
+import gpu.pixel.format
+import gpu.pixel.sheet
+import gpu.cpu.state
 import vulkan.vkobj
+import vulkan.vkimage
 
-export { vkCreateImageView, vkDestroyImageView, vkCreateSampler, vkDestroySampler }
+export { vkCreateImageView, vkDestroyImageView, View, view_none, view_of, aspect_of, width, height, slices_at }
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_INITIALIZATION_FAILED: i32 = -3
+const REMAINING: u32 = 0xFFFFFFFF
+
+// VkImageViewType
+const VIEW_3D: u32 = 2
+const VIEW_CUBE: u32 = 3
+const VIEW_CUBE_ARRAY: u32 = 6
+
+// fields of a K_VIEW object
+const IMAGE: usize = 0
+const FORMAT: usize = 1
+const KIND: usize = 2
+const ORDER: usize = 3
+const LEVEL: usize = 4
+const LEVELS: usize = 5
+const SLICE: usize = 6
+const SLICES: usize = 7
+const ASPECTS: usize = 8
+
+struct View {
+    image: u64, // 0 = none, or one without memory
+    format: u32,
+    kind: u32, // state.KIND_*
+    order: u32, // of the components, see state.Unit
+    level: u32,
+    levels: u32,
+    slice: u32,
+    slices: u32,
+}
+
+fn view_none() -> View { return View { image: 0, format: 0, kind: state.KIND_2D, order: state.SAME_ORDER, level: 0, levels: 0, slice: 0, slices: 0 } }
+
+// VkComponentSwizzle: the same one, zero, one, r g b a
+fn order_of(components: u64) -> u32 {
+    var order: u32 = 0
+    var k: u32 = 0
+    while k < 4 {
+        let c: u32 = rt.ld32(components, k as usize)
+        var from: u32 = k
+        if c == 1 || c == 2 { from = c + 3 }
+        if c > 2 { from = c - 3 }
+        order = order | (from << (k * 4))
+        k = k + 1
+    }
+    return order
+}
+
+fn kind_of(view_type: u32) -> u32 {
+    if view_type == VIEW_3D { return state.KIND_3D }
+    if view_type == VIEW_CUBE || view_type == VIEW_CUBE_ARRAY { return state.KIND_CUBE }
+    return state.KIND_2D
+}
+
+fn rest(count: u32, first: u32, all: u32) -> u32 {
+    if first >= all { return 0 }
+    if count == REMAINING || count > all - first { return all - first }
+    return count
+}
 
 #[export_c]
 fn vkCreateImageView(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let img: u64 = rt.ld64(info + 24 as u64, 0)
-    if vkobj.obj_addr(img, vkobj.K_IMAGE) == 0 as u64 { return -3 }
+    let image: u64 = rt.ld64(info, 3)
+    if vkobj.obj_addr(image, vkobj.K_IMAGE) == 0 { return VK_INITIALIZATION_FAILED }
     let h: u64 = vkobj.obj_new(vkobj.K_VIEW)
-    if h == 0 as u64 { return -1 }
-    vkobj.obj_set(h, vkobj.K_VIEW, 0, img)
-    vkobj.obj_set(h, vkobj.K_VIEW, 1, rt.ld32(info + 36 as u64, 0) as u64)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    let kind: u32 = kind_of(rt.ld32(info, 8))
+    var s: sheet.Sheet = vkimage.sheet_of(image)
+    var first: u32 = rt.ld32(info, 17)
+    var slices: u32 = rest(rt.ld32(info, 18), first, s.slices)
+    if kind == state.KIND_3D {
+        first = 0
+        slices = s.slices
+    }
+    let values: [u32; 9] = [
+        0, rt.ld32(info, 9), kind, order_of(info + 40), rt.ld32(info, 15), rest(rt.ld32(info, 16), rt.ld32(info, 15), s.levels), first, slices, rt.ld32(info, 14),
+    ]
+    vkobj.obj_set(h, vkobj.K_VIEW, IMAGE, image)
+    var k: usize = FORMAT
+    while k <= ASPECTS {
+        vkobj.obj_set(h, vkobj.K_VIEW, k, values[k] as u64)
+        k = k + 1
+    }
     rt.st64(out, 0, h)
     return 0
 }
 
 #[export_c]
-fn vkDestroyImageView(dev: u64, view: u64, alloc: u64) {
-    vkobj.obj_free(view, vkobj.K_VIEW)
+fn vkDestroyImageView(dev: u64, view: u64, alloc: u64) { vkobj.obj_free(view, vkobj.K_VIEW) }
+
+fn field(h: u64, k: usize) -> u32 { return vkobj.obj_get(h, vkobj.K_VIEW, k) as u32 }
+
+// the part of the view that stores one aspect; image = 0 when it has none or no memory
+fn aspect_of(h: u64, aspect: u32) -> View {
+    let whole: u64 = vkobj.obj_get(h, vkobj.K_VIEW, IMAGE)
+    let image: u64 = vkimage.plane(whole, aspect)
+    if field(h, ASPECTS) & aspect == 0 || !vkimage.has_memory(image) { return view_none() }
+    var f: u32 = field(h, FORMAT)
+    if aspect != vkimage.COLOR { f = vkimage.format_of(image) }
+    if (aspect == vkimage.STENCIL) != (f == format.S8_UINT) { return view_none() }
+    return View {
+        image: image, format: f, kind: field(h, KIND), order: field(h, ORDER), level: field(h, LEVEL), levels: field(h, LEVELS), slice: field(h, SLICE),
+        slices: field(h, SLICES),
+    }
 }
 
-#[export_c]
-fn vkCreateSampler(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let h: u64 = vkobj.obj_new(vkobj.K_SAMPLER)
-    if h == 0 as u64 { return -1 }
-    vkobj.obj_set(h, vkobj.K_SAMPLER, 0, rt.ld32(info + 20 as u64, 0) as u64)
-    vkobj.obj_set(h, vkobj.K_SAMPLER, 1, rt.ld32(info + 24 as u64, 0) as u64)
-    vkobj.obj_set(h, vkobj.K_SAMPLER, 2, rt.ld32(info + 32 as u64, 0) as u64)
-    vkobj.obj_set(h, vkobj.K_SAMPLER, 3, rt.ld32(info + 36 as u64, 0) as u64)
-    vkobj.obj_set(h, vkobj.K_SAMPLER, 4, rt.ld32(info + 72 as u64, 0) as u64)
-    rt.st64(out, 0, h)
-    return 0
+// what a shader reads: of depth and stencil the one the view names, or depth
+fn view_of(h: u64) -> View {
+    let aspects: u32 = field(h, ASPECTS)
+    if aspects & vkimage.COLOR != 0 { return aspect_of(h, vkimage.COLOR) }
+    if aspects & vkimage.DEPTH != 0 { return aspect_of(h, vkimage.DEPTH) }
+    return aspect_of(h, vkimage.STENCIL)
 }
 
-#[export_c]
-fn vkDestroySampler(dev: u64, sampler: u64, alloc: u64) {
-    vkobj.obj_free(sampler, vkobj.K_SAMPLER)
+fn width(v: *mut View) -> u32 { return sheet.level_size(vkimage.width((*v).image) as u32, (*v).level) }
+fn height(v: *mut View) -> u32 { return sheet.level_size(vkimage.height((*v).image) as u32, (*v).level) }
+
+// smaller levels of a volume have fewer slices
+fn slices_at(v: *mut View, level: u32) -> u32 {
+    if (*v).kind == state.KIND_3D { return sheet.level_size((*v).slices, (*v).level + level) }
+    return (*v).slices
 }

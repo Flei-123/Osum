@@ -91,23 +91,51 @@ fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
 
 // ---- sampler
 
+// what the row of values means
+struct Layout { reference: bool, level: bool, gather: bool }
+
+fn layout_of(m: *mut Machine, message: u32) -> Layout {
+    if message == 0 || message == 24 { return Layout { reference: false, level: false, gather: false } }
+    if message == 1 || message == 2 { return Layout { reference: false, level: true, gather: false } }
+    if message == 3 || message == 25 { return Layout { reference: true, level: false, gather: false } }
+    if message == 5 || message == 6 { return Layout { reference: true, level: true, gather: false } }
+    if message != 8 && message != 16 { (*m).fault = E_MESSAGE }
+    return Layout { reference: message == 16, level: false, gather: true }
+}
+
+// offsets and component as in the instructions of gpu.ir.prog
+fn details(m: *mut Machine, x: *mut inst.Inst, l: *mut Layout) -> u32 {
+    var bits: u32 = 0
+    if (*x).header { bits = (*m).grf[((*x).a.nr * 8 + 2) as usize] }
+    var imm: u32 = ((bits >> 8) & 15) << 20 | (((bits >> 4) & 15) << 24) | ((bits & 15) << 28)
+    if (*l).gather { imm = imm | ((4 + ((bits >> 16) & 3)) << 16) }
+    return imm
+}
+
 fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
-    let message: u32 = ((*x).desc >> 12) & 31
-    var first: u32 = 0
-    if message == 1 || message == 2 { first = 1 }
+    var layout: Layout = layout_of(m, ((*x).desc >> 12) & 31)
+    var values: inst.Reg = (*x).a
+    if (*x).header { values.nr = values.nr + 1 }
+    let count: u32 = ((*x).a_len - (*x).header as u32) / (*m).wide
+    let level: u32 = layout.reference as u32
+    let first: u32 = level + layout.level as u32
     var args: [u32; 32] = [0 as u32; 32]
     var out: [u32; 32] = [0 as u32; 32]
     var l: u32 = 0
     while l < 8 {
-        args[l as usize] = word(m, (*x).a, first, half * 8 + l)
-        args[(8 + l) as usize] = word(m, (*x).a, first + 1, half * 8 + l)
+        var k: u32 = 0
+        while k < 3 && first + k < count {
+            args[(k * 8 + l) as usize] = word(m, values, first + k, half * 8 + l)
+            k = k + 1
+        }
+        if layout.level { args[(24 + l) as usize] = word(m, values, level, half * 8 + l) }
         l = l + 1
     }
     let e: *mut eval.Env = env_of(m, half * 8)
     let image: u32 = (*(*m).shader).surface[((*x).desc & 255) as usize]
     let sampler: u32 = (*(*m).shader).sampler[(((*x).desc >> 8) & 15) as usize]
     let f: fn(u64, u32, u64, u64) -> u64 = (*e).tex as fn(u64, u32, u64, u64) -> u64
-    f((*e).tex_ctx, (image & 255) | sampler << 8, (&args[0]) as u64, (&out[0]) as u64)
+    f((*e).tex_ctx, (image & 255) | sampler << 8 | details(m, x, &layout), (&args[0]) as u64, (&out[0]) as u64)
     var k: u32 = 0
     while k < 32 {
         let to: u32 = ((*x).dst.nr + (k / 8) * (*m).wide + half) * 8 + k % 8

@@ -1,174 +1,199 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vkattach.fi -- attachments of the running render pass: binding, load operations and clears.
+// lib/vulkan/vkattach.fi -- the attachments of the running render pass: colors, depth and stencil, and clearing them.
+//
+// Clears at the start of a pass wait until something is drawn, so that the GPU can do all of them at once.
 import std.rt
+import gpu.pixel.format
+import gpu.pixel.sheet
 import gpu.cpu.raster
-import gpu.cpu.surface
 import gpu.cpu.state
-import gpu.gfx.draw.clear
-import gpu.gfx.draw.types
-import vulkan.vkobj
-import vulkan.vkres
+import gpu.cpu.surface
 import vulkan.vkimage
+import vulkan.vkpixel
+import vulkan.vkview
+import vulkan.intel.clears
 import vulkan.intel.engine
-import vulkan.intel.targets
 
-export { Attachments, begin, begin_stencil, end, clear_part, area_of, on_cpu }
+export { Attachments, attachments_none, start, begin, attach, attach_record, end, flush, clear_part, rect_of, on_cpu, PLACES, PLACE_DEPTH, PLACE_STENCIL, LOAD_CLEAR }
 
-const LOAD_CLEAR: u64 = 1
-const ASPECT_COLOR: u64 = 1
-const ASPECT_DEPTH: u64 = 2
-const ASPECT_STENCIL: u64 = 4
+const LOAD_CLEAR: u32 = 1
+const PLACE_DEPTH: usize = 8 // the first eight are colors
+const PLACE_STENCIL: usize = 9
+const PLACES: usize = 10
 
 struct Attachments {
     open: bool,
-    color: u64, // images with memory, all of the same size, 0 = none
-    depth: u64,
-    stencil: u64,
-    w: i64,
+    view: [vkview.View; 10],
+    w: i64, // of the smallest one
     h: i64,
-    color_format: u32, // state.FORMAT_*
-    area: u64, // render area as recorded: x, y, width, height with 16 bits each; width 0 = everything
+    layers: u32,
+    area: raster.Rect,
+    waiting: u32, // places that are still to be cleared, one bit each
+    value: [[u32; 4]; 10], // to clear them with, depth and stencil in the first word
 }
 
-// what a clear writes
-struct Values { color: [f32; 4], depth: f32, stencil: u32 }
+fn attachments_none() -> Attachments {
+    return Attachments {
+        open: false, view: [vkview.view_none(); 10], w: 0, h: 0, layers: 1, area: raster.Rect { x0: 0, y0: 0, x1: -1, y1: -1 }, waiting: 0,
+        value: [[0 as u32; 4]; 10],
+    }
+}
 
-// clip a recorded area against the attachments
-fn area_of(a: *mut Attachments, area: u64) -> raster.Rect {
-    var r: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: (*a).w - 1, y1: (*a).h - 1 }
-    if area >> 32 == 0 { return r }
-    r.x0 = (area & 0xFFFF) as i64
-    r.y0 = ((area >> 16) & 0xFFFF) as i64
-    let right: i64 = r.x0 + (((area >> 32) & 0xFFFF) as i64) - 1
-    let bottom: i64 = r.y0 + ((area >> 48) as i64) - 1
-    if right < r.x1 { r.x1 = right }
-    if bottom < r.y1 { r.y1 = bottom }
+// a rectangle as commands give it: x and y, width and height
+fn rect_of(corner: u64, size: u64) -> raster.Rect {
+    let x: i64 = (corner & 0xFFFFFFFF) as u32 as% i32 as i64
+    let y: i64 = (corner >> 32) as u32 as% i32 as i64
+    return raster.Rect { x0: x, y0: y, x1: x + (size & 0xFFFFFFFF) as i64 - 1, y1: y + (size >> 32) as i64 - 1 }
+}
+
+fn common(a: *mut raster.Rect, b: *mut raster.Rect) -> raster.Rect {
+    var r: raster.Rect = *a
+    if (*b).x0 > r.x0 { r.x0 = (*b).x0 }
+    if (*b).y0 > r.y0 { r.y0 = (*b).y0 }
+    if (*b).x1 < r.x1 { r.x1 = (*b).x1 }
+    if (*b).y1 < r.y1 { r.y1 = (*b).y1 }
     return r
 }
 
-// the pixels for the CPU renderer, which writes to the ones it uses
-fn on_cpu(a: *mut Attachments, uses: [bool; 3]) -> surface.Target {
-    var t: surface.Target = surface.Target { color: 0, depth: 0, stencil: 0, w: (*a).w, h: (*a).h }
-    if uses[0] { t.color = vkimage.rows_for_cpu((*a).color, true) }
-    if uses[1] { t.depth = vkimage.rows_for_cpu((*a).depth, true) }
-    if uses[2] { t.stencil = vkimage.rows_for_cpu((*a).stencil, true) }
+fn start(a: *mut Attachments, area: raster.Rect, layers: u32) {
+    engine.barrier()
+    *a = attachments_none()
+    (*a).open = true
+    (*a).area = area
+    (*a).layers = layers
+    (*a).w = area.x1 + 1
+    (*a).h = area.y1 + 1
+}
+
+// record: corner, size, layers
+fn begin(a: *mut Attachments, rec: u64) { start(a, rect_of(rt.ld64(rec, 1), rt.ld64(rec, 2)), rt.ld64(rec, 3) as u32) }
+
+fn aspect_at(place: usize) -> u32 {
+    if place == PLACE_DEPTH { return vkimage.DEPTH }
+    if place == PLACE_STENCIL { return vkimage.STENCIL }
+    return vkimage.COLOR
+}
+
+fn is_first(a: *mut Attachments) -> bool {
+    var k: usize = 0
+    while k < PLACES {
+        if (*a).view[k].image != 0 { return false }
+        k = k + 1
+    }
+    return true
+}
+
+// clear: 0, or address of the value
+fn attach(a: *mut Attachments, place: usize, handle: u64, clear: u64) {
+    var v: vkview.View = vkview.aspect_of(handle, aspect_at(place))
+    if v.image == 0 { return }
+    let w: i64 = vkview.width(&v) as i64
+    let h: i64 = vkview.height(&v) as i64
+    let first: bool = is_first(a)
+    if first || w < (*a).w { (*a).w = w }
+    if first || h < (*a).h { (*a).h = h }
+    var all: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: (*a).w - 1, y1: (*a).h - 1 }
+    (*a).area = common(&(*a).area, &all)
+    (*a).view[place] = v
+    if clear == 0 { return }
+    (*a).waiting = (*a).waiting | ((1 as u32) << (place as u32))
+    rt.mem_copy((&(*a).value[place][0]) as u64, clear, 16)
+}
+
+// record: place (upper half: load operation), view, value to clear with
+fn attach_record(a: *mut Attachments, rec: u64) {
+    var clear: u64 = 0
+    if rt.ld32(rec, 3) == LOAD_CLEAR { clear = rec + 24 }
+    attach(a, (rt.ld64(rec, 1) & 15) as usize, rt.ld64(rec, 2), clear)
+}
+
+fn end(a: *mut Attachments) {
+    flush(a)
+    (*a).open = false
+}
+
+// ---- pixels
+
+fn slice_on_cpu(v: *mut vkview.View) -> surface.Attachment {
+    let image: u64 = (*v).image
+    if image == 0 { return surface.attachment_none() }
+    let rows: u64 = vkimage.rows_for_cpu(image, true)
+    if rows == 0 { return surface.attachment_none() }
+    var s: sheet.Sheet = vkimage.sheet_of(image)
+    let at: sheet.Place = sheet.place(&s, (*v).level, (*v).slice)
+    let pitch: u64 = sheet.row_bytes(&s)
+    return surface.Attachment { at: rows + (at.y as u64) * pitch + (at.x as u64) * vkimage.bytes_per_unit(image), pitch: pitch, format: (*v).format }
+}
+
+// the pixels for the CPU renderer, which writes to the ones the program uses
+fn on_cpu(a: *mut Attachments, s: *mut state.Pixel) -> surface.Target {
+    var t: surface.Target = surface.target_new((*a).w, (*a).h)
+    var k: usize = 0
+    while k < state.MAX_OUTPUTS {
+        if (*s).output[k].format != state.NO_FORMAT { t.color[k] = slice_on_cpu(&(*a).view[k]) }
+        k = k + 1
+    }
+    if (*s).depth { t.depth = slice_on_cpu(&(*a).view[PLACE_DEPTH]) }
+    if (*s).stencil { t.stencil = slice_on_cpu(&(*a).view[PLACE_STENCIL]) }
     return t
 }
 
 // ---- clears
 
-fn fill_words(a: *mut Attachments, image: u64, r: *mut raster.Rect, v: u32) {
-    let first: u64 = vkimage.rows_for_cpu(image, true) + (((*r).y0 * (*a).w + (*r).x0) as u64) * 4
-    let n: usize = ((*r).x1 - (*r).x0 + 1) as usize
-    var i: usize = 0
-    while i < n {
-        rt.st32(first, i, v)
-        i = i + 1
+fn clear_on_cpu(v: *mut vkview.View, r: *mut raster.Rect, layer: u32, value: *mut [u32; 4]) {
+    if (*v).image == 0 || !engine.cpu_may_draw("a clear") { return }
+    var x: vkpixel.Pixel = vkpixel.encode((*v).format, value)
+    var p: vkimage.Part = vkimage.Part {
+        level: (*v).level, slice: (*v).slice + layer, x: (*r).x0 as u32, y: (*r).y0 as u32, w: ((*r).x1 - (*r).x0 + 1) as u32,
+        h: ((*r).y1 - (*r).y0 + 1) as u32,
     }
-    var row: u64 = 1
-    while row <= ((*r).y1 - (*r).y0) as u64 {
-        rt.mem_copy(first + row * ((*a).w as u64) * 4, first, n * 4)
-        row = row + 1
-    }
+    vkpixel.fill((*v).image, &p, &x)
 }
 
-fn fill_bytes(a: *mut Attachments, image: u64, r: *mut raster.Rect, v: u8) {
-    let base: u64 = vkimage.rows_for_cpu(image, true)
-    var y: i64 = (*r).y0
-    while y <= (*r).y1 {
-        rt.mem_set(base + ((y * (*a).w + (*r).x0) as u64), v, ((*r).x1 - (*r).x0 + 1) as usize)
-        y = y + 1
+fn clear_layer(a: *mut Attachments, places: u32, r: *mut raster.Rect, layer: u32, values: *mut [[u32; 4]; 10]) {
+    if clears.clear(&(*a).view, places, (*a).w as u32, (*a).h as u32, r, layer, values) { return }
+    var k: usize = 0
+    while k < PLACES {
+        if (places >> (k as u32)) & 1 != 0 { clear_on_cpu(&(*a).view[k], r, layer, &(*values)[k]) }
+        k = k + 1
     }
 }
 
-// pixel word of the color attachment
-fn color_word(a: *mut Attachments, c: *mut [f32; 4]) -> u32 {
-    let red: u32 = vkres.unorm8((*c)[0])
-    let blue: u32 = vkres.unorm8((*c)[2])
-    let rest: u32 = (vkres.unorm8((*c)[1]) << 8) | (vkres.unorm8((*c)[3]) << 24)
-    if (*a).color_format == state.FORMAT_BGRA8 { return blue | (red << 16) | rest }
-    return red | (blue << 16) | rest
-}
-
-fn clear_on_cpu(a: *mut Attachments, aspects: u64, r: *mut raster.Rect, v: *mut Values) {
-    if aspects & ASPECT_COLOR != 0 { fill_words(a, (*a).color, r, color_word(a, &(*v).color)) }
-    if aspects & ASPECT_DEPTH != 0 { fill_words(a, (*a).depth, r, rt.ld32((&(*v).depth) as u64, 0)) }
-    if aspects & ASPECT_STENCIL != 0 { fill_bytes(a, (*a).stencil, r, ((*v).stencil & 255) as u8) }
-}
-
-fn clear_on_gpu(a: *mut Attachments, aspects: u64, r: *mut raster.Rect, v: *mut Values) -> bool {
-    if !engine.present() { return false }
-    var c: clear.Clear = clear.clear_new((*a).w as u32, (*a).h as u32, types.Area { x0: (*r).x0, y0: (*r).y0, x1: (*r).x1, y1: (*r).y1 })
-    if aspects & ASPECT_COLOR != 0 { c.color = targets.image((*a).color, true) }
-    if aspects & ASPECT_DEPTH != 0 { c.depth = targets.image((*a).depth, true) }
-    if aspects & ASPECT_STENCIL != 0 { c.stencil = targets.image((*a).stencil, true) }
-    c.share = (*v).color
-    c.distance = (*v).depth
-    c.mark = (*v).stencil & 255
-    return engine.clear_images(&c)
-}
-
-fn fill(a: *mut Attachments, wanted: u64, area: u64, v: *mut Values) {
-    var aspects: u64 = wanted
-    if (*a).color == 0 { aspects = aspects & ~ASPECT_COLOR }
-    if (*a).depth == 0 { aspects = aspects & ~ASPECT_DEPTH }
-    if (*a).stencil == 0 { aspects = aspects & ~ASPECT_STENCIL }
-    var r: raster.Rect = area_of(a, area)
-    if aspects == 0 || r.x0 > r.x1 || r.y0 > r.y1 { return }
-    if !clear_on_gpu(a, aspects, &r, v) && engine.cpu_may_draw("a clear") { clear_on_cpu(a, aspects, &r, v) }
-}
-
-// ---- render pass
-
-fn end(a: *mut Attachments) { *a = Attachments { open: false, color: 0, depth: 0, stencil: 0, w: 0, h: 0, color_format: state.FORMAT_NONE, area: 0 } }
-
-// takes an image in when it fits to the others
-fn attach(a: *mut Attachments, view: u64) -> u64 {
-    let image: u64 = vkobj.obj_get(view, vkobj.K_VIEW, 0)
-    if !vkimage.has_memory(image) { return 0 }
-    if !(*a).open {
-        (*a).open = true
-        (*a).w = vkimage.width(image) as i64
-        (*a).h = vkimage.height(image) as i64
+fn clear(a: *mut Attachments, places: u32, wanted: *mut raster.Rect, first: u32, layers: u32, values: *mut [[u32; 4]; 10]) {
+    var r: raster.Rect = common(&(*a).area, wanted)
+    if places == 0 || r.x0 > r.x1 || r.y0 > r.y1 { return }
+    var layer: u32 = 0
+    while layer < layers {
+        clear_layer(a, places, &r, first + layer, values)
+        layer = layer + 1
     }
-    if (*a).w != vkimage.width(image) as i64 || (*a).h != vkimage.height(image) as i64 { return 0 }
-    return image
 }
 
-fn floats(at: u64) -> [f32; 4] { return *(at as *mut [f32; 4]) }
-
-// record: colour view, clear colour (4 floats), load operations (colour, depth << 8), depth view, clear depth, area
-fn begin(a: *mut Attachments, rec: u64) {
-    end(a)
-    engine.barrier()
-    (*a).area = rt.ld64(rec, 7)
-    let load: u64 = rt.ld64(rec, 4)
-    var aspects: u64 = 0
-    (*a).color = attach(a, rt.ld64(rec, 1))
-    if (*a).color != 0 {
-        (*a).color_format = state.FORMAT_RGBA8
-        if vkimage.format((*a).color) == vkimage.BGRA8_UNORM { (*a).color_format = state.FORMAT_BGRA8 }
-        if load & 0xFF == LOAD_CLEAR { aspects = ASPECT_COLOR }
-    }
-    if vkimage.format(vkobj.obj_get(rt.ld64(rec, 5), vkobj.K_VIEW, 0)) == vkimage.D32_SFLOAT { (*a).depth = attach(a, rt.ld64(rec, 5)) }
-    if (load >> 8) & 0xFF == LOAD_CLEAR { aspects = aspects | ASPECT_DEPTH }
-    var v: Values = Values { color: floats(rec + 16), depth: *((rec + 48) as *mut f32), stencil: 0 }
-    fill(a, aspects, (*a).area, &v)
+// carries out the clears that wait
+fn flush(a: *mut Attachments) {
+    let places: u32 = (*a).waiting
+    (*a).waiting = 0
+    if places != 0 { clear(a, places, &(*a).area, 0, (*a).layers, &(*a).value) }
 }
 
-// record: stencil view, load operation, clear value
-fn begin_stencil(a: *mut Attachments, rec: u64) {
-    let view: u64 = rt.ld64(rec, 1)
-    if vkimage.format(vkobj.obj_get(view, vkobj.K_VIEW, 0)) != vkimage.S8_UINT { return }
-    (*a).stencil = attach(a, view)
-    if rt.ld64(rec, 2) != LOAD_CLEAR { return }
-    var v: Values = Values { color: [0.0f; 4], depth: 0.0f, stencil: rt.ld64(rec, 3) as u32 }
-    fill(a, ASPECT_STENCIL, (*a).area, &v)
-}
-
-// record: aspects, clear value (16 bytes), area, clear value again (depth, stencil)
+// record: aspects (upper half: which color), value (16 bytes), corner, size, first layer (upper half: number of layers)
 fn clear_part(a: *mut Attachments, rec: u64) {
     if !(*a).open { return }
-    var v: Values = Values { color: floats(rec + 16), depth: *((rec + 40) as *mut f32), stencil: rt.ld32(rec + 44, 0) }
-    fill(a, rt.ld64(rec, 1), rt.ld64(rec, 4), &v)
+    flush(a)
+    let aspects: u32 = rt.ld32(rec, 2)
+    let color: usize = rt.ld32(rec, 3) as usize
+    var values: [[u32; 4]; 10] = [[0 as u32; 4]; 10]
+    var places: u32 = 0
+    if aspects & vkimage.COLOR != 0 && color < state.MAX_OUTPUTS {
+        places = (1 as u32) << (color as u32)
+        rt.mem_copy((&values[color][0]) as u64, rec + 16, 16)
+    }
+    if aspects & vkimage.DEPTH != 0 { places = places | ((1 as u32) << (PLACE_DEPTH as u32)) }
+    if aspects & vkimage.STENCIL != 0 { places = places | ((1 as u32) << (PLACE_STENCIL as u32)) }
+    if color >= state.MAX_OUTPUTS || aspects & vkimage.COLOR == 0 {
+        values[PLACE_DEPTH][0] = rt.ld32(rec + 16, 0)
+        values[PLACE_STENCIL][0] = rt.ld32(rec + 16, 1)
+    }
+    var r: raster.Rect = rect_of(rt.ld64(rec, 4), rt.ld64(rec, 5))
+    clear(a, places, &r, rt.ld32(rec, 12), rt.ld32(rec, 13), &values)
 }

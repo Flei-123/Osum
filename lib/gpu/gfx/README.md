@@ -7,9 +7,9 @@ and the device tests in `tools/gpueu`.
 |---|---|
 | `stream.fi` | command buffers and the state block of one job |
 | `base.fi` | registers, caches, base addresses, switch between draws and compute |
-| `surface.fi` | buffers and images as a shader sees them |
+| `surface.fi` | buffers and images (levels, layers, cubes, volumes) as a shader or a target sees them |
 | `tile.fi` | how images lie in memory, copies between tiles and rows |
-| `sampler.fi` | filter and wrap modes |
+| `sampler.fi` | how a texture is read: filters, wrap modes, levels, comparison |
 | `program.fi` | compiled shaders in GPU memory; `Set` = the shaders of a draw |
 | `compute.fi` | runs a compute shader |
 | `draw/pen.fi` | entry for draws; `draw/types.fi` describes one |
@@ -28,6 +28,7 @@ and the device tests in `tools/gpueu`.
 
 ## Checking a change
 
+0. `tools/pixel/run.sh` compares `surface.fi` and `draw/tests.fi` with Mesa, word for word.
 1. `tools/gpueu/triangles trace <PCI id, decimal> <file>` writes a job without hardware, `tools/gpuref/decode.sh <file>` lets Mesa's
    decoder explain it.
 2. `triangles`, `device` and `precision` from `tools/gpueu` on a real device (`tools/qa/hw_walk/push.py` copies them there).

@@ -21,8 +21,9 @@ const BINDING_BYTES: u64 = 24
 const LAYOUT: usize = 0 // field of both objects
 
 struct Layout {
-    first: [u8; 32], // slot of a binding
-    count: [u8; 32],
+    bindings: usize,
+    number: [u32; 32], // of a binding, ascending; only those that take a slot
+    first: [u32; 32], // its first slot
     slots: usize,
     dynamic: u64, // slots with a dynamic offset
     sampler: [u64; 32], // given by the layout, per slot
@@ -45,26 +46,51 @@ fn fixed_sampler(h: u64, slot: usize) -> u64 {
     return (*layout_of(h)).sampler[slot]
 }
 
+fn first_slot(l: *mut Layout, binding: u32) -> usize {
+    var i: usize = 0
+    while i < (*l).bindings {
+        if (*l).number[i] == binding { return (*l).first[i] as usize }
+        i = i + 1
+    }
+    return SLOT_COUNT
+}
+
 // Writes may run on into the next bindings, which are the next slots. SLOT_COUNT = no such binding.
 fn slot_of(h: u64, binding: u32, element: u32) -> usize {
-    let l: *mut Layout = layout_of(h)
-    if l as u64 == 0 || binding as usize >= SLOT_COUNT { return SLOT_COUNT }
-    return (*l).first[binding as usize] as usize + element as usize
+    if layout_of(h) as u64 == 0 { return SLOT_COUNT }
+    let first: usize = first_slot(layout_of(h), binding)
+    if first == SLOT_COUNT { return SLOT_COUNT }
+    return first + element as usize
+}
+
+// keeps the numbers in order; `first` holds the number of descriptors for now
+fn insert(l: *mut Layout, binding: u32, count: u32) -> bool {
+    if (*l).bindings == SLOT_COUNT || count > SLOT_COUNT as u32 { return false }
+    var i: usize = (*l).bindings
+    while i > 0 && (*l).number[i - 1] > binding {
+        (*l).number[i] = (*l).number[i - 1]
+        (*l).first[i] = (*l).first[i - 1]
+        i = i - 1
+    }
+    (*l).number[i] = binding
+    (*l).first[i] = count
+    (*l).bindings = (*l).bindings + 1
+    return true
 }
 
 fn count_bindings(l: *mut Layout, info: u64) -> bool {
-    var i: u32 = 0
-    while i < rt.ld32(info, 5) {
+    var i: usize = 0
+    while i < rt.ld32(info, 5) as usize {
         let b: u64 = rt.ld64(info, 3) + (i as u64) * BINDING_BYTES
-        if rt.ld32(b, 0) as usize >= SLOT_COUNT || rt.ld32(b, 2) as usize > SLOT_COUNT { return false }
-        (*l).count[rt.ld32(b, 0) as usize] = rt.ld32(b, 2) as u8
+        if rt.ld32(b, 2) != 0 && !insert(l, rt.ld32(b, 0), rt.ld32(b, 2)) { return false }
         i = i + 1
     }
-    var binding: usize = 0
-    while binding < SLOT_COUNT {
-        (*l).first[binding] = (*l).slots as u8
-        (*l).slots = (*l).slots + (*l).count[binding] as usize
-        binding = binding + 1
+    i = 0
+    while i < (*l).bindings {
+        let count: u32 = (*l).first[i]
+        (*l).first[i] = (*l).slots as u32
+        (*l).slots = (*l).slots + count as usize
+        i = i + 1
     }
     return (*l).slots <= SLOT_COUNT
 }
@@ -74,7 +100,7 @@ fn describe_slots(l: *mut Layout, b: u64) {
     let samplers: u64 = rt.ld64(b, 2)
     var k: usize = 0
     while k < rt.ld32(b, 2) as usize {
-        let slot: usize = (*l).first[rt.ld32(b, 0) as usize] as usize + k
+        let slot: usize = first_slot(l, rt.ld32(b, 0)) + k
         if kind == VK_UNIFORM_DYNAMIC || kind == VK_STORAGE_DYNAMIC { (*l).dynamic = (*l).dynamic | (1 as u64 << (slot as u64)) }
         if kind <= VK_COMBINED && samplers != 0 { (*l).sampler[slot] = rt.ld64(samplers, k) }
         k = k + 1
@@ -122,9 +148,24 @@ fn vkGetDescriptorSetLayoutSupport(dev: u64, info: u64, out: u64) {
     if at != 0 { rt.heap_free(at, size_of[Layout]()) }
 }
 
-// ---- pipeline layouts: the first slots of all sets in one table
+// ---- pipeline layouts: the bindings of all sets in one table, the way lib/spirv/ir/translate.fi wants them
 
-fn table_bytes() -> usize { return SETS * SLOT_COUNT }
+const ENTRY_WORDS: usize = 3
+
+fn table_bytes() -> usize { return (1 + SETS * SLOT_COUNT * ENTRY_WORDS) * 4 }
+
+// set, binding, first slot in the set
+fn list_bindings(table: u64, set: u32, l: *mut Layout) {
+    var i: usize = 0
+    while i < (*l).bindings {
+        let n: usize = rt.ld32(table, 0) as usize
+        rt.st32(table, 1 + n * ENTRY_WORDS, set)
+        rt.st32(table, 2 + n * ENTRY_WORDS, (*l).number[i])
+        rt.st32(table, 3 + n * ENTRY_WORDS, (*l).first[i])
+        rt.st32(table, 0, n as u32 + 1)
+        i = i + 1
+    }
+}
 
 fn table(h: u64) -> u64 { return vkobj.obj_get(h, vkobj.K_PLAYOUT, LAYOUT) }
 
@@ -143,7 +184,7 @@ fn vkCreatePipelineLayout(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     var i: usize = 0
     while i < n {
         let l: *mut Layout = layout_of(rt.ld64(rt.ld64(info, 3), i))
-        if l as u64 != 0 { rt.mem_copy(at + (i * SLOT_COUNT) as u64, (&(*l).first[0]) as u64, SLOT_COUNT) }
+        if l as u64 != 0 { list_bindings(at, i as u32, l) }
         i = i + 1
     }
     vkobj.obj_set(h, vkobj.K_PLAYOUT, LAYOUT, at)

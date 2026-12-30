@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkbind.fi -- descriptor sets and push constants -> the buffer table the shader programs read (slots: lib/spirv/ir/README.md).
 import std.rt
-import gpu.cpu.link
-import gpu.cpu.sample
 import gpu.cpu.state
-import vulkan.vkobj
+import gpu.cpu.texture.lower
+import gpu.cpu.texture.unit
 import vulkan.vkres
-import vulkan.vkimage
+import vulkan.vksampler
+import vulkan.vkunit
+import vulkan.vkview
 import vulkan.vkdesc
 import vulkan.vklayout
 import vulkan.vktexel
 import spirv.ir.mem
 
 export {
-    Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, describe_sampler, image_at, format_of, put_buffer, SLOTS, is_private,
+    Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, view_at, texels_at, sampler_at, put_buffer, SLOTS, is_private,
     SETS, PUSH_BYTES,
 }
 
@@ -22,14 +23,14 @@ const SETS: usize = 7
 const PER_SET: usize = 32
 const SLOT_PUSH: u32 = 255
 const PUSH_BYTES: u64 = 128
-const FILTER_LINEAR: u64 = 1
 
 struct Bindings {
     table: u64, // u64 pairs (address, bytes)
     set: [u64; 7],
     offset: [u64; 224], // dynamic offset per set and binding
     pushed: [u64; 16],
-    sizes: [u32; 64], // four words per texture unit
+    units: [u32; 2048], // records of texture.unit: of the pixel shader, then of the vertex shader
+    pictures: [u32; 896], // see mem.SLOT_PICTURES
     numbers: [u32; 224], // see mem.SLOT_NUMBERS
     stale: bool,
 }
@@ -78,21 +79,26 @@ fn push(b: *mut Bindings, rec: u64) {
 }
 
 // tables of this driver, not memory of the application: a GPU needs a copy for every draw
-fn is_private(slot: u32) -> bool { return slot == SLOT_PUSH || slot == mem.SLOT_NUMBERS }
+fn is_private(slot: u32) -> bool { return slot == SLOT_PUSH || slot == mem.SLOT_NUMBERS || slot == mem.SLOT_PICTURES }
 
 fn put_memory(b: *mut Bindings, slot: u32, buffer: u64, start: u64, bytes: u64) {
-    let base: u64 = vkres.buffer_at(buffer)
-    let size: u64 = vkobj.obj_get(buffer, vkobj.K_BUFFER, 2)
-    if base == 0 || start >= size { return }
-    var n: u64 = bytes
-    if n > size - start { n = size - start }
-    put_buffer(b, slot, base + start, n)
+    let part: vkres.Range = vkres.range(buffer, start, bytes)
+    if part.at != 0 { put_buffer(b, slot, part.at, part.bytes) }
 }
 
-fn image_of(d: u64) -> u64 {
-    let t: u64 = rt.ld64(d, 0)
-    if t != vkdesc.T_COMBINED && t != vkdesc.T_SAMPLED { return 0 }
-    return vkobj.obj_get(rt.ld64(d, 1), vkobj.K_VIEW, 0)
+fn holds_view(kind: u64) -> bool { return kind == vkdesc.T_COMBINED || kind == vkdesc.T_SAMPLED }
+
+fn put_words(b: *mut Bindings, slot: usize, words: *mut [u32; 4]) {
+    rt.mem_copy((&(*b).pictures[slot * mem.PICTURE_WORDS as usize]) as u64, words as u64, 16)
+}
+
+fn put_picture(b: *mut Bindings, slot: usize, handle: u64) {
+    var v: vkview.View = vkview.view_of(handle)
+    if v.image == 0 { return }
+    var slices: u32 = vkview.slices_at(&v, 0)
+    if v.kind == state.KIND_CUBE { slices = v.slices / 6 }
+    var words: [u32; 4] = [vkview.width(&v), vkview.height(&v), slices, v.levels]
+    put_words(b, slot, &words)
 }
 
 fn refresh_set(b: *mut Bindings, number: usize) {
@@ -105,10 +111,10 @@ fn refresh_set(b: *mut Bindings, number: usize) {
         if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot as u32, rt.ld64(d, 1), rt.ld64(d, 2) + (*b).offset[slot], rt.ld64(d, 3)) }
         if t == vkdesc.T_STORAGE { (*b).numbers[slot] = rt.ld64((*b).table, slot * 2 + 1) as u32 }
         if t == vkdesc.T_TEXELS {
-            let view: u64 = rt.ld64(d, 1)
-            put_memory(b, slot as u32, vktexel.buffer(view), vktexel.offset(view), vktexel.bytes(view))
-            (*b).numbers[slot] = vktexel.shift_of(view)
+            var words: [u32; 4] = [vktexel.count(rt.ld64(d, 1)), 1, 1, 1]
+            put_words(b, slot, &words)
         }
+        if holds_view(t) { put_picture(b, slot, rt.ld64(d, 1)) }
         binding = binding + 1
     }
 }
@@ -119,7 +125,8 @@ fn refresh(b: *mut Bindings) {
     rt.mem_set((*b).table, 0 as u8, table_bytes())
     put_buffer(b, SLOT_PUSH, (&(*b).pushed[0]) as u64, PUSH_BYTES)
     put_buffer(b, mem.SLOT_NUMBERS, (&(*b).numbers[0]) as u64, (SETS * PER_SET) as u64 * 4)
-    put_buffer(b, sample.UNIT_BUFFER, (&(*b).sizes[0]) as u64, 256)
+    put_buffer(b, mem.SLOT_PICTURES, (&(*b).pictures[0]) as u64, (SETS * PER_SET) as u64 * mem.PICTURE_WORDS as u64 * 4)
+    put_buffer(b, unit.UNIT_BUFFER, (&(*b).units[0]) as u64, 2 * state.MAX_UNITS as u64 * unit.UNIT_BYTES as u64)
     var number: usize = 0
     while number < SETS {
         refresh_set(b, number)
@@ -133,60 +140,50 @@ fn descriptor(b: *mut Bindings, slot: u32) -> u64 {
     return vkdesc.set_slot((*b).set[number], (slot as usize) % PER_SET)
 }
 
-fn border_word(vk: u64) -> u32 {
-    if vk == 2 || vk == 3 { return 0xFF000000 }
-    if vk >= 4 { return 0xFFFFFFFF }
-    return 0
-}
-
-// the image behind a slot of the shader, 0 = none with memory
-fn image_at(b: *mut Bindings, slot: u32) -> u64 {
+// what a slot of the shader shows; image = 0: nothing, or something without memory
+fn view_at(b: *mut Bindings, slot: u32) -> vkview.View {
     let d: u64 = descriptor(b, slot)
-    if d == 0 { return 0 }
-    let image: u64 = image_of(d)
-    if !vkimage.has_memory(image) { return 0 }
-    return image
+    if d == 0 || !holds_view(rt.ld64(d, 0)) { return vkview.view_none() }
+    return vkview.view_of(rt.ld64(d, 1))
 }
 
-fn format_of(image: u64) -> u32 {
-    if vkimage.format(image) == vkimage.BGRA8_UNORM { return state.FORMAT_BGRA8 }
-    return state.FORMAT_RGBA8
-}
-
-fn describe_sampler(b: *mut Bindings, slot: u32, t: *mut state.Unit) {
+fn sampler_at(b: *mut Bindings, slot: u32) -> vksampler.Sampler {
     let d: u64 = descriptor(b, slot)
-    if d == 0 { return }
-    let sampler: u64 = rt.ld64(d, 2)
-    (*t).mag_linear = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 0) == FILTER_LINEAR
-    (*t).min_linear = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 1) == FILTER_LINEAR
-    (*t).wrap_u = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 2) as u32
-    (*t).wrap_v = vkobj.obj_get(sampler, vkobj.K_SAMPLER, 3) as u32
-    (*t).border = 0
-    if (*t).wrap_u == state.WRAP_BORDER || (*t).wrap_v == state.WRAP_BORDER { (*t).border = border_word(vkobj.obj_get(sampler, vkobj.K_SAMPLER, 4)) }
+    if d == 0 { return vksampler.sampler_of(0) }
+    return vksampler.sampler_of(rt.ld64(d, 2))
+}
+
+fn put_unit(b: *mut Bindings, u: *mut lower.Units, k: usize, r: *mut unit.Record, t: vkunit.Texels) {
+    unit.store((&(*b).units[0]) as u64 + ((*u).first as u64 + k as u64) * (unit.UNIT_BYTES as u64), r)
+    put_buffer(b, (*u).image[k], t.at, t.bytes)
+}
+
+// the view of a buffer bound to a slot, 0 = there is none
+fn texels_at(b: *mut Bindings, slot: u32) -> u64 {
+    let d: u64 = descriptor(b, slot)
+    if d == 0 || rt.ld64(d, 0) != vkdesc.T_TEXELS { return 0 }
+    return rt.ld64(d, 1)
 }
 
 // For the CPU renderer: what the textures look like now, their pixels and their sizes. It reads them like buffers.
-fn describe_units(b: *mut Bindings, u: *mut link.Units) {
+fn describe_units(b: *mut Bindings, u: *mut lower.Units) {
     var k: usize = 0
     while k < (*u).n {
-        let t: *mut state.Unit = &(*u).unit[k]
-        *t = state.unit_new()
-        let image: u64 = image_at(b, (*u).image[k])
-        if image != 0 {
-            (*t).bound = true
-            (*t).bgra = format_of(image) == state.FORMAT_BGRA8
-            describe_sampler(b, (*u).sampler[k], t)
-            put_buffer(b, (*u).image[k], vkimage.rows_for_cpu(image, false), vkimage.width(image) * vkimage.height(image) * vkimage.bytes_per_pixel(vkimage.format(image)))
-            put_size(b, k, vkimage.width(image) as u32, vkimage.height(image) as u32)
+        (*u).unit[k] = state.unit_new()
+        var v: vkview.View = view_at(b, (*u).image[k])
+        let row: u64 = texels_at(b, (*u).image[k])
+        if v.image != 0 {
+            var x: vksampler.Sampler = sampler_at(b, (*u).sampler[k])
+            var r: unit.Record = vkunit.record_of(&v)
+            vkunit.limit(&r, &x)
+            (*u).unit[k] = vkunit.unit_of(&v, &x)
+            put_unit(b, u, k, &r, vkunit.texels_of(&v))
+        }
+        if row != 0 {
+            var r: unit.Record = vktexel.record_of(row)
+            (*u).unit[k] = vktexel.unit_of(row)
+            put_unit(b, u, k, &r, vktexel.texels_of(row))
         }
         k = k + 1
     }
-}
-
-fn put_size(b: *mut Bindings, k: usize, w: u32, h: u32) {
-    let at: u64 = (&(*b).sizes[k * 4]) as u64
-    *(at as *mut f32) = (w as f32)
-    *((at + 4) as *mut f32) = (h as f32)
-    rt.st32(at, 2, w)
-    rt.st32(at, 3, h)
 }

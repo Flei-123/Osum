@@ -2,11 +2,11 @@
 // lib/vulkan/vkvariant.fi -- the pixel shader of a pipeline, compiled once per kind of attachments and textures it is used with.
 import std.rt
 import spirv.ir.translate
-import gpu.ir.op
 import gpu.ir.prog
 import gpu.cpu.exec
 import gpu.cpu.link
 import gpu.cpu.state
+import gpu.cpu.texture.lower
 import vulkan.vkshader
 
 export { Variants, Variant, open, open_empty, close, find }
@@ -15,7 +15,7 @@ const MAX_VARIANTS: usize = 16
 
 struct Variant {
     pixel: state.Pixel,
-    units: link.Units,
+    units: lower.Units,
     linked: link.Linked,
     shader: exec.Exec,
 }
@@ -24,34 +24,10 @@ struct Variants {
     shader: prog.Prog,
     has_shader: bool,
     interpolation: [u8; 128],
-    units: link.Units, // image and sampler slots the shader reads
+    units: lower.Units, // image and sampler slots the shader reads
     n: usize,
     next: usize, // the oldest entry, replaced when the table is full
     entry: [u64; 16],
-}
-
-fn find_unit(u: *mut link.Units, image: u32, sampler: u32) -> usize {
-    var k: usize = 0
-    while k < (*u).n && ((*u).image[k] != image || (*u).sampler[k] != sampler) { k = k + 1 }
-    return k
-}
-
-fn collect_units(v: *mut Variants) -> bool {
-    var i: u32 = 0
-    while i < (*v).shader.n {
-        if prog.ins_op(&(*v).shader, i) == op.OP_TEX {
-            let imm: u32 = prog.ins_imm(&(*v).shader, i)
-            let k: usize = find_unit(&(*v).units, imm & 255, (imm >> 8) & 255)
-            if k == state.MAX_UNITS { return false }
-            if k == (*v).units.n {
-                (*v).units.image[k] = imm & 255
-                (*v).units.sampler[k] = (imm >> 8) & 255
-                (*v).units.n = k + 1
-            }
-        }
-        i = i + 1
-    }
-    return true
 }
 
 fn open(v: *mut Variants, module: u64, constants: u64, slots: u64) -> bool {
@@ -59,7 +35,7 @@ fn open(v: *mut Variants, module: u64, constants: u64, slots: u64) -> bool {
     (*v).shader = prog.prog_new()
     (*v).has_shader = true
     if !vkshader.translate_module(module, translate.FRAGMENT, constants, slots, &(*v).shader, (&(*v).interpolation[0]) as u64) { return false }
-    return collect_units(v)
+    return lower.collect(&(*v).shader, &(*v).units)
 }
 
 // for pipelines that only leave depth and stencil
@@ -83,22 +59,17 @@ fn close(v: *mut Variants) {
     if (*v).has_shader { prog.prog_free(&(*v).shader) }
 }
 
-fn same_unit(a: *mut state.Unit, b: *mut state.Unit) -> bool {
-    return (*a).bound == (*b).bound && (*a).bgra == (*b).bgra && (*a).mag_linear == (*b).mag_linear && (*a).min_linear == (*b).min_linear
-        && (*a).wrap_u == (*b).wrap_u && (*a).wrap_v == (*b).wrap_v && (*a).border == (*b).border
-}
-
-fn matches(e: *mut Variant, s: *mut state.Pixel, u: *mut link.Units) -> bool {
+fn matches(e: *mut Variant, s: *mut state.Pixel, u: *mut lower.Units) -> bool {
     if !state.same(&(*e).pixel, s) { return false }
     var k: usize = 0
     while k < (*u).n {
-        if !same_unit(&(*e).units.unit[k], &(*u).unit[k]) { return false }
+        if !state.same_unit(&(*e).units.unit[k], &(*u).unit[k]) { return false }
         k = k + 1
     }
     return true
 }
 
-fn build(v: *mut Variants, s: *mut state.Pixel, u: *mut link.Units) -> u64 {
+fn build(v: *mut Variants, s: *mut state.Pixel, u: *mut lower.Units) -> u64 {
     let at: u64 = rt.heap_alloc(size_of[Variant]())
     if at == 0 { return 0 }
     let e: *mut Variant = at as *mut Variant
@@ -125,7 +96,7 @@ fn remember(v: *mut Variants, at: u64) {
 }
 
 // the program for these attachments and textures, 0 = it cannot be built. Valid until the next call.
-fn find(v: *mut Variants, s: *mut state.Pixel, u: *mut link.Units) -> *mut Variant {
+fn find(v: *mut Variants, s: *mut state.Pixel, u: *mut lower.Units) -> *mut Variant {
     var i: usize = 0
     while i < (*v).n {
         let e: *mut Variant = (*v).entry[i] as *mut Variant

@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/pixel/layouts.fi -- what this driver tells the GPU about random images, as records for reference.c:  layouts <file>
+//
+// A record has 64 words; which ones is written down in reference.c. The jobs are written for a device without hardware.
+
+import std.rt
+import std.io
+import gpu.i915.device
+import gpu.pixel.format
+import gpu.pixel.sheet
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.tile
+import gpu.gfx.draw.tests
+import vulkan.vkformats
+
+const WORDS: usize = 64
+const FORMAT: u32 = 0
+const PLACE: u32 = 1
+const SURFACE: u32 = 2
+const DEPTH: u32 = 3
+const OUT: usize = 32
+const COLOR_AT: u64 = 0x1234560000
+const STENCIL_AT: u64 = 0x2345670000
+const IMAGES: u32 = 2000 // per chip
+// VkFormatFeatureFlagBits
+const READ: u32 = 0x1
+const COLOR: u32 = 0x80
+const LAST_FORMAT: u32 = 130
+const STATE_WORDS: usize = 16
+const DEPTH_WORDS: usize = 16 // both commands
+const NO_CHANNEL: u32 = 4
+
+struct Random { x: u32 }
+
+fn below(r: *mut Random, n: u32) -> u32 {
+    (*r).x = (*r).x *% 1664525 +% 1013904223
+    return ((*r).x >> 8) % n
+}
+
+struct Case { s: sheet.Sheet, i: surface.Image, volume: bool }
+
+fn save(out: *mut rt.Buf, words: *mut [u32; 64]) { rt.buf_push_bytes(out, words as u64, WORDS * 4) }
+
+fn formats(out: *mut rt.Buf) {
+    var number: u32 = 1
+    while number <= LAST_FORMAT {
+        var w: [u32; 64] = [0 as u32; 64]
+        let f: format.Format = format.of(number)
+        w[0] = FORMAT
+        w[1] = number
+        w[2] = f.hardware
+        vkformats.vkGetPhysicalDeviceFormatProperties(0, number, (&w[3]) as u64)
+        w[OUT] = f.bytes
+        w[OUT + 1] = f.kind
+        var k: usize = 0
+        while k < 4 {
+            w[OUT + 2 + k] = f.bits[k]
+            w[OUT + 6 + k] = f.shift[k]
+            k = k + 1
+        }
+        w[OUT + 10] = f.swapped as u32
+        if f.bytes != 0 && f.hardware != format.NO_HARDWARE { save(out, &w) }
+        number = number + 1
+    }
+}
+
+fn levels_of(r: *mut Random, w: u32, h: u32, d: u32) -> u32 {
+    var most: u32 = 1
+    while (w | h | d) >> most != 0 { most = most + 1 }
+    return 1 + below(r, most)
+}
+
+fn case_new(r: *mut Random, number: u32, kind: u32, tiles: u32, gen12: bool, at: u64) -> Case {
+    var w: u32 = 1 + below(r, 300)
+    var h: u32 = 1 + below(r, 300)
+    var slices: u32 = 1
+    if below(r, 2) == 0 { slices = 1 + below(r, 12) }
+    if kind == surface.TYPE_CUBE {
+        h = w
+        slices = 6 * (1 + below(r, 3))
+    }
+    var deep: u32 = 0
+    if kind == surface.TYPE_3D { deep = slices }
+    var s: sheet.Sheet = sheet.sheet_new(number, w, h, levels_of(r, w, h, deep), slices, kind == surface.TYPE_3D, gen12)
+    var l: tile.Layout = tile.layout(tiles, sheet.row_bytes(&s), sheet.rows(&s))
+    var i: surface.Image = surface.of_sheet(at, &s, &l, number)
+    i.kind = kind
+    i.level = below(r, s.levels)
+    i.depth = slices
+    i.slices = slices
+    return Case { s: s, i: i, volume: kind == surface.TYPE_3D }
+}
+
+fn describe(w: *mut [u32; 64], at: usize, c: *mut Case) {
+    let i: *mut surface.Image = &(*c).i
+    let words: [u32; 13] = [
+        (*i).format, (*i).kind, (*i).width, (*i).height, (*c).s.slices, (*c).s.levels, (*i).slice_rows, (*i).align_x, (*i).align_y, (*i).pitch, (*i).tiles,
+        (*i).level, (*i).slice,
+    ]
+    var k: usize = 0
+    while k < 13 {
+        (*w)[at + k] = words[k]
+        k = k + 1
+    }
+}
+
+fn places(out: *mut rt.Buf, c: *mut Case, chip: u32, stencil: bool) {
+    var level: u32 = 0
+    while level < (*c).s.levels {
+        var w: [u32; 64] = [0 as u32; 64]
+        w[0] = PLACE
+        w[1] = chip
+        describe(&w, 2, c)
+        let slice: u32 = (*c).s.slices - 1
+        if !(*c).volume || slice < sheet.level_size((*c).s.slices, level) {
+            let p: sheet.Place = sheet.place(&(*c).s, level, slice)
+            w[13] = level
+            w[14] = slice
+            w[15] = stencil as u32
+            w[OUT] = p.x
+            w[OUT + 1] = p.y
+            save(out, &w)
+        }
+        level = level + 1
+    }
+}
+
+fn a_format(r: *mut Random, feature: u32) -> u32 {
+    while true {
+        let number: u32 = 1 + below(r, LAST_FORMAT)
+        var features: [u32; 3] = [0 as u32; 3]
+        vkformats.vkGetPhysicalDeviceFormatProperties(0, number, (&features[0]) as u64)
+        if features[1] & feature != 0 && number < format.S8_UINT { return number }
+    }
+    return 0
+}
+
+// part of the levels and slices, and components in another order
+fn as_texture(r: *mut Random, c: *mut Case, w: *mut [u32; 64]) {
+    let i: *mut surface.Image = &(*c).i
+    var order: u32 = 0
+    var k: usize = 0
+    while k < 4 {
+        var from: u32 = k as u32
+        if below(r, 3) == 0 { from = below(r, 6) }
+        (*w)[18 + k] = from
+        order = order | (from << (k as u32 * 4))
+        k = k + 1
+    }
+    (*i).channels = surface.channels((*c).s.format, order)
+    (*w)[23] = format.of((*c).s.format).swapped as u32
+    (*i).levels = 1 + below(r, (*c).s.levels - (*i).level)
+    if (*i).kind == surface.TYPE_2D {
+        (*i).slice = below(r, (*c).s.slices)
+        (*i).slices = 1 + below(r, (*c).s.slices - (*i).slice)
+    }
+}
+
+fn surfaces(out: *mut rt.Buf, s: *mut stream.Stream, r: *mut Random, gen12: bool) {
+    let chip: u32 = (*(*s).d).chip.id
+    var use: u32 = surface.SAMPLED
+    if below(r, 3) == 0 { use = surface.TARGET }
+    var kind: u32 = surface.TYPE_2D
+    var feature: u32 = COLOR
+    if use == surface.SAMPLED {
+        kind = 1 + below(r, 3)
+        feature = READ
+    }
+    var c: Case = case_new(r, a_format(r, feature), kind, tile.Y, gen12, COLOR_AT)
+    places(out, &c, chip, false)
+    var w: [u32; 64] = [0 as u32; 64]
+    if use == surface.SAMPLED { as_texture(r, &c, &w) } else {
+        c.i.slice = below(r, c.s.slices)
+        c.i.slices = 1
+    }
+    w[0] = SURFACE
+    w[1] = chip
+    describe(&w, 2, &c)
+    w[15] = c.i.levels
+    w[16] = c.i.slices
+    w[17] = use
+    w[22] = (*(*s).d).chip.cached
+    let at: u32 = surface.image(s, &c.i, use)
+    rt.mem_copy((&w[OUT]) as u64, (*s).buffer[(*s).block].map + at as u64, STATE_WORDS * 4)
+    save(out, &w)
+}
+
+fn depths(out: *mut rt.Buf, s: *mut stream.Stream, r: *mut Random, gen12: bool) {
+    var number: u32 = format.D32_SFLOAT
+    if below(r, 3) == 0 { number = format.D16_UNORM }
+    var d: Case = case_new(r, number, surface.TYPE_2D, tile.Y, gen12, COLOR_AT)
+    d.i.slice = below(r, d.s.slices)
+    var x: sheet.Sheet = sheet.sheet_new(format.S8_UINT, d.s.width, d.s.height, d.s.levels, d.s.slices, false, gen12)
+    let tiles: u32 = tile.stencil_mode((*(*s).d).chip.gen)
+    var l: tile.Layout = tile.layout(tiles, sheet.row_bytes(&x), sheet.rows(&x))
+    var e: Case = Case { s: x, i: surface.of_sheet(STENCIL_AT, &x, &l, format.S8_UINT), volume: false }
+    e.i.level = d.i.level
+    e.i.slice = d.i.slice
+    let which: u32 = below(r, 3)
+    if which == 1 { d.i.at = 0 }
+    if which == 2 { e.i.at = 0 }
+    var w: [u32; 64] = [0 as u32; 64]
+    w[0] = DEPTH
+    w[1] = (*(*s).d).chip.id
+    describe(&w, 2, &d)
+    describe(&w, 15, &e)
+    w[28] = (d.i.at != 0) as u32
+    w[29] = (e.i.at != 0) as u32
+    w[30] = (*(*s).d).chip.cached
+    let from: u64 = (*s).buffer[(*s).commands].map + (*s).words as u64 * 4
+    var now: tests.Bound = tests.none_bound()
+    tests.bind(s, &now, &d.i, &e.i)
+    rt.mem_copy((&w[OUT]) as u64, from, DEPTH_WORDS * 4)
+    save(out, &w)
+    places(out, &e, w[1], true)
+}
+
+fn for_chip(out: *mut rt.Buf, id: u32) -> bool {
+    var d: device.Device = device.offline(id)
+    var s: stream.Stream = stream.stream_new(&d)
+    var r: Random = Random { x: id }
+    var n: u32 = 0
+    while n < IMAGES && stream.rewind(&s) {
+        surfaces(out, &s, &r, d.chip.gen == 12)
+        depths(out, &s, &r, d.chip.gen == 12)
+        n = n + 1
+    }
+    stream.stream_free(&s)
+    device.shut(&d)
+    return n == IMAGES
+}
+
+fn main(start: u64) -> i32 {
+    var out: rt.Buf = rt.buf_new()
+    formats(&out)
+    if rt.arg_count(start) < 2 || !for_chip(&out, 0x5916) || !for_chip(&out, 0x9A49) { return 1 }
+    let fine: bool = rt.write_file(rt.arg_ptr(start, 1), rt.buf_ptr(&out), rt.buf_len(&out))
+    rt.buf_free(&out)
+    if fine { return 0 }
+    return 1
+}

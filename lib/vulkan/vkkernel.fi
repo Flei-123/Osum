@@ -2,12 +2,11 @@
 // lib/vulkan/vkkernel.fi -- compute pipelines. Offsets are those of the 64-bit C structs of the Vulkan headers.
 import std.rt
 import gpu.ir.prog
-import gpu.ir.op
-import gpu.cpu.exec
 import gpu.gfx.program
 import vulkan.vklayout
 import vulkan.vkobj
 import vulkan.vkshader
+import vulkan.vktextured
 import vulkan.intel.kernels
 
 export { vkCreateComputePipelines, Kernel, kernel_of, free }
@@ -19,7 +18,7 @@ const STAGE: u64 = 24
 const FIELD: usize = 1 // of the pipeline object; field 0 is a graphics pipeline
 
 struct Kernel {
-    cpu: exec.Exec,
+    cpu: vktextured.Shader,
     on_cpu: bool, // false = only the GPU can run it
     gpu: program.Program,
     on_gpu: bool,
@@ -28,18 +27,9 @@ struct Kernel {
 
 fn kernel_of(pipeline: u64) -> *mut Kernel { return vkobj.obj_get(pipeline, vkobj.K_PIPELINE, FIELD) as *mut Kernel }
 
-fn reads_textures(p: *mut prog.Prog) -> bool {
-    var i: u32 = 0
-    while i < (*p).n {
-        if prog.ins_op(p, i) == op.OP_TEX { return true }
-        i = i + 1
-    }
-    return false
-}
-
 fn free(k: *mut Kernel) {
     if k as u64 == 0 { return }
-    if (*k).on_cpu { exec.free(&(*k).cpu) }
+    if (*k).on_cpu { vktextured.close(&(*k).cpu) }
     if (*k).on_gpu { kernels.free(&(*k).gpu) }
     rt.heap_free(k as u64, size_of[Kernel]())
 }
@@ -58,8 +48,8 @@ fn build(stage: u64) -> u64 {
     let k: *mut Kernel = at as *mut Kernel
     (*k).local = local
     (*k).on_gpu = kernels.build(&(*k).gpu, &source, &local)
-    // the CPU renderer turns texture reads into code when it links a pixel shader; kernels have no such step yet
-    if reads_textures(&source) { prog.prog_free(&source) } else { (*k).on_cpu = exec.build(&(*k).cpu, source) }
+    (*k).on_cpu = vktextured.open(&(*k).cpu, source)
+    if !(*k).on_cpu { vktextured.close(&(*k).cpu) }
     if (*k).on_gpu || (*k).on_cpu { return at }
     free(k)
     return 0

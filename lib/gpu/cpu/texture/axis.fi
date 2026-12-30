@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/axis.fi -- a coordinate along one side of a texture -> the numbers of the texels around it.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.cpu.state
+
+export { Axis, Question, find }
+
+// the two texel numbers around a coordinate, or the same one twice without filtering
+// counted: before wrapping
+struct Axis { number: [u32; 2], counted: [u32; 2], inside: [u32; 2], weight: u32 }
+
+struct Question {
+    at: u32, // 0..1 across the picture, or texels
+    whole_pixels: bool,
+    wrap: u32,
+    offset: i32,
+    count: u32, // texels
+    linear: bool,
+}
+
+fn ibin(p: *mut prog.Prog, code: u32, a: u32, b: u32) -> u32 { return prog.bin(p, code, a, prog.iconst(p, b)) }
+
+// Takes away whole periods of the picture, so that the texel numbers stay small. The turns of a mirrored one are left to settle(): a gather
+// wants the texels in the order they have before they are mirrored.
+fn fold(p: *mut prog.Prog, wrap: u32, t: u32) -> u32 {
+    if wrap == state.WRAP_REPEAT { return prog.bin(p, op.OP_FSUB, t, prog.un(p, op.OP_FFLOOR, t)) }
+    if wrap != state.WRAP_MIRROR { return t }
+    let pairs: u32 = prog.un(p, op.OP_FFLOOR, prog.bin(p, op.OP_FMUL, t, prog.fconst(p, 0.5f)))
+    return prog.bin(p, op.OP_FSUB, t, prog.bin(p, op.OP_FMUL, pairs, prog.fconst(p, 2.0f)))
+}
+
+fn clamped(p: *mut prog.Prog, i: u32, count: u32) -> u32 {
+    return prog.bin(p, op.OP_SMAX, prog.bin(p, op.OP_SMIN, i, ibin(p, op.OP_ISUB, count, 1)), prog.iconst(p, 0))
+}
+
+// texels left of the picture and in its second copy are mirrored
+fn turned(p: *mut prog.Prog, i: u32, count: u32) -> u32 {
+    let back: u32 = prog.bin(p, op.OP_ISUB, ibin(p, op.OP_ISUB, ibin(p, op.OP_SHL, count, 1), 1), i)
+    return prog.sel(p, prog.bin(p, op.OP_ILT, i, count), i, back)
+}
+
+fn once(p: *mut prog.Prog, i: u32) -> u32 { return prog.sel(p, prog.bin(p, op.OP_ILT, i, prog.iconst(p, 0)), ibin(p, op.OP_XOR, i, 0xFFFFFFFF), i) }
+
+// texel number -> texel number inside the image; after fold() it is at most one step outside of the period
+fn settle(p: *mut prog.Prog, wrap: u32, i: u32, count: u32) -> u32 {
+    if wrap == state.WRAP_MIRROR { return clamped(p, turned(p, i, count), count) }
+    if wrap == state.WRAP_MIRROR_ONCE { return clamped(p, once(p, i), count) }
+    if wrap != state.WRAP_REPEAT { return clamped(p, i, count) }
+    let up: u32 = prog.sel(p, prog.bin(p, op.OP_ILT, i, prog.iconst(p, 0)), prog.bin(p, op.OP_IADD, i, count), i)
+    return prog.sel(p, prog.bin(p, op.OP_ILE, count, up), prog.bin(p, op.OP_ISUB, up, count), up)
+}
+
+fn modulo(p: *mut prog.Prog, i: u32, count: u32) -> u32 {
+    let rest: u32 = prog.bin(p, op.OP_SREM, i, count)
+    return prog.sel(p, prog.bin(p, op.OP_ILT, rest, prog.iconst(p, 0)), prog.bin(p, op.OP_IADD, rest, count), rest)
+}
+
+// the same for numbers from anywhere: an offset counts texels before the picture repeats
+fn settle_far(p: *mut prog.Prog, wrap: u32, i: u32, count: u32) -> u32 {
+    if wrap == state.WRAP_REPEAT { return modulo(p, i, count) }
+    if wrap == state.WRAP_MIRROR { return turned(p, modulo(p, i, ibin(p, op.OP_SHL, count, 1)), count) }
+    return settle(p, wrap, i, count)
+}
+
+fn find(p: *mut prog.Prog, q: *mut Question) -> Axis {
+    let far: bool = (*q).offset != 0
+    var x: u32 = (*q).at
+    if !(*q).whole_pixels {
+        if !far { x = fold(p, (*q).wrap, x) }
+        x = prog.bin(p, op.OP_FMUL, x, prog.un(p, op.OP_I2F, (*q).count))
+    }
+    if (*q).linear { x = prog.bin(p, op.OP_FSUB, x, prog.fconst(p, 0.5f)) }
+    let low: u32 = prog.un(p, op.OP_FFLOOR, x)
+    var r: Axis = Axis { number: [0 as u32; 2], counted: [0 as u32; 2], inside: [0 as u32; 2], weight: prog.bin(p, op.OP_FSUB, x, low) }
+    var i: u32 = prog.un(p, op.OP_F2I, low)
+    if far { i = ibin(p, op.OP_IADD, i, (*q).offset as% u32) }
+    var k: usize = 0
+    while k < 2 {
+        if k == 1 { i = ibin(p, op.OP_IADD, i, 1) }
+        r.counted[k] = i
+        r.inside[k] = prog.bin(p, op.OP_ULT, i, (*q).count)
+        if far { r.number[k] = settle_far(p, (*q).wrap, i, (*q).count) } else { r.number[k] = settle(p, (*q).wrap, i, (*q).count) }
+        k = k + 1
+    }
+    return r
+}

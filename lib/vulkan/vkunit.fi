@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkunit.fi -- views and samplers as the texture programs of the CPU renderer see them.
+import gpu.pixel.format
+import gpu.pixel.sheet
+import gpu.cpu.state
+import gpu.cpu.texture.unit
+import vulkan.vkimage
+import vulkan.vksampler
+import vulkan.vkview
+
+export { Texels, texels_of, record_of, unit_of, limit, border_of }
+
+const CUBE_FACES: u32 = 6
+const ONE: u32 = 0x3F800000
+// VkBorderColor comes in pairs of float and integer
+const OPAQUE_BLACK: u32 = 2
+const OPAQUE_WHITE: u32 = 4
+
+struct Texels { at: u64, bytes: u64 }
+
+fn texels_of(v: *mut vkview.View) -> Texels {
+    var s: sheet.Sheet = vkimage.sheet_of((*v).image)
+    return Texels { at: vkimage.rows_for_cpu((*v).image, false), bytes: sheet.row_bytes(&s) * sheet.rows(&s) }
+}
+
+fn record_of(v: *mut vkview.View) -> unit.Record {
+    var s: sheet.Sheet = vkimage.sheet_of((*v).image)
+    let row: u64 = sheet.row_bytes(&s)
+    var r: unit.Record = unit.record_new()
+    r.row_bytes = row as u32
+    r.slice_bytes = (row * (s.slice_rows as u64)) as u32
+    r.levels = (*v).levels
+    r.layers = (*v).slices
+    if (*v).kind == state.KIND_CUBE { r.layers = (*v).slices / CUBE_FACES }
+    var l: u32 = 0
+    while l < (*v).levels {
+        let level: u32 = (*v).level + l
+        let at: sheet.Place = sheet.place(&s, level, (*v).slice)
+        r.size[l as usize] = [
+            sheet.level_size(s.width, level), sheet.level_size(s.height, level), vkview.slices_at(v, l),
+            ((at.y as u64) * row + (at.x as u64) * vkimage.bytes_per_unit((*v).image)) as u32,
+        ]
+        l = l + 1
+    }
+    return r
+}
+
+// bits of the components
+fn border_of(color: u32, whole: bool) -> [u32; 4] {
+    var one: u32 = ONE
+    if whole { one = 1 }
+    if color >= OPAQUE_WHITE { return [one; 4] }
+    if color >= OPAQUE_BLACK { return [0, 0, 0, one] }
+    return [0; 4]
+}
+
+fn uses_border(x: *mut vksampler.Sampler) -> bool {
+    return (*x).wrap[0] == state.WRAP_BORDER || (*x).wrap[1] == state.WRAP_BORDER || (*x).wrap[2] == state.WRAP_BORDER
+}
+
+fn unit_of(v: *mut vkview.View, x: *mut vksampler.Sampler) -> state.Unit {
+    var t: state.Unit = state.unit_new()
+    t.bound = true
+    t.format = (*v).format
+    t.kind = (*v).kind
+    t.order = (*v).order
+    t.levels = (*v).levels > 1
+    t.mag_linear = (*x).mag_linear
+    t.min_linear = (*x).min_linear
+    t.between_levels = (*x).between_levels
+    t.limited = (*x).bias != 0.0f || (*x).lowest > 0.0f || (*x).highest <= 0.0f || (*x).highest < (((*v).levels - 1) as f32)
+    t.whole_pixels = (*x).whole_pixels
+    t.wrap_u = (*x).wrap[0]
+    t.wrap_v = (*x).wrap[1]
+    t.wrap_w = (*x).wrap[2]
+    t.compares = (*x).compares
+    t.compare = (*x).compare
+    if uses_border(x) { t.border = border_of((*x).border, format.is_integer(t.format)) }
+    return t
+}
+
+fn limit(r: *mut unit.Record, x: *mut vksampler.Sampler) {
+    (*r).bias = (*x).bias
+    (*r).lowest = (*x).lowest
+    (*r).highest = (*x).highest
+}
