@@ -568,7 +568,7 @@ Proposal: move composition into one user process
 
 - Every window picture is a shared-memory object (`ui/wm/wmbuffer.fi`), so `OSUM_IOCTL_SHM_EXPORT` can reach any
   window, not only attached client buffers.
-- The window list for a compositor is the table page (`WM_TABFD`), not a second op: `WM_COMP` / `CP_TAKE` republishes it
+- The window list for a compositor is the table page (`WM_TABLE`), not a second op: `WM_COMP` / `CP_TAKE` republishes it
   and adds one damage word per window slot (word 400 + slot, `x0 | y0 << 16 | x1 << 32 | y1 << 48`), row word 11 bit 48
   says the alpha channel counts. A picture descriptor comes from `WM_BUFFD`; a new object number in row word 9 means
   "read all of it". Gate `shared`.
