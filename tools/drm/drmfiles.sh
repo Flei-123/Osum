@@ -33,7 +33,7 @@ gem_unmap_releases_buffer prime_share_core_buffer prime_fd_is_cloexec prime_shar
 prime_export_unknown_refused dmabuf_seek_tells_size dmabuf_idle_is_readable dmabuf_mmap dmabuf_mmap_beyond_refused
 dmabuf_sync dmabuf_export_sync_file syncobj_share syncobj_unsignaled_refused syncobj_signal_seen_by_importer
 sync_file_poll_waits_for_fence syncobj_wait_deadline wait_leaves_files_usable
-wait_relative_timeout wait_relative_completes read_empty_is_eagain poll_empty_is_quiet read_blocks_until_event
+wait_relative_timeout wait_looks_again_early wait_relative_completes read_empty_is_eagain poll_empty_is_quiet read_blocks_until_event
 poll_wakes_for_event closed_files_release_buffers"
 
 export LKPI_TREE; LKPI_TREE=$(lkpi_drm_tree "$D" 2> "$D/fetch.txt") || { bad "fetch drmtree"; tail -3 "$D/fetch.txt"; fin; }

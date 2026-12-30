@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/memory.fi -- variables, small arrays, buffers and shared memory.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.regs.alloc
+import gpu.eu.inst
+import gpu.eu.gen
+
+export { emit, zero_vars, zero_arrays }
+
+// data port messages with one word per lane, address = byte offset per lane
+const DATA_READ: u32 = 0x4E00
+const DATA_WRITE: u32 = 0x24E00
+const EIGHT_LANES: u32 = 0x2000
+const SIXTEEN_LANES: u32 = 0x1000
+const SHARED_TABLE: u32 = 254 // binding table entry that means shared memory
+
+fn is_const(g: *mut gen.Gen, v: u32) -> bool { return prog.ins_op((*g).p, v) == op.OP_CONST }
+
+// ---- variables
+
+fn zero_vars(g: *mut gen.Gen, i: u32) {
+    var u: u32 = alloc.first_unit((*g).r, i)
+    while u != 0 {
+        if alloc.is_var((*g).r, u - 1) { gen.one(g, inst.MOV, inst.grf(gen.home(g, u - 1), inst.UD), inst.imm(inst.UD, 0)) }
+        u = alloc.next_unit((*g).r, u - 1)
+    }
+}
+
+fn write_var(g: *mut gen.Gen, i: u32) {
+    let u: u32 = alloc.var_unit((*g).r, prog.ins_imm((*g).p, i))
+    if gen.is_unused(g, u) { return }
+    if (*g).condition == u { (*g).condition = gen.KEEP }
+    let v: inst.Reg = gen.arg(g, i, 0, inst.UD)
+    let d: inst.Reg = inst.grf(gen.home(g, u), inst.UD)
+    if v.file == inst.GRF && v.nr == d.nr { return }
+    gen.one(g, inst.MOV, d, v)
+}
+
+fn read_var(g: *mut gen.Gen, i: u32) {
+    let u: u32 = alloc.var_unit((*g).r, prog.ins_imm((*g).p, i))
+    if alloc.unit_of((*g).r, i) == u { return }
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.grf(gen.home(g, u), inst.UD))
+}
+
+// ---- arrays: one value per element. An index that is not constant is compared with every element
+
+fn zero_arrays(g: *mut gen.Gen) {
+    var k: u32 = 0
+    while k < (*(*g).p).scratch {
+        gen.one(g, inst.MOV, inst.grf((*g).arrays + k * (*g).wide, inst.UD), inst.imm(inst.UD, 0))
+        k = k + 1
+    }
+}
+
+fn index_is(g: *mut gen.Gen, i: u32, k: u32) {
+    let x: *mut inst.Inst = gen.two(g, inst.CMP, inst.null_reg(inst.D), gen.reg_arg(g, i, 0, inst.D), inst.imm(inst.D, k))
+    (*x).cond = inst.C_Z
+    (*x).flag = gen.FLAG
+}
+
+fn where_flag(x: *mut inst.Inst) {
+    (*x).predicated = true
+    (*x).flag = gen.FLAG
+}
+
+fn read_array(g: *mut gen.Gen, i: u32) {
+    let array: u32 = prog.ins_imm((*g).p, i)
+    let len: u32 = prog.array_len((*g).p, array)
+    let index: u32 = prog.ins_arg((*g).p, i, 0)
+    let d: inst.Reg = gen.dst(g, i, inst.UD)
+    if is_const(g, index) {
+        let at: u32 = prog.ins_imm((*g).p, index)
+        if at < len { gen.one(g, inst.MOV, d, inst.retype(gen.array_reg(g, array, at), inst.UD)) }
+        else { gen.one(g, inst.MOV, d, inst.imm(inst.UD, 0)) }
+        return
+    }
+    let t: inst.Reg = inst.grf(gen.T0, inst.UD)
+    gen.one(g, inst.MOV, t, inst.imm(inst.UD, 0))
+    var k: u32 = 0
+    while k < len {
+        index_is(g, i, k)
+        where_flag(gen.one(g, inst.MOV, t, inst.retype(gen.array_reg(g, array, k), inst.UD)))
+        k = k + 1
+    }
+    (*g).condition = gen.KEEP
+    gen.one(g, inst.MOV, d, t)
+}
+
+fn write_array(g: *mut gen.Gen, i: u32) {
+    let array: u32 = prog.ins_imm((*g).p, i)
+    let len: u32 = prog.array_len((*g).p, array)
+    let index: u32 = prog.ins_arg((*g).p, i, 0)
+    let v: inst.Reg = gen.arg(g, i, 1, inst.UD)
+    if is_const(g, index) {
+        let at: u32 = prog.ins_imm((*g).p, index)
+        if at < len { gen.one(g, inst.MOV, inst.retype(gen.array_reg(g, array, at), inst.UD), v) }
+        return
+    }
+    var k: u32 = 0
+    while k < len {
+        index_is(g, i, k)
+        where_flag(gen.one(g, inst.MOV, inst.retype(gen.array_reg(g, array, k), inst.UD), v))
+        k = k + 1
+    }
+    (*g).condition = gen.KEEP
+}
+
+// ---- buffers
+
+fn table_entry(g: *mut gen.Gen, i: u32, shared: bool) -> u32 {
+    if shared { return SHARED_TABLE }
+    return gen.surface_of(g, prog.ins_imm((*g).p, i), false)
+}
+
+fn per_lane(g: *mut gen.Gen, i: u32, k: u32, spare: u32) -> inst.Reg {
+    let r: inst.Reg = gen.arg(g, i, k, inst.UD)
+    if r.file == inst.GRF { return r }
+    let m: inst.Reg = inst.grf(spare, inst.UD)
+    gen.one(g, inst.MOV, m, r)
+    return m
+}
+
+fn description(g: *mut gen.Gen, i: u32, shared: bool, message: u32) -> u32 {
+    var lanes: u32 = EIGHT_LANES
+    if (*g).wide == 2 { lanes = SIXTEEN_LANES }
+    return message | lanes | table_entry(g, i, shared)
+}
+
+fn load(g: *mut gen.Gen, i: u32, shared: bool) {
+    let at: inst.Reg = per_lane(g, i, 0, gen.MESSAGE)
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, gen.dst(g, i, inst.UD), at)
+    (*x).function = inst.SF_DATA
+    (*x).desc = description(g, i, shared, DATA_READ)
+    (*x).a_len = (*g).wide
+    (*x).dst_len = (*g).wide
+}
+
+fn store(g: *mut gen.Gen, i: u32, shared: bool) {
+    let second: u32 = gen.MESSAGE + (*g).wide
+    let at: inst.Reg = per_lane(g, i, 0, gen.MESSAGE)
+    var v: inst.Reg = per_lane(g, i, 1, second)
+    if v.nr == at.nr {
+        // the two halves of a message must be different registers
+        v = inst.grf(second, inst.UD)
+        gen.one(g, inst.MOV, v, at)
+    }
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), at)
+    (*x).b = v
+    (*x).function = inst.SF_DATA
+    (*x).desc = description(g, i, shared, DATA_WRITE)
+    (*x).a_len = (*g).wide
+    (*x).b_len = (*g).wide
+    if (*g).stage == gen.PIXEL {
+        // helper pixels compute, but they must not write
+        (*x).predicated = true
+        (*x).flag = gen.LIVE
+    }
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c == op.OP_VGET { read_var(g, i) }
+    else if c == op.OP_VSET { write_var(g, i) }
+    else if c == op.OP_AGET { read_array(g, i) }
+    else if c == op.OP_ASET { write_array(g, i) }
+    else if c == op.OP_LDBUF { load(g, i, false) }
+    else if c == op.OP_LDSHR { load(g, i, true) }
+    else if c == op.OP_STBUF { store(g, i, false) }
+    else if c == op.OP_STSHR { store(g, i, true) }
+    else { return false }
+    return true
+}

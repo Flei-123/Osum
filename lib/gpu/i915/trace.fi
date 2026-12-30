@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/i915/trace.fi -- writes the last job of an offline device to a file: every buffer with its GPU address.
+// tools/gpuref/decode.c reads it and lets Mesa's decoder explain the commands.
+//
+//   u64 PCI id, u64 address of the batch, u64 its bytes, u64 number of buffers, then per buffer: u64 address, u64 bytes, the content
+
+import std.rt
+import gpu.i915.device
+
+export { remember, save }
+
+// the last two words of an exec object are reserved for the kernel, offline nobody looks at them
+const MAP: usize = 5
+const BYTES: usize = 6
+
+fn remember(d: *mut device.Device, map: u64, bytes: u64) {
+    let entry: usize = ((*d).count - 1) * device.LIST_WORDS
+    rt.st64((*d).list, entry + MAP, map)
+    rt.st64((*d).list, entry + BYTES, bytes)
+}
+
+fn push(out: *mut rt.Buf, x: u64) {
+    var v: u64 = x
+    rt.buf_push_bytes(out, (&v) as u64, 8)
+}
+
+fn save(d: *mut device.Device, path: u64) -> bool {
+    var out: rt.Buf = rt.buf_new()
+    push(&out, (*d).chip.id as u64)
+    push(&out, (*d).job_at)
+    push(&out, (*d).job_bytes as u64)
+    push(&out, ((*d).count - 1) as u64)
+    var i: usize = 1
+    while i < (*d).count {
+        let entry: usize = i * device.LIST_WORDS
+        let bytes: u64 = rt.ld64((*d).list, entry + BYTES)
+        push(&out, rt.ld64((*d).list, entry + 3))
+        push(&out, bytes)
+        rt.buf_push_bytes(&out, rt.ld64((*d).list, entry + MAP), bytes as usize)
+        i = i + 1
+    }
+    let fine: bool = rt.write_file(path, rt.buf_ptr(&out), rt.buf_len(&out))
+    rt.buf_free(&out)
+    return fine
+}

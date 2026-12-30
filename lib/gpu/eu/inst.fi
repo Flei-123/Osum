@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/inst.fi -- instructions of the Intel shader cores (EU) before encoding, and the growing list that holds them.
+//
+// An instruction runs on all lanes of the thread, List.lanes, unless `size` says otherwise. Registers are 32 bytes: a 32-bit value takes one
+// of them with eight lanes and two neighbours with sixteen.
+
+import std.rt
+
+export {
+    Reg, Inst, List, list_new, list_free, add, at, label_new, label_here, label_at,
+    grf, scalar, null_reg, flag_reg, imm, imm_f, region, retype, neg, abs, nothing, blank,
+    ARF, GRF, IMM, NONE, NO_LABEL, UD, D, UW, W, F, V,
+    ILLEGAL, MOV, SEL, NOT, AND, OR, XOR, SHR, SHL, ASR, CMP, IF, ELSE, ENDIF, WHILE, BREAK, CONT, HALT, SEND, SENDC, MATH, ADD, MUL, RNDD, RNDE,
+    RNDZ, MAD, NOP, SYNC, C_NONE, C_Z, C_NZ, C_G, C_GE, C_L, C_LE,
+    M_INV, M_LOG, M_EXP, M_SQRT, M_SIN, M_COS, M_IQUOT, M_IREM,
+    SF_SAMPLER, SF_RENDER, SF_URB, SF_THREAD, SF_DATA, is_branch, is_message, has_dst, sources, type_bytes, span, part,
+}
+
+// register files
+const NONE: u32 = 0 // operand not present
+const ARF: u32 = 1
+const GRF: u32 = 2
+const IMM: u32 = 3
+
+// data types
+const UD: u32 = 0
+const D: u32 = 1
+const UW: u32 = 2
+const W: u32 = 3
+const F: u32 = 4
+const V: u32 = 5 // immediate: eight signed 4-bit numbers
+
+// operations. The numbers are ours, enc.fi translates them
+const ILLEGAL: u32 = 0
+const MOV: u32 = 1
+const SEL: u32 = 2
+const NOT: u32 = 3
+const AND: u32 = 4
+const OR: u32 = 5
+const XOR: u32 = 6
+const SHR: u32 = 7
+const SHL: u32 = 8
+const ASR: u32 = 9
+const CMP: u32 = 10
+const IF: u32 = 11
+const ELSE: u32 = 12
+const ENDIF: u32 = 13
+const WHILE: u32 = 14
+const BREAK: u32 = 15
+const CONT: u32 = 16
+const HALT: u32 = 17
+const SEND: u32 = 18
+const SENDC: u32 = 19
+const MATH: u32 = 20
+const ADD: u32 = 21
+const MUL: u32 = 22
+const RNDD: u32 = 23
+const RNDE: u32 = 24
+const RNDZ: u32 = 25
+const MAD: u32 = 26 // dst = a + b * c
+const NOP: u32 = 27
+const SYNC: u32 = 28 // Gen12: waits for what its swsb byte names
+
+// condition modifiers
+const C_NONE: u32 = 0
+const C_Z: u32 = 1
+const C_NZ: u32 = 2
+const C_G: u32 = 3
+const C_GE: u32 = 4
+const C_L: u32 = 5
+const C_LE: u32 = 6
+
+// functions of MATH, kept in `cond` like the hardware does
+const M_INV: u32 = 1
+const M_LOG: u32 = 2
+const M_EXP: u32 = 3
+const M_SQRT: u32 = 4
+const M_SIN: u32 = 6
+const M_COS: u32 = 7
+const M_IQUOT: u32 = 12
+const M_IREM: u32 = 13
+
+// shared functions a message can go to
+const SF_SAMPLER: u32 = 2
+const SF_RENDER: u32 = 5
+const SF_URB: u32 = 6
+const SF_THREAD: u32 = 7
+const SF_DATA: u32 = 12
+
+const NO_LABEL: u32 = 0xFFFFFFFF
+
+// region <vstride; width, hstride> in elements; `sub` counts bytes
+struct Reg { file: u32, ty: u32, nr: u32, sub: u32, vstride: u32, width: u32, hstride: u32, negate: bool, absolute: bool, bits: u32 }
+
+struct Inst {
+    op: u32,
+    size: u32, // lanes: 1, 4, 8 or 16
+    first: u32, // its lane 0 is this lane of the thread, a multiple of 4
+    dst: Reg,
+    a: Reg,
+    b: Reg,
+    c: Reg,
+    cond: u32,
+    flag: u32, // 0 = f0.0, 1 = f0.1, 2 = f1.0, 3 = f1.1
+    predicated: bool,
+    inverted: bool, // runs where the flag is clear
+    saturate: bool,
+    all_lanes: bool, // ignores the execution mask
+    // messages: a = first payload, b = second one
+    function: u32,
+    desc: u32, // without the lengths
+    ex_desc: u32,
+    header: bool,
+    a_len: u32,
+    b_len: u32,
+    dst_len: u32,
+    last: bool, // ends the thread
+    // branches: labels
+    jip: u32,
+    uip: u32,
+    joins: bool, // ELSE on Gen9: jip is a NOP in front of ENDIF, see flow.fi
+    swsb: u32, // Gen12 dependency byte, filled by swsb.fi
+}
+
+const MAX_LABELS: u32 = 65536
+const MAX_INSTS: u32 = 262144
+
+struct List {
+    base: u64,
+    stride: u64, // bytes per instruction
+    n: u32,
+    cap: u32,
+    labels: u64, // instruction index per label
+    nlabels: u32,
+    full: bool,
+    lanes: u32, // of the thread: 8 or 16
+}
+
+fn nothing() -> Reg {
+    return Reg { file: NONE, ty: UD, nr: 0, sub: 0, vstride: 0, width: 1, hstride: 0, negate: false, absolute: false, bits: 0 }
+}
+
+fn blank(op: u32) -> Inst {
+    return Inst {
+        op: op, size: 8, first: 0, dst: nothing(), a: nothing(), b: nothing(), c: nothing(), cond: C_NONE, flag: 0, predicated: false, inverted: false,
+        saturate: false, all_lanes: false, function: 0, desc: 0, ex_desc: 0, header: false, a_len: 0, b_len: 0, dst_len: 0, last: false,
+        jip: NO_LABEL, uip: NO_LABEL, joins: false, swsb: 0,
+    }
+}
+
+fn list_new() -> List {
+    let cap: u32 = 512
+    let stride: u64 = size_of[Inst]() as u64
+    var l: List = List {
+        base: rt.heap_alloc((cap as usize) * (stride as usize)), stride: stride, n: 0, cap: cap, labels: rt.heap_alloc((MAX_LABELS as usize) * 4), nlabels: 0, full: false,
+        lanes: 8,
+    }
+    if l.base == 0 || l.labels == 0 { l.full = true }
+    return l
+}
+
+fn list_free(l: *mut List) {
+    if (*l).base != 0 { rt.heap_free((*l).base, ((*l).cap as usize) * ((*l).stride as usize)) }
+    if (*l).labels != 0 { rt.heap_free((*l).labels, (MAX_LABELS as usize) * 4) }
+    (*l).base = 0
+    (*l).labels = 0
+}
+
+fn grow(l: *mut List) -> bool {
+    if (*l).cap >= MAX_INSTS { return false }
+    let bytes: usize = ((*l).cap as usize) * ((*l).stride as usize)
+    let next: u64 = rt.heap_alloc(bytes * 2)
+    if next == 0 { return false }
+    rt.mem_copy(next, (*l).base, bytes)
+    rt.heap_free((*l).base, bytes)
+    (*l).base = next
+    (*l).cap = (*l).cap * 2
+    return true
+}
+
+fn at(l: *mut List, i: u32) -> *mut Inst { return ((*l).base + (i as u64) * (*l).stride) as *mut Inst }
+
+// appends an empty instruction. The pointer is valid until the next add()
+fn add(l: *mut List, op: u32) -> *mut Inst {
+    if (*l).full || ((*l).n == (*l).cap && !grow(l)) {
+        (*l).full = true
+        if (*l).n == 0 || (*l).base == 0 { return at(l, 0) }
+        return at(l, (*l).n - 1)
+    }
+    let i: *mut Inst = at(l, (*l).n)
+    unsafe { *i = blank(op) }
+    (*i).size = (*l).lanes
+    (*l).n = (*l).n + 1
+    return i
+}
+
+fn label_new(l: *mut List) -> u32 {
+    if (*l).full || (*l).nlabels == MAX_LABELS {
+        (*l).full = true
+        return 0
+    }
+    rt.st32((*l).labels, (*l).nlabels as usize, NO_LABEL)
+    (*l).nlabels = (*l).nlabels + 1
+    return (*l).nlabels - 1
+}
+// the label names the next instruction
+fn label_here(l: *mut List, label: u32) { if !(*l).full { rt.st32((*l).labels, label as usize, (*l).n) } }
+fn label_at(l: *mut List, label: u32) -> u32 { return rt.ld32((*l).labels, label as usize) }
+
+// ---- operands
+
+fn region(r: Reg, vstride: u32, width: u32, hstride: u32) -> Reg {
+    var x: Reg = r
+    x.vstride = vstride
+    x.width = width
+    x.hstride = hstride
+    return x
+}
+
+// one value per lane
+fn grf(nr: u32, ty: u32) -> Reg {
+    return Reg { file: GRF, ty: ty, nr: nr, sub: 0, vstride: 8, width: 8, hstride: 1, negate: false, absolute: false, bits: 0 }
+}
+
+// the same word for every lane; `sub` in bytes
+fn scalar(nr: u32, sub: u32, ty: u32) -> Reg {
+    return Reg { file: GRF, ty: ty, nr: nr, sub: sub, vstride: 0, width: 1, hstride: 0, negate: false, absolute: false, bits: 0 }
+}
+
+fn null_reg(ty: u32) -> Reg {
+    var x: Reg = grf(0, ty)
+    x.file = ARF
+    return x
+}
+
+const ARF_FLAG: u32 = 0x30
+fn flag_reg(which: u32) -> Reg {
+    var x: Reg = scalar(ARF_FLAG + which / 2, (which & 1) * 2, UW)
+    x.file = ARF
+    return x
+}
+
+fn imm(ty: u32, bits: u32) -> Reg {
+    return Reg { file: IMM, ty: ty, nr: 0, sub: 0, vstride: 0, width: 1, hstride: 0, negate: false, absolute: false, bits: bits }
+}
+fn imm_f(v: f32) -> Reg {
+    var x: f32 = v
+    return imm(F, rt.ld32((&x) as u64, 0))
+}
+
+fn retype(r: Reg, ty: u32) -> Reg {
+    var x: Reg = r
+    x.ty = ty
+    return x
+}
+fn neg(r: Reg) -> Reg {
+    var x: Reg = r
+    x.negate = !x.negate
+    return x
+}
+fn abs(r: Reg) -> Reg {
+    var x: Reg = r
+    x.absolute = true
+    x.negate = false
+    return x
+}
+
+// of an operand with 32 bits per lane: what the lanes from 8 * k on see
+fn part(r: Reg, k: u32) -> Reg {
+    var x: Reg = r
+    if r.file == GRF && r.vstride != 0 { x.nr = r.nr + k }
+    return x
+}
+
+fn type_bytes(ty: u32) -> u32 {
+    if ty == UW || ty == W { return 2 }
+    return 4
+}
+
+// number of registers that an arithmetic instruction for `size` lanes touches with this operand
+fn span(r: Reg, size: u32) -> u32 {
+    if r.file != GRF { return 0 }
+    let k: u32 = size - 1
+    let last: u32 = (k / r.width) * r.vstride + (k % r.width) * r.hstride
+    return (r.sub + (last + 1) * type_bytes(r.ty) + 31) / 32
+}
+
+// ---- properties
+
+fn is_branch(op: u32) -> bool { return op >= IF && op <= HALT }
+fn is_message(op: u32) -> bool { return op == SEND || op == SENDC }
+fn has_dst(op: u32) -> bool { return !is_branch(op) && op != NOP && op != SYNC && op != ILLEGAL }
+fn sources(op: u32) -> u32 {
+    if op == MAD { return 3 }
+    if is_branch(op) || op == NOP || op == SYNC || op == ILLEGAL { return 0 }
+    if op == MOV || op == NOT || op == RNDD || op == RNDE || op == RNDZ { return 1 }
+    return 2
+}

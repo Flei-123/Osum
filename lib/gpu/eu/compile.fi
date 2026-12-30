@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/compile.fi -- gpu.ir program -> machine code for the shader cores of an Intel GPU.
+//
+//     let s: gen.Shader = compile.compile(&p, options)      // s.fault 0 = fine; changes p
+//     compile.release(&s)
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.opt.optimize
+import gpu.ir.regs.shape
+import gpu.ir.regs.alloc
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.lower
+import gpu.eu.arith
+import gpu.eu.flow
+import gpu.eu.memory
+import gpu.eu.texture
+import gpu.eu.vertex
+import gpu.eu.pixel
+import gpu.eu.compute
+import gpu.eu.swsb
+
+export { compile, compile_to_list, release }
+
+// ---- stages
+
+fn layout(g: *mut gen.Gen) -> u32 {
+    if (*g).stage == gen.VERTEX { return vertex.layout(g) }
+    if (*g).stage == gen.PIXEL { return pixel.layout(g) }
+    return compute.layout(g)
+}
+
+fn input(g: *mut gen.Gen, i: u32) -> bool {
+    if prog.ins_op((*g).p, i) != op.OP_LDIN { return false }
+    if (*g).stage == gen.VERTEX { vertex.input(g, i) }
+    else if (*g).stage == gen.PIXEL { pixel.input(g, i) }
+    else { compute.input(g, i) }
+    return true
+}
+
+fn finish(g: *mut gen.Gen) {
+    if (*g).stage == gen.VERTEX { vertex.finish(g) }
+    else if (*g).stage == gen.PIXEL { pixel.finish(g) }
+    else { compute.finish(g) }
+}
+
+// ---- one pass over the program
+
+fn prolog(g: *mut gen.Gen) {
+    if (*g).stage == gen.PIXEL { pixel.prolog(g) }
+    var n: u32 = 0
+    while (n as usize) < (*g).npool {
+        gen.once(gen.one(g, inst.MOV, inst.scalar(gen.POOL + n / 8, (n % 8) * 4, inst.UD), inst.imm(inst.UD, (*g).pool[n as usize])))
+        n = n + 1
+    }
+    memory.zero_arrays(g)
+}
+
+// Values without a reader get no register. A texture read stays: its other components may be wanted. Results leave in finish().
+fn can_skip(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c == op.OP_STOUT { return true }
+    return prog.ins_ty((*g).p, i) != op.T_NONE && !op.has_effect(c) && c != op.OP_TEX && gen.is_unused(g, i)
+}
+
+fn body(g: *mut gen.Gen, tail: u32) {
+    var i: u32 = 0
+    while i < (*(*g).p).n && (*(*g).out).fault == 0 {
+        if i == tail { flow.exit_here(g) }
+        memory.zero_vars(g, i)
+        if can_skip(g, i) {
+            i = i + 1
+            continue
+        }
+        let done: bool = input(g, i) || flow.emit(g, i) || memory.emit(g, i) || texture.emit(g, i) || arith.emit(g, i)
+        if !done { gen.refuse(g, gen.E_UNSUPPORTED) }
+        i = i + 1
+    }
+    if tail == (*(*g).p).n { flow.exit_here(g) }
+}
+
+fn pass(g: *mut gen.Gen, tail: u32) {
+    (*g).condition = gen.KEEP
+    (*g).depth = 0
+    (*g).exit = inst.label_new((*g).l)
+    (*g).behind_exit = inst.label_new((*g).l)
+    prolog(g)
+    body(g, tail)
+    finish(g)
+    if (*(*g).l).full { gen.refuse(g, gen.E_MEMORY) }
+}
+
+fn note_results(g: *mut gen.Gen, tail: u32) {
+    var i: u32 = tail
+    while i < (*(*g).p).n {
+        if prog.ins_op((*g).p, i) == op.OP_STOUT { (*g).result[prog.ins_imm((*g).p, i) as usize] = prog.ins_arg((*g).p, i, 0) }
+        i = i + 1
+    }
+}
+
+// the first pass only collects constants, the second one starts by loading them
+fn both_passes(g: *mut gen.Gen, tail: u32) {
+    pass(g, tail)
+    inst.list_free((*g).l)
+    unsafe { *(*g).l = inst.list_new() }
+    (*(*g).l).lanes = (*g).o.lanes
+    pass(g, tail)
+}
+
+// ---- the whole way
+
+fn state(l: *mut inst.List, p: *mut prog.Prog, s: *mut shape.Shape, r: *mut alloc.Alloc, out: *mut gen.Shader, o: gen.Options) -> gen.Gen {
+    let none: gen.Scope = gen.Scope { is_loop: false, top: 0, mid: 0, behind_mid: 0, end: 0, join: 0, in_else: false }
+    return gen.Gen {
+        l: l, p: p, s: s, r: r, out: out, gen: o.gen, stage: o.stage, o: o, wide: o.lanes / 8, values: 0, arrays: 0, pool: [0 as u32; 64], npool: 0, spare: 0,
+        condition: gen.KEEP, scope: [none; 64], depth: 0, exit: 0, behind_exit: 0, halts: flow.uses_halt(p), weights: 0, weights_linear: 0,
+        depth_reg: 0, w_reg: 0, position: 0, reads_place: false, result: [op.NONE; 192],
+    }
+}
+
+fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape, o: gen.Options, out: *mut gen.Shader) {
+    // the inputs decide where the values start, so the layout comes before the registers
+    var g: gen.Gen = state(l, p, s, 0 as *mut alloc.Alloc, out, o)
+    g.arrays = layout(&g)
+    g.values = g.arrays + (*p).scratch * g.wide
+    if o.lanes != 8 && (o.lanes != 16 || o.stage != gen.PIXEL) { gen.refuse(&g, gen.E_UNSUPPORTED) }
+    if g.values >= gen.POOL { gen.refuse(&g, gen.E_REGISTERS) }
+    if (*out).fault != 0 { return }
+    var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: (gen.POOL - g.values) / g.wide, keep_inputs: true }, p, s)
+    g.r = &r
+    if r.mem == 0 { gen.refuse(&g, gen.E_MEMORY) } else {
+        note_results(&g, tail)
+        both_passes(&g, tail)
+    }
+    alloc.alloc_free(&r)
+}
+
+// instructions without dependency annotations; the simulator in tools/gpueu runs these
+fn compile_to_list(p: *mut prog.Prog, o: gen.Options, l: *mut inst.List) -> gen.Shader {
+    var out: gen.Shader = gen.shader_new()
+    (*l).lanes = o.lanes
+    var low: prog.Prog = prog.prog_like(p)
+    let tail: u32 = lower.run(&low, p)
+    var s: shape.Shape = shape.shape_new(&low)
+    if s.t == 0 || low.full { out.fault = gen.E_MEMORY } else { generate(l, &low, tail, &s, o, &out) }
+    shape.shape_free(&s)
+    prog.prog_free(&low)
+    return out
+}
+
+fn assemble(l: *mut inst.List, o: gen.Options, out: *mut gen.Shader) {
+    let bytes: u32 = (*l).n * enc.BYTES
+    (*out).code = rt.heap_alloc(bytes as usize)
+    if (*out).code != 0 { (*out).bytes = enc.encode(l, o.gen, (*out).code) }
+    if (*out).bytes == 0 {
+        (*out).fault = gen.E_MEMORY
+        if (*out).code != 0 { rt.heap_free((*out).code, bytes as usize) }
+        (*out).code = 0
+    }
+}
+
+fn compile(p: *mut prog.Prog, o: gen.Options) -> gen.Shader {
+    optimize.optimize_math(p)
+    var l: inst.List = inst.list_new()
+    var out: gen.Shader = compile_to_list(p, o, &l)
+    if out.fault == 0 && o.gen == enc.GEN12 {
+        var with_waits: inst.List = inst.list_new()
+        swsb.annotate(&l, &with_waits)
+        inst.list_free(&l)
+        l = with_waits
+    }
+    if out.fault == 0 { assemble(&l, o, &out) }
+    inst.list_free(&l)
+    return out
+}
+
+fn release(s: *mut gen.Shader) {
+    if (*s).code != 0 { rt.heap_free((*s).code, (*s).bytes as usize) }
+    (*s).code = 0
+}

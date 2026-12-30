@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/code.fi -- machine code of random programs as hex words, for Mesa's disassembler and assembler (listing.sh).
+//
+//   code <9|12> [count] [first] [size]
+
+import std.rt
+import std.io
+import gpu.ir.prog
+import gpu.ir.fuzz.maker
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.compile
+import numbers
+
+fn limits_of(stage: u32) -> maker.Limits {
+    var outputs: u32 = 0
+    if stage == gen.VERTEX { outputs = maker.SLOTS as u32 }
+    if stage == gen.PIXEL { outputs = 4 }
+    return maker.Limits { spans: false, kills: stage == gen.PIXEL, outputs: outputs, defined_only: false, approximate: true }
+}
+
+fn print(s: *mut gen.Shader) {
+    var i: usize = 0
+    while i < ((*s).bytes / 16) as usize {
+        let c: u64 = (*s).code + (i as u64) * 16
+        io.fmt_print(f"{rt.ld32(c, 0):08x} {rt.ld32(c, 1):08x} {rt.ld32(c, 2):08x} {rt.ld32(c, 3):08x}\n")
+        i = i + 1
+    }
+}
+
+fn main(start: u64) -> i32 {
+    let which: u32 = numbers.argument(start, 1, enc.GEN9)
+    let count: u32 = numbers.argument(start, 2, 30)
+    let first: u32 = numbers.argument(start, 3, 1)
+    let size: u32 = numbers.argument(start, 4, 60)
+    var i: u32 = first
+    while i < first + count {
+        let stages: [u32; 2] = [gen.VERTEX, gen.PIXEL]
+        let stage: u32 = stages[(i % 2) as usize]
+        var p: prog.Prog = prog.prog_new()
+        maker.make(&p, limits_of(stage), i *% 0x9E3779B1 | 1, size)
+        var lanes: u32 = 8
+        if i % 4 == 3 { lanes = 16 } // every second pixel shader
+        var s: gen.Shader = compile.compile(&p, gen.Options { gen: which, stage: stage, modes: 0, local: [1, 1, 1], lanes: lanes })
+        if s.fault != 0 && s.fault != gen.E_REGISTERS {
+            io.fmt_print(f"program {i} refused: {s.fault}\n")
+            return 1
+        }
+        print(&s)
+        compile.release(&s)
+        prog.prog_free(&p)
+        i = i + 1
+    }
+    return 0
+}

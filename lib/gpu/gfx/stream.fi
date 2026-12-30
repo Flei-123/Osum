@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/stream.fi -- one job for the GPU: a chain of command buffers and a block with the state the commands point to.
+//
+//     var s: stream.Stream = stream.stream_new(&device)
+//     if !stream.rewind(&s) { … }                         // only when the GPU is done with it; false = no memory, do not write
+//     let p: u64 = stream.command(&s, HEADER)             // zeroed words of the command, the header is in place
+//     let t: stream.State = stream.state(&s, 64, 64)      // t.map to write, t.offset for the command
+//     stream.submit(&s)
+//
+// Surface and dynamic state share one base. A binding table is addressed with 16 bits, so tables live in the first 64 KB of the block.
+
+import std.rt
+import gpu.i915.device
+import gpu.i915.memory
+import gpu.i915.submit
+
+export { Stream, State, stream_new, stream_free, rewind, command, word, state, table, room_for_draw, base_of, submit, wait, ok }
+
+const BUFFER_BYTES: u64 = 65536
+const BUFFERS: usize = 256
+const CHAIN_WORDS: u32 = 4 // jump to the next buffer, or end of the batch
+const JUMP: u32 = 0x18800101 // MI_BATCH_BUFFER_START in the address space of the context
+const END: u32 = 0x05000000 // MI_BATCH_BUFFER_END
+
+const BLOCK_BYTES: u64 = 1048576
+const TABLE_BYTES: u32 = 65536
+const DRAW_TABLE_BYTES: u32 = 1024 // more than one draw or dispatch can need
+const DRAW_STATE_BYTES: u32 = 131072
+
+struct State { map: u64, offset: u32 }
+
+struct Stream {
+    d: *mut device.Device,
+    buffer: [memory.Buffer; 256], // commands, then state blocks; kept for the next job
+    used: usize, // buffers of this job
+    count: usize, // buffers that exist
+    commands: usize, // index of the current ones
+    block: usize,
+    words: u32,
+    tables: u32, // bytes in use
+    states: u32,
+    first_bytes: u32, // length of the first command buffer
+    computes: bool, // mode of the pipeline, see gfx.base
+    full: bool, // out of memory: the job must not run
+}
+
+fn stream_new(d: *mut device.Device) -> Stream {
+    return Stream {
+        d: d, buffer: [memory.nothing(); 256], used: 0, count: 0, commands: 0, block: 0, words: 0, tables: 0, states: 0, first_bytes: 0,
+        computes: false, full: true,
+    }
+}
+
+fn stream_free(s: *mut Stream) {
+    var i: usize = 0
+    while i < (*s).count {
+        memory.drop((*s).d, &(*s).buffer[i])
+        i = i + 1
+    }
+    (*s).count = 0
+    (*s).full = true
+}
+
+fn ok(s: *mut Stream) -> bool { return !(*s).full && !(*(*s).d).lost }
+
+// ---- buffers
+
+// Commands and blocks are taken from one list: a buffer of the wrong size is swapped behind the used ones.
+// Without memory the job fails, and what still gets written goes over the current buffer.
+fn next_buffer(s: *mut Stream, bytes: u64, current: usize) -> usize {
+    var i: usize = (*s).used
+    while i < (*s).count && (*s).buffer[i].bytes != bytes { i = i + 1 }
+    if i == (*s).count {
+        var b: memory.Buffer = memory.nothing()
+        if i < BUFFERS { b = memory.make((*s).d, bytes, memory.STATE) }
+        if b.handle == 0 {
+            (*s).full = true
+            return current
+        }
+        (*s).buffer[i] = b
+        (*s).count = i + 1
+    }
+    let taken: memory.Buffer = (*s).buffer[i]
+    (*s).buffer[i] = (*s).buffer[(*s).used]
+    (*s).buffer[(*s).used] = taken
+    (*s).used = (*s).used + 1
+    return (*s).used - 1
+}
+
+fn new_block(s: *mut Stream) {
+    (*s).block = next_buffer(s, BLOCK_BYTES, (*s).block)
+    (*s).tables = 0
+    (*s).states = TABLE_BYTES
+}
+
+fn rewind(s: *mut Stream) -> bool {
+    (*s).full = (*(*s).d).lost
+    (*s).used = 0
+    (*s).words = 0
+    (*s).first_bytes = 0
+    (*s).computes = false
+    (*s).commands = next_buffer(s, BUFFER_BYTES, (*s).commands)
+    new_block(s)
+    return ok(s)
+}
+
+// ---- commands
+
+fn chain(s: *mut Stream) {
+    let old: u64 = (*s).buffer[(*s).commands].map
+    let at: usize = (*s).words as usize
+    let next: usize = next_buffer(s, BUFFER_BYTES, (*s).commands)
+    rt.st32(old, at, JUMP)
+    rt.st32(old, at + 1, ((*s).buffer[next].at & 0xFFFFFFFF) as u32)
+    rt.st32(old, at + 2, ((*s).buffer[next].at >> 32) as u32)
+    if (*s).first_bytes == 0 { (*s).first_bytes = ((*s).words + CHAIN_WORDS) * 4 }
+    (*s).commands = next
+    (*s).words = 0
+}
+
+fn take_words(s: *mut Stream, n: u32) -> u64 {
+    if (((*s).words + n + CHAIN_WORDS) as u64) * 4 > BUFFER_BYTES { chain(s) }
+    let at: u64 = (*s).buffer[(*s).commands].map + (((*s).words * 4) as u64)
+    (*s).words = (*s).words + n
+    rt.mem_set(at, 0, (n * 4) as usize)
+    return at
+}
+
+// the low byte of a header is the length of the command without its first two words
+fn command(s: *mut Stream, header: u32) -> u64 {
+    let at: u64 = take_words(s, (header & 0xFF) + 2)
+    rt.st32(at, 0, header)
+    return at
+}
+
+fn word(s: *mut Stream, x: u32) { rt.st32(take_words(s, 1), 0, x) }
+
+// ---- state
+
+// Must be asked in front of every draw. True = the block is new: the base addresses and everything relative to them are gone.
+fn room_for_draw(s: *mut Stream) -> bool {
+    let fits: bool = (*s).tables + DRAW_TABLE_BYTES <= TABLE_BYTES && ((*s).states + DRAW_STATE_BYTES) as u64 <= BLOCK_BYTES
+    if fits { return false }
+    new_block(s)
+    return true
+}
+
+fn base_of(s: *mut Stream) -> u64 { return (*s).buffer[(*s).block].at }
+
+fn state_at(s: *mut Stream, offset: u32) -> State { return State { map: (*s).buffer[(*s).block].map + (offset as u64), offset: offset } }
+
+fn state(s: *mut Stream, bytes: u32, align: u32) -> State {
+    let at: u32 = ((*s).states + align - 1) & ~(align - 1)
+    if (at as u64) + (bytes as u64) > BLOCK_BYTES {
+        (*s).full = true
+        return state_at(s, TABLE_BYTES)
+    }
+    (*s).states = at + bytes
+    let r: State = state_at(s, at)
+    rt.mem_set(r.map, 0, bytes as usize)
+    return r
+}
+
+// room for n entries of a binding table
+fn table(s: *mut Stream, n: u32) -> State {
+    let bytes: u32 = (n * 4 + 63) & ~(63 as u32)
+    if (*s).tables + bytes > TABLE_BYTES {
+        (*s).full = true
+        return state_at(s, 0)
+    }
+    (*s).tables = (*s).tables + bytes
+    return state_at(s, (*s).tables - bytes)
+}
+
+// ---- running
+
+fn submit(s: *mut Stream) -> bool {
+    let at: u64 = (*s).buffer[(*s).commands].map
+    rt.st32(at, (*s).words as usize, END)
+    rt.st32(at, ((*s).words + 1) as usize, 0)
+    if (*s).first_bytes == 0 { (*s).first_bytes = ((*s).words + 1) * 4 }
+    return ok(s) && submit.run((*s).d, &(*s).buffer[0], ((*s).first_bytes + 7) & ~(7 as u32))
+}
+
+fn wait(s: *mut Stream, nanoseconds: i64) -> bool { return ok(s) && submit.wait((*s).d, &(*s).buffer[0], nanoseconds) }

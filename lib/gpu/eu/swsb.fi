@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/swsb.fi -- Gen12 no longer watches registers in hardware: every instruction names what it has to wait for.
+//
+// Two kinds of producers:
+//   - arithmetic finishes in order. A reader waits with a distance: "the arithmetic instruction n places back is done" (1..7)
+//   - messages and the math box finish at any time. Each gets one of 16 tokens; others wait for "token written" or "token read"
+//     (the message has picked up its payload, so the registers may be overwritten)
+// Blocks are handled one by one: at every branch and every label all tokens are waited for, and the first instruction waits for all
+// arithmetic before it.
+
+import std.rt
+import gpu.eu.inst
+
+export { annotate }
+
+const REGS: usize = 128
+const TOKENS: u32 = 16
+const NEVER: u32 = 0xFFFFFFFF
+const FAR: u32 = 10 // the pipeline is shorter, so an instruction this far back is always done
+const MAX_DISTANCE: u32 = 7
+
+const TOKEN_SET: u32 = 0x40
+const TOKEN_WRITTEN: u32 = 0x20
+const TOKEN_READ: u32 = 0x30
+const WITH_DISTANCE: u32 = 0x80 // | distance << 4 | token
+
+struct Board {
+    from: *mut inst.List,
+    to: *mut inst.List,
+    count: u32, // arithmetic instructions so far
+    written: [u32; 128], // their number at the last write of the register
+    writer: [u32; 128], // token whose result is still on the way
+    reader: [u32; 128], // set of tokens whose payload may still be read
+    busy: u32, // tokens in flight
+    writes: u32, // of these the ones with a result
+    next: u32,
+    fresh: bool, // first instruction of a block
+}
+
+struct Need { distance: u32, written: u32, read: u32 } // sets of tokens
+
+fn reset(b: *mut Board) {
+    var r: usize = 0
+    while r < REGS {
+        (*b).written[r] = NEVER
+        (*b).writer[r] = NEVER
+        (*b).reader[r] = 0
+        r = r + 1
+    }
+    (*b).busy = 0
+    (*b).writes = 0
+    (*b).fresh = true
+}
+
+fn bit(token: u32) -> u32 { return (1 as u32) << token }
+
+fn nearer(n: *mut Need, d: u32) {
+    if d > FAR { return }
+    var x: u32 = d
+    if x > MAX_DISTANCE { x = MAX_DISTANCE }
+    if (*n).distance == 0 || x < (*n).distance { (*n).distance = x }
+}
+
+fn on_register(b: *mut Board, n: *mut Need, r: u32, writes: bool) {
+    let k: usize = (r & 127) as usize
+    if (*b).written[k] != NEVER { nearer(n, (*b).count - (*b).written[k]) }
+    if (*b).writer[k] != NEVER { (*n).written = (*n).written | bit((*b).writer[k]) }
+    if writes { (*n).read = (*n).read | (*b).reader[k] }
+}
+
+fn registers(r: inst.Reg, len: u32) -> u32 {
+    if r.file != inst.GRF { return 0 }
+    return len
+}
+
+fn dst_len(i: *mut inst.Inst) -> u32 {
+    if inst.is_message((*i).op) { return registers((*i).dst, (*i).dst_len) }
+    if !inst.has_dst((*i).op) { return 0 }
+    return inst.span((*i).dst, (*i).size)
+}
+fn a_len(i: *mut inst.Inst) -> u32 {
+    if inst.is_message((*i).op) { return registers((*i).a, (*i).a_len) }
+    return inst.span((*i).a, (*i).size)
+}
+fn b_len(i: *mut inst.Inst) -> u32 {
+    if inst.is_message((*i).op) { return registers((*i).b, (*i).b_len) }
+    return inst.span((*i).b, (*i).size)
+}
+
+fn over(b: *mut Board, n: *mut Need, r: inst.Reg, len: u32, writes: bool) {
+    var k: u32 = 0
+    while k < len {
+        on_register(b, n, r.nr + k, writes)
+        k = k + 1
+    }
+}
+
+fn needs(b: *mut Board, i: *mut inst.Inst) -> Need {
+    var n: Need = Need { distance: 0, written: 0, read: 0 }
+    if (*b).fresh { n.distance = 1 }
+    over(b, &n, (*i).a, a_len(i), false)
+    over(b, &n, (*i).b, b_len(i), false)
+    over(b, &n, (*i).c, inst.span((*i).c, (*i).size), false)
+    over(b, &n, (*i).dst, dst_len(i), true)
+    n.read = n.read & (n.written ^ 0xFFFFFFFF)
+    return n
+}
+
+// ---- tokens
+
+fn forget(b: *mut Board, token: u32, only_read: bool) {
+    var r: usize = 0
+    while r < REGS {
+        (*b).reader[r] = (*b).reader[r] & (bit(token) ^ 0xFFFFFFFF)
+        if !only_read && (*b).writer[r] == token { (*b).writer[r] = NEVER }
+        r = r + 1
+    }
+    if !only_read || ((*b).writes & bit(token)) == 0 { (*b).busy = (*b).busy & (bit(token) ^ 0xFFFFFFFF) }
+}
+
+fn sync(b: *mut Board, code: u32) {
+    let s: *mut inst.Inst = inst.add((*b).to, inst.SYNC)
+    (*s).size = 1
+    (*s).all_lanes = true
+    (*s).swsb = code
+}
+
+fn wait(b: *mut Board, token: u32) {
+    if ((*b).writes & bit(token)) != 0 { sync(b, TOKEN_WRITTEN | token) } else { sync(b, TOKEN_READ | token) }
+    forget(b, token, false)
+}
+
+fn wait_all(b: *mut Board) {
+    var t: u32 = 0
+    while t < TOKENS {
+        if ((*b).busy & bit(t)) != 0 { wait(b, t) }
+        t = t + 1
+    }
+}
+
+fn is_unordered(i: *mut inst.Inst) -> bool { return inst.is_message((*i).op) || (*i).op == inst.MATH }
+
+fn mark(table: *mut u32, r: inst.Reg, len: u32, v: u32) {
+    var k: u32 = 0
+    while k < len {
+        rt.st32(table as u64, ((r.nr + k) & 127) as usize, v)
+        k = k + 1
+    }
+}
+
+fn reads(b: *mut Board, r: inst.Reg, len: u32, token: u32) {
+    var k: u32 = 0
+    while k < len {
+        let at: usize = ((r.nr + k) & 127) as usize
+        (*b).reader[at] = (*b).reader[at] | bit(token)
+        k = k + 1
+    }
+}
+
+fn start_token(b: *mut Board, i: *mut inst.Inst) -> u32 {
+    let t: u32 = (*b).next
+    (*b).next = (t + 1) % TOKENS
+    if ((*b).busy & bit(t)) != 0 { wait(b, t) }
+    (*b).busy = (*b).busy | bit(t)
+    (*b).writes = (*b).writes & (bit(t) ^ 0xFFFFFFFF)
+    if dst_len(i) != 0 { (*b).writes = (*b).writes | bit(t) }
+    reads(b, (*i).a, a_len(i), t)
+    reads(b, (*i).b, b_len(i), t)
+    mark(&(*b).writer[0], (*i).dst, dst_len(i), t)
+    mark(&(*b).written[0], (*i).dst, dst_len(i), NEVER)
+    return t
+}
+
+fn lowest(set: u32) -> u32 {
+    var t: u32 = 0
+    while (set & bit(t)) == 0 { t = t + 1 }
+    return t
+}
+
+// one token fits into the instruction itself when it does not have to name a token of its own or, for "read", a distance
+fn settle(b: *mut Board, n: *mut Need, unordered: bool) -> u32 {
+    var kept: u32 = NEVER
+    if !unordered && (*n).written != 0 {
+        kept = lowest((*n).written)
+        (*n).written = (*n).written & (bit(kept) ^ 0xFFFFFFFF)
+        forget(b, kept, false)
+    }
+    var t: u32 = 0
+    while t < TOKENS {
+        if ((*n).written & bit(t)) != 0 {
+            sync(b, TOKEN_WRITTEN | t)
+            forget(b, t, false)
+        }
+        if ((*n).read & bit(t)) != 0 {
+            sync(b, TOKEN_READ | t)
+            forget(b, t, true)
+        }
+        t = t + 1
+    }
+    return kept
+}
+
+fn code_of(distance: u32, token: u32, unordered: bool) -> u32 {
+    if token == NEVER { return distance }
+    if distance != 0 { return WITH_DISTANCE | (distance << 4) | token }
+    if unordered { return TOKEN_SET | token }
+    return TOKEN_WRITTEN | token
+}
+
+fn one(b: *mut Board, i: *mut inst.Inst) {
+    let unordered: bool = is_unordered(i)
+    var n: Need = needs(b, i)
+    var token: u32 = settle(b, &n, unordered)
+    if unordered && !(*i).last { token = start_token(b, i) }
+    let x: *mut inst.Inst = inst.add((*b).to, (*i).op)
+    unsafe { *x = *i }
+    (*x).swsb = code_of(n.distance, token, unordered)
+    (*b).fresh = false
+    if unordered { return }
+    mark(&(*b).written[0], (*i).dst, dst_len(i), (*b).count)
+    (*b).count = (*b).count + 1
+}
+
+fn is_label(l: *mut inst.List, i: u32) -> bool {
+    var k: u32 = 0
+    while k < (*l).nlabels {
+        if inst.label_at(l, k) == i { return true }
+        k = k + 1
+    }
+    return false
+}
+
+// labels move with the instruction they name; the waits in front of it belong to the block before
+fn move_labels(b: *mut Board, moved: u64) {
+    var k: u32 = 0
+    while k < (*(*b).from).nlabels {
+        let to: u32 = inst.label_new((*b).to)
+        let at: u32 = inst.label_at((*b).from, k)
+        if at != inst.NO_LABEL && !(*(*b).to).full { rt.st32((*(*b).to).labels, to as usize, rt.ld32(moved, at as usize)) }
+        k = k + 1
+    }
+}
+
+// copies the program into `to` with waits and annotations
+fn annotate(from: *mut inst.List, to: *mut inst.List) {
+    var b: Board = Board {
+        from: from, to: to, count: 0, written: [NEVER; REGS], writer: [NEVER; REGS], reader: [0 as u32; REGS], busy: 0, writes: 0, next: 0, fresh: true,
+    }
+    (*to).lanes = (*from).lanes
+    let bytes: usize = ((*from).n as usize) * 4 + 4
+    let moved: u64 = rt.heap_alloc(bytes)
+    if moved == 0 || (*from).full {
+        (*to).full = true
+        return
+    }
+    var i: u32 = 0
+    while i < (*from).n {
+        let x: *mut inst.Inst = inst.at(from, i)
+        if is_label(from, i) || inst.is_branch((*x).op) {
+            wait_all(&b)
+            reset(&b)
+        }
+        rt.st32(moved, i as usize, (*to).n)
+        one(&b, x)
+        if inst.is_branch((*x).op) { reset(&b) }
+        i = i + 1
+    }
+    rt.st32(moved, (*from).n as usize, (*to).n)
+    move_labels(&b, moved)
+    rt.heap_free(moved, bytes)
+}

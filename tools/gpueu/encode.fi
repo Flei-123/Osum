@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/encode.fi -- prints the encoding of a fixed list of instructions as hex words; encode.sh compares it with the output of
+// Mesa's assembler for encode.gen9.asm / encode.tgl.asm, which spell out the same list.
+//
+//   encode 9 | encode 12
+
+import std.rt
+import std.io
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+
+fn two(l: *mut inst.List, op: u32, dst: inst.Reg, a: inst.Reg, b: inst.Reg) -> *mut inst.Inst {
+    let i: *mut inst.Inst = inst.add(l, op)
+    (*i).dst = dst
+    (*i).a = a
+    (*i).b = b
+    return i
+}
+fn unary(l: *mut inst.List, op: u32, dst: inst.Reg, a: inst.Reg) -> *mut inst.Inst { return two(l, op, dst, a, inst.nothing()) }
+
+fn f(nr: u32) -> inst.Reg { return inst.grf(nr, inst.F) }
+fn d(nr: u32) -> inst.Reg { return inst.grf(nr, inst.D) }
+fn ud(nr: u32) -> inst.Reg { return inst.grf(nr, inst.UD) }
+
+fn moves(l: *mut inst.List) {
+    unary(l, inst.MOV, f(20), f(18))
+    unary(l, inst.MOV, d(21), f(19))
+    unary(l, inst.MOV, f(22), inst.neg(d(23)))
+    unary(l, inst.MOV, f(24), inst.imm_f(1.5f))
+    unary(l, inst.MOV, d(25), inst.imm(inst.D, 0xFFFFFFFE))
+    unary(l, inst.MOV, ud(26), inst.scalar(5, 12, inst.UD))
+    let one: *mut inst.Inst = unary(l, inst.MOV, inst.scalar(27, 8, inst.F), inst.imm_f(2.0f))
+    (*one).size = 1
+    (*one).all_lanes = true
+    let mask: *mut inst.Inst = unary(l, inst.MOV, inst.flag_reg(2), inst.scalar(1, 28, inst.UW))
+    (*mask).size = 1
+    (*mask).all_lanes = true
+    unary(l, inst.NOT, d(28), d(29))
+    unary(l, inst.RNDD, f(30), inst.abs(f(31)))
+    unary(l, inst.RNDE, f(32), f(33))
+    unary(l, inst.RNDZ, f(34), f(35))
+    unary(l, inst.MOV, f(40), inst.region(inst.grf(41, inst.UW), 8, 4, 2))
+    unary(l, inst.MOV, ud(42), inst.region(inst.scalar(43, 2, inst.UW), 16, 8, 2))
+}
+
+fn arithmetic(l: *mut inst.List) {
+    two(l, inst.ADD, f(50), f(51), inst.neg(f(52)))
+    two(l, inst.ADD, d(53), d(54), inst.imm(inst.D, 7))
+    two(l, inst.MUL, f(55), f(56), inst.imm_f(-0.5f))
+    two(l, inst.MUL, d(57), d(58), inst.region(inst.grf(59, inst.UW), 16, 8, 2))
+    two(l, inst.MUL, d(60), d(61), inst.imm(inst.UW, 9))
+    two(l, inst.AND, ud(62), ud(63), inst.imm(inst.UD, 31))
+    two(l, inst.OR, ud(64), ud(65), ud(66))
+    two(l, inst.XOR, ud(67), ud(68), ud(69))
+    two(l, inst.SHR, ud(70), ud(71), ud(72))
+    two(l, inst.SHL, d(73), d(74), inst.imm(inst.D, 16))
+    two(l, inst.ASR, d(75), d(76), ud(77))
+    let sat: *mut inst.Inst = two(l, inst.ADD, f(78), f(79), f(80))
+    (*sat).saturate = true
+}
+
+fn compares(l: *mut inst.List) {
+    let a: *mut inst.Inst = two(l, inst.CMP, d(81), f(82), f(83))
+    (*a).cond = inst.C_L
+    let b: *mut inst.Inst = two(l, inst.CMP, inst.null_reg(inst.D), d(84), inst.imm(inst.D, 0))
+    (*b).cond = inst.C_NZ
+    (*b).flag = 2
+    let c: *mut inst.Inst = two(l, inst.CMP, ud(85), ud(86), ud(87))
+    (*c).cond = inst.C_LE
+    let s: *mut inst.Inst = two(l, inst.SEL, f(88), f(89), f(90))
+    (*s).predicated = true
+    let m: *mut inst.Inst = two(l, inst.SEL, d(91), d(92), d(93))
+    (*m).cond = inst.C_GE
+    let p: *mut inst.Inst = unary(l, inst.MOV, f(94), f(95))
+    (*p).predicated = true
+    (*p).inverted = true
+    (*p).flag = gen.LIVE
+}
+
+fn mathbox(l: *mut inst.List) {
+    let r: *mut inst.Inst = two(l, inst.MATH, f(10), f(11), inst.null_reg(inst.F))
+    (*r).cond = inst.M_INV
+    let s: *mut inst.Inst = two(l, inst.MATH, f(12), f(13), inst.null_reg(inst.F))
+    (*s).cond = inst.M_SQRT
+    let q: *mut inst.Inst = two(l, inst.MATH, ud(14), ud(15), ud(16))
+    (*q).cond = inst.M_IQUOT
+}
+
+fn three(l: *mut inst.List, a: inst.Reg, b: inst.Reg, c: inst.Reg) {
+    let i: *mut inst.Inst = two(l, inst.MAD, f(100), a, b)
+    (*i).c = c
+}
+
+fn multiply_add(l: *mut inst.List) {
+    three(l, f(101), f(102), f(103))
+    three(l, inst.neg(f(104)), f(105), inst.abs(f(106)))
+    three(l, inst.scalar(4, 12, inst.F), inst.scalar(4, 0, inst.F), f(2))
+    three(l, f(101), inst.neg(inst.scalar(4, 20, inst.F)), inst.neg(inst.scalar(5, 28, inst.F)))
+}
+
+fn send(l: *mut inst.List, op: u32, function: u32, desc: u32, lens: u32) -> *mut inst.Inst {
+    let i: *mut inst.Inst = two(l, op, inst.null_reg(inst.UD), ud(112), inst.nothing())
+    (*i).function = function
+    (*i).desc = desc
+    (*i).a_len = lens & 15
+    (*i).b_len = (lens >> 4) & 15
+    (*i).dst_len = (lens >> 8) & 15
+    if (*i).b_len != 0 { (*i).b = ud(116) }
+    if (*i).dst_len != 0 { (*i).dst = ud(120) }
+    return i
+}
+
+fn messages(l: *mut inst.List) {
+    send(l, inst.SEND, inst.SF_SAMPLER, 0x20304, 0x402)
+    send(l, inst.SEND, inst.SF_DATA, 0x6E05, 0x101)
+    send(l, inst.SEND, inst.SF_DATA, 0x26E05, 0x011)
+    let u: *mut inst.Inst = send(l, inst.SEND, inst.SF_URB, 0x17, 0x009)
+    (*u).header = true
+    let r: *mut inst.Inst = send(l, inst.SENDC, inst.SF_RENDER, 0x31400, 0x004)
+    (*r).last = true
+}
+
+fn branches(l: *mut inst.List) {
+    let top: u32 = inst.label_new(l)
+    let other: u32 = inst.label_new(l)
+    let join: u32 = inst.label_new(l)
+    let bottom: u32 = inst.label_new(l)
+    let out: u32 = inst.label_new(l)
+    inst.label_here(l, top)
+    let a: *mut inst.Inst = inst.add(l, inst.IF)
+    (*a).predicated = true
+    (*a).jip = other
+    (*a).uip = join
+    let b: *mut inst.Inst = inst.add(l, inst.BREAK)
+    (*b).jip = other
+    (*b).uip = bottom
+    let e: *mut inst.Inst = inst.add(l, inst.ELSE)
+    (*e).jip = join
+    (*e).uip = join
+    inst.label_here(l, other)
+    let c: *mut inst.Inst = inst.add(l, inst.CONT)
+    (*c).jip = join
+    (*c).uip = bottom
+    inst.label_here(l, join)
+    let n: *mut inst.Inst = inst.add(l, inst.ENDIF)
+    (*n).jip = bottom
+    let h: *mut inst.Inst = inst.add(l, inst.HALT)
+    (*h).jip = bottom
+    (*h).uip = out
+    inst.label_here(l, bottom)
+    let w: *mut inst.Inst = inst.add(l, inst.WHILE)
+    (*w).jip = top
+    inst.label_here(l, out)
+    inst.add(l, inst.NOP)
+}
+
+fn waits(l: *mut inst.List) {
+    let a: *mut inst.Inst = two(l, inst.ADD, f(50), f(51), f(52))
+    (*a).swsb = 0x03
+    let b: *mut inst.Inst = two(l, inst.ADD, f(50), f(51), f(52))
+    (*b).swsb = 0x25
+    let c: *mut inst.Inst = two(l, inst.ADD, f(50), f(51), f(52))
+    (*c).swsb = 0x36
+    let m: *mut inst.Inst = two(l, inst.MATH, f(10), f(11), inst.null_reg(inst.F))
+    (*m).cond = inst.M_INV
+    (*m).swsb = 0x92
+    let s: *mut inst.Inst = inst.add(l, inst.SYNC)
+    (*s).size = 1
+    (*s).all_lanes = true
+    (*s).swsb = 0x27
+}
+
+fn main(start: u64) -> i32 {
+    var gen: u32 = enc.GEN9
+    if rt.arg_count(start) > 1 && rt.ld8(rt.arg_ptr(start, 1), 0) == 0x31 { gen = enc.GEN12 }
+    var l: inst.List = inst.list_new()
+    moves(&l)
+    arithmetic(&l)
+    compares(&l)
+    mathbox(&l)
+    multiply_add(&l)
+    messages(&l)
+    branches(&l)
+    if gen == enc.GEN12 { waits(&l) }
+    let out: u64 = rt.heap_alloc((l.n * enc.BYTES) as usize)
+    if enc.encode(&l, gen, out) == 0 {
+        io.fmt_print(f"refused\n")
+        return 1
+    }
+    var i: usize = 0
+    while i < (l.n as usize) {
+        io.fmt_print(f"{rt.ld32(out, i * 4):08x} {rt.ld32(out, i * 4 + 1):08x} {rt.ld32(out, i * 4 + 2):08x} {rt.ld32(out, i * 4 + 3):08x}\n")
+        i = i + 1
+    }
+    return 0
+}

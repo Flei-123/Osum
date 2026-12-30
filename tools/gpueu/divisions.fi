@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/divisions.fi -- makes the evaluator divide like the shader cores.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { split }
+
+// the shader cores multiply with 1 / x, which rounds twice
+fn split(p: *mut prog.Prog) {
+    let bytes: usize = ((*p).n as usize) * 4
+    let map: u64 = rt.heap_alloc(bytes)
+    var out: prog.Prog = prog.prog_like(p)
+    var i: u32 = 0
+    while i < (*p).n {
+        if prog.ins_op(p, i) == op.OP_FDIV {
+            let a: u32 = rt.ld32(map, prog.ins_arg(p, i, 0) as usize)
+            let b: u32 = rt.ld32(map, prog.ins_arg(p, i, 1) as usize)
+            let back: u32 = prog.bin(&out, op.OP_FDIV, prog.fconst(&out, 1.0f), b)
+            rt.st32(map, i as usize, prog.bin(&out, op.OP_FMUL, back, a))
+        } else { rt.st32(map, i as usize, prog.copy_ins(&out, p, i, map)) }
+        i = i + 1
+    }
+    rt.heap_free(map, bytes)
+    prog.prog_free(p)
+    unsafe { *p = out }
+}

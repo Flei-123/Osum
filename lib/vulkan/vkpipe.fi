@@ -10,6 +10,8 @@ import gpu.cpu.state
 import vulkan.vkobj
 import vulkan.vkshader
 import vulkan.vkvariant
+import vulkan.intel.shaders
+import gpu.gfx.program
 
 export { vkCreateGraphicsPipelines, vkDestroyPipeline, Pipe, Attribute, pipe_of, MAX_BINDINGS }
 
@@ -27,6 +29,8 @@ struct Attribute { location: u32, binding: u32, format: u32, offset: u32 }
 struct Pipe {
     vertex: exec.Exec,
     has_vertex: bool,
+    source: prog.Prog, // vertex shader as the GPU compiler wants it
+    programs: program.Set,
     variants: vkvariant.Variants,
     topology: u32,
     nattributes: usize,
@@ -52,6 +56,7 @@ fn read_stage(p: *mut Pipe, stage: u64) -> bool {
         prog.prog_free(&v)
         return false
     }
+    (*p).source = prog.prog_copy(&v)
     (*p).has_vertex = exec.build(&(*p).vertex, v)
     return (*p).has_vertex
 }
@@ -146,6 +151,8 @@ fn read_fixed_state(p: *mut Pipe, info: u64) {
 
 fn free_pipe(p: *mut Pipe) {
     if (*p).has_vertex { exec.free(&(*p).vertex) }
+    prog.prog_free(&(*p).source)
+    shaders.free(&(*p).programs)
     vkvariant.close(&(*p).variants)
     rt.heap_free(p as u64, size_of[Pipe]())
 }
@@ -160,6 +167,7 @@ fn build(info: u64) -> u64 {
     var h: u64 = 0
     if read_stages(p, info) && read_vertex_input(p, rt.ld64(info + 32, 0)) {
         read_fixed_state(p, info)
+        shaders.build(&(*p).programs, &(*p).source, &(*p).variants.shader, (&(*p).variants.interpolation[0]) as u64)
         h = vkobj.obj_new(vkobj.K_PIPELINE)
     }
     if h == 0 { free_pipe(p) } else { vkobj.obj_set(h, vkobj.K_PIPELINE, 0, at) }

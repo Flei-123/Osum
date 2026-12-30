@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/i915/pool.fi -- many small pieces out of few large buffers: the kernel has to look at every buffer of every job.
+
+import gpu.i915.device
+import gpu.i915.memory
+
+export { Pool, Piece, pool_new, pool_free, take, give }
+
+const CHUNK_BYTES: u64 = 1048576
+const CHUNKS: usize = 128
+const HOLES: usize = 1024
+const ALIGN: u64 = 64
+
+struct Piece { map: u64, at: u64, bytes: u64 } // map 0 = nothing
+struct Pool { d: *mut device.Device, zone: usize, chunk: [memory.Buffer; 128], nchunks: usize, hole: [Piece; 1024], nholes: usize }
+
+fn pool_new(d: *mut device.Device, zone: usize) -> Pool {
+    return Pool { d: d, zone: zone, chunk: [memory.nothing(); 128], nchunks: 0, hole: [Piece { map: 0, at: 0, bytes: 0 }; 1024], nholes: 0 }
+}
+
+fn pool_free(p: *mut Pool) {
+    var i: usize = 0
+    while i < (*p).nchunks {
+        memory.drop((*p).d, &(*p).chunk[i])
+        i = i + 1
+    }
+    (*p).nchunks = 0
+    (*p).nholes = 0
+}
+
+fn remove(p: *mut Pool, i: usize) {
+    (*p).nholes = (*p).nholes - 1
+    (*p).hole[i] = (*p).hole[(*p).nholes]
+}
+
+fn carve(p: *mut Pool, bytes: u64) -> Piece {
+    var i: usize = 0
+    while i < (*p).nholes {
+        let h: Piece = (*p).hole[i]
+        if h.bytes >= bytes {
+            if h.bytes == bytes { remove(p, i) } else { (*p).hole[i] = Piece { map: h.map + bytes, at: h.at + bytes, bytes: h.bytes - bytes } }
+            return Piece { map: h.map, at: h.at, bytes: bytes }
+        }
+        i = i + 1
+    }
+    return Piece { map: 0, at: 0, bytes: 0 }
+}
+
+fn grow(p: *mut Pool, bytes: u64) -> bool {
+    if (*p).nchunks == CHUNKS { return false }
+    var size: u64 = CHUNK_BYTES
+    if bytes > size { size = bytes }
+    let b: memory.Buffer = memory.make((*p).d, size, (*p).zone)
+    if b.handle == 0 { return false }
+    (*p).chunk[(*p).nchunks] = b
+    (*p).nchunks = (*p).nchunks + 1
+    give(p, Piece { map: b.map, at: b.at, bytes: b.bytes })
+    return true
+}
+
+fn take(p: *mut Pool, bytes: u64) -> Piece {
+    let size: u64 = (bytes + ALIGN - 1) & ~(ALIGN - 1)
+    let r: Piece = carve(p, size)
+    if r.map != 0 || !grow(p, size) { return r }
+    return carve(p, size)
+}
+
+// Neighbours grow together again. Pieces of different buffers never touch: there is a free page behind every buffer.
+fn give(p: *mut Pool, back: Piece) {
+    var h: Piece = back
+    if h.map == 0 { return }
+    var i: usize = 0
+    while i < (*p).nholes {
+        let o: Piece = (*p).hole[i]
+        if o.at + o.bytes == h.at || h.at + h.bytes == o.at {
+            if o.at < h.at { h = Piece { map: o.map, at: o.at, bytes: o.bytes + h.bytes } } else { h.bytes = h.bytes + o.bytes }
+            remove(p, i)
+            i = 0
+        } else { i = i + 1 }
+    }
+    // with a full list the piece stays unused until the pool goes
+    if (*p).nholes < HOLES {
+        (*p).hole[(*p).nholes] = h
+        (*p).nholes = (*p).nholes + 1
+    }
+}

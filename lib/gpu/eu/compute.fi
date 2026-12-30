@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/compute.fi -- compute shaders. The walker starts a thread per eight invocations; the driver supplies what it does not know:
+//   g1 = (number of workgroups x, y, z), the same for all threads; g2..g5 = local id x, y, z and local index of the eight invocations.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.slots
+
+export { layout, input, finish }
+
+const COUNTS: u32 = 1
+const LOCAL: u32 = 2
+const INDEX: u32 = 5
+const BEHIND: u32 = 6
+const KEEP_URB: u32 = 1 << 4 // Gen9: nothing to release, the thread did not use a URB handle
+
+fn layout(g: *mut gen.Gen) -> u32 {
+    (*(*g).out).payload = COUNTS
+    var i: u32 = 0
+    while i < (*(*g).p).n {
+        let c: u32 = prog.ins_op((*g).p, i)
+        if c == op.OP_STOUT || c == op.OP_KILL { gen.refuse(g, gen.E_UNSUPPORTED) }
+        if c == op.OP_LDIN && (prog.ins_imm((*g).p, i) < slots.NUM_WORKGROUPS || prog.ins_imm((*g).p, i) > slots.LOCAL_INDEX) {
+            gen.refuse(g, gen.E_UNSUPPORTED)
+        }
+        i = i + 1
+    }
+    return BEHIND
+}
+
+fn workgroup(k: u32) -> inst.Reg {
+    let bytes: [u32; 3] = [4, 24, 28]
+    return inst.scalar(0, bytes[(k % 3) as usize], inst.UD)
+}
+
+fn global(g: *mut gen.Gen, i: u32, k: u32) {
+    let t: inst.Reg = inst.grf(gen.T0, inst.UD)
+    // a workgroup has at most 1024 invocations, so 16 bits are enough
+    gen.two(g, inst.MUL, t, workgroup(k), inst.imm(inst.UW, (*g).o.local[(k % 3) as usize]))
+    gen.two(g, inst.ADD, gen.dst(g, i, inst.UD), t, inst.grf(LOCAL + k, inst.UD))
+}
+
+fn input(g: *mut gen.Gen, i: u32) {
+    let slot: u32 = prog.ins_imm((*g).p, i)
+    let k: u32 = slot & 3
+    let d: inst.Reg = gen.dst(g, i, inst.UD)
+    if slot < slots.WORKGROUP_ID { gen.one(g, inst.MOV, d, inst.scalar(COUNTS, k * 4, inst.UD)) }
+    else if slot < slots.LOCAL_ID { gen.one(g, inst.MOV, d, workgroup(k)) }
+    else if slot < slots.GLOBAL_ID { gen.one(g, inst.MOV, d, inst.grf(LOCAL + k, inst.UD)) }
+    else if slot < slots.LOCAL_INDEX { global(g, i, k) }
+    else { gen.one(g, inst.MOV, d, inst.grf(INDEX, inst.UD)) }
+}
+
+// the thread hands back its first register
+fn finish(g: *mut gen.Gen) {
+    let m: inst.Reg = inst.grf(gen.MESSAGE, inst.UD)
+    let copy: *mut inst.Inst = gen.one(g, inst.MOV, m, inst.grf(0, inst.UD))
+    (*copy).all_lanes = true
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), m)
+    (*x).function = inst.SF_THREAD
+    if (*g).gen == enc.GEN9 { (*x).desc = KEEP_URB }
+    (*x).a_len = 1
+    (*x).last = true
+}

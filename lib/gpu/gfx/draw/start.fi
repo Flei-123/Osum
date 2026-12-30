@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/start.fi -- what stays the same for all draws of a job: stages and tests that are not used, one sample per pixel.
+
+import std.rt
+import gpu.i915.chip
+import gpu.gfx.stream
+
+export { start }
+
+const AA_LINE_PARAMETERS: u32 = 0x790A0001
+const DRAWING_RECTANGLE: u32 = 0x79000002
+const WM_CHROMAKEY: u32 = 0x784C0000
+const WM_HZ_OP: u32 = 0x78520003
+const SAMPLE_PATTERN: u32 = 0x791C0007
+const MULTISAMPLE: u32 = 0x780D0000
+const SAMPLE_MASK: u32 = 0x78180000
+const LINE_STIPPLE: u32 = 0x79080001
+const VF: u32 = 0x780C0000
+const VF_STATISTICS: u32 = 0x680B0001
+const VF_COMPONENT_PACKING: u32 = 0x78550003
+const HS: u32 = 0x781B0007
+const TE_GEN9: u32 = 0x781C0002
+const TE_GEN12: u32 = 0x781C0003
+const DS: u32 = 0x781D0009
+const GS: u32 = 0x78110008
+const STREAMOUT: u32 = 0x781E0003
+const TABLE_HS: u32 = 0x78270000
+const TABLE_DS: u32 = 0x78280000
+const TABLE_GS: u32 = 0x78290000
+const WM_DEPTH_STENCIL: u32 = 0x784E0002
+const DEPTH_BOUNDS_GEN12: u32 = 0x78710002
+const PRIMITIVE_REPLICATION_GEN12: u32 = 0x786C0004
+
+const DEPTH_BUFFER: u32 = 0x78050006
+const STENCIL_GEN9: u32 = 0x78060003
+const STENCIL_GEN12: u32 = 0x78060006
+const HIER_DEPTH: u32 = 0x78070003
+const CLEAR_PARAMS: u32 = 0x78040001
+const NULL_DEPTH_GEN9: u32 = 0xE0040000 // no surface, 32 bit float
+const NULL_DEPTH_GEN12: u32 = 0xE1000000
+const NULL_STENCIL_GEN9: u32 = 0x01000000
+const NULL_STENCIL_GEN12: u32 = 0xE0000000
+
+// Constants reach the shaders through ordinary buffers. The room at the start of the URB is still divided as usual, the entries begin behind it.
+const PUSH_ALLOC: u32 = 0x79120000 // one command per stage, VS to PS
+const PUSH_HALF: u32 = 16 // KB
+const CONSTANT_GEN12: u32 = 0x786D1F00 // no constants for all five stages
+
+fn constant_gen9() -> [u32; 5] { return [0x78150409, 0x78190409, 0x781A0409, 0x78160409, 0x78170409] }
+
+fn sample_pattern() -> [u32; 8] { return [0xC75A7599, 0xB3DBAD36, 0x2C42816E, 0x10EFF408, 0xF1BF173D, 0x53D97B95, 0xAE2AE662, 0x008844CC] }
+
+fn put(s: *mut stream.Stream, header: u32, word: usize, x: u32) { rt.st32(stream.command(s, header), word, x) }
+
+fn samples(s: *mut stream.Stream) {
+    let spots: [u32; 8] = sample_pattern()
+    let p: u64 = stream.command(s, SAMPLE_PATTERN)
+    var i: usize = 0
+    while i < 8 {
+        rt.st32(p, i + 1, spots[i])
+        i = i + 1
+    }
+    stream.command(s, MULTISAMPLE)
+    put(s, SAMPLE_MASK, 1, 1)
+}
+
+fn unused_stages(s: *mut stream.Stream, gen12: bool) {
+    stream.command(s, HS)
+    if gen12 { stream.command(s, TE_GEN12) } else { stream.command(s, TE_GEN9) }
+    stream.command(s, DS)
+    stream.command(s, GS)
+    stream.command(s, STREAMOUT)
+    if gen12 { put(s, PRIMITIVE_REPLICATION_GEN12, 1, 1 << 16) }
+}
+
+fn no_depth(s: *mut stream.Stream, gen12: bool) {
+    let attributes: u32 = (*(*s).d).chip.cached
+    var kind: u32 = NULL_DEPTH_GEN9
+    if gen12 { kind = NULL_DEPTH_GEN12 }
+    let depth: u64 = stream.command(s, DEPTH_BUFFER)
+    rt.st32(depth, 1, kind)
+    rt.st32(depth, 5, attributes)
+    if gen12 {
+        let stencil: u64 = stream.command(s, STENCIL_GEN12)
+        rt.st32(stencil, 1, NULL_STENCIL_GEN12)
+        rt.st32(stencil, 5, attributes)
+        stream.command(s, DEPTH_BOUNDS_GEN12)
+    } else { put(s, STENCIL_GEN9, 1, NULL_STENCIL_GEN9) }
+    put(s, HIER_DEPTH, 1, attributes << 25)
+    stream.command(s, CLEAR_PARAMS)
+    stream.command(s, WM_HZ_OP)
+    stream.command(s, WM_DEPTH_STENCIL)
+}
+
+// Gen9 takes over a binding table together with the constants of its stage, so the constants come first.
+fn no_constants(s: *mut stream.Stream, gen12: bool) {
+    var stage: u32 = 0
+    while stage < 5 {
+        var room: u32 = 0
+        if stage == 0 { room = PUSH_HALF }
+        if stage == 4 { room = (PUSH_HALF << 16) | PUSH_HALF }
+        put(s, PUSH_ALLOC + (stage << 16), 1, room)
+        stage = stage + 1
+    }
+    if gen12 { put(s, CONSTANT_GEN12, 1, (*(*s).d).chip.cached) } else {
+        let list: [u32; 5] = constant_gen9()
+        var i: usize = 0
+        while i < 5 {
+            stream.command(s, list[i])
+            i = i + 1
+        }
+    }
+    stream.command(s, TABLE_HS)
+    stream.command(s, TABLE_DS)
+    stream.command(s, TABLE_GS)
+}
+
+// behind base.begin()
+fn start(s: *mut stream.Stream) {
+    let gen12: bool = (*(*s).d).chip.gen == chip.GEN12
+    stream.command(s, AA_LINE_PARAMETERS)
+    put(s, DRAWING_RECTANGLE, 2, 0xFFFFFFFF)
+    stream.command(s, WM_CHROMAKEY)
+    samples(s)
+    unused_stages(s, gen12)
+    no_depth(s, gen12)
+    no_constants(s, gen12)
+    stream.command(s, LINE_STIPPLE)
+    stream.command(s, VF_COMPONENT_PACKING)
+    stream.command(s, VF)
+    stream.word(s, VF_STATISTICS)
+}

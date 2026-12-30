@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/shade.fi -- the two shaders of a draw, what flows from one to the other, and what happens to a finished color.
+
+import std.rt
+import gpu.i915.chip
+import gpu.gfx.stream
+import gpu.gfx.program
+import gpu.gfx.draw.types
+import gpu.gfx.draw.fetch
+
+export { shade, fits }
+
+const URB_VS_GEN9: u32 = 0x78300000 // then HS, DS, GS
+const URB_VS_GEN12: u32 = 0x78580001
+const VS: u32 = 0x78100007
+const SBE: u32 = 0x781F0004
+const SBE_SWIZ: u32 = 0x78510009
+const WM: u32 = 0x78140000
+const PS: u32 = 0x7820000A
+const PS_EXTRA: u32 = 0x784F0000
+const PS_BLEND: u32 = 0x784D0000
+const BLEND_STATE: u32 = 0x78240000
+const COLOR_CALC_STATE: u32 = 0x780E0000
+const TABLE_VS: u32 = 0x78260000
+const TABLE_PS: u32 = 0x782A0000
+
+const PUSH_BYTES: u32 = 32768 // see draw.start
+const URB_BLOCK: u32 = 8192 // start addresses count in these
+const URB_LINE: u32 = 64 // ... and entry sizes in these
+const HEAD_SLOTS: u32 = 2 // header and position in front of the varyings
+const SLOT_BYTES: u32 = 16
+const VS_FLAGS: u32 = 0x405 // on, eight lanes, statistics
+const EIGHT_PIXELS: u32 = 1
+const SIXTEEN_PIXELS: u32 = 2
+const VECTOR_MASK: u32 = 1 << 30 // whole quads run, for derivatives
+const SWIZZLES: usize = 16 // inputs that may come from any place
+const ALL_ZERO: u32 = 0xF << 12
+const COLOR_CLAMP: u32 = 0xB // to the range of the format, before and after blending
+
+fn is_gen12(s: *mut stream.Stream) -> bool { return (*(*s).d).chip.gen == chip.GEN12 }
+
+fn put(s: *mut stream.Stream, header: u32, word: usize, x: u32) { rt.st32(stream.command(s, header), word, x) }
+
+fn at_least(a: u32, b: u32) -> u32 {
+    if a > b { return a }
+    return b
+}
+
+// ---- memory between the stages
+
+fn entries(c: *mut chip.Chip, lines: u32) -> u32 {
+    let n: u32 = (((*c).urb_bytes - PUSH_BYTES) / (lines * URB_LINE)) & ~(7 as u32)
+    if n > (*c).max_vertex_entries { return (*c).max_vertex_entries }
+    return n
+}
+
+fn urb(s: *mut stream.Stream, p: *mut program.Program) {
+    let lines: u32 = ((HEAD_SLOTS + (*p).shader.noutputs as u32) * SLOT_BYTES + URB_LINE - 1) / URB_LINE
+    let start: u32 = PUSH_BYTES / URB_BLOCK
+    var stage: u32 = 0
+    while stage < 4 {
+        var n: u32 = 0
+        var size: u32 = 0
+        if stage == 0 {
+            n = entries(&(*(*s).d).chip, lines)
+            size = lines - 1
+        }
+        if is_gen12(s) {
+            let c: u64 = stream.command(s, URB_VS_GEN12 + (stage << 16))
+            rt.st32(c, 1, (start << 21) | (start << 10) | size)
+            rt.st32(c, 2, (n << 16) | n)
+        } else { put(s, URB_VS_GEN9 + (stage << 16), 1, (start << 25) | (size << 16) | n) }
+        stage = stage + 1
+    }
+}
+
+// ---- vertex shader
+
+fn vertex(s: *mut stream.Stream, r: *mut types.Draw) {
+    let p: *mut program.Program = (*r).vertex
+    let c: u64 = stream.command(s, VS)
+    var threads: u32 = 23
+    if is_gen12(s) { threads = 22 }
+    rt.st32(c, 1, (*p).offset)
+    rt.st32(c, 3, ((*p).shader.nsurfaces as u32) << 18)
+    rt.st32(c, 6, ((*p).shader.payload << 20) | (((fetch.elements(p) + 1) / 2) << 11))
+    rt.st32(c, 7, (((*(*s).d).chip.vertex_threads - 1) << threads) | VS_FLAGS)
+    put(s, TABLE_VS, 1, (*r).vertex_table)
+}
+
+// ---- varyings
+
+fn place_of(v: *mut program.Program, location: u32) -> usize {
+    var i: usize = 0
+    while i < (*v).shader.noutputs && (*v).shader.output[i] != location { i = i + 1 }
+    return i
+}
+
+// Inputs behind the sixteenth have no swizzle: they only work when the vertex shader wrote them at the same place.
+fn fits(v: *mut program.Program, p: *mut program.Program) -> bool {
+    var i: usize = SWIZZLES
+    while i < (*p).shader.ninputs {
+        if place_of(v, (*p).shader.input[i]) != i { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn varyings(s: *mut stream.Stream, r: *mut types.Draw) {
+    let p: *mut program.Program = (*r).pixel
+    let n: u32 = (*p).shader.ninputs as u32
+    let length: u32 = at_least(((*(*r).vertex).shader.noutputs as u32 + 1) / 2, 1)
+    let c: u64 = stream.command(s, SBE)
+    rt.st32(c, 1, (3 << 28) | (n << 22) | (1 << 21) | (length << 11) | ((HEAD_SLOTS / 2) << 5))
+    rt.st32(c, 3, (*p).shader.flat)
+    rt.st32(c, 4, 0xFFFFFFFF)
+    rt.st32(c, 5, 0xFFFFFFFF)
+    let w: u64 = stream.command(s, SBE_SWIZ)
+    var i: usize = 0
+    while i < SWIZZLES && i < (*p).shader.ninputs {
+        let from: usize = place_of((*r).vertex, (*p).shader.input[i])
+        var detail: u32 = from as u32
+        if from == (*(*r).vertex).shader.noutputs { detail = ALL_ZERO }
+        rt.st32(w, 1 + i / 2, rt.ld32(w, 1 + i / 2) | (detail << (((i % 2) * 16) as u32)))
+        i = i + 1
+    }
+}
+
+// ---- pixel shader
+
+fn windower(s: *mut stream.Stream, p: *mut program.Program) {
+    var x: u32 = (1 << 31) | (1 << 6)
+    if (*p).shader.perspective { x = x | (1 << 11) }
+    if (*p).shader.linear { x = x | (1 << 14) }
+    put(s, WM, 1, x)
+}
+
+fn extra(s: *mut stream.Stream, p: *mut program.Program) {
+    var x: u32 = 1 << 31
+    if (*p).shader.ninputs != 0 { x = x | (1 << 8) }
+    if (*p).shader.writes_memory { x = x | (1 << 2) }
+    if (*p).shader.reads_w { x = x | (1 << 23) }
+    if (*p).shader.reads_depth { x = x | (1 << 24) }
+    if (*p).shader.writes_depth { x = x | (1 << 26) }
+    if (*p).shader.discards { x = x | (1 << 28) }
+    put(s, PS_EXTRA, 1, x)
+}
+
+fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
+    let p: *mut program.Program = (*r).pixel
+    let samplers: u32 = ((*p).shader.nsamplers as u32 + 3) / 4
+    windower(s, p)
+    let c: u64 = stream.command(s, PS)
+    rt.st32(c, 1, (*p).offset)
+    rt.st32(c, 3, VECTOR_MASK | (samplers << 27) | (((*p).shader.nsurfaces as u32) << 18))
+    var sizes: u32 = EIGHT_PIXELS
+    var payloads: u32 = (*p).shader.payload << 16
+    // with both the hardware takes sixteen pixels wherever a triangle is large enough
+    if (*r).pixel_wide as u64 != 0 {
+        sizes = EIGHT_PIXELS | SIXTEEN_PIXELS
+        payloads = payloads | (*(*r).pixel_wide).shader.payload
+        rt.st32(c, 10, (*(*r).pixel_wide).offset)
+    }
+    rt.st32(c, 6, (((*(*s).d).chip.pixel_threads - 1) << 23) | sizes)
+    rt.st32(c, 7, payloads)
+    extra(s, p)
+    put(s, TABLE_PS, 1, (*r).pixel_table)
+}
+
+// ---- color
+
+fn color(s: *mut stream.Stream, r: *mut types.Draw) {
+    let t: stream.State = stream.state(s, 64, 64)
+    let off: u32 = ~(*r).write_mask
+    rt.st32(t.map, 1, ((off & 1) << 2) | (off & 2) | ((off >> 2) & 1) | (off & 8))
+    rt.st32(t.map, 2, COLOR_CLAMP)
+    put(s, BLEND_STATE, 1, t.offset | 1)
+    var writes: u32 = 0
+    if (*r).write_mask & 15 != 0 { writes = 1 << 30 }
+    put(s, PS_BLEND, 1, writes)
+    let c: stream.State = stream.state(s, 64, 64)
+    put(s, COLOR_CALC_STATE, 1, c.offset | 1)
+}
+
+fn shade(s: *mut stream.Stream, r: *mut types.Draw) {
+    urb(s, (*r).vertex)
+    vertex(s, r)
+    varyings(s, r)
+    pixel(s, r)
+    color(s, r)
+}

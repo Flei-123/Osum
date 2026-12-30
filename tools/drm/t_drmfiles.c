@@ -419,6 +419,16 @@ static void check_wait(int fd)
     uint64_t took = now_ns() - start;
     CHECK("wait_relative_timeout", armed == 0 && rc != 0 && err == ETIME && w.timeout_ns == 0 && w.attempts > 1 && took >= 90 * MS && took < 350 * MS,
           "armed=%d rc=%d errno=%d left=%lld attempts=%u ms=%llu", armed, rc, err, w.timeout_ns, w.attempts, (unsigned long long)(took / MS));
+    /* A job of a few hundred microseconds must not cost a millisecond. The driver counts in jiffies of 4 ms and gives up once
+     * less than one is left, after 3 ms here: naps of a millisecond allow four looks at most. The best of some tries: a busy
+     * host makes every nap longer. */
+    unsigned looks = 0;
+    for (int i = 0; i < 10; i++) {
+        w = (struct fakegc_wait_args){ .syncobj = so.handle, .timeout_ns = 7 * MS };
+        driver_wait(fd, &w);
+        if (w.attempts > looks) looks = w.attempts;
+    }
+    CHECK("wait_looks_again_early", looks > 4, "looks=%u", looks);
     w = (struct fakegc_wait_args){ .syncobj = so.handle, .timeout_ns = 3000 * MS };
     rc = driver_wait(fd, &w);
     CHECK("wait_relative_completes", rc == 0 && w.timeout_ns > 0 && w.attempts > 1, "rc=%d errno=%d left=%lld attempts=%u", rc, errno, w.timeout_ns, w.attempts);

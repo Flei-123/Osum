@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# tools/gpueu/run.sh -- gate gpueu: the compiler for Intel shader cores (lib/gpu/eu) on the host. A simulated core runs what it writes,
+#   Mesa's tools check the encoding, and mutants of the library must turn a test red.
+#   Without the Mesa reference (tools/gpuref/build.sh) the encoding is not checked and the gate says so.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+. tools/lib/firnenv.sh
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+rc=0
+build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpueu/$2.fi" -o "$3" > "$3.log" 2>&1; }
+for t in random stages device triangles precision; do
+    build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -A4 '^error' "$T/$t.log" | head -20; exit 1; }
+done
+"$T/stages" || rc=1
+"$T/random" "${RANDOM_PROGRAMS:-3000}" 1 60 | tail -12 || rc=1
+"$T/random" 600 100000 200 | tail -12 || rc=1
+if tools/gpuref/run.sh "$T" true 2> "$T/skip"; then
+    bash tools/gpueu/encode.sh || rc=1
+    bash tools/gpueu/listing.sh || rc=1
+    bash tools/gpueu/jobs.sh "$T" || rc=1
+else cat "$T/skip"; fi
+mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
+    local d="$T/$2"
+    mkdir -p "$d"; cp -r lib "$d/lib"
+    sed -i "$4" "$d/lib/gpu/eu/$3"
+    if cmp -s "lib/gpu/eu/$3" "$d/lib/gpu/eu/$3"; then echo "FAIL  mutant $2 changed nothing"
+    elif ! build "$d/lib" "$1" "$d/$1"; then echo "FAIL  mutant $2 does not build"
+    elif timeout 60 "$d/$1" 800 1 60 > /dev/null 2>&1; then echo "FAIL  mutant $2 not noticed"
+    else echo "OK    mutant $2 is red"; fi
+    rm -rf "$d"
+}
+{
+    mutant random joinnop flow.fi 's/if (\*s).join != inst.NO_LABEL { return (\*s).join }//' &
+    mutant random elseend flow.fi 's/if !(\*s).in_else \&\& .*mid }$//' &
+    mutant random continuing lower.fi 's/if c == op.OP_CONT { copy.*$//' &
+    mutant random stale flow.fi 's/^    (\*g).condition = gen.KEEP$//' &
+    mutant random token swsb.fi 's/if (\*b).writer\[k\] != NEVER .*$//' &
+    mutant random payload swsb.fi 's/if writes { (\*n).read = .*$//' &
+    mutant random distance swsb.fi 's/^const MAX_DISTANCE: u32 = 7/const MAX_DISTANCE: u32 = 9/' &
+    mutant random coverage pixel.fi 's/ || c == op.OP_STSHR//' &
+    wait
+    mutant random wide arith.fi 's/inst.SHL, high, high/inst.SHR, high, high/' &
+    mutant stages overlap memory.fi 's/if v.nr == at.nr {/if false {/' &
+    mutant stages facing pixel.fi 's/^const FRONT_G12: u32 = 4/const FRONT_G12: u32 = 0/' &
+    mutant stages quads pixel.fi 's/0x11001010/0x11010010/' &
+    mutant stages linear pixel.fi 's/weights = (\*g).weights_linear/weights = (*g).weights/' &
+    mutant stages group compute.fi 's/\[4, 24, 28\]/[4, 20, 24]/' &
+    mutant stages entry vertex.fi 's/send_pair(g, 2 + (n as u32)/send_pair(g, 1 + (n as u32)/' &
+    wait
+    mutant random unsure lower.fi 's/(depth != 0 || returned)/returned/' &
+    mutant random weights16 pixel.fi 's/weights + k \* 2 + 1/weights + 1/' &
+    mutant random quads16 arith.fi 's/(\*x).first = quad \* 4/(*x).first = (quad % 2) * 4/' &
+    mutant random span16 inst.fi 's/return (r.sub + (last + 1).*$/return 1/' &
+    mutant random divide16 arith.fi 's/gen.eight(math(\(.*\)), k)$/math(\1)/' &
+    mutant stages place16 pixel.fi 's/QUADS + k \* 8/QUADS/' &
+    wait
+} > "$T/mutants"
+sort "$T/mutants"
+grep -q FAIL "$T/mutants" && rc=1
+exit $rc

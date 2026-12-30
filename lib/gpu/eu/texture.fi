@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/texture.fi -- texture reads through the sampler of the hardware.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.gen
+
+export { emit }
+
+const MSG_SAMPLE: u32 = 0
+const MSG_SAMPLE_BIAS: u32 = 1
+const MSG_SAMPLE_LOD: u32 = 2
+const MSG_LOAD: u32 = 7
+const MSG_SAMPLE_ZERO: u32 = 24
+const MSG_LOAD_ZERO: u32 = 26
+const EIGHT_LANES: u32 = 0x20000 // twice that is sixteen
+
+struct Request { message: u32, words: u32 }
+
+// the message is a row of values, one per parameter
+fn push(g: *mut gen.Gen, r: *mut Request, i: u32, k: u32, ty: u32) {
+    let v: u32 = prog.ins_arg((*g).p, i, k)
+    let to: inst.Reg = inst.grf(gen.MESSAGE + (*r).words * (*g).wide, ty)
+    if v == op.NONE { gen.one(g, inst.MOV, to, inst.imm(ty, 0)) } else { gen.one(g, inst.MOV, to, gen.src(g, v, inst.F)) }
+    (*r).words = (*r).words + 1
+}
+
+fn is_zero(g: *mut gen.Gen, v: u32) -> bool {
+    return v == op.NONE || (prog.ins_op((*g).p, v) == op.OP_CONST && (prog.ins_imm((*g).p, v) & 0x7FFFFFFF) == 0)
+}
+
+fn has_layer(g: *mut gen.Gen, i: u32) -> bool { return prog.ins_arg((*g).p, i, 2) != op.NONE }
+
+fn request(g: *mut gen.Gen, i: u32, mode: u32) -> Request {
+    var r: Request = Request { message: MSG_SAMPLE, words: 0 }
+    let zero: bool = is_zero(g, prog.ins_arg((*g).p, i, 3))
+    var ty: u32 = inst.F
+    if mode == prog.TEX_FETCH {
+        // u, v, level, layer as integers; without a level u, v, layer
+        ty = inst.D
+        r.message = MSG_LOAD
+        if zero { r.message = MSG_LOAD_ZERO }
+        push(g, &r, i, 0, ty)
+        push(g, &r, i, 1, ty)
+        if !zero { push(g, &r, i, 3, ty) }
+        if has_layer(g, i) { push(g, &r, i, 2, ty) }
+        return r
+    }
+    if mode == prog.TEX_LOD && zero || mode == prog.TEX_IMPLICIT && (*g).stage != gen.PIXEL { r.message = MSG_SAMPLE_ZERO }
+    else if mode == prog.TEX_LOD { r.message = MSG_SAMPLE_LOD }
+    else if mode == prog.TEX_BIAS { r.message = MSG_SAMPLE_BIAS }
+    if r.message == MSG_SAMPLE_LOD || r.message == MSG_SAMPLE_BIAS { push(g, &r, i, 3, ty) }
+    push(g, &r, i, 0, ty)
+    push(g, &r, i, 1, ty)
+    if has_layer(g, i) { push(g, &r, i, 2, ty) }
+    return r
+}
+
+fn sample(g: *mut gen.Gen, i: u32) {
+    let imm: u32 = prog.ins_imm((*g).p, i)
+    let r: Request = request(g, i, imm >> 16)
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.grf(gen.RESULT, inst.UD), inst.grf(gen.MESSAGE, inst.UD))
+    (*x).function = inst.SF_SAMPLER
+    (*x).desc = gen.surface_of(g, imm & 255, true) | (gen.sampler_of(g, (imm >> 8) & 255) << 8) | (r.message << 12) | (EIGHT_LANES * (*g).wide)
+    (*x).a_len = r.words * (*g).wide
+    (*x).dst_len = 4 * (*g).wide
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c != op.OP_TEX && c != op.OP_TEXC { return false }
+    var k: u32 = 0
+    if c == op.OP_TEX { sample(g, i) } else { k = prog.ins_imm((*g).p, i) }
+    if !gen.is_unused(g, i) { gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.grf(gen.RESULT + k * (*g).wide, inst.UD)) }
+    return true
+}

@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/fetch.fi -- vertex fetch: where the inputs of the vertex shader come from, indices and the draw command itself.
+
+import std.rt
+import gpu.i915.chip
+import gpu.gfx.stream
+import gpu.gfx.base
+import gpu.gfx.program
+import gpu.gfx.draw.types
+
+export { Seen, seen_new, fetch, primitive, elements, forget }
+
+const VERTEX_BUFFERS: u32 = 0x78080000
+const VERTEX_ELEMENTS: u32 = 0x78090000
+const INDEX_BUFFER: u32 = 0x780A0003
+const INSTANCING: u32 = 0x78490001
+const SYSTEM_VALUES: u32 = 0x784A0000
+const SYSTEM_VALUES_2_GEN12: u32 = 0x78560001
+const TOPOLOGY: u32 = 0x784B0000
+const PRIMITIVE: u32 = 0x7B000005
+
+const OWN: u32 = 8 // number of the buffer with first vertex and first instance
+const INDEX: usize = 9 // place of the index buffer in Seen
+
+const VALID: u32 = 1 << 25
+const R32G32_UINT: u32 = 135
+const FORMAT_RGBA32: u32 = 0
+const STORE_SOURCE: u32 = 1
+const STORE_ZERO: u32 = 2
+const STORE_ONE: u32 = 3
+const STORE_WHOLE_ONE: u32 = 4
+const RANDOM_ACCESS: u32 = 1 << 8 // vertex numbers come from the index buffer
+const VERTEX_CACHE_INVALIDATE: u32 = 1 << 4
+
+// Gen9 tells addresses in its vertex cache apart by the place of the buffer and the low 32 bits only.
+// The union of all ranges a place has had since the cache was emptied must therefore stay below 4 GB.
+struct Seen { low: [u64; 10], end: [u64; 10] }
+
+fn seen_new() -> Seen { return Seen { low: [0 as u64; 10], end: [0 as u64; 10] } }
+
+fn note(v: *mut Seen, place: usize, at: u64, bytes: u64) -> bool {
+    var low: u64 = at
+    var end: u64 = at + bytes
+    if (*v).end[place] != 0 {
+        if (*v).low[place] < low { low = (*v).low[place] }
+        if (*v).end[place] > end { end = (*v).end[place] }
+    }
+    (*v).low[place] = low
+    (*v).end[place] = end
+    return end - low < 0xFFFFFF00
+}
+
+fn forget(s: *mut stream.Stream, v: *mut Seen) {
+    base.flush_with(s, 0) // the invalidation only works behind an empty one
+    base.flush_with(s, VERTEX_CACHE_INVALIDATE | base.STALL)
+    unsafe { *v = seen_new() }
+}
+
+fn note_all(v: *mut Seen, r: *mut types.Draw, used: u32) -> bool {
+    var fine: bool = true
+    var i: usize = 0
+    while i < types.SOURCES {
+        let x: *mut types.Source = &(*(*r).fetch).source[i]
+        if (used >> (i as u32)) & 1 != 0 && !note(v, i, (*x).at, (*x).bytes) { fine = false }
+        i = i + 1
+    }
+    if (*r).indexed && !note(v, INDEX, (*r).indices.at, (*r).indices.bytes) { fine = false }
+    return fine
+}
+
+// ---- buffers
+
+fn buffer(s: *mut stream.Stream, p: u64, place: u32, x: *mut types.Source) {
+    rt.st32(p, 0, (place << 26) | ((*(*s).d).chip.cached << 16) | (1 << 14) | (*x).stride)
+    base.address(p, 1, (*x).at)
+    var n: u64 = (*x).bytes
+    if n > 0xFFFFFFFF { n = 0xFFFFFFFF }
+    rt.st32(p, 3, n as u32)
+}
+
+fn own_numbers(s: *mut stream.Stream, r: *mut types.Draw) -> types.Source {
+    let t: stream.State = stream.state(s, 64, 64)
+    if (*r).indexed { rt.st32(t.map, 0, (*r).base) } else { rt.st32(t.map, 0, (*r).first) }
+    rt.st32(t.map, 1, (*r).first_instance)
+    return types.Source { at: stream.base_of(s) + (t.offset as u64), bytes: 8, stride: 0, per_instance: false }
+}
+
+fn buffers(s: *mut stream.Stream, r: *mut types.Draw, used: u32) {
+    let ids: bool = (*(*r).vertex).shader.draw_ids
+    var n: u32 = 0
+    if ids { n = 1 }
+    var i: u32 = 0
+    while i < OWN {
+        n = n + ((used >> i) & 1)
+        i = i + 1
+    }
+    if n == 0 { return }
+    var at: u64 = stream.command(s, VERTEX_BUFFERS | (n * 4 - 1)) + 4
+    i = 0
+    while i < OWN {
+        if (used >> i) & 1 != 0 {
+            buffer(s, at, i, &(*(*r).fetch).source[i as usize])
+            at = at + 16
+        }
+        i = i + 1
+    }
+    if ids {
+        var own: types.Source = own_numbers(s, r)
+        buffer(s, at, OWN, &own)
+    }
+}
+
+// ---- elements: one per input of the shader
+
+// what the shader sees in the element
+fn elements(p: *mut program.Program) -> u32 {
+    var n: u32 = (*p).shader.ninputs as u32
+    if (*p).shader.draw_ids { n = n + 1 }
+    if n == 0 { return 1 } // the hardware wants at least one
+    return n
+}
+
+fn attribute_of(f: *mut types.Fetch, location: u32) -> usize {
+    var i: usize = 0
+    while i < (*f).nattributes && (*f).attribute[i].location != location { i = i + 1 }
+    return i
+}
+
+fn channels(a: *mut types.Attribute) -> u32 {
+    var x: u32 = 0
+    var c: u32 = 0
+    while c < 4 {
+        var what: u32 = STORE_ZERO
+        if c < (*a).components { what = STORE_SOURCE }
+        else if c == 3 && (*a).whole { what = STORE_WHOLE_ONE }
+        else if c == 3 { what = STORE_ONE }
+        x = x | (what << (28 - c * 4))
+        c = c + 1
+    }
+    return x
+}
+
+fn element(s: *mut stream.Stream, at: u64, number: u32, a: *mut types.Attribute, per_instance: bool) {
+    rt.st32(at, 0, ((*a).source << 26) | VALID | ((*a).format << 16) | (*a).offset)
+    rt.st32(at, 1, channels(a))
+    let step: u64 = stream.command(s, INSTANCING)
+    rt.st32(step, 1, number)
+    if per_instance {
+        rt.st32(step, 1, number | (1 << 8))
+        rt.st32(step, 2, 1)
+    }
+}
+
+// Returns the sources in use. The instancing commands go behind the list of elements, whose words are already taken.
+fn layout(s: *mut stream.Stream, r: *mut types.Draw) -> u32 {
+    let p: *mut program.Program = (*r).vertex
+    let f: *mut types.Fetch = (*r).fetch
+    let n: u32 = elements(p)
+    let list: u64 = stream.command(s, VERTEX_ELEMENTS | (n * 2 - 1)) + 4
+    var used: u32 = 0
+    var i: u32 = 0
+    while i < n {
+        var a: types.Attribute = types.Attribute { location: 0, source: 0, offset: 0, format: FORMAT_RGBA32, components: 0, whole: false }
+        var per_instance: bool = false
+        if (i as usize) < (*p).shader.ninputs {
+            let k: usize = attribute_of(f, (*p).shader.input[i as usize])
+            if k < (*f).nattributes {
+                a = (*f).attribute[k]
+                used = used | (1 as u32) << a.source
+                per_instance = (*f).source[a.source as usize].per_instance
+            }
+        } else if (*p).shader.draw_ids {
+            a = types.Attribute { location: 0, source: OWN, offset: 0, format: R32G32_UINT, components: 2, whole: true }
+        }
+        element(s, list + (i as u64) * 8, i, &a, per_instance)
+        i = i + 1
+    }
+    return used
+}
+
+// the numbers of vertex and instance replace the last two components of the last element
+fn system_values(s: *mut stream.Stream, p: *mut program.Program) {
+    let c: u64 = stream.command(s, SYSTEM_VALUES)
+    if (*p).shader.draw_ids {
+        let last: u32 = (*p).shader.ninputs as u32
+        rt.st32(c, 1, (1 << 31) | (3 << 29) | (last << 16) | (1 << 15) | (2 << 13) | last)
+    }
+    if (*(*s).d).chip.gen == chip.GEN12 { stream.command(s, SYSTEM_VALUES_2_GEN12) }
+}
+
+fn indices(s: *mut stream.Stream, r: *mut types.Draw) {
+    let p: u64 = stream.command(s, INDEX_BUFFER)
+    var kind: u32 = 1
+    if (*r).indices.stride == 4 { kind = 2 }
+    rt.st32(p, 1, (kind << 8) | (*(*s).d).chip.cached)
+    base.address(p, 2, (*r).indices.at)
+    rt.st32(p, 4, (*r).indices.bytes as u32)
+}
+
+fn fetch(s: *mut stream.Stream, v: *mut Seen, r: *mut types.Draw) {
+    let used: u32 = layout(s, r)
+    if !note_all(v, r, used) && (*(*s).d).chip.gen == chip.GEN9 {
+        forget(s, v)
+        note_all(v, r, used)
+    }
+    buffers(s, r, used)
+    system_values(s, (*r).vertex)
+    if (*r).indexed { indices(s, r) }
+    rt.st32(stream.command(s, TOPOLOGY), 1, (*r).topology)
+}
+
+fn primitive(s: *mut stream.Stream, r: *mut types.Draw) {
+    let p: u64 = stream.command(s, PRIMITIVE)
+    if (*r).indexed {
+        rt.st32(p, 1, RANDOM_ACCESS)
+        rt.st32(p, 6, (*r).base)
+    }
+    rt.st32(p, 2, (*r).count)
+    rt.st32(p, 3, (*r).first)
+    rt.st32(p, 4, (*r).instances)
+    rt.st32(p, 5, (*r).first_instance)
+}

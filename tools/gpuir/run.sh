@@ -31,10 +31,10 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant accuracy polynomial opt/expand.fi 's/-0.142110556f/-0.142857143f/' &
     mutant native reuse opt/values.fi 's/ \&\& is_open(w, c - 1)//' &
     mutant native loopstate opt/values.fi 's/if code == op.OP_LOOP { forget_writes(w, n) }//' &
-    mutant native lifetime x86/alloc.fi 's/stretch(a, v, shape.end((\*a).s, l - 1))//' &
+    mutant native lifetime regs/alloc.fi 's/stretch(a, v, shape.end((\*a).s, l - 1))//' &
     mutant native saved x86/gen.fi 's/transfer(g, set, false)/transfer(g, 0x8000, false)/' &
     mutant native retired x86/flow.fi 's/enc.vex(a, enc.ANDNPS, gen.EXEC, gen.S1, enc.reg(gen.EXEC))//' &
-    mutant native spanlife x86/alloc.fi 's/if v < (\*a).span \&\& i > (\*a).span .*//' &
+    mutant native spanlife regs/alloc.fi 's/if v < (\*a).span \&\& i > (\*a).span .*//' &
     mutant native hoistload opt/hoist.fi 's/ || !loads)/)/' &
     mutant native hoistvalue opt/hoist.fi 's/if a != op.NONE \&\& .*//' &
     mutant native pixelmask x86/span.fi 's/enc.vex_imm(a, enc.BLENDVPS, .*/enc.vex(a, enc.LOADUPS, gen.S1, 0, gen.opd(g, prog.ins_arg((*g).p, i, 0)))/' &

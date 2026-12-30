@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/fuzz/state.fi -- everything a random program can read and write, and the comparison of two runs.
+
+import std.rt
+import std.io
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.fuzz.maker
+
+export { State, blank, fill, environment, run_reference, texture, equal, report, is_nan, same, WORDS, SHARED_BYTES }
+
+const WORDS: usize = 64 // per buffer
+const SHARED_BYTES: u32 = 100
+const BLOCKS: u32 = 3
+const PIXELS: usize = 56 // two surfaces of two rows
+
+struct State { inputs: [u32; 64], outputs: [u32; 64], buffers: [u32; 256], table: [u64; 6], pixels: [u32; 56], surfaces: [u64; 4], killed: u32 }
+
+fn texture(ctx: u64, imm: u32, args: u64, out: u64) -> u64 {
+    var k: usize = 0
+    while k < 32 {
+        var x: u32 = rt.ld32(args, k % 16)
+        if is_nan(x) { x = 0 }
+        rt.st32(out, k, (x >> 8) ^ (k as u32))
+        k = k + 1
+    }
+    return 0
+}
+
+fn fill(s: *mut State, seed: u32) {
+    var p: prog.Prog = prog.prog_new()
+    var m: maker.Maker = maker.maker_new(&p, maker.everything(), seed, 0)
+    var i: usize = 0
+    while i < 64 {
+        (*s).inputs[i] = maker.special(&m)
+        (*s).outputs[i] = 0
+        i = i + 1
+    }
+    i = 0
+    while i < WORDS * 4 {
+        (*s).buffers[i] = maker.special(&m)
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        (*s).pixels[i] = maker.special(&m)
+        i = i + 1
+    }
+    prog.prog_free(&p)
+}
+
+fn environment(s: *mut State) -> eval.Env {
+    var e: eval.Env = eval.env_new((&(*s).inputs[0]) as u64, (&(*s).outputs[0]) as u64)
+    var k: usize = 0
+    while k < 3 {
+        (*s).table[k * 2] = (&(*s).buffers[k * WORDS]) as u64
+        (*s).table[k * 2 + 1] = (WORDS * 4) as u64
+        k = k + 1
+    }
+    e.buffers = (&(*s).table[0]) as u64
+    e.nbuffers = 3
+    e.shared = (&(*s).buffers[WORDS * 3]) as u64
+    e.shared_len = SHARED_BYTES
+    e.tex = texture as u64
+    k = 0
+    while k < 2 {
+        (*s).surfaces[k * 2] = (&(*s).pixels[k * maker.PITCH * 2]) as u64
+        (*s).surfaces[k * 2 + 1] = (maker.PITCH * 4) as u64
+        k = k + 1
+    }
+    e.surfaces = (&(*s).surfaces[0]) as u64
+    e.blocks = BLOCKS
+    return e
+}
+
+fn run_reference(p: *mut prog.Prog, s: *mut State, lanes: u32, gpu_floats: bool) -> u32 {
+    var e: eval.Env = environment(s)
+    e.gpu_floats = gpu_floats
+    let rc: u32 = eval.run(p, &e, lanes)
+    (*s).killed = e.killed
+    return rc
+}
+
+fn is_nan(x: u32) -> bool { return (x & 0x7FFFFFFF) > 0x7F800000 }
+fn same(a: u32, b: u32) -> bool { return a == b || (is_nan(a) && is_nan(b)) }
+
+// lanes that were killed or never ran have no defined output
+fn equal(a: *mut State, b: *mut State, lanes: u32) -> bool {
+    var i: usize = 0
+    while i < 64 {
+        let on: bool = ((lanes & ~(*a).killed) >> ((i % 8) as u32)) & 1 != 0
+        if on && !same((*a).outputs[i], (*b).outputs[i]) { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < WORDS * 4 {
+        if (*a).buffers[i] != (*b).buffers[i] { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        if (*a).pixels[i] != (*b).pixels[i] { return false }
+        i = i + 1
+    }
+    return (*a).killed == (*b).killed
+}
+
+fn blank() -> State {
+    return State { inputs: [0 as u32; 64], outputs: [0 as u32; 64], buffers: [0 as u32; 256], table: [0 as u64; 6], pixels: [0 as u32; 56], surfaces: [0 as u64; 4], killed: 0 }
+}
+
+fn report(a: *mut State, b: *mut State) {
+    var i: usize = 0
+    while i < 64 {
+        if !same((*a).outputs[i], (*b).outputs[i]) {
+            io.fmt_print(f"      output {(i / 8) as u64} lane {(i % 8) as u64}: want {(*a).outputs[i]:x} got {(*b).outputs[i]:x}\n")
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < WORDS * 4 {
+        if (*a).buffers[i] != (*b).buffers[i] { io.fmt_print(f"      memory word {i as u64}: want {(*a).buffers[i]:x} got {(*b).buffers[i]:x}\n") }
+        i = i + 1
+    }
+    i = 0
+    while i < PIXELS {
+        if (*a).pixels[i] != (*b).pixels[i] { io.fmt_print(f"      pixel word {i as u64}: want {(*a).pixels[i]:x} got {(*b).pixels[i]:x}\n") }
+        i = i + 1
+    }
+    io.fmt_print(f"      killed lanes: want {(*a).killed:x} got {(*b).killed:x}\n")
+}

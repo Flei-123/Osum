@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gpu/ir/x86/alloc.fi -- decides where every value and variable lives: one register or one memory slot for its whole life.
+// lib/gpu/ir/regs/alloc.fi -- decides where every value and variable lives: one register or one memory slot for its whole life.
 //
 // A unit is a value (its instruction index) or a variable (n + variable). Values that are only another name for a unit (bit casts,
-// reads of a variable that does not change while the copy is alive) share its place. Constants and inputs stay in memory, every AVX
-// instruction can read them from there.
+// reads of a variable that does not change while the copy is alive) share its place. Constants never get one, inputs only on request.
 
 import std.rt
 import gpu.ir.op
 import gpu.ir.prog
-import gpu.ir.x86.shape
+import gpu.ir.regs.shape
 
-export { Alloc, alloc_new, alloc_free, unit_of, place, start_of, end_of, var_unit, first_unit, next_unit, is_var, REGS, NOWHERE }
+export { Alloc, alloc_new, alloc_free, unit_of, place, start_of, end_of, var_unit, first_unit, next_unit, is_var, Machine, NOWHERE }
 
-const REGS: u32 = 12 // ymm0..ymm11
-const NOWHERE: u32 = 0xFFFFFFFF // place: 0..REGS-1 register, from REGS on spill slot, NOWHERE = never used
+const MAX_REGS: usize = 128
+const NOWHERE: u32 = 0xFFFFFFFF // place: 0..regs-1 register, from regs on spill slot, NOWHERE = never used
 const MAX_LOOP_WEIGHT: u32 = 4
 const MAX_LOOK_AHEAD: u32 = 256
 
+// what the code generator offers
+struct Machine {
+    regs: u32, // at most 128
+    keep_inputs: bool, // inputs take a register; otherwise the generator reads them where they arrive
+}
+
 struct Alloc {
+    m: Machine,
     p: *mut prog.Prog,
     s: *mut shape.Shape,
     units: u32,
@@ -146,7 +152,7 @@ fn join(a: *mut Alloc, i: u32, other: u32) {
 
 fn is_var(a: *mut Alloc, u: u32) -> bool { return u >= (*(*a).p).n }
 
-fn needs_no_place(code: u32) -> bool { return code == op.OP_CONST || code == op.OP_LDIN }
+fn needs_no_place(a: *mut Alloc, code: u32) -> bool { return code == op.OP_CONST || (code == op.OP_LDIN && !(*a).m.keep_inputs) }
 
 fn share(a: *mut Alloc, i: u32) {
     let p: *mut prog.Prog = (*a).p
@@ -160,7 +166,7 @@ fn share(a: *mut Alloc, i: u32) {
 
 // ---- linear scan: on pressure the least used unit moves to memory
 
-struct Active { unit: [u32; 12], used: [bool; 12] }
+struct Active { unit: [u32; 128], used: [bool; 128] }
 
 fn density(a: *mut Alloc, u: u32) -> f32 {
     return weight_of(a, u) / ((get((*a).last, u) - get((*a).first, u) + 1) as f32)
@@ -168,13 +174,13 @@ fn density(a: *mut Alloc, u: u32) -> f32 {
 
 fn new_slot(a: *mut Alloc) -> u32 {
     (*a).nslots = (*a).nslots + 1
-    return REGS + (*a).nslots - 1
+    return (*a).m.regs + (*a).nslots - 1
 }
 
 // frees the registers of units whose last instruction is before `i`
 fn expire(a: *mut Alloc, act: *mut Active, i: u32) {
     var r: usize = 0
-    while r < (REGS as usize) {
+    while r < ((*a).m.regs as usize) {
         if (*act).used[r] && get((*a).last, (*act).unit[r]) < i { (*act).used[r] = false }
         r = r + 1
     }
@@ -185,7 +191,7 @@ fn assign(a: *mut Alloc, act: *mut Active, u: u32) {
     var worst: usize = 0
     var low: f32 = density(a, u)
     var evict: bool = false
-    while r < (REGS as usize) {
+    while r < ((*a).m.regs as usize) {
         if !(*act).used[r] {
             (*act).used[r] = true
             (*act).unit[r] = u
@@ -214,7 +220,7 @@ fn chain_units(a: *mut Alloc) {
     while u > 0 {
         u = u - 1
         let from: u32 = get((*a).first, u)
-        let skip: bool = u < (*(*a).p).n && needs_no_place(prog.ins_op((*a).p, u))
+        let skip: bool = u < (*(*a).p).n && needs_no_place(a, prog.ins_op((*a).p, u))
         if from != NOWHERE && get((*a).alias, u) == u && !skip {
             put((*a).chain, u, get((*a).by_start, from))
             put((*a).by_start, from, u + 1)
@@ -231,7 +237,7 @@ fn assign_starting(a: *mut Alloc, act: *mut Active, i: u32, vars: bool) {
 }
 
 fn distribute(a: *mut Alloc) {
-    var act: Active = Active { unit: [0 as u32; 12], used: [false; 12] }
+    var act: Active = Active { unit: [0 as u32; MAX_REGS], used: [false; MAX_REGS] }
     var i: u32 = 0
     while i < (*(*a).p).n {
         expire(a, &act, i)
@@ -243,13 +249,13 @@ fn distribute(a: *mut Alloc) {
     }
 }
 
-fn alloc_new(p: *mut prog.Prog, s: *mut shape.Shape) -> Alloc {
+fn alloc_new(m0: Machine, p: *mut prog.Prog, s: *mut shape.Shape) -> Alloc {
     let units: u32 = (*p).n + (*p).nvars
     let row: u64 = (units as u64) * 4 + 4
     let bytes: usize = (row as usize) * 7
     let m: u64 = rt.heap_alloc(bytes)
     var a: Alloc = Alloc {
-        p: p, s: s, units: units, mem: m, bytes: bytes, alias: m, first: m + row, last: m + row * 2, weight: m + row * 3, where: m + row * 4,
+        m: m0, p: p, s: s, units: units, mem: m, bytes: bytes, alias: m, first: m + row, last: m + row * 2, weight: m + row * 3, where: m + row * 4,
         by_start: m + row * 5, chain: m + row * 6, nslots: 0, span: 0,
     }
     if m == 0 { return a }

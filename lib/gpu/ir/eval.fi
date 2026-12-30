@@ -28,6 +28,7 @@ struct Env {
     surfaces: u64, // u64 pairs (address, bytes per row) of the first block
     blocks: u32, // a program with SPAN runs this often behind it
     max_steps: u64,
+    gpu_floats: bool, // see scalar.arith_gpu
     killed: u32, // out: mask of the lanes that ran KILL
 }
 
@@ -51,7 +52,7 @@ struct Machine {
 fn env_new(inputs: u64, outputs: u64) -> Env {
     return Env {
         inputs: inputs, outputs: outputs, buffers: 0, nbuffers: 0, shared: 0, shared_len: 0, tex: 0, tex_ctx: 0,
-        surfaces: 0, blocks: 1, max_steps: 10000000, killed: 0,
+        surfaces: 0, blocks: 1, max_steps: 10000000, gpu_floats: false, killed: 0,
     }
 }
 
@@ -127,15 +128,20 @@ fn store(m: *mut Machine, i: u32, l: usize) {
     else if a < prog.array_len((*m).p, imm) { rt.st32((*m).scratch, cell(prog.array_base((*m).p, imm) + a, l), b) }
 }
 
+fn arith(m: *mut Machine, code: u32, a: u32, b: u32, c: u32) -> u32 {
+    if (*(*m).env).gpu_floats { return scalar.arith_gpu(code, a, b, c) }
+    return scalar.arith(code, a, b, c)
+}
+
 fn derive(m: *mut Machine, i: u32, l: usize) -> u32 {
     let quad: usize = l & 4
     let k: usize = l & 3
     if prog.ins_op((*m).p, i) == op.OP_DDX {
         let row: usize = quad + (k & 2)
-        return scalar.arith(op.OP_FSUB, arg(m, i, 0, row + 1), arg(m, i, 0, row), 0)
+        return arith(m, op.OP_FSUB, arg(m, i, 0, row + 1), arg(m, i, 0, row), 0)
     }
     let col: usize = quad + (k & 1)
-    return scalar.arith(op.OP_FSUB, arg(m, i, 0, col + 2), arg(m, i, 0, col), 0)
+    return arith(m, op.OP_FSUB, arg(m, i, 0, col + 2), arg(m, i, 0, col), 0)
 }
 
 fn sample(m: *mut Machine, i: u32) {
@@ -224,7 +230,7 @@ fn compute(m: *mut Machine, i: u32, code: u32) {
     var l: usize = 0
     while l < LANES {
         var v: u32 = 0
-        if scalar.is_arith(code) { v = scalar.arith(code, arg(m, i, 0, l), arg(m, i, 1, l), arg(m, i, 2, l)) }
+        if scalar.is_arith(code) { v = arith(m, code, arg(m, i, 0, l), arg(m, i, 1, l), arg(m, i, 2, l)) }
         else if code == op.OP_DDX || code == op.OP_DDY { v = derive(m, i, l) }
         else { v = load(m, i, l) }
         rt.st32((*m).val, cell(i, l), v)

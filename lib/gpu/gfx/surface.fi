@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/surface.fi -- RENDER_SURFACE_STATE: how a shader sees a piece of memory. Results are offsets for a binding table.
+
+import std.rt
+import gpu.i915.chip
+import gpu.gfx.stream
+import gpu.gfx.base
+
+export { Image, buffer, image, empty, TARGET, SAMPLED, RGBA32_FLOAT, BGRA8_UNORM, RGBA8_UNORM }
+
+const BYTES: u32 = 64
+const TYPE_2D: u32 = 1
+const TYPE_BUFFER: u32 = 4
+const TYPE_NULL: u32 = 7
+const FORMAT_RAW: u32 = 511
+const FORMAT_R32_UINT: u32 = 215
+const RGBA32_FLOAT: u32 = 0
+const BGRA8_UNORM: u32 = 192
+const RGBA8_UNORM: u32 = 199
+const ALIGN_4: u32 = 1 // rows and columns of the smallest block
+const CHANNELS_RGBA: u32 = (4 << 25) | (5 << 22) | (6 << 19) | (7 << 16)
+const COLOR_UNORM_PATH: u32 = 1 << 31 // Gen12: 8 bit colors do not take the way through floats
+const TILE_Y: u32 = 3 // for the null surface, see empty()
+const MAX_BUFFER: u64 = 1 << 31
+
+const TARGET: u32 = 1
+const SAMPLED: u32 = 0
+
+struct Image {
+    at: u64,
+    width: u32,
+    height: u32,
+    pitch: u32, // bytes per row
+    format: u32, // SURFACE_FORMAT of the hardware
+    shared: bool, // the display or another process may look at it
+}
+
+fn begin(s: *mut stream.Stream, kind: u32, format: u32) -> stream.State {
+    let r: stream.State = stream.state(s, BYTES, BYTES)
+    rt.st32(r.map, 0, (kind << 29) | (format << 18) | (ALIGN_4 << 16) | (ALIGN_4 << 14))
+    rt.st32(r.map, 1, (*(*s).d).chip.cached << 24)
+    rt.st32(r.map, 7, CHANNELS_RGBA)
+    return r
+}
+
+// raw bytes; reads behind the end give zero, writes there are dropped
+fn buffer(s: *mut stream.Stream, at: u64, bytes: u64) -> u32 {
+    if bytes == 0 { return empty(s, 1, 1) }
+    var n: u64 = bytes
+    if n > MAX_BUFFER { n = MAX_BUFFER }
+    // the length is counted in bytes and split over three fields
+    let last: u32 = (((n + 3) & ~(3 as u64)) - 1) as u32
+    let r: stream.State = begin(s, TYPE_BUFFER, FORMAT_RAW)
+    rt.st32(r.map, 2, (last & 0x7F) | (((last >> 7) & 0x3FFF) << 16))
+    rt.st32(r.map, 3, ((last >> 21) & 0x7FF) << 21)
+    base.address(r.map, 8, at)
+    return r.offset
+}
+
+// rows one after the other in memory
+fn image(s: *mut stream.Stream, i: *mut Image, use: u32) -> u32 {
+    let r: stream.State = begin(s, TYPE_2D, (*i).format)
+    let c: *mut chip.Chip = &(*(*s).d).chip
+    var attributes: u32 = (*c).cached
+    if (*i).shared { attributes = (*c).shared }
+    var first: u32 = attributes << 24
+    if (*c).gen == chip.GEN12 && use == TARGET { first = first | COLOR_UNORM_PATH }
+    rt.st32(r.map, 1, first | ((*i).height + 3) / 4)
+    rt.st32(r.map, 2, ((*i).width - 1) | (((*i).height - 1) << 16))
+    rt.st32(r.map, 3, (*i).pitch - 1)
+    rt.st32(r.map, 5, 1 << 8) // the packed small levels would start behind level 0
+    base.address(r.map, 8, (*i).at)
+    return r.offset
+}
+
+// reads give zero, writes are dropped; as a target it still limits the area that is drawn
+fn empty(s: *mut stream.Stream, width: u32, height: u32) -> u32 {
+    let r: stream.State = begin(s, TYPE_NULL, FORMAT_R32_UINT)
+    rt.st32(r.map, 0, rt.ld32(r.map, 0) | (TILE_Y << 12)) // a linear null target hangs older chips
+    rt.st32(r.map, 2, (width - 1) | ((height - 1) << 16))
+    return r.offset
+}

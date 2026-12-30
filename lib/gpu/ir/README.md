@@ -10,6 +10,9 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
 | `verify.fi` | all rules below; must pass before a program runs |
 | `scalar.fi` | exact result bits of every arithmetic instruction (shared by evaluator and constant folding) |
 | `eval.fi` | reference evaluator, 8 lanes; back ends are compared with it |
+| `opt/` | passes that simplify a program |
+| `regs/` | register allocation |
+| `fuzz/` | random programs for the tests |
 
 ## Rules
 
@@ -19,7 +22,8 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
 - Control flow is nested, never a jump: `IF [ELSE] ENDIF`, `LOOP body CONTINUING step ENDLOOP`, with `BREAK`, `CONT`, `KILL`, `RET`.
   `ENDLOOP` goes back while any lane still runs. GPUs and masked SIMD both need this form.
 - Out-of-range buffer, shared and array accesses read 0 and swallow writes. Integer division by zero: quotient all ones, remainder =
-  dividend. Shift counts use the low 5 bits. `FMAD` rounds twice.
+  dividend. Shift counts use the low 5 bits. `FMAD` rounds twice; a GPU may round once and
+  drop denormals (`scalar.arith_gpu`, `Env.gpu_floats`).
 - `FSIN FCOS FEXP2 FLOG2 FATAN2` are correct to the last bits only here; back ends may differ within the Vulkan limits.
 - `DDX` / `DDY` are only defined where all four lanes of the quad run. Pixel shaders therefore run whole quads and the caller
   discards the helper lanes.

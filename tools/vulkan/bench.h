@@ -1,4 +1,5 @@
-/* tools/vulkan/bench.h -- frame times of draw.c built with -DDRAW_BENCH: one line per scene, "VK bench <scene> <median ms>". */
+/* tools/vulkan/bench.h -- frame times of draw.c built with -DDRAW_BENCH: one line per scene, "VK bench <scene> <median ms>",
+ * or "VK lost <scene>" when the driver gave up on it (OSUM_VULKAN=gpu and a draw the GPU cannot take). */
 enum { FRAMES = 15, SPRITES = 20000, LAYERS = 6 };
 
 typedef struct { const char *name, *vs, *fs; VkFormat second; int blend, depth, texture, draws; const float *data; uint32_t vertices; } BenchScene;
@@ -50,7 +51,7 @@ static void bench_scene(const BenchScene *s)
         vkCmdBindVertexBuffers(cb, 0, 1, &vb.b, &off);
         for (int k = 0; k < s->draws; k++) vkCmdDraw(cb, s->vertices, 1, 0, 0);
         vkCmdEndRendering(cb);
-        submit_wait();
+        if (!submit_wait()) { printf("VK lost %s\n", s->name); return; }
         if (f >= 0) ms[f] = now_ms() - t0;
     }
     qsort(ms, FRAMES, sizeof ms[0], by_value);
@@ -76,6 +77,7 @@ static void run_bench(void)
     }
     const VkFormat color = VK_FORMAT_R32G32B32A32_SFLOAT, uv = VK_FORMAT_R32G32_SFLOAT;
     const BenchScene scenes[] = {
+        { "clear", "tri.vert", "tri.frag", color, 0, 0, 0, 0, full_color, 6 },
         { "gradient", "tri.vert", "tri.frag", color, 0, 0, 0, 1, full_color, 6 },
         { "blend6", "tri.vert", "tri.frag", color, 1, 0, 0, LAYERS, full_color, 6 },
         { "nearest", "quad.vert", "quad.frag", uv, 0, 0, 1, 1, full_uv, 6 },
