@@ -5,7 +5,7 @@ import sys
 
 BAD_RE = re.compile(r"pixelguard: BAD level=([AB]) px=(\d+) bbox=(\d+),(\d+),(\d+),(\d+)")
 STAT_RE = re.compile(
-    r"pixelguard: stat checks=(\d+) bad=(\d+) unstable=(\d+) pending=(\d+) skipped=(\d+) card_bad=(\d+) renders=(\d+) us=(\d+)"
+    r"pixelguard: stat checks=(\d+) bad=(\d+) unstable=(\d+) pending=(\d+) skipped=(\d+) card_bad=(\d+) renders=(\d+) us=(\d+) max_us=(\d+)"
 )
 SET_RE = re.compile(r"pixelguard: set mode=(\d+)")
 PANIC_RE = re.compile(r"CRASH|EXCEPTION|panic|KERNEL STACK OVERFLOW")
@@ -31,7 +31,7 @@ def last_stat(text):
     found = STAT_RE.findall(text)
     if not found:
         return None
-    keys = ("checks", "bad", "unstable", "pending", "skipped", "card_bad", "renders", "us")
+    keys = ("checks", "bad", "unstable", "pending", "skipped", "card_bad", "renders", "us", "max_us")
     return dict(zip(keys, (int(v) for v in found[-1])))
 
 
@@ -48,6 +48,19 @@ def judge_clean(path, min_checks, max_us):
     check(st["card_bad"] == 0, "card level clean (card_bad=%d)" % st["card_bad"])
     check(st["skipped"] * 4 <= st["checks"] + 4, "few skipped checks (%d of %d)" % (st["skipped"], st["checks"]))
     check(st["us"] <= max_us, "last check %d us <= %d" % (st["us"], max_us))
+    check(not PANIC_RE.search(text), "no crash lines")
+
+
+def judge_sample(path, min_checks, frame_us):
+    text = read(path)
+    st = last_stat(text)
+    check(st is not None, "stat line present")
+    if st is None:
+        return
+    print("  INFO  %s" % st)
+    check(st["checks"] >= min_checks, "checks %d >= %d (every row of the screen came round)" % (st["checks"], min_checks))
+    check(st["max_us"] <= frame_us, "longest check %d us <= one frame (%d us)" % (st["max_us"], frame_us))
+    check(st["bad"] == 0 and st["card_bad"] == 0, "no BAD (bad=%d card_bad=%d)" % (st["bad"], st["card_bad"]))
     check(not PANIC_RE.search(text), "no crash lines")
 
 
@@ -84,6 +97,8 @@ def main():
     mode = sys.argv[1]
     if mode == "clean":
         judge_clean(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    elif mode == "sample":
+        judge_sample(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
     elif mode == "probe":
         judge_probe(sys.argv[3], int(sys.argv[2]))
     elif mode == "switch":
