@@ -28,9 +28,7 @@ field() { grep -a -m1 -oE "$2" "$1" 2>/dev/null | head -1; }
 
 echo "== 1. toolchain for the guest =="
 
-mkdir -p "$TMPD/fz"
-ln -s "$FIRN_TOOLCHAIN/src" "$TMPD/fz/bin"
-ln -s "$FIRN_TOOLCHAIN/lib" "$TMPD/fz/lib"
+firnenv_compiler_source "$TMPD/fz"
 
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s || { bad "crt.s"; exit 1; }
 as --64 -o "$TMPD/hostcrt.o" tools/k11/hostcrt.s || { bad "hostcrt.s"; exit 1; }
@@ -45,7 +43,7 @@ for p in sh echo fas; do
     build_guest "$p" "kernel/user/$p.fi" . && ok "guest program $p built" || { bad "guest program $p"; head -3 "$TMPD/$p.err"; }
 done
 
-if ( cd "$TMPD/fz" && FIRNLIB="$TMPD/fz/lib" "$ROOT/$FIRNC" -c -o "$TMPD/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
+if ( cd "$TMPD/fz" && FIRNLIB="$TMPD/fz/lib" "$FIRNC" -c -o "$TMPD/firnc.o" bin/firnc1.fi ) > "$TMPD/firnc.err" 2>&1 \
    && ld -T "$ULD" -o "$TMPD/firnc" "$TMPD/firnc.o" 2>>"$TMPD/firnc.err"; then
     strip --strip-all "$TMPD/firnc"
     ok "compiler linked for the guest ($(stat -c%s "$TMPD/firnc") octets)"
@@ -86,7 +84,7 @@ host_reference() {
     local entry=$1 out=$2 base
     base=$(basename "$entry" .fi)
     stage_tree "$entry" "$out/tree"
-    ( cd "$out/tree/src" && env -u FIRNLIB "$ROOT/$FC1" "$base.fi" > "$out/$base.s" 2>"$out/$base.err" ) || return 1
+    ( cd "$out/tree/src" && env -u FIRNLIB "$FC1" "$base.fi" > "$out/$base.s" 2>"$out/$base.err" ) || return 1
     "$TMPD/fas.host" "$out/$base.s" -o "$out/$base.elf" $FAS_CRT > "$out/$base.fas" 2>&1
 }
 
@@ -124,8 +122,9 @@ for m in $MODULES; do
     mkdir -p "$TMPD/ref.$m"
     FAS_CRT=$crt host_reference "$entry" "$TMPD/ref.$m" && ok "host reference built ($(stat -c%s "$TMPD/ref.$m/$m.s") octets of assembler text)" || { bad "host reference"; head -3 "$TMPD/ref.$m/$m.err" "$TMPD/ref.$m/$m.fas"; continue; }
     BLOCKS=$blocks make_image "$TMPD/$m.img" "$entry" "$m" && ok "guest disk image written" || { bad "mkfs"; head -3 "$TMPD/mkfs.$m.txt"; continue; }
-    S="cd /src;/bin/firnc $m.fi > /$m.s;/bin/echo UEB=\$?;fas /$m.s -o /$m $crt;/bin/echo BIN=\$?;exit"
+    S="cd /src;/bin/firnc $FIRN_UNMARKED_FLAG $m.fi > /$m.s;/bin/echo UEB=\$?;fas /$m.s -o /$m $crt;/bin/echo BIN=\$?;exit"
     run_guest "$TMPD/$m.img" "$S" "$TMPD/$m.serial"
+    grep -a -m3 -E "^(error|fas:)" "$TMPD/$m.serial"
     same "guest compiler exit status" "$(field "$TMPD/$m.serial" 'UEB=[0-9]+')" "UEB=0"
     same "guest assembler exit status" "$(field "$TMPD/$m.serial" 'BIN=[0-9]+')" "BIN=0"
     bash tools/mkfsfi/mkfs.sh cat "$TMPD/$m.img.after" "/$m.s" > "$TMPD/$m.guest.s" 2>/dev/null
@@ -141,7 +140,8 @@ for m in $MODULES; do
     echo "== 3. control: a manipulated source changes the hash =="
     mkdir -p "$TMPD/mut.$m"
     cp "$entry" "$TMPD/mut.$m/$m.fi"
-    printf '\nfn selfhost_control_marker() -> i32 {\n    return 4242\n}\n' >> "$TMPD/mut.$m/$m.fi"
+    # Inside the entry function: firnc1 drops an unreachable one, and the text would not change at all.
+    sed -i -E '0,/^fn (main|u_start)\(.*\{$/s//&\n    let selfhost_control_marker: u64 = 4242/' "$TMPD/mut.$m/$m.fi"
     mapfile -t specs < <(guest_specs "$entry" /src | grep -v "^/src/$m.fi=")
     mapfile -t dirs < <(printf '%s\n' "${specs[@]}" | dir_specs)
     bash tools/mkfsfi/mkfs.sh build "$TMPD/$m.mut.img" $blocks --v3 --inodes=256 /bin/ "${dirs[@]}" \
@@ -151,7 +151,7 @@ for m in $MODULES; do
     differ "manipulated source gives a different assembler text hash" "$(sha "$TMPD/$m.mut.s")" "$gs"
     stage_tree "$entry" "$TMPD/mut.$m/tree"
     cp "$TMPD/mut.$m/$m.fi" "$TMPD/mut.$m/tree/src/$m.fi"
-    ( cd "$TMPD/mut.$m/tree/src" && env -u FIRNLIB "$ROOT/$FC1" "$m.fi" > "$TMPD/$m.mut.host.s" 2>/dev/null )
+    ( cd "$TMPD/mut.$m/tree/src" && env -u FIRNLIB "$FC1" "$m.fi" > "$TMPD/$m.mut.host.s" 2>/dev/null )
     same "manipulated source: guest = host" "$(sha "$TMPD/$m.mut.s")" "$(sha "$TMPD/$m.mut.host.s")"
 done
 
@@ -159,7 +159,7 @@ echo "== 4. control: a broken source fails in the guest =="
 printf 'fn main(start: u64) -> i32 {\n    return nosuchname\n}\n' > "$TMPD/broken.fi"
 bash tools/mkfsfi/mkfs.sh build "$TMPD/b.img" 8000 --v3 --inodes=64 /bin/ /src/ \
     /bin/sh="$TMPD/sh" /bin/echo="$TMPD/echo" /bin/fas="$TMPD/fas" /bin/firnc="$TMPD/firnc" /src/broken.fi="$TMPD/broken.fi" > "$TMPD/mkfs.b.txt" 2>&1
-run_guest "$TMPD/b.img" "cd /src;/bin/firnc broken.fi > /broken.s;/bin/echo UEB=\$?;exit" "$TMPD/b.serial"
+run_guest "$TMPD/b.img" "cd /src;/bin/firnc $FIRN_UNMARKED_FLAG broken.fi > /broken.s;/bin/echo UEB=\$?;exit" "$TMPD/b.serial"
 rc=$(field "$TMPD/b.serial" 'UEB=[0-9]+')
 if [ -n "$rc" ] && [ "$rc" != "UEB=0" ]; then ok "broken source rejected ($rc)"; else bad "broken source accepted or no answer ('$rc')"; fi
 

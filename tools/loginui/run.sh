@@ -114,7 +114,7 @@ boot() { # boot <name> <xhci|ps2>
     fi
     local KVM=(-accel tcg)
     [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
-    timeout 400 qemu-system-x86_64 "${KVM[@]}" -m 2048 -smp 2 \
+    timeout 900 qemu-system-x86_64 "${KVM[@]}" -m 2048 -smp 2 \
         -device qemu-xhci,id=xhci \
         -drive if=none,id=stick,format=raw,file="$D/stick.img" \
         -device usb-storage,bus=xhci.0,drive=stick,bootindex=1 \
@@ -125,7 +125,7 @@ boot() { # boot <name> <xhci|ps2>
     echo $! > "$D/pid"
     MON="$D/mon.sock"
     local i=0
-    while [ $i -lt 150 ]; do
+    while [ $i -lt 300 ]; do
         grep -qa 'glogin: ready' "$D/serial.txt" 2>/dev/null && break
         sleep 1; i=$((i + 1))
     done

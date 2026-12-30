@@ -137,6 +137,9 @@ else
           "${ZWEITE[@]}" "${NETARGS[@]}"
           -device isa-debug-exit,iobase=0xf4,iosize=0x04)
     [ -f "$VARS" ] && ARGS+=(-drive "if=pflash,format=raw,unit=1,file=$VARS")
+    # OSUM_QEMU_EXTRA: more QEMU arguments of the caller (space separated), e.g. a test device
+    read -ra MORE <<< "${OSUM_QEMU_EXTRA:-}"
+    ARGS+=("${MORE[@]}")
     run_limited $QEMU_X86 "${ARGS[@]}"
     rc=$?
 fi

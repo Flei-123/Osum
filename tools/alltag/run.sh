@@ -147,7 +147,7 @@ bash "$B" "$OUT/ex1" desk=no kbd=yes warten=3 extra="wigapp=/bin/explorer,/w,deb
     xdir=/w xfile=/w/n1.txt="$OUT/n1.txt" > "$OUT/ex1.log" 2>&1
 hat "$OUT/ex1/serial.txt" "explorer: tat 3 n=1 rc=0" "Entf im Dateimanager: in den Korb"
 if bash tools/mkfsfi/mkfs.sh list "$OUT/ex1/disk.img" 2>/dev/null \
-       | grep -qa '^/.papierkorb/1.info'; then
+       | grep -qa '^/users/root/.papierkorb/1.info'; then
     ok "and the trash holds entry 1 with its info file"
 else
     bad "the trash is empty"
@@ -158,7 +158,7 @@ bash "$B" "$OUT/ex2" desk=no kbd=yes warten=3 extra="wigapp=/bin/explorer,/w,deb
     xdir=/w xfile=/w/n1.txt="$OUT/n1.txt" > "$OUT/ex2.log" 2>&1
 hat "$OUT/ex2/serial.txt" "explorer: tat 5 n=1 rc=0" "Umschalt+Entf: endgueltig"
 if bash tools/mkfsfi/mkfs.sh list "$OUT/ex2/disk.img" 2>/dev/null \
-       | grep -qa '^/.papierkorb'; then
+       | grep -qa '^/users/root/.papierkorb'; then
     bad "control: Shift+Delete moved it to the trash anyway"
 else
     ok "control: no trash was created -- it really was permanent"

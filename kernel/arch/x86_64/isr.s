@@ -429,6 +429,7 @@ enter_user:
     movq %r14, saved_r14(%rip)
     movq %r15, saved_r15(%rip)
     movq %rdi, %rcx                 /* sysret takes the rip out of rcx */
+    cli                             /* as in enter_user_task (switch.s) */
     movq $0x202, %r11               /* rflags: reserved bit + IF */
     movq %rsi, %rsp                 /* the user stack */
     swapgs

@@ -92,7 +92,7 @@ runhw hahcino "noclass" -device ahci,id=a0 -device ide-hd,drive=d0,bus=a0.0
 
 echo "== 3. table answers and counter-proofs =="
 for r in nvme ahci; do
-    has "$D/$r.klar" "rootsel: $r -- WURZEL" "$r: root found and mounted as before"
+    has "$D/$r.klar" "rootsel: $r -- ROOT" "$r: root found and mounted as before"
     has "$D/$r.klar" "osum: mount=1" "$r: mounted"
     has "$D/h$r.klar" "self d0 $r  da=1  bloecke=8192  bsize=512" "$r: init/present/blocks/bsize come through the table"
     has "$D/h${r}no.klar" "self d0 $r  da=0  bloecke=0  bsize=512" "$r noclass: no table, disk invisible to the dispatcher"

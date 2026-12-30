@@ -28,13 +28,7 @@ PASSES = [0]
 FAILS = [0]
 ROWS = []
 MENU_WINDOW_SECONDS = 15.0
-POWER_ROW_HEIGHT = 28
-POWER_PAD = 4
-POWER_MENU_WIDTH = 220
 POWER_MENU_ROWS = 4
-FOOTER_MARGIN = 20
-FOOTER_BUTTON = 44
-GAP_ABOVE_BUTTON = 4
 SIGN_OUT_ROW = 2
 MENU_PIXELS_MIN = 5000
 PASSWORD = "startkennwort"
@@ -79,7 +73,7 @@ def menu_geometry():
 def menu_toggled_open(pos, deadline):
     start = time.time()
     while time.time() - start < deadline:
-        if "taskbar: startmenue auf" in read_text()[pos:]:
+        if "taskbar: startmenu open" in read_text()[pos:]:
             return True
         time.sleep(0.5)
     return False
@@ -210,7 +204,7 @@ try:
     shown = sample_diff(os.path.join(OUT, "k-20-desktop.png"), menu_photo,
                         (gx, gy, gx + gw, gy + gh))
     if opened and shown is not None and shown[0] >= MENU_PIXELS_MIN:
-        ok("the start menu is open ('taskbar: startmenue auf', %d of %d "
+        ok("the start menu is open ('taskbar: startmenu open', %d of %d "
            "samples changed)" % shown)
     else:
         bad("the start menu did not open (event %s, picture %s)"
@@ -238,14 +232,17 @@ try:
         bad("the power menu did not open")
         raise SystemExit(1)
 
-    menu_height = POWER_MENU_ROWS * POWER_ROW_HEIGHT + 2 * POWER_PAD
-    popup_x = gx + gw - FOOTER_MARGIN - POWER_MENU_WIDTH
-    popup_y = gy + gh - FOOTER_MARGIN - FOOTER_BUTTON - GAP_ABOVE_BUTTON \
-        - menu_height
-    px = popup_x + POWER_MENU_WIDTH // 2
-    py = popup_y + POWER_PAD + SIGN_OUT_ROW * POWER_ROW_HEIGHT \
-        + POWER_ROW_HEIGHT // 2
-    say("== menu %d,%d %dx%d" % (popup_x, popup_y, POWER_MENU_WIDTH,
+    # The launcher reports where its menu really is; computing it from design sizes clicked the wrong row.
+    menu = re.search(r"launcher: power open mx=(\d+) my=(\d+) mw=(\d+) mh=(\d+)",
+                     read_text())
+    if not menu:
+        bad("the power menu does not report its geometry")
+        raise SystemExit(1)
+    mx, my, menu_width, menu_height = (int(v) for v in menu.groups())
+    popup_x, popup_y = gx + mx, gy + my
+    px = popup_x + menu_width // 2
+    py = popup_y + menu_height * (2 * SIGN_OUT_ROW + 1) // (2 * POWER_MENU_ROWS)
+    say("== menu %d,%d %dx%d" % (popup_x, popup_y, menu_width,
                                   menu_height))
     say("== click on 'sign out' at %d,%d" % (px, py))
     machine.klick_auf(px, py)

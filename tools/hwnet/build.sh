@@ -17,6 +17,7 @@ mkdir -p "$W"
 
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/kernellink.sh
 firnenv_need_firnc1
 FC1=$FIRNC1
 LDSCRIPT=kernel/kernel.ld
@@ -35,16 +36,8 @@ as --64 -o "$W/crt.o" kernel/user/crt.s || exit 1
     echo "kmain.fi does not compile"; head -20 "$W/build.log"; exit 1; }
 "$CC" kernel/uprog.fi -o "$W/u.o" >> "$W/build.log" 2>&1 || {
     echo "uprog.fi does not compile"; tail -20 "$W/build.log"; exit 1; }
-ld -n -T "$LDSCRIPT" \
-    --defsym=KERNEL_MAIN="_F$S.kernel_main" \
-    --defsym=KERNEL_TRAP="_F$S.trap__entry" \
-    --defsym=KERNEL_SYSCALL="_F$S.sys__entry" \
-    --defsym=KERNEL_TASK_MAIN="_F$S.tasks__main" \
-    --defsym=KERNEL_USER_START="_F$S.proccopy__user_start" \
-    --defsym=KERNEL_AP_MAIN="_F$S.smp__ap_main" \
-    --defsym=USER_MAIN="_F$S.u_enter" \
-    -o "$W/k.elf" "$W/boot.o" "$W/isr.o" "$W/switch.o" "$W/smp.o" \
-    "$W/hv.o" "$W/k.o" "$W/u.o" 2>"$W/ld.err" || {
+kernel_link "$LDSCRIPT" "_F$S." "$W/k.elf" "$W" \
+    "$W/k.o" "$W/u.o" 2>"$W/ld.err" || {
     echo "ld failed"; head -10 "$W/ld.err"; exit 1; }
 objcopy -O elf32-i386 "$W/k.elf" "$W/k.mb" || exit 1
 

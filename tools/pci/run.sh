@@ -46,6 +46,7 @@ cd "$(dirname "$0")/../.."
 
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/firnenv.sh
+. tools/lib/kernellink.sh
 firnenv_need_firnc1
 FC1=$FIRNC1
 SOURCE=kernel/kmain.fi
@@ -106,16 +107,8 @@ for s in 0 1; do
         || { bad "firnc$s does not compile the kernel"; sed 's/^/        /' "$TMPD/e$s" | head -8; continue; }
     "$C" -o "$TMPD/uprog$s.o" "$USOURCE" >>"$TMPD/e$s" 2>&1 \
         || { bad "firnc$s does not compile the user programs"; continue; }
-    if ld -n -T "$LDSCRIPT" \
-          --defsym=KERNEL_MAIN="_F$s.kernel_main" \
-          --defsym=KERNEL_TRAP="_F$s.trap__entry" \
-          --defsym=KERNEL_SYSCALL="_F$s.sys__entry" \
-          --defsym=KERNEL_TASK_MAIN="_F$s.tasks__main" \
-          --defsym=KERNEL_USER_START="_F$s.proccopy__user_start" \
-        --defsym=KERNEL_AP_MAIN="_F$s.smp__ap_main" \
-          --defsym=USER_MAIN="_F$s.u_enter" \
-          -o "$TMPD/k$s.elf" "$TMPD/boot.o" "$TMPD/isr.o" "$TMPD/switch.o" "$TMPD/smp.o" "$TMPD/hv.o" \
-          "$TMPD/k$s.o" "$TMPD/uprog$s.o" 2>"$TMPD/ld$s.err"; then
+    if kernel_link "$LDSCRIPT" "_F$s." "$TMPD/k$s.elf" "$TMPD" \
+        "$TMPD/k$s.o" "$TMPD/uprog$s.o" 2>"$TMPD/ld$s.err"; then
         objcopy -O elf32-i386 "$TMPD/k$s.elf" "$TMPD/k$s.mb" 2>/dev/null
         ok "firnc$s: kernel with pci.fi, apic.fi, nvme.fi linked"
     else

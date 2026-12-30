@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The root half of "set or remove my PIN" and "change my password" (served by vaultd). /etc/pin and /etc/shadow
+// are root's: a program of the person can only ask and has to prove who it is (the password change accepts the
+// current password only, a PIN must not be able to replace it). The account is the caller's, never a field.
+profile app
+
+import std.rt
+import libc.text
+import vaultd.vdwire
+import vaultd.vdctx
+import vaultd.vdrate
+import pin
+import pw
+
+export { handles, handle }
+
+const NAME_CAP: u64 = 40
+const RECORD_CAP: u64 = 180
+const PASSWORD_MIN: u64 = 4
+
+fn handles(req: str) -> bool {
+    var op: rt.Buf = rt.buf_new()
+    let hit: bool = vdwire.op_of(req, &op) && (rt.buf_str(&op) == "pin.set" || rt.buf_str(&op) == "pin.remove" || rt.buf_str(&op) == "password.set")
+    rt.buf_free(&op)
+    return hit
+}
+
+fn password_matches(name: u64, proof: u64) -> bool {
+    var record: [u8; 180] = [0 as u8; 180]
+    let rp: u64 = (&record[0 as usize]) as u64
+    return pw.shadow_of(name, rp, RECORD_CAP) && pw.check_hash(rp, proof)
+}
+
+// The PIN path counts its wrong tries and locks itself (pin.verify), the password path is bounded by the limiter.
+fn prove(name: u64, proof: u64) -> u64 {
+    if password_matches(name, proof) {
+        return pin.R_OK
+    }
+    if !pin.has_pin(name) || !pin.looks_like_pin(proof) {
+        return pin.R_WRONG
+    }
+    return pin.verify(name, proof, 0)
+}
+
+// `value` gets a terminating NUL so it can be handed on as a C string.
+fn field(req: str, key: str, value: *mut rt.Buf) -> bool {
+    let found: bool = vdwire.hex_get(req, key, value)
+    rt.buf_push(value, 0 as u8)
+    return found
+}
+
+fn change_password(name: u64, req: str) -> u64 {
+    var proof: rt.Buf = rt.buf_new()
+    var fresh: rt.Buf = rt.buf_new()
+    var result: u64 = pin.R_ERR
+    if field(req, "proof", &proof) && field(req, "password", &fresh) {
+        if text.length(rt.buf_ptr(&fresh)) < PASSWORD_MIN {
+            result = pin.R_FORMAT
+        } else if !password_matches(name, rt.buf_ptr(&proof)) {
+            result = pin.R_WRONG
+        } else {
+            result = store_password(name, rt.buf_ptr(&fresh))
+        }
+    }
+    wipe(&proof)
+    wipe(&fresh)
+    return result
+}
+
+fn store_password(name: u64, fresh: u64) -> u64 {
+    var record: [u8; 180] = [0 as u8; 180]
+    let rp: u64 = (&record[0 as usize]) as u64
+    if pw.make_hash(fresh, rp) && pw.set_shadow(name, rp) {
+        return pin.R_OK
+    }
+    return pin.R_ERR
+}
+
+fn apply(name: u64, req: str, removes: bool) -> u64 {
+    var proof: rt.Buf = rt.buf_new()
+    var fresh: rt.Buf = rt.buf_new()
+    var result: u64 = pin.R_ERR
+    let complete: bool = field(req, "proof", &proof) && (removes || field(req, "pin", &fresh))
+    if complete && !removes && !pin.format_ok(rt.buf_ptr(&fresh)) {
+        result = pin.R_FORMAT
+    } else if complete {
+        result = prove(name, rt.buf_ptr(&proof))
+        if result == pin.R_OK {
+            result = commit(name, rt.buf_ptr(&fresh), removes)
+        }
+    }
+    wipe(&proof)
+    wipe(&fresh)
+    return result
+}
+
+fn commit(name: u64, fresh: u64, removes: bool) -> u64 {
+    if !removes {
+        return pin.set(name, fresh)
+    }
+    if pin.remove(name) {
+        return pin.R_OK
+    }
+    return pin.R_ERR
+}
+
+fn wipe(b: *mut rt.Buf) {
+    var i: usize = 0
+    while i < rt.buf_len(b) {
+        rt.st8(rt.buf_ptr(b), i, 0 as u8)
+        i = i + 1
+    }
+    rt.buf_free(b)
+}
+
+fn answer(out: *mut rt.Buf, rc: u64) {
+    if rc == pin.R_OK {
+        vdwire.put_text(out, "ok=1\n")
+    } else {
+        vdwire.put_text(out, "ok=0\n")
+    }
+    vdwire.put_num(out, "rc", rc)
+    vdwire.nl(out)
+}
+
+fn handle(d: *mut vdctx.Daemon, uid: u64, label: str, ticks: u64, req: str, out: *mut rt.Buf) {
+    var name: [u8; 40] = [0 as u8; 40]
+    let np: u64 = (&name[0 as usize]) as u64
+    rt.buf_clear(out)
+    if !vdrate.limiter_take(&(*d).lim, vdrate.key_of(uid, label), ticks) {
+        answer(out, pin.R_LOCKED)
+        return
+    }
+    if !pw.name_of_uid(uid, np, NAME_CAP) {
+        answer(out, pin.R_ERR)
+        return
+    }
+    var op: rt.Buf = rt.buf_new()
+    let _found: bool = vdwire.op_of(req, &op)
+    if rt.buf_str(&op) == "password.set" {
+        answer(out, change_password(np, req))
+    } else {
+        answer(out, apply(np, req, rt.buf_str(&op) == "pin.remove"))
+    }
+    rt.buf_free(&op)
+}

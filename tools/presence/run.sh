@@ -67,7 +67,8 @@ geraet() { # <abbild> <skript> [etcverz]
 }
 
 lauf() { # <abbild> <ausgabename> [ms]
-    local img=$1 nm=$2 ms=${3:-25000}
+    # only the emergency stop: the guest leaves by itself when its script is done
+    local img=$1 nm=$2 ms=${3:-240000}
     qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" \
         -kernel "$TMPD/k0.img" -m 512 \
         -append "osum vfs nokbd bus script=sh /t/s.sh;exit" \
@@ -277,7 +278,7 @@ for n in $(seq 1 20); do
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
     qp=$!
     w=0
-    while [ $w -lt 25000 ] && kill -0 "$qp" 2>/dev/null; do sleep 0.25; w=$((w+250)); done
+    while [ $w -lt 240000 ] && kill -0 "$qp" 2>/dev/null; do sleep 0.25; w=$((w+250)); done
     kill -9 "$qp" 2>/dev/null; wait "$qp" 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$TMPD/L.txt" > "$TMPD/L.klar" 2>/dev/null || true
     grep -qa 'PANIK\|panic' "$TMPD/L.klar" && PANIK=$((PANIK+1))

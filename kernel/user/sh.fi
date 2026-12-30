@@ -88,11 +88,10 @@ fn run_command_string(cmd: u64) -> u64 {
     }
     raw[(len) as usize] = 10 as u8
     nraw = len + 1
-    if !edit_pass() {
+    if !edit_pass() || !split_all() {
         ulib.esay_line((&s_big[0 as usize]) as u64, 0)
         return 2
     }
-    split_all()
     exec_range(0, nstmt)
     return status
 }
@@ -102,6 +101,7 @@ fn u_start(args: u64) -> u64 {
     var s_bye: [u8; 9] = "sh: bye\n\0"
     var s_nofile: [u8; 19] = "sh: cannot read \0\0\0"
     var s_dash_c: [u8; 3] = "-c\0"
+    var s_end_of_options: [u8; 3] = "--\0"
 
     save_in = ulib.sys(ulib.SYS_DUP, ulib.IN, 0, 0)
     save_out = ulib.sys(ulib.SYS_DUP, ulib.OUT, 0, 0)
@@ -115,8 +115,13 @@ fn u_start(args: u64) -> u64 {
     let ac: u64 = ulib.arg_count(args)
     if ac > 2 && text.equal(ulib.arg_at(args, 1), (&s_dash_c[0 as usize]) as u64) {
         interactive = 0
-        set_parameters(args, 3)
-        let rc_c: u64 = run_command_string(ulib.arg_at(args, 2))
+        // glibc's system() and popen() call `sh -c -- command`
+        var command_at: u64 = 2
+        if ac > 3 && text.equal(ulib.arg_at(args, 2), (&s_end_of_options[0 as usize]) as u64) {
+            command_at = 3
+        }
+        set_parameters(args, command_at + 1)
+        let rc_c: u64 = run_command_string(ulib.arg_at(args, command_at))
         return rc_c
     }
     if ac > 1 {
@@ -1211,7 +1216,7 @@ fn reap_all() {
 }
 
 const SRCMAX: u64 = 16384
-const STMTS: u64 = 512
+const STMTS: u64 = 4096
 const NFUNC: u64 = 16
 const FNLEN: u64 = 24
 const FORBUF: u64 = 1024
@@ -1221,8 +1226,8 @@ static mut src: [u8; 16384] = [0 as u8; 16384]
 static mut raw: [u8; 16384] = [0 as u8; 16384]
 static mut nraw: u64 = 0
 static mut nsrc: u64 = 0
-static mut sat: [u64; 512] = [0 as u64; 512]
-static mut slen: [u64; 512] = [0 as u64; 512]
+static mut sat: [u64; 4096] = [0 as u64; 4096]
+static mut slen: [u64; 4096] = [0 as u64; 4096]
 static mut nstmt: u64 = 0
 static mut fn_name: [u8; 384] = [0 as u8; 384]
 static mut fn_beg: [u64; 16] = [0 as u64; 16]
@@ -1280,7 +1285,18 @@ fn kw_id(i: u64) -> u64 {
     return kw_id_of(kw_of(i))
 }
 
-fn add_stmt(from: u64, to: u64) {
+// False: the table is full. The caller refuses the whole script, half of one must never run.
+fn push_stmt(at: u64, len: u64) -> bool {
+    if nstmt >= STMTS {
+        return false
+    }
+    sat[(nstmt) as usize] = at
+    slen[(nstmt) as usize] = len
+    nstmt = nstmt + 1
+    return true
+}
+
+fn add_stmt(from: u64, to: u64) -> bool {
     var a: u64 = from
     var b: u64 = to
     while a < b && (src[(a) as usize] == 32 as u8 || src[(a) as usize] == 9 as u8) {
@@ -1290,35 +1306,21 @@ fn add_stmt(from: u64, to: u64) {
         || src[(b - 1) as usize] == 9 as u8) {
         b = b - 1
     }
-    if b <= a || nstmt >= STMTS {
-        return
+    if b <= a {
+        return true
     }
     let w: u64 = word_end(a, b)
     if w - a >= 3 && src[(w - 2) as usize] == 40 as u8
     && src[(w - 1) as usize] == 41 as u8 && w < b {
-        sat[(nstmt) as usize] = a
-        slen[(nstmt) as usize] = w - a
-        nstmt = nstmt + 1
-        add_stmt(w, b)
-        return
+        return push_stmt(a, w - a) && add_stmt(w, b)
     }
     if w - a == 1 && src[(a) as usize] == 123 as u8 && w < b {
-        sat[(nstmt) as usize] = a
-        slen[(nstmt) as usize] = 1
-        nstmt = nstmt + 1
-        add_stmt(w, b)
-        return
+        return push_stmt(a, 1) && add_stmt(w, b)
     }
     if lead(a, w) {
-        sat[(nstmt) as usize] = a
-        slen[(nstmt) as usize] = w - a
-        nstmt = nstmt + 1
-        add_stmt(w, b)
-        return
+        return push_stmt(a, w - a) && add_stmt(w, b)
     }
-    sat[(nstmt) as usize] = a
-    slen[(nstmt) as usize] = b - a
-    nstmt = nstmt + 1
+    return push_stmt(a, b - a)
 }
 
 fn word_end(a: u64, b: u64) -> u64 {
@@ -1356,7 +1358,7 @@ fn lead(a: u64, w: u64) -> bool {
     return id == W_THEN || id == W_ELSE || id == W_DO
 }
 
-fn split_all() {
+fn split_all() -> bool {
     nstmt = 0
     var i: u64 = 0
     while i < nsrc {
@@ -1366,10 +1368,8 @@ fn split_all() {
         }
         if i < nsrc && src[(i) as usize] == 59 as u8 {
             if i + 1 < nsrc && src[(i + 1) as usize] == 59 as u8 {
-                if nstmt < STMTS {
-                    sat[(nstmt) as usize] = i
-                    slen[(nstmt) as usize] = 2
-                    nstmt = nstmt + 1
+                if !push_stmt(i, 2) {
+                    return false
                 }
                 i = i + 2
             } else {
@@ -1403,7 +1403,9 @@ fn split_all() {
                     i = i + 1
                 }
             }
-            add_stmt(start, i)
+            if !add_stmt(start, i) {
+                return false
+            }
             if i < nsrc && src[(i) as usize] == 35 as u8 {
                 while i < nsrc && src[(i) as usize] != 10 as u8 {
                     i = i + 1
@@ -1411,6 +1413,7 @@ fn split_all() {
             }
         }
     }
+    return true
 }
 
 fn kw_of(i: u64) -> u64 {
@@ -2150,11 +2153,10 @@ fn edit_pass() -> bool {
 
 fn run_script(fd: u64) -> u64 {
     var s_big: [u8; 22] = "sh: script too big\0\0\0\0"
-    if !read_all(fd) {
+    if !read_all(fd) || !split_all() {
         ulib.esay_line((&s_big[0 as usize]) as u64, 0)
         return 2
     }
-    split_all()
     exec_range(0, nstmt)
     return status
 }

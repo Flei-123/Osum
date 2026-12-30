@@ -13,7 +13,7 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
 - `setids.fi` holds the widget ids (gate `tools/setids`), `setpages.fi` and `set*.fi` the page contents.
 - `setpages.fi` keeps the shared page builders; page state and handlers live in per-topic modules:
   `setnavpage` (page lookup, group rows, nav list) and `setnavhit` (side heads, search results, tile callbacks), `setrects` (hit rectangles), `setbus` (action-bus reports and setters),
-  `setmouse` / `settp` (pointer and touchpad), `setpower` (power profiles), `setupd` / `setsysupd` (update channel and system update).
+  `setmouse` / `settp` (pointer and touchpad), `setpower` (power profiles; `setpowerfile` = its /etc/power.conf text, `setpowerbat` = battery thresholds), `setupd` / `setsysupd` (update channel and system update).
 - `setcaps.fi` is the capability gate (`docs/SETTINGS-CAPS.md`): controls the device cannot operate are greyed with a reason; `setcapmap.fi` (+ `setcapin/net/sys.fi`) maps widget ids to `hwcaps.CAP_*`, manifest fields use `needs` lines. Gate: `tools/settingscaps`.
 - Rows, plates and controls come from `setrow.fi` / `setmanrow.fi` over `fuiscene/page/pageform.fi`; their look stands in `fuiscene/page/*.fss`, no page paints or measures one itself.
 - Wi-Fi page: manifest page `wifi`; `setwifilist` builds one row per network (signal sign, name, state; never raw dBm), the reason line and the fields come from the manifest.

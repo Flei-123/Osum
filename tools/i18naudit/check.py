@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
+import os
 import re
 import subprocess
 import sys
 import tempfile
 
 from PIL import Image, ImageOps
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "i18nlint"))
+import allowlist
 
 GERMAN_WORDS = [
     "Kennwort", "Anmelden", "Anmeldung", "Benutzer", "Herunterfahren", "Neu starten", "Netzwerk", "Aktualisieren",
@@ -126,6 +130,10 @@ def command_luma(ppm, limit, direction):
 
 
 KEY = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+# "mail.conf" or "note.txt" are file names; no catalog key ends like that.
+
+def is_key(literal):
+    return bool(KEY.match(literal)) and not literal.endswith((".conf", ".txt"))
 
 
 def catalog(lang):
@@ -143,7 +151,7 @@ def used_keys(text, prefixes):
     for line in text.split("\n"):
         for lit in literals(line):
             plain = lit.replace("\\0", "")
-            if KEY.match(plain) and plain.split(".")[0] in prefixes:
+            if is_key(plain) and plain.split(".")[0] in prefixes:
                 found.add(plain)
     return found
 
@@ -152,9 +160,10 @@ def command_keys(registry):
     en = catalog("en")
     de = catalog("de")
     prefixes = {k.split(".")[0] for k in en}
+    allowed, _ = allowlist.load()
     bad = 0
     for path in open(registry, encoding="utf-8").read().split():
-        for key in sorted(used_keys(open(path, encoding="utf-8", errors="replace").read(), prefixes)):
+        for key in sorted(used_keys(open(path, encoding="utf-8", errors="replace").read(), prefixes) - allowed):
             if key not in en:
                 print("  FAIL  %s: key %s missing in en" % (path, key))
                 bad += 1

@@ -19,6 +19,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 
 DISK_MIB=256
 DATA_START=2048
@@ -75,7 +76,7 @@ OLD=${OLD:-$OUT/old}
 if [ ! -f "$NEW/osum.mb" ]; then build "$PWD" "$NEW" || { echo "OTAESP: build failed"; tail -n 5 "$NEW.log"; exit 1; }; fi
 if [ ! -f "$OLD/osum.mb" ]; then
     mkdir -p "$OUT/oldsrc"
-    git archive "${OTAESP_OLD_REF:-b704734d5}" | tar -x -C "$OUT/oldsrc"
+    old_tree "${OTAESP_OLD_REF:-b704734d5}" "$OUT/oldsrc"
     firnenv_prepare_old_tree "$OUT/oldsrc"
     build "$OUT/oldsrc" "$OLD" || { echo "OTAESP: old build failed"; tail -n 5 "$OLD.log"; exit 1; }
 fi

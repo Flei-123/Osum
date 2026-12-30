@@ -31,7 +31,7 @@ plant() { # name file import-line
 }
 mk clean
 python3 -I tools/arch/layers.py --root "$T/clean" --strict >/dev/null 2>&1 && chk ok "counter-proof control: unplanted copy is green" || chk bad "control copy is red"
-plant base_toolkit msg.fi   "import wlib"
+plant base_toolkit msg.fi   "import fuiscene"
 plant svc_toolkit  dhcp.fi  "import fuiscene"
 plant app_shell    calc.fi  "import taskbar"
 plant prog_import  ls.fi    "import cat"

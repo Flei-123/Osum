@@ -50,6 +50,21 @@ ruhe() { # extra ausgabe [sekunden]
     return 0
 }
 
+echo "== 1b. beam sync rule against a simulated raster =="
+cp kernel/drv/gpu/beamrule.fi tools/vsync/beamsim.fi "$TMPD/"
+if (cd "$TMPD" && $FIRNC --profile=app beamsim.fi -o beamsim > sim.log 2>&1 && ./beamsim > sim.txt); then
+    A=$(zahl "$TMPD/sim.txt" '^accepted=[0-9]+')
+    T=$(zahl "$TMPD/sim.txt" '^torn=[0-9]+')
+    FS=$(zahl "$TMPD/sim.txt" '^full_screen=[0-9]+')
+    AT=$(zahl "$TMPD/sim.txt" '^anywhere_torn=[0-9]+')
+    [ "${AT:-0}" -gt 0 ] && ok "counter-proof: starting anywhere tears ($AT cases)" || bad "the simulation cannot see a tear"
+    [ "${A:-0}" -gt 0 ] && [ "${T:-1}" -eq 0 ] && ok "no accepted start tears ($A accepted)" || bad "accepted starts tear: ${T:-?} of ${A:-?}"
+    [ "${FS:-0}" -gt 0 ] && ok "a full-screen copy can be hidden ($FS starts)" || bad "full screen is never accepted"
+else
+    bad "the beam rule simulation does not build or run"
+    head -12 "$TMPD/sim.log" | sed 's/^/        /'
+fi
+
 echo "== 2. the tear test: three stages =="
 ruhe "nopresent noflip" "$TMPD/r0.txt"
 R0=$(zahl "$TMPD/r0.txt" 'risse=[0-9]+')

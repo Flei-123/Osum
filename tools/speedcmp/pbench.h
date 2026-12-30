@@ -125,6 +125,7 @@ static void pb_measure(const char *name, bench_fn fn, long batch, long ops_per_i
         return;
     long total = 0;
     long long pa[PROF_N], pb[PROF_N];
+    emit_begin(name);
     prof_read(pa);
     long long t0 = now_ns();
     long long elapsed;

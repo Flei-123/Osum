@@ -64,6 +64,7 @@ import fuiapp.host.window.hwdirty
 import fuiapp.host.window.hwring
 import fuiapp.host.window.hwcore
 import fuiapp.host.window.hwmetric
+import uikit.uicoord
 import uikit.uiglyph
 
 export {
@@ -71,7 +72,7 @@ export {
     next, alive, now_ms, win, theme, Ev, ev_new,
     EV_NONE, EV_KEY, EV_DOWN, EV_UP, EV_MOVE, EV_DROP, EV_WHEEL, EV_HWHEEL, EV_SCROLL_Y, EV_SCROLL_X, EV_SCROLL_END, SCROLL_UNIT,
     label, button, button_main, eye, glyph, edit,
-    ink, on_accent, halo_in, panel, row, sel_on, sel_clear, plate, plate_ink, backdrop_hook, see_through, px, set_atomic, canvas_cursor, copy64, eye_in, last_changed, canvas_rebind
+    ink, on_accent, halo_in, panel, row, sel_on, sel_clear, backdrop_hook, see_through, px, set_atomic, canvas_cursor, copy64, eye_in, last_changed, canvas_rebind
 }
 
 const EV_NONE: u64 = 0
@@ -90,13 +91,15 @@ const SCROLL_UNIT: i64 = 16
 struct Ev {
     kind: u64,
     key: u64,   // EV_KEY: wlib's key code (KEY_* or an octet)
-    x: u64,     // pointer events: canvas coordinates
+    x: u64,     // pointer events: canvas coordinates, always inside the canvas
     y: u64,
     btn: u64,
+    at_x: i64,  // where the pointer really is: outside the canvas while a press holds it
+    at_y: i64,
 }
 
 fn ev_new() -> Ev {
-    return Ev { kind: 0, key: 0, x: 0, y: 0, btn: 0 }
+    return Ev { kind: 0, key: 0, x: 0, y: 0, btn: 0, at_x: 0, at_y: 0 }
 }
 
 static mut s_win: u64 = 0xFFFFFFFFFFFFFFFF
@@ -592,92 +595,6 @@ fn frame_begin() {
 }
 
 // The picture is done: the canvas is dirty, and the window server gets it.
-// r368: THE TEXT PLATE. A translucent window (`window_alpha` < 100) mixes
-// everything it paints with what lies under it -- including foreign text, which
-// ran straight through the tab row of the settings (picture 13 of round GLAS).
-// wlib answers with `uitextat.plate` (the mark `PLATTE` in the top octet of every
-// pixel that carries text; the window server takes a marked pixel unchanged).
-// A fUi program paints into its own buffer, so the same mark is set here, in
-// the canvas, after the picture is done: the rectangle (x, y, w, h) becomes
-// opaque for the server. Only the top octet changes, not a single colour.
-const DISK: u64 = 0x01000000
-
-fn plate(x: u64, y: u64, w: u64, h: u64) {
-    if s_see_through != 0 || s_bound == 0 || w == 0 || h == 0 || x >= s_w || y >= s_h {
-        return
-    }
-    var ww: u64 = w
-    var hh: u64 = h
-    if x + ww > s_w {
-        ww = s_w - x
-    }
-    if y + hh > s_h {
-        hh = s_h - y
-    }
-    var r: u64 = 0
-    while r < hh {
-        var c: u64 = 0
-        let row: u64 = s_px + ((y + r) * s_w + x) * 4
-        while c < ww {
-            let a: u64 = __mmio_read32((row + c * 4) as *mut u32) as u64
-            __mmio_write32((row + c * 4) as *mut u32, ((a & 0xFFFFFF) | DISK) as u32)
-            c = c + 1
-        }
-        r = r + 1
-    }
-}
-
-// r1311: THE PLATE FOLLOWS THE INK (fUi twin of `uitextat.plate_ink`). `plate` marks the whole rectangle of a line; on a window at 20 %
-// opacity every label then sits in an opaque box. Here only the pixels that differ from the background of the rectangle (judged on the
-// 24 colour bits; the background is the top left pixel, the rectangle is one line box so the corner is never ink) and a ring of
-// INK_R pixels around them are marked: the text keeps an opaque halo, the gaps between the words mix like the rest of the window.
-// If the background is not flat (gradient) every pixel counts as ink and the result is the full rectangle, i.e. the safe fallback.
-const INK_R: u64 = 2
-
-fn plate_ink(x: u64, y: u64, w: u64, h: u64) {
-    if s_see_through != 0 || s_bound == 0 || w == 0 || h == 0 || x >= s_w || y >= s_h {
-        return
-    }
-    var ww: u64 = w
-    var hh: u64 = h
-    if x + ww > s_w {
-        ww = s_w - x
-    }
-    if y + hh > s_h {
-        hh = s_h - y
-    }
-    let bg: u64 = (__mmio_read32((s_px + (y * s_w + x) * 4) as *mut u32) as u64) & 0xFFFFFF
-    var r: u64 = 0
-    while r < hh {
-        var c: u64 = 0
-        while c < ww {
-            let a: u64 = __mmio_read32((s_px + ((y + r) * s_w + x + c) * 4) as *mut u32) as u64
-            if (a & 0xFFFFFF) != bg {
-                var dy: u64 = 0
-                while dy <= INK_R * 2 {
-                    var dx: u64 = 0
-                    while dx <= INK_R * 2 {
-                        // (x + c + dx - INK_R, y + r + dy - INK_R), kept unsigned: coordinates below INK_R are skipped
-                        let qx: u64 = x + c + dx
-                        let qy: u64 = y + r + dy
-                        if qx >= INK_R && qy >= INK_R && qx - INK_R < s_w && qy - INK_R < s_h {
-                            let at: u64 = s_px + ((qy - INK_R) * s_w + qx - INK_R) * 4
-                            let q: u64 = __mmio_read32(at as *mut u32) as u64
-                            if (q >> 24) != 1 {
-                                __mmio_write32(at as *mut u32, ((q & 0xFFFFFF) | DISK) as u32)
-                            }
-                        }
-                        dx = dx + 1
-                    }
-                    dy = dy + 1
-                }
-            }
-            c = c + 1
-        }
-        r = r + 1
-    }
-}
-
 fn frame_end() {
     if s_bound == 0 {
         return
@@ -775,8 +692,10 @@ fn next(e: *mut Ev) -> bool {
         (*e).key = a
         return true
     }
-    (*e).x = a >> 16
-    (*e).y = a & 0xFFFF
+    (*e).at_x = uicoord.signed(a >> 16)
+    (*e).at_y = uicoord.signed(a)
+    (*e).x = uicoord.within((*e).at_x, hwcore.g(s_cv, hbase.D_W))
+    (*e).y = uicoord.within((*e).at_y, hwcore.g(s_cv, hbase.D_H))
     (*e).btn = b
     if art == hdraw.LE_WHEEL || art == hdraw.LE_HWHEEL || art == hdraw.LE_SCROLL_Y || art == hdraw.LE_SCROLL_X {
         if art == hdraw.LE_WHEEL {

@@ -42,6 +42,11 @@ printf 'grafik\n' > "$T/ziel"
 printf 'echo ==BEGIN==\nsleep 4\nsvc status\necho ==END==\n' > "$T/short.sh"
 printf 'echo ==BEGIN==\nsleep 4\ncat /etc/xremote.conf\ncat /etc/xremote.secret\necho ==END==\n' > "$T/seed.sh"
 printf 'enabled=0\n' > "$T/conf-off"
+# The public password every installation carried before passwords became per device.
+LEGACY=admin1234
+printf 'enabled=1\nfixed=1\n' > "$T/conf-fixed"
+printf 'password=%s\n' "$LEGACY" > "$T/secret-legacy"
+printf 'password=OwnChoice77\n' > "$T/secret-own"
 image() { # out bundle-inittab-source|- extra...
     local out=$1 tab=$2; shift 2
     local spec="" p
@@ -58,6 +63,8 @@ image "$T/c.img" - && ok "image C: bundle without INITTAB" || bad "mkfs C"
 image "$T/d.img" pakete/xremote/INITTAB "$BUNDLE/DEFAULTS=pakete/xremote/DEFAULTS@644:0:0" && ok "image D: bundle with DEFAULTS" || bad "mkfs D"
 image "$T/e.img" pakete/xremote/INITTAB && ok "image E: bundle without DEFAULTS" || bad "mkfs E"
 image "$T/f.img" pakete/xremote/INITTAB "$BUNDLE/DEFAULTS=pakete/xremote/DEFAULTS@644:0:0" "/etc/xremote.conf=$T/conf-off@644:0:0" && ok "image F: DEFAULTS and an existing conf" || bad "mkfs F"
+image "$T/g.img" pakete/xremote/INITTAB "$BUNDLE/DEFAULTS=pakete/xremote/DEFAULTS@644:0:0" "/etc/xremote.conf=$T/conf-fixed@644:0:0" "/etc/xremote.secret=$T/secret-legacy@600:0:0" && ok "image G: an installation with the old public password" || bad "mkfs G"
+image "$T/h.img" pakete/xremote/INITTAB "$BUNDLE/DEFAULTS=pakete/xremote/DEFAULTS@644:0:0" "/etc/xremote.conf=$T/conf-fixed@644:0:0" "/etc/xremote.secret=$T/secret-own@600:0:0" && ok "image H: an installation with an own password" || bad "mkfs H"
 
 run_case() {
     local script=${3:-/t/short.sh}
@@ -80,11 +87,20 @@ run_case c "$T/c.img"
 is "COUNTER-PROOF C: without INITTAB nothing starts" "$(grep -ac '^xremote ' "$T/c.txt")" "0"
 run_case d "$T/d.img" /t/seed.sh
 grep -aq '^enabled=1' "$T/d.txt" && grep -aq '^fixed=1' "$T/d.txt" && ok "D: the package DEFAULTS seed enabled=1 and fixed=1" || bad "D: conf not seeded"
-grep -aq '^password=admin1234' "$T/d.txt" && ok "D: the default password lands in /etc/xremote.secret" || bad "D: secret not seeded"
+secret_of() { grep -a '^password=' "$T/$1.txt" | tail -1 | cut -d= -f2 | tr -d '\r'; }
+is_device_password() { printf '%s' "$1" | grep -qE '^[A-HJ-NP-Z2-9]{12}$'; }
+! grep -q '^password=' pakete/xremote/DEFAULTS && ok "D: the package ships no password" || bad "D: the package ships a password"
+is_device_password "$(secret_of d)" && ok "D: a random device password lands in /etc/xremote.secret" || bad "D: no random password: '$(secret_of d)'"
+run_case d2 "$T/d.img" /t/seed.sh
+is_device_password "$(secret_of d2)" && [ "$(secret_of d2)" != "$(secret_of d)" ] && ok "D: a second installation gets another password" || bad "D: passwords not per device"
 run_case e "$T/e.img" /t/seed.sh
 is "COUNTER-PROOF E: without DEFAULTS no conf is created" "$(grep -ac '^enabled=' "$T/e.txt")" "0"
 run_case f "$T/f.img" /t/seed.sh
-grep -aq '^enabled=0' "$T/f.txt" && ! grep -aq '^password=admin1234' "$T/f.txt" && ok "F: an existing conf is never overwritten" || bad "F: seeding overwrote the user conf"
+grep -aq '^enabled=0' "$T/f.txt" && ! grep -aq "^password=$LEGACY" "$T/f.txt" && ok "F: an existing conf is never overwritten" || bad "F: seeding overwrote the user conf"
+run_case g "$T/g.img" /t/seed.sh
+is_device_password "$(secret_of g)" && ok "G: the old public password is replaced on update" || bad "G: attacker password still valid: '$(secret_of g)'"
+run_case h "$T/h.img" /t/seed.sh
+is "COUNTER-PROOF H: an own password survives the update" "$(secret_of h)" "OwnChoice77"
 
 echo
 echo "XRINITSVC: $pass passed, $fail failed"

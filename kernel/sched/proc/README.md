@@ -12,3 +12,5 @@ Rules for every change to a live page table entry:
 - A frame is freed only after no CPU can still hold a translation to it.
 
 Tests: `tools/unterbau` (`t_cowflush`, `t_forkintact`, `t_cowfork`, `t_cowprivate`, `t_lostwrite`, `t_mmaprace`, `t_tlbshoot`).
+
+- `procfmap.fi`: page table marker of a shared file mapping that has no page yet (`docs/MMAP-SHARED.md`).

@@ -11,12 +11,12 @@ Driver (7.12.): `kernel/usb/usb/usbuvc.fi` + `kernel/drv/video/uvc/` bind class 
 arm the endpoint (the bind does NOT stream: no LED, no boot time). Every stream start (`uvstream.start_controlled`, V4L2 STREAMON; 18.12.) does PROBE/GET_CUR/COMMIT, picks the smallest isoc alt setting that carries the committed payload, re-announces the endpoint context for exactly that setting (`uvctx.retune`), SET_INTERFACE, queues isoc IN TDs. The gates print one frame with boot word `uvcstream uvcgrab=1`: serial line `usb: uvc frame: <ix> kind=<4 yuy2|6 mjpeg> bytes=<n> hash=<fnv1a64> payload=<n>`; failures `usb: uvc failed: <why>`
 (4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout, 10 endpoint retune). Gate `tools/uvc/qemu.sh` (usbredir camera gadget, bit-exact frame, endpoint context checked by the model), `tools/uvc/paths.sh` (one start path), `tools/uvc/mutant.sh` (counter-proof: retune disabled -> red).
 
-Streaming + V4L2 (8.12., r1312): `kernel/drv/video/uvc/uvstream.fi` keeps 12 isoc TDs in flight and assembles frames into queued buffers;
+Streaming + V4L2 (8.12., r1312): `kernel/drv/video/uvc/uvstream.fi` keeps 160 isoc TDs in flight, refilled from the USB completion path, and assembles frames into queued buffers;
 `kernel/drv/video/v4l2/` offers `/dev/video0` (QUERYCAP, ENUM_FMT/FRAMESIZES/FRAMEINTERVALS, G/S/TRY_FMT, G/S_PARM, REQBUFS/QUERYBUF/QBUF/DQBUF with MMAP,
 STREAMON/OFF, poll; YUYV and MJPEG). Gates `uvcqemu` (cases v4l2*) and `v4l2guest` (`/bin/camsnap`). Details: `kernel/drv/video/v4l2/README.md`.
 
 NOT done (honest): no MJPEG decode, no SuperSpeed burst (companion descriptor),
-nothing on real silicon since the single start path (HP 05c8:080b/0396, Surface 045e:0990, Lenovo 04f2:b71f), one camera at a time and one `/dev/video0` (a second function is `busy`, an IR function without YUY2/MJPEG is `noformat`), the 16 TRB ring needs an interrupt-driven refill at microframe rates.
+nothing on real silicon since the single start path (HP 05c8:080b/0396, Surface 045e:0990, Lenovo 04f2:b71f), one camera at a time and one `/dev/video0` (a second function is `busy`, an IR function without YUY2/MJPEG is `noformat`), the interrupt-driven refill is not yet proven at microframe rates.
 
 Findings for the driver (6.12.):
 - An unbound class 0x0e device fails `usbbind.configure` (no driver -> `false`) and is retried on every rescan (Surface: ATTACH-FAIL loop on port 6); binding `DRV_UVC` ends that churn.

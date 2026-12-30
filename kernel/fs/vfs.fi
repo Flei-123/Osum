@@ -1,6 +1,7 @@
 
 profile kernel
 
+import fs.mapview
 import lib.kstate
 import lib.kstate.ksfs
 import lib.kstate.ksmem
@@ -20,6 +21,7 @@ import fs.ext4w
 import fs.ntfs
 import fs.exfat
 import lib.errno
+import block.blk
 
 export {
     init, ready, mount_root, mount_at, umount_path, umount_index,
@@ -375,7 +377,21 @@ fn v_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
     }
     kstate.add(state, ksfs.VFS_OPS, 1)
     let o: vfsops.Ops = ops_of(mnt.fstype(state, m))
-    return o.attr(state, m, node, what)
+    let value: u64 = o.attr(state, m, node, what)
+    if what == vfsops.A_MODE && ownerless_removable(state, m) {
+        return value | WRITE_FOR_ALL
+    }
+    return value
+}
+
+const WRITE_FOR_ALL: u64 = 146 // 0o222
+
+// A stick's FAT/exFAT/NTFS/ext4 reports root as owner of everything; the person who plugged it in must be able
+// to write it (as udisks does). OFS keeps real owners, and fixed foreign partitions stay root's.
+fn ownerless_removable(state: u64, m: u64) -> bool {
+    let t: u64 = mnt.fstype(state, m)
+    let foreign: bool = t == vfsops.FS_FAT || t == vfsops.FS_EXT4 || t == vfsops.FS_NTFS || t == vfsops.FS_EXFAT
+    return foreign && blk.removable(mnt.dev(state, m))
 }
 
 fn v_read(state: u64, m: u64, node: u64, off: u64, dst: u64,
@@ -393,7 +409,12 @@ fn v_read(state: u64, m: u64, node: u64, off: u64, dst: u64,
         pcache.note_bypass(state)
         return o.read(state, m, node, off, dst, len)
     }
-    return read_paged(state, o, m, node, off, dst, len)
+    let got: u64 = read_paged(state, o, m, node, off, dst, len)
+    // A page cache hit knows nothing of stores through a shared mapping.
+    if t == vfsops.FS_OFS && got <= len {
+        mapview.after_read(state, node, off, dst, got)
+    }
+    return got
 }
 
 fn read_paged(state: u64, o: vfsops.Ops, m: u64, node: u64, off: u64,

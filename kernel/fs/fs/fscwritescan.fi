@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import fs.mapview
 import block.blk
 import fs.dirindex
 import fs.dirscan
@@ -35,7 +36,9 @@ fn unpin_for_write(state: u64, len: u64) {
 
 // The whole call is one write-behind scope. File data stays in the table until
 // the write-back task, fsync or the next journal commit takes it to the drive.
-fn write_at_keep_pages(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+// `mapped`: live shared mappings take the new bytes, inside the fs lock so that
+// no write-back can run between the file and the mapping changing.
+fn write_scope(state: u64, ino: u64, off: u64, src: u64, len: u64, mapped: bool) -> u64 {
     let flags: u64 = fscgeom.lock_only(state)
     unpin_for_write(state, len)
     wbscope.begin_data(state)
@@ -44,12 +47,26 @@ fn write_at_keep_pages(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u6
         n = n + write_at_scoped(state, ino, off + n, src + n, len - n)
     }
     let flushed: bool = blk.wb_end(state)
+    if mapped {
+        mapview.after_write(state, ino, off, src, n)
+    }
     fscgeom.unlock_only(state, flags)
     fileshare.drop_ino(state, ino)
     dirindex.touch(state, ino)
     if !flushed {
         return 0
     }
+    return n
+}
+
+fn write_at_keep_pages(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    return write_scope(state, ino, off, src, len, true)
+}
+
+// The write-back of a mapping's own pages: they must not be copied back over themselves.
+fn write_back(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    let n: u64 = write_scope(state, ino, off, src, len, false)
+    pcache.drop_pages(state, ino, off, len)
     return n
 }
 
@@ -187,7 +204,20 @@ fn dir_chunk(state: u64, dir: u64, first: u64, total: u64) -> u64 {
     if total - first < count {
         count = total - first
     }
-    return fscread.read_at_cached(state, dir, first * de, dirscan.buffer(), count * de) / de
+    let volume: u64 = dirindex.volume(state)
+    let change: u64 = dirindex.change_count()
+    let held: u64 = dirscan.held_from(volume, dir, first, change)
+    if held > total - first {
+        return total - first
+    }
+    if held != 0 {
+        return held
+    }
+    // The buffer is half written while the read runs.
+    dirscan.drop()
+    let got: u64 = fscread.read_at_cached(state, dir, first * de, dirscan.buffer(), count * de) / de
+    dirscan.remember(volume, dir, first, got, change)
+    return got
 }
 
 fn dir_scan_slot(state: u64, dir: u64, name: u64, n: u64) -> u64 {

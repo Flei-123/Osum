@@ -12,6 +12,8 @@ Shared parts of gates and test beds.  A gate sources these instead of carrying i
 - `mutant.sh` / `mutant.py` -- counter-proof: change one source line in a copy and expect red.
 - `qemu.sh`, `guestclock.sh`, `kernelbase.sh`, `stick-img.sh`, `instgui.sh` -- machine options, clock, load address, stick image,
   installer.
+- `kernellink.sh` -- `kernel_link`: the one way to link the kernel image (gate `kernellink`).
+- `oldtree.sh` -- `old_tree`: the one way to unpack an older revision for a counter build.
 - `lock.sh`, `pidkill.sh`, `tmpdir.sh`, `sched-check.sh` -- locks, process trees, temp folders, scheduling class.
 
 Gates: `progcache` (compiler cache), `newestsrc` (one shared program build), `unify` (no private copies of these parts).

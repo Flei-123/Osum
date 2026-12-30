@@ -24,13 +24,13 @@ RULES = [
     ("anim", r"^(anim_|ease_out|open_anim|close_anim|minimize_anim|set_min_rect|min_rect_w|swing_|abklingen|zieh_|ohne_fr|set_noanim|drag_lift|drag_tilt|drag_swing|drag_scale|lift_px|drag_paint_on|paint_drag_chrome|paint_win_drag|paint_win_anim|damage_win_lift|is_dragged|drag_px|swings|ANIM_)"),
     ("present", r"^(present|pend_|pending|presents|skipped|set_vsync|vsync_on|set_leser|liest|risse|tear_|riss_|verworfen|before_|leser_tick|set_sig|sig_|frame_no|paint_sig|ph_|without_sig|pxsum|frame_us|frame_ueber|frame_fach)"),
     ("pixelguard", r"^(pg_)"),
-    ("compositor", r"^(compose|flush_|rects_merge|cp_|pl_|lj_|CP_|PL_|LJ_|time_us|wm_note|detach_buf|attach_buf|win_shm|shared_ok|kern_shared|sh_stat|tab_plain|tab_object|chrome_object|tab_publish|damage_rect|bild_say|tw$)"),
+    ("compositor", r"^(compose|flush_|rects_merge|cp_|pl_|lj_|CP_|PL_|LJ_|time_us|wm_note|attach_buf|win_shm|shared_ok|kern_shared|sh_stat|tab_plain|tab_object|chrome_object|tab_publish|damage_rect|bild_say|tw$)"),
     ("heads", r"^(hd_|hw_|head_|win_head|win_work|heads_sync|display_mode|set_display_mode|HD_|HW_)"),
     ("workarea", r"^(work_|struts|workcalcs|nostrut|set_nostrut|set_strut|win_strut|recalc_work|is_max|fit_work|refit_max|maximize|fullscreen|full_say|is_full|unter_leiste)"),
     ("cursor", r"^(cursor_|cur_|shape|margin_cursor|grip_mask|set_shape|hwcur|paint_cursor|set_cursor|curx|cury)"),
     ("input", r"^(ev_|on_mouse|on_key|poll|ps2_poll|hit$|wheel_out|hwheel_out|dnd_|popup_outside|mods_of|win_keys|downs|moves_seen|hits_seen|sperre|lock_space|darf|input_seen|set_keys|keyin|popups_dismiss)"),
     ("lifecycle", r"^(create|destroy|init$|set_app|win_app|set_title|valid|count)"),
-    ("focus", r"^(focus|set_focus|raise_win|zslot|move_to_z|at_z|topmost|top_visible|close_top|close_term|set_layer|set_hidden|set_deco$|layer_rank|move_win|resize_win|keep_resized|resize_clear)"),
+    ("focus", r"^(focus|set_focus|raise_win|zslot|move_to_z|at_z|topmost|top_visible|close_top|close_term|set_layer|set_hidden|set_deco$|layer_rank|move_win|resize_win|resize_clear)"),
     ("shape", r"^(fill_|px_clip|hline_a_clip|ring_|form|set_form|aa_px|paint_reset|shape|wpixel|wget|fill$|fill_words|copy_words|blend|mix8|text$|draw_glyph|blit_in|fb_glyph|imax|imin)"),
 ]
 

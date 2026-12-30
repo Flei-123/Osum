@@ -8,6 +8,7 @@ import ota.otacmd
 import libc.regio
 import ulib
 import ota.apply.oabase
+import ota.apply.oadrivers
 import ota.apply.oafetch
 import ota.apply.oafiles
 import ota.apply.oastore
@@ -35,6 +36,12 @@ static mut S_SU_OVLDROP: [u8; 26] = "system: overlay committed\0"
 static mut W_SU_TAB: [u8; 2] = "\t\0"
 
 const OVLJ_CAP: u64 = 65536
+
+// Raw line numbers from here on count the `sysfile driver` lines, which follow the file lines.
+const RAW_DRIVERS: u64 = 0x100000000
+const RAW_NONE: u64 = 0
+const RAW_TAKEN: u64 = 1
+const RAW_SKIPPED: u64 = 2
 
 const OVLJ_LIMIT: u64 = 65000
 
@@ -81,11 +88,19 @@ fn su_ovl_line_app(k: u64) -> u64 {
 }
 
 fn su_ovl_raw_line(k: u64) -> u64 {
-    let f: u64 = otacmd.line_from((&SU_L_OFILE[0 as usize]) as u64, 13, k)
+    var f: u64 = 0
+    if k >= RAW_DRIVERS {
+        f = oadrivers.raw_line(k - RAW_DRIVERS)
+    } else {
+        f = otacmd.line_from((&SU_L_OFILE[0 as usize]) as u64, 13, k)
+    }
     if f == 0 {
-        return 0
+        return RAW_NONE
     }
     let e: u64 = (&otabase.VZ[0 as usize]) as u64 + otabase.vz_len
+    if k >= RAW_DRIVERS && !oadrivers.wanted(f, e) {
+        return RAW_SKIPPED
+    }
     regio.write8((&SU_OHEX[0 as usize]) as u64, 0)
     regio.write8((&SU_OSRV[0 as usize]) as u64, 0)
     regio.write8((&SU_ONAME[0 as usize]) as u64, 0)
@@ -94,10 +109,11 @@ fn su_ovl_raw_line(k: u64) -> u64 {
     su_olen = ulib.to_num((&otabase.SU_TMP[0 as usize]) as u64)
     otacmd.field(f, e, 2, (&SU_OSRV[0 as usize]) as u64, 120)
     otacmd.field(f, e, 3, (&SU_ONAME[0 as usize]) as u64, 60)
-    return 1
+    return RAW_TAKEN
 }
 
-// The k-th overlay entry the system update may write: Store apps are skipped (docs/APP-STORE-SPLIT.md).
+// The k-th overlay entry the system update may write: Store apps (docs/APP-STORE-SPLIT.md) and
+// driver packages this device does not have are skipped.
 // Callers walk k = 0, 1, 2 ...; the last hit is cached because a rescan from 0 per call would be
 // quadratic over the signed list (every raw lookup already scans the whole list).
 fn su_ovl_line(k: u64) -> u64 {
@@ -110,17 +126,25 @@ fn su_ovl_line(k: u64) -> u64 {
         raw = ovl_hit_raw + 1
         seen = k
     }
-    while su_ovl_raw_line(raw) != 0 {
-        if !oastore.dest_is_store_owned((&SU_ONAME[0 as usize]) as u64) {
-            if seen == k {
-                ovl_hit_valid = true
-                ovl_hit_k = k
-                ovl_hit_raw = raw
-                return 1
+    while true {
+        let got: u64 = su_ovl_raw_line(raw)
+        if got == RAW_NONE {
+            if raw >= RAW_DRIVERS {
+                return 0
             }
-            seen = seen + 1
+            raw = RAW_DRIVERS
+        } else {
+            if got == RAW_TAKEN && !oastore.dest_is_store_owned((&SU_ONAME[0 as usize]) as u64) {
+                if seen == k {
+                    ovl_hit_valid = true
+                    ovl_hit_k = k
+                    ovl_hit_raw = raw
+                    return 1
+                }
+                seen = seen + 1
+            }
+            raw = raw + 1
         }
-        raw = raw + 1
     }
     return 0
 }

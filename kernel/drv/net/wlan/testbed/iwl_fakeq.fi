@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import drv.net.wlan.testbed.iwl_fakelink
 import drv.net.wlan.testbed.iwl_fakering
 import drv.net.wlan.testbed.iwl_fakest
 import drv.net.wlan.testbed.iwl_faketx
@@ -9,7 +10,8 @@ import wlan.iwl_mvm_txq
 import libc.octets
 
 export {
-    FAKE_SCRATCH, FAKE_SCRATCH_BYTES, gather_tbs, on_sta_mask, on_scd_cfg, q_usable, queue_doorbell, reset_queues
+    FAKE_SCRATCH, FAKE_SCRATCH_BYTES, gather_tbs, on_sta_mask, on_scd_cfg, q_usable, queue_doorbell, resume, flush, frames_waiting,
+    reset_queues
 }
 
 const FAKE_SCRATCH: u64 = 0x4000
@@ -20,11 +22,15 @@ const TFD_MAX_TBS: u64 = 20
 const TFD_SIZE: u64 = 128
 const QUEUE_FIRST: u64 = 4
 const QUEUE_LIMIT: u64 = 12
-const QUEUE_STRIDE: u64 = 32
+const QUEUE_STRIDE: u64 = 64
 const QUEUE_CFG: u64 = 0
 const QUEUE_STA: u64 = 8
 const QUEUE_RD: u64 = 16
 const QUEUE_UNACK: u64 = 24
+const QUEUE_WR: u64 = 32
+const QUEUE_BYTE_COUNTS: u64 = 40
+// The queue was closed with frames in it: they stay with the station.
+const QUEUE_STRANDED: u64 = 48
 // Larger than the host data queue (32) so that lagging responses really fill it.
 const TX_LAG_GROUP: u64 = 48
 const TX_OK_LOG: u64 = 3
@@ -112,23 +118,45 @@ fn on_scd_cfg(ctx: u64, cb: u64, cn: u64) {
     }
     iwl_faketx.say(iwl_faketx.W_SCD_OK)
     if octets.ld8(cb, iwl_buf.HDR + SCD_ACTION_OFF) != iwl_mvm_txq.SCD_ACTION_ENABLE {
-        set_field(ctx, q, QUEUE_CFG, 0)
+        close(ctx, q)
         return
     }
     set_field(ctx, q, QUEUE_CFG, 1)
     let ssn: u64 = octets.ld16(cb, SCD_SSN_OFF) & 0xFF
     if iwl_fakest.compat(ctx) {
-        set_field(ctx, q, QUEUE_RD, ssn)
+        park(ctx, q, ssn)
         return
     }
     if ssn != field(ctx, q, QUEUE_RD) { iwl_fakest.viol(ctx) }
 }
 
+// Both pointers of the queue go to `idx`: it is empty from there on.
+fn park(ctx: u64, q: u64, idx: u64) {
+    set_field(ctx, q, QUEUE_RD, idx)
+    set_field(ctx, q, QUEUE_WR, idx)
+}
+
+fn waiting(ctx: u64, q: u64) -> bool { return field(ctx, q, QUEUE_RD) != field(ctx, q, QUEUE_WR) }
+
+fn close(ctx: u64, q: u64) {
+    set_field(ctx, q, QUEUE_CFG, 0)
+    if !waiting(ctx, q) { return }
+    set_field(ctx, q, QUEUE_STRANDED, 1)
+    set_field(ctx, q, QUEUE_RD, field(ctx, q, QUEUE_WR))
+}
+
+fn frames_waiting(ctx: u64) -> bool {
+    var q: u64 = QUEUE_FIRST
+    while q < QUEUE_LIMIT {
+        if waiting(ctx, q) || field(ctx, q, QUEUE_STRANDED) != 0 { return true }
+        q = q + 1
+    }
+    return false
+}
+
 fn tx_verdict(ctx: u64, q: u64, tb0: u64, first_len: u64, idx: u64, bc_base: u64) -> u64 {
-    let cfg: bool = field(ctx, q, QUEUE_CFG) != 0
     let sta: bool = field(ctx, q, QUEUE_STA) != 0
-    if !iwl_fakest.compat(ctx) { return iwl_faketx.tx_check(tb0, first_len, idx, bc_base, cfg, sta) }
-    if !cfg { return iwl_faketx.W_TX_CFG }
+    if !iwl_fakest.compat(ctx) { return iwl_faketx.tx_check(tb0, first_len, idx, bc_base, field(ctx, q, QUEUE_CFG) != 0, sta) }
     if !sta { return iwl_faketx.W_TX_STA }
     if octets.ld16(tb0, 2) != ((q << 8) | idx) { return iwl_faketx.W_TX_SEQ }
     return 0
@@ -196,10 +224,56 @@ fn queue_tfd(ctx: u64, q: u64, ring: u64, idx: u64, bc_base: u64) {
     if octets.ld64(ctx, iwl_fakest.S_AP) != 0 { iwl_fakering.ap_air(ctx, tb0) }
 }
 
+fn ring_of(ctx: u64, q: u64) -> u64 { return octets.ld32(ctx, iwl_fakest.REG_CBBC_Q0 + 4 * q) << 8 }
+
+// Sends what is queued, as long as there is air time.
+fn send_queued(ctx: u64, q: u64) {
+    while waiting(ctx, q) && iwl_fakelink.air_time(ctx) {
+        let rd: u64 = field(ctx, q, QUEUE_RD)
+        queue_tfd(ctx, q, ring_of(ctx, q), rd, field(ctx, q, QUEUE_BYTE_COUNTS))
+        set_field(ctx, q, QUEUE_RD, (rd + 1) & 0xFF)
+    }
+}
+
+// Air time came back: frames that waited go out.
+fn resume(ctx: u64) {
+    var q: u64 = QUEUE_FIRST
+    while q < QUEUE_LIMIT {
+        if q_usable(ctx, q) { send_queued(ctx, q) }
+        q = q + 1
+    }
+}
+
+fn answer_unsent(ctx: u64, q: u64, idx: u64) {
+    if !iwl_fakest.compat(ctx) {
+        iwl_fakering.put_tx_resp(ctx, (q << 8) | idx)
+        return
+    }
+    let t: u64 = ring_of(ctx, q) + idx * TFD_SIZE
+    if gather_tbs(ctx, t, octets.ld8(t, 3)) != 0 { put_tx_done(ctx, q, idx, ctx + FAKE_SCRATCH) }
+}
+
+// TXPATH_FLUSH: every frame that waits in the queues of `mask` comes back unsent.
+fn flush(ctx: u64, mask: u64) {
+    var q: u64 = QUEUE_FIRST
+    while q < QUEUE_LIMIT {
+        while (mask & iwl_mvm_txq.queue_msk_of(q)) != 0 && waiting(ctx, q) {
+            let rd: u64 = field(ctx, q, QUEUE_RD)
+            answer_unsent(ctx, q, rd)
+            set_field(ctx, q, QUEUE_RD, (rd + 1) & 0xFF)
+        }
+        q = q + 1
+    }
+}
+
 fn queue_doorbell(ctx: u64, q: u64, v: u64, bc_base: u64) {
     let wr: u64 = v & 0xFF
-    var rd: u64 = field(ctx, q, QUEUE_RD)
-    if rd == wr {
+    // Linux writes the start pointer before the command that switches the queue on. A queue that is off sends nothing.
+    if iwl_fakest.compat(ctx) && field(ctx, q, QUEUE_CFG) == 0 {
+        park(ctx, q, wr)
+        return
+    }
+    if field(ctx, q, QUEUE_RD) == wr {
         let un: u64 = field(ctx, q, QUEUE_UNACK)
         if un != 0 {
             iwl_fakering.put_tx_resp(ctx, (q << 8) | (un & 0xFF))
@@ -207,15 +281,12 @@ fn queue_doorbell(ctx: u64, q: u64, v: u64, bc_base: u64) {
         }
         return
     }
-    let ring: u64 = octets.ld32(ctx, iwl_fakest.REG_CBBC_Q0 + 4 * q) << 8
     let access: bool = octets.ld64(ctx, iwl_fakest.S_ACCESS) != 0 || iwl_fakest.compat(ctx)
-    if !access || ring == 0 {
+    if !access || ring_of(ctx, q) == 0 {
         iwl_fakest.viol(ctx)
         return
     }
-    while rd != wr {
-        queue_tfd(ctx, q, ring, rd, bc_base)
-        rd = (rd + 1) & 0xFF
-    }
-    set_field(ctx, q, QUEUE_RD, rd)
+    set_field(ctx, q, QUEUE_WR, wr)
+    set_field(ctx, q, QUEUE_BYTE_COUNTS, bc_base)
+    send_queued(ctx, q)
 }

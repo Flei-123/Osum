@@ -25,6 +25,8 @@
 #define PARENT_COLOUR 0xFFF2F2F2u
 #define POPUP_COLOUR 0xFFE00000u
 #define RING_DELAY_MS 12000L
+/* how far the "edge" popup starts left of the parent's right edge: the rest hangs over the desktop */
+#define EDGE_INSIDE 20
 #define RING_CLEAR 6
 #define RING_SHADE 4
 #define RING_SHADE_PIXEL 0x80000000u
@@ -40,6 +42,7 @@ static struct wl_surface *popup_surface;
 static int parent_configured;
 static int popup_configured;
 static int popup_gone;
+static int popup_anchor_x = ANCHOR_X;
 static struct xdg_popup *popup_obj;
 static struct xdg_surface *popup_xdg;
 
@@ -247,7 +250,7 @@ static struct xdg_positioner *make_positioner(void)
 {
     struct xdg_positioner *pos = xdg_wm_base_create_positioner(wmbase);
     xdg_positioner_set_size(pos, POPUP_W, POPUP_H);
-    xdg_positioner_set_anchor_rect(pos, ANCHOR_X, ANCHOR_Y, 1, 1);
+    xdg_positioner_set_anchor_rect(pos, popup_anchor_x, ANCHOR_Y, 1, 1);
     xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
     xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
     return pos;
@@ -335,7 +338,7 @@ int main(int argc, char **argv)
 {
     const char *sock = argc > 1 ? argv[1] : "/tmp/wayland-0";
     int secs = argc > 2 ? atoi(argv[2]) : 60;
-    int do_churn = 0, do_popup = 0, do_ring = 0, i;
+    int do_churn = 0, do_popup = 0, do_ring = 0, do_edge = 0, i;
     long end, ring_at = 0;
 
     if (argc > 3)
@@ -347,6 +350,9 @@ int main(int argc, char **argv)
             do_popup = 1;
         else if (!strcmp(argv[i], "ring"))
             do_ring = 1;
+        else if (!strcmp(argv[i], "edge"))
+            /* implies "ring"; one word because the guest shell's argument list is full */
+            do_ring = do_edge = 1;
     }
     dpy = wl_display_connect(sock);
     if (!dpy) {
@@ -384,6 +390,12 @@ int main(int argc, char **argv)
             wl_surface_destroy(popup_surface);
             popup_surface = NULL;
             say("popup surface destroyed");
+            if (!do_ring && do_edge) {
+                /* the ring popup is gone: show it again, hanging over the parent's right edge */
+                popup_anchor_x = PARENT_W - EDGE_INSIDE;
+                do_edge = 0;
+                do_ring = 1;
+            }
             if (do_ring)
                 ring_at = now_ms() + RING_DELAY_MS;
         }

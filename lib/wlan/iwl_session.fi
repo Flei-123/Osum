@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Session protection: air time before the association. Until the binding has a quota the firmware sends frames only
+// inside such a time event; a frame queued after its end stays in the queue. Linux renews the event for every auth
+// and assoc frame (iwl_mvm_protect_session), stops it on leave and follows its start and end notifications.
+import wlan.iwl_card
+import wlan.iwl_mvm_ctx
+import wlan.iwl_mvm_te
+
+export { ensure, stop, on_notif }
+
+const SESSION_TU: u64 = 800
+const MAX_DELAY_TU: u64 = 500
+// What one exchange with the access point may need; with less left the event is replaced.
+const MIN_LEFT_TU: u64 = 400
+const TU_US: u64 = 1024
+const UID_UNKNOWN: u64 = 0
+
+fn tu_to_ms(tu: u64) -> u64 { return tu * TU_US / 1000 }
+
+fn ms_left(o: *mut iwl_card.Mvm) -> u64 {
+    let now: u64 = iwl_card.now_ms(o)
+    if now >= (*o).te_end { return 0 }
+    return (*o).te_end - now
+}
+
+// Air time for the next frame to the access point.
+fn ensure(o: *mut iwl_card.Mvm) -> i64 {
+    if (*o).te_on && ms_left(o) >= tu_to_ms(MIN_LEFT_TU) { return 0 }
+    let r: i64 = stop(o)
+    if r < 0 { return r }
+    return start(o)
+}
+
+fn start(o: *mut iwl_card.Mvm) -> i64 {
+    let n: u64 = iwl_mvm_te.mvm_time_event(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        iwl_mvm_ctx.mvm_id_color(iwl_card.MAC_ID, 0), iwl_mvm_te.TE_ACTION_ADD, iwl_mvm_te.TE_BSS_STA_AGGRESSIVE_ASSOC,
+        SESSION_TU, MAX_DELAY_TU, iwl_mvm_te.TE_POLICY_SESSION)
+    let r: i64 = iwl_card.submit(o, n)
+    if r < 0 { return r }
+    (*o).te_uid = UID_UNKNOWN
+    if iwl_card.answer(o) >= iwl_mvm_te.TE_ANSWER_LEN { (*o).te_uid = iwl_mvm_te.te_answer_uid(iwl_card.rx_addr(o)) }
+    (*o).te_on = true
+    // The firmware may take MAX_DELAY_TU to begin; its start notification brings the real end.
+    (*o).te_end = iwl_card.now_ms(o) + tu_to_ms(MAX_DELAY_TU + SESSION_TU)
+    return 0
+}
+
+fn stop(o: *mut iwl_card.Mvm) -> i64 {
+    if !(*o).te_on { return 0 }
+    (*o).te_on = false
+    // Without its id the event cannot be named, it runs out by itself.
+    if (*o).te_uid == UID_UNKNOWN { return 0 }
+    let n: u64 = iwl_mvm_te.mvm_time_event_remove(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        iwl_mvm_ctx.mvm_id_color(iwl_card.MAC_ID, 0), (*o).te_uid)
+    return iwl_card.submit(o, n)
+}
+
+// TIME_EVENT_NOTIFICATION of `n` octets at rx_addr.
+fn on_notif(o: *mut iwl_card.Mvm, n: u64) {
+    let a: u64 = iwl_card.rx_addr(o)
+    if n < iwl_mvm_te.TE_NOTIF_LEN || !(*o).te_on || iwl_mvm_te.te_notif_uid(a) != (*o).te_uid { return }
+    if iwl_mvm_te.te_notif_ended(a) {
+        (*o).te_on = false
+    } else {
+        (*o).te_end = iwl_card.now_ms(o) + tu_to_ms(SESSION_TU)
+    }
+}

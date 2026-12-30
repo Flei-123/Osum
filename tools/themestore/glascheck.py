@@ -1,55 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Usage:
-    glascheck.py mix <image.png> <alpha>          die Mischung nachrechnen
-    glascheck.py var <image.png>                  Streuung des Leistenstreifens
-    glascheck.py contrast <image.png> <fg-hex>    font gegen den SCHLECHTESTEN
-    glascheck.py corner <image.png> <x> <y> <k> [ol|or|ul|ur]
-    glascheck.py linien <image.png> <x> <y> <w> <h> [rand]
-    glascheck.py tile <image.png> <x> <y> <w> <h> <r>
-    glascheck.py diff <a.png> <b.png>            abweichende Bildpunkte
-    glascheck.py window <image.png> <serial.txt> JEDE Fensterbeschriftung
-    glascheck.py tab <image.png> <serial.txt>  Kantendichte im Band der
+    glascheck.py ecke <image.png> <x> <y> <k> [ol|or|ul|ur]      depth and smoothing of a window corner
+    glascheck.py linien <image.png> <x> <y> <w> <h> [rand]       horizontal lines inside a card
+    glascheck.py kachel <image.png> <x> <y> <w> <h> <r>          holes in a preview tile
+    glascheck.py diff <a.png> <b.png>                            differing pixels of the task bar strip
 """
 import math
-import re
 import sys
 from collections import Counter
 
 from PIL import Image
-
-SCHLEIER = 0
-SCHLEIER_WIN = 0
-VOLL = 96
-
-
-def mix8(a, b, al, ia):
-    return (a * ia + b * al + 127) // 255
-
-
-def blend(alt, new, a):
-    if a <= 0:
-        return alt
-    if a >= 255:
-        return new
-    ia = 255 - a
-    return tuple(mix8(alt[i], new[i], a, ia) for i in range(3))
-
-
-def bright(c):
-    return (c[0] * 299 + c[1] * 587 + c[2] * 114) // 1000
-
-
-def glass_mix(alt, new, key, alpha, schleier=SCHLEIER):
-    if alpha >= 100:
-        return new
-    d = min(sum(abs(new[i] - key[i]) for i in range(3)), VOLL)
-    a = alpha + (100 - alpha) * d // VOLL
-    dl = abs(bright(alt) - bright(key))
-    if schleier > 0 and dl > schleier:
-        a = max(a, 100 - schleier * 100 // dl)
-    return blend(alt, new, a * 255 // 100)
-
 
 def rechteck(im, x0, x1, y0, y1):
     w, h = im.size
@@ -62,169 +23,19 @@ def bar(im, height, x0, x1):
     return rechteck(im, x0, x1, h - height + 6, h - 2)
 
 
-def wandfarben(im, height, x0, x1):
-    w, h = im.size
-    top = h - height
-    c = Counter(im.getpixel((x, y))
-                for x in range(x0, min(x1, w), 3)
-                for y in range(max(top - 80, 0), top - 8, 3))
-    return [f for f, _ in c.most_common(2)]
-
-
-def contrast(a, b):
-    def lin(v):
-        v = v / 255.0
-        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
-
-    def lum(c):
-        return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
-
-    l1, l2 = lum(a), lum(b)
-    if l1 < l2:
-        l1, l2 = l2, l1
-    return (l1 + 0.05) / (l2 + 0.05)
-
-
-def hex2rgb(s):
-    s = s.strip().lstrip("#")
-    v = int(s, 16)
-    return ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF)
-
-
-FENSTERTEXT = re.compile(
-    r"wlib: text win=(\d+) kind=(\d+) x=(\d+) base=(\d+) fg=(\d+) bg=(\d+)"
-    r" tw=(\d+) ax=(\d+) ay=(\d+)(?: [a-z]+=-?\d+)* t=(.*)")
-
-
-def window(image, serial, brand="settings: rect name=waa "):
-    im = Image.open(image).convert("RGB")
-    roh = open(serial, "rb").read().decode("latin1")
-    schnitt = roh.rfind(brand)
-    tail = roh[schnitt:] if schnitt >= 0 else roh
-    f = re.findall(r"wlib: font ui px=(\d+) asc=(\d+) h=(\d+)", roh)
-    asc, desc = (int(f[-1][1]), int(f[-1][2]) - int(f[-1][1])) if f else (16, 6)
-    rows = []
-    for ln in tail.splitlines():
-        m = FENSTERTEXT.search(ln)
-        if m:
-            rows.append(m)
-    if not rows:
-        print("window NO label in the capture -- uitrace off?")
-        return 1
-    zaehl = Counter(int(m.group(1)) for m in rows)
-    win = zaehl.most_common(1)[0][0]
-    last_2 = {}
-    for m in rows:
-        if int(m.group(1)) != win or not m.group(10).strip():
-            continue
-        last_2[(m.group(2), m.group(10))] = m
-    bad_2 = None
-    n = 0
-    aus = []
-    for m in last_2.values():
-        fg = hex2rgb("%06x" % int(m.group(5)))
-        x0 = int(m.group(8)) + int(m.group(3))
-        y0 = int(m.group(9)) + int(m.group(4)) - asc
-        x1 = min(x0 + int(m.group(7)), im.size[0])
-        y1 = min(int(m.group(9)) + int(m.group(4)) + desc, im.size[1])
-        if x0 >= x1 or y0 >= y1 or x0 < 0 or y0 < 0:
-            continue
-        points = {}
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                points[(x, y)] = im.getpixel((x, y))
-        tinte = set(p for p, c in points.items()
-                    if max(abs(c[i] - fg[i]) for i in range(3)) <= 60)
-        reason = [c for p, c in points.items()
-                 if not any((p[0] + dx, p[1] + dy) in tinte
-                            for dx in range(-2, 3) for dy in range(-2, 3))]
-        if not reason:
-            continue
-        c = Counter(reason)
-        ges = len(reason)
-        haeufig = c.most_common(1)[0][0]
-        dv = [haeufig[i] - fg[i] for i in range(3)]
-        ll = sum(v * v for v in dv)
-
-        def auf_line(f):
-            if ll == 0 or f == haeufig:
-                return False
-            t = sum((f[i] - fg[i]) * dv[i] for i in range(3)) / ll
-            t = max(0.0, min(1.0, t))
-            ab = sum((f[i] - fg[i] - t * dv[i]) ** 2 for i in range(3))
-            return ab <= 12 * 12
-
-        kand = [(f0, k) for f0, k in c.items()
-                if k * 100 >= ges and not auf_line(f0)]
-        if not kand:
-            kand = [c.most_common(1)[0]]
-        kand.sort(key=lambda fk: contrast(fg, fk[0]))
-        k = contrast(fg, kand[0][0])
-        n += 1
-        aus.append((k, m.group(10)[:28], kand[0][0]))
-        if bad_2 is None or k < bad_2[0]:
-            bad_2 = (k, m.group(10)[:28], kand[0][0], len(kand))
-    aus.sort()
-    print("fenster win=%d beschriftungen=%d schlechteste %d "
-          "text='%s' grund=%02x%02x%02x kandidaten=%d"
-          % (win, n, int(bad_2[0] * 100), bad_2[1],
-             bad_2[2][0], bad_2[2][1], bad_2[2][2], bad_2[3]))
-    for k, t, g in aus[:3]:
-        print("        %6.2f  '%s' auf %02x%02x%02x" % (k, t, g[0], g[1], g[2]))
-    return 0
-
-
-def tab(image, serial):
-    im = Image.open(image).convert("RGB")
-    roh = open(serial, "rb").read().decode("latin1")
-    tabs = re.findall(r"wlib: tab i=\d+ x=\d+ y=\d+ w=(\d+) h=(\d+)"
-                      r" ax=(\d+) ay=(\d+)", roh)
-    if not tabs:
-        print("tab NO tab in the capture -- uitrace off?")
-        return 1
-    x0 = min(int(t[2]) for t in tabs)
-    y0 = min(int(t[3]) for t in tabs)
-    x1 = max(int(t[2]) + int(t[0]) for t in tabs)
-    y1 = max(int(t[3]) + int(t[1]) for t in tabs)
-    x1 = min(x1, im.size[0])
-    y1 = min(y1, im.size[1])
-    edges = 0
-    points = 0
-    for y in range(y0, y1):
-        for x in range(x0, x1 - 1):
-            a = im.getpixel((x, y))
-            b = im.getpixel((x + 1, y))
-            points += 1
-            if max(abs(a[i] - b[i]) for i in range(3)) > 24:
-                edges += 1
-    print("reiter band=%d,%d,%d,%d kanten=%d punkte=%d"
-          % (x0, y0, x1, y1, edges, points))
-    return 0
-
-
 def main(argv):
     if len(argv) < 3:
         print(__doc__)
         return 2
     cmd = argv[1]
-    opt = {"hoehe": 28, "x0": 300, "x1": 1100, "key": "ffffff", "slack": 2}
-    gesetzt = set()
+    opt = {"hoehe": 28, "x0": 300, "x1": 1100, "slack": 2}
     rest = []
     for a in argv[2:]:
         if a.startswith("--"):
             k, _, v = a[2:].partition("=")
-            opt[k] = int(v) if k in ("hoehe", "x0", "x1", "y0", "y1") else v
-            gesetzt.add(k)
+            opt[k] = int(v) if k in ("hoehe", "x0", "x1") else v
         else:
             rest.append(a)
-    if cmd == "kontrast" and "x1" not in gesetzt:
-        opt["x1"] = 1 << 30
-
-    if cmd == "fenster":
-        return window(rest[0], rest[1])
-
-    if cmd == "reiter":
-        return tab(rest[0], rest[1])
 
     if cmd == "diff":
         a = Image.open(rest[0]).convert("RGB")
@@ -235,52 +46,6 @@ def main(argv):
         return 0
 
     im = Image.open(rest[0]).convert("RGB")
-    if "y0" in gesetzt or "y1" in gesetzt:
-        pts = rechteck(im, opt["x0"], opt["x1"],
-                      opt.get("y0", 0), opt.get("y1", im.size[1]))
-    else:
-        pts = bar(im, opt["hoehe"], opt["x0"], opt["x1"])
-    if opt.get("felder"):
-        asc = int(opt.get("ascent", 12))
-        bottom = int(opt.get("unter", 4))
-        bar_y = im.size[1] - opt["hoehe"]
-        erlaubt = []
-        for f in str(opt["felder"]).split(";"):
-            if not f.strip():
-                continue
-            parts = f.split(",")
-            fx, fb, ftw = (int(v) for v in parts[:3])
-            y0 = bar_y + fb - asc
-            y1 = bar_y + fb + bottom - 1
-            erlaubt.append((fx, y0, fx + ftw, y1,
-                            hex2rgb(parts[3]) if len(parts) > 3 else None))
-        pts = [p for p in pts
-               if any(a <= p[0] <= c and b <= p[1] <= d
-                      for a, b, c, d, _f in erlaubt)]
-        opt["_felder"] = erlaubt
-    px = [im.getpixel(p) for p in pts]
-
-    if cmd == "mix":
-        alpha = int(rest[1])
-        key = hex2rgb(opt["key"])
-        walls = wandfarben(im, opt["hoehe"], opt["x0"], opt["x1"])
-        erw = set(glass_mix(w, key, key, alpha) for w in walls)
-        treffer = sum(1 for p in px if p in erw)
-        c = Counter(px)
-        print("mix alpha=%d wand=%s erwartet=%s treffer=%d von=%d "
-              "prozent=%d farben=%d"
-              % (alpha, ",".join("%02x%02x%02x" % w for w in walls),
-                 ",".join("%02x%02x%02x" % e for e in sorted(erw)),
-                 treffer, len(px), 100 * treffer // max(len(px), 1), len(c)))
-        return 0
-
-    if cmd == "var":
-        l = [bright(p) for p in px]
-        m = sum(l) / len(l)
-        var = sum((v - m) ** 2 for v in l) / len(l)
-        print("var %d mittel %d n %d farben %d"
-              % (int(var * 100), int(m), len(l), len(set(px))))
-        return 0
 
     if cmd == "linien":
         x, y, w, h = (int(v) for v in rest[1:5])
@@ -394,88 +159,6 @@ def main(argv):
             innen = sum(1 for p in probe if not nah(im.getpixel(p), area, 24))
         print("kachel links=%d rechts=%d fremd=%d innen=%d probe=%d tiefe=%d r=%d"
               % (left, right, foreign, innen, len(probe), tiefe, r))
-        return 0
-
-    if cmd == "kontrast" and opt.get("_felder"):
-        vor = hex2rgb(rest[1])
-        bad_2 = None
-        line = []
-        for (a, b, cc, d, ffg) in opt["_felder"]:
-            fg = ffg if ffg else vor
-
-            fpx = [im.getpixel((i, j))
-                   for i in range(max(a, 0), min(cc, im.size[0] - 1) + 1)
-                   for j in range(max(b, 0), min(d, im.size[1] - 1) + 1)]
-            if not fpx:
-                continue
-            cnt = Counter(fpx)
-            ges = len(fpx)
-            haeufig = cnt.most_common(1)[0][0]
-
-            def auf_line(f, fg=fg, haeufig=haeufig):
-                dv = [haeufig[i] - fg[i] for i in range(3)]
-                ll = sum(v * v for v in dv)
-                if ll == 0:
-                    return False
-                t = sum((f[i] - fg[i]) * dv[i] for i in range(3)) / ll
-                t = max(0.0, min(1.0, t))
-                ab = sum((f[i] - fg[i] - t * dv[i]) ** 2 for i in range(3))
-                return ab <= 12 * 12
-
-            kand = [(f, n) for f, n in cnt.items()
-                    if n * 5 >= ges
-                    and max(abs(f[i] - fg[i]) for i in range(3)) > 40
-                    and not auf_line(f)]
-            if not kand:
-                kand = [(haeufig, cnt[haeufig])]
-            kand.sort(key=lambda fn: contrast(fg, fn[0]))
-            g, anz = kand[0]
-            k = contrast(fg, g)
-            line.append("x%d=%d" % (a, int(k * 100)))
-            if bad_2 is None or k < bad_2[0]:
-                bad_2 = (k, g, anz, ges, fg, len(kand))
-        k, g, anz, ges, fg, nk = bad_2
-        print("kontrast %d grund=%02x%02x%02x anteil=%d fg=%02x%02x%02x "
-              "kandidaten=%d felder=%d %s"
-              % (int(k * 100), g[0], g[1], g[2], 100 * anz // max(ges, 1),
-                 fg[0], fg[1], fg[2], nk, len(opt["_felder"]),
-                 " ".join(line)))
-        return 0
-
-    if cmd == "kontrast":
-        fg = hex2rgb(rest[1])
-        c = Counter(px)
-        ges = max(len(px), 1)
-        schwelle = 5 if opt.get("felder") else 1
-
-        haeufig = c.most_common(1)[0][0]
-
-        def auf_line(f):
-            d = [haeufig[i] - fg[i] for i in range(3)]
-            ll = sum(v * v for v in d)
-            if ll == 0:
-                return False
-            t = sum((f[i] - fg[i]) * d[i] for i in range(3)) / ll
-            t = max(0.0, min(1.0, t))
-            ab = sum((f[i] - fg[i] - t * d[i]) ** 2 for i in range(3))
-            return ab <= 12 * 12
-
-        kand = [(f, n) for f, n in c.items()
-                if n * 100 >= ges * schwelle
-                and max(abs(f[i] - fg[i]) for i in range(3)) > 40
-                and not auf_line(f)]
-        if not kand:
-            kand = [c.most_common(1)[0]]
-        kand.sort(key=lambda fn: contrast(fg, fn[0]))
-        reason, anz = kand[0]
-        best = kand[-1][0]
-        k = contrast(fg, reason)
-        print("kontrast %d grund=%02x%02x%02x anteil=%d fg=%02x%02x%02x "
-              "kandidaten=%d bester=%d x0=%d x1=%d n=%d"
-              % (int(k * 100), reason[0], reason[1], reason[2],
-                 100 * anz // ges, fg[0], fg[1], fg[2], len(kand),
-                 int(contrast(fg, best) * 100), opt["x0"],
-                 min(opt["x1"], im.size[0]), len(px)))
         return 0
 
     print(__doc__)

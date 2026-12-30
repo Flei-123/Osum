@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   Shared QEMU/OVMF stick harness: sourced by tools/stickroot/run.sh and tools/bootroot/run.sh. Needs STICK_IMG set by the caller.
+#   Shared QEMU/OVMF stick harness: sourced by tools/stickroot/run.sh and tools/bootroot/run.sh. Builds STICK_IMG from this tree when unset.
 RETURN_SECS=${RETURN_SECS:-12}
 BOOT_SECS=${BOOT_SECS:-150}
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
@@ -16,6 +16,8 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 D=$(mktemp -d)
 QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$D" || exit 1
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 
 use_case() { case " $CASES " in *" $1 "*) return 0;; esac; return 1; }

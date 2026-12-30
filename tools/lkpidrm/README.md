@@ -91,3 +91,5 @@ Rules that came out of closing the gaps (6.12.101 headers are the model, never i
   `linux/dmaengine.h`, `asm/video.h`), add a small shim header in the Linux layout rather than dropping the pin.
 - A dead file of the pinned tree (no Makefile builds it, its header is absent) goes into `units/exceptions.txt` with that reason;
   check `grep <name> <dir>/Makefile` first. Four exist so far (vcn_v5_0_1, dml2_core_shared, link_hwss_hpo_frl, dc/dce/dce_clk_mgr).
+
+`leak.sh` (gate `lkpii915leak`, host only): 1000 client lifetimes on i915 with a fake GPU leave the module heap unchanged; counter-proof with a shim that keeps closed files.

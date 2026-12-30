@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// DMA memory of the native Intel driver, one block per purpose. A block keeps its frames when the card is loaded
+// again: a load needs 4.7 MiB in runs below 4 GiB, and while an access point is away the card is loaded again and
+// again. Fresh frames each time used up that memory within hours, and without it there is no adapter.
+// Reuse is safe because a load stops the DMA of the card first (iwl_pwr.power_up).
+profile kernel
+
+import libc.regio
+import mm.mmframe
+
+export {
+    take, PAGE, FIRMWARE, HELD, BOUNCE, SCRATCH, EXCHANGE, QUEUES, PAGING, IMAGE, CONTEXT, BED_REGS, BED_SRAM
+}
+
+const PAGE: u64 = 4096
+
+const FIRMWARE: usize = 0
+const HELD: usize = 1
+const BOUNCE: usize = 2
+const SCRATCH: usize = 3
+const EXCHANGE: usize = 4
+const QUEUES: usize = 5
+const PAGING: usize = 6
+const IMAGE: usize = 7
+const CONTEXT: usize = 8
+const BED_REGS: usize = 9
+const BED_SRAM: usize = 10
+
+static mut block_addr: [u64; 11] = [0 as u64; 11]
+static mut block_pages: [u64; 11] = [0 as u64; 11]
+
+// Zeroed memory of `pages` pages for `block`, 0 when there is none. What the block held before is gone.
+fn take(state: u64, block: usize, pages: u64) -> u64 {
+    if block_pages[block] < pages { grow(state, block, pages) }
+    if block_addr[block] != 0 { regio.zero64(block_addr[block], pages * PAGE) }
+    return block_addr[block]
+}
+
+fn grow(state: u64, block: usize, pages: u64) {
+    mmframe.frame_free_run(state, block_addr[block], block_pages[block])
+    block_pages[block] = 0
+    block_addr[block] = mmframe.frame_run(state, pages)
+    if block_addr[block] != 0 { block_pages[block] = pages }
+}

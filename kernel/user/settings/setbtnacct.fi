@@ -6,7 +6,7 @@ import libc.text
 import msg
 import nv
 import pin
-import pw
+import pinreq
 import utf8
 import ulib
 import settings.setbase
@@ -17,11 +17,42 @@ import settings.setids
 
 export { on_b5, on_bpin, on_b6, on_b7 }
 
+// vaultd does the write: /etc/shadow is not writable for the person.
+fn apply_password() {
+    var k_m_kwno: [u8; 24] = "settings.status.pw_fail\0"
+    var k_m_kwwr: [u8; 25] = "settings.status.pw_wrong\0"
+    var k_m_kwok: [u8; 22] = "settings.status.pw_ok\0"
+    var k_m_pinlk: [u8; 27] = "settings.status.pin_locked\0"
+    let rc: u64 = pinreq.change_password((&setbase.e_pw0[0 as usize]) as u64, (&setbase.e_pw1[0 as usize]) as u64)
+    let line: u64 = (&setbase.l_stat[0 as usize]) as u64
+    if rc == pin.R_OK {
+        setbase.geschrieben = setbase.geschrieben + 1
+        let at: u64 = setcore.text_an(line, 0, msg.get((&k_m_kwok[0 as usize]) as u64))
+        let _n: u64 = setcore.text_an(line, at, (&setbase.name[0 as usize]) as u64)
+        return
+    }
+    var message: u64 = msg.get((&k_m_kwno[0 as usize]) as u64)
+    if rc == pin.R_WRONG {
+        message = msg.get((&k_m_kwwr[0 as usize]) as u64)
+    } else if rc == pin.R_LOCKED {
+        message = msg.get((&k_m_pinlk[0 as usize]) as u64)
+    }
+    let _s: u64 = setcore.text_an(line, 0, message)
+}
+
+fn wipe_password_fields() {
+    var i: u64 = 0
+    while i < 64 {
+        setbase.e_pw0[i as usize] = 0 as u8
+        setbase.e_pw1[i as usize] = 0 as u8
+        setbase.e_pw2[i as usize] = 0 as u8
+        i = i + 1
+    }
+}
+
 fn on_b5() {
     var k_m_kwku: [u8; 25] = "settings.status.pw_short\0"
     var k_m_kwne: [u8; 28] = "settings.status.pw_mismatch\0"
-    var k_m_kwno: [u8; 24] = "settings.status.pw_fail\0"
-    var k_m_kwok: [u8; 22] = "settings.status.pw_ok\0"
     if !ulib.streq((&setbase.e_pw1[0 as usize]) as u64,
         (&setbase.e_pw2[0 as usize]) as u64) {
         let _sb: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64,
@@ -31,25 +62,9 @@ fn on_b5() {
         let _sc: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64,
             0, msg.get((&k_m_kwku[0 as usize]) as u64))
     } else {
-        var rec: [u8; 160] = [0 as u8; 160]
-        var gut: bool = pw.make_hash(
-            (&setbase.e_pw1[0 as usize]) as u64,
-            (&rec[0 as usize]) as u64)
-        if gut {
-            gut = pw.set_shadow((&setbase.name[0 as usize]) as u64,
-                (&rec[0 as usize]) as u64)
-        }
-        if gut {
-            setbase.geschrieben = setbase.geschrieben + 1
-            let ad: u64 = setcore.text_an((&setbase.l_stat[0 as usize])
-                as u64, 0, msg.get((&k_m_kwok[0 as usize]) as u64))
-            let _sd: u64 = setcore.text_an((&setbase.l_stat[0 as usize])
-                as u64, ad, (&setbase.name[0 as usize]) as u64)
-        } else {
-            let _se: u64 = setcore.text_an((&setbase.l_stat[0 as usize])
-                as u64, 0, msg.get((&k_m_kwno[0 as usize]) as u64))
-        }
+        apply_password()
     }
+    wipe_password_fields()
 
     setbus.report_state()
 }
@@ -66,10 +81,9 @@ fn on_bpin(id: u64) {
     var pr: u64 = pin.R_ERR
     var pmsg: u64 = msg.get((&k_m_pinno[0 as usize]) as u64)
     if id == setids.K_BPIN {
-        pr = pin.change((&setbase.name[0 as usize]) as u64, (&setbase.e_pinold[0 as usize]) as u64,
-            (&setbase.e_pin[0 as usize]) as u64)
+        pr = pinreq.set_checked((&setbase.e_pinold[0 as usize]) as u64, (&setbase.e_pin[0 as usize]) as u64)
     } else {
-        pr = pin.remove_checked((&setbase.name[0 as usize]) as u64, (&setbase.e_pinold[0 as usize]) as u64)
+        pr = pinreq.remove_checked((&setbase.e_pinold[0 as usize]) as u64)
     }
     if pr == pin.R_OK {
         if id == setids.K_BPIN {
@@ -88,8 +102,10 @@ fn on_bpin(id: u64) {
     }
     let _ps: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, pmsg)
     var pz: u64 = 0
-    while pz < 16 {
-        setbase.e_pin[(pz) as usize] = 0 as u8
+    while pz < 64 {
+        if pz < 16 {
+            setbase.e_pin[(pz) as usize] = 0 as u8
+        }
         setbase.e_pinold[(pz) as usize] = 0 as u8
         pz = pz + 1
     }

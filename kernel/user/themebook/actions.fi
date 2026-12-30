@@ -14,6 +14,11 @@ import themebook.folders
 import themebook.look
 import themebook.shelf
 import themebook.state
+import themebook.stylesheet
+
+import ulib
+
+static mut S_NO_STYLE: [u8; 44] = "themebook: the stylesheet was not installed\0"
 
 export { apply_at, revert, save_as, export_at, import_from, remove_at }
 
@@ -39,11 +44,32 @@ fn mark_active(i: u64) -> bool {
     return ok
 }
 
+fn install_style(i: u64) -> bool {
+    let origin: u64 = shelf.origin_at(i)
+    var folder: rt.Buf = rt.buf_new()
+    var there: bool = true
+    if origin == shelf.O_SYSTEM {
+        folders.push(&folder, folders.dir_sys())
+    } else if origin == shelf.O_OWN {
+        there = folders.dir_own(&folder)
+    } else {
+        folders.push(&folder, folders.dir_account())
+    }
+    let ok: bool = there && stylesheet.install(folders.view(&folder), folders.cstr(shelf.id_at(i)))
+    rt.buf_free(&folder)
+    return ok
+}
+
 fn apply_at(i: u64) -> bool {
     if i >= shelf.count() {
         return false
     }
     state.snapshot()
+    // before the state: theme.conf records which stylesheet stands
+    if !install_style(i) {
+        ulib.say((&S_NO_STYLE[0 as usize]) as u64)
+        ulib.nl()
+    }
     if !state.write(shelf.entry(i)) {
         return false
     }
@@ -72,6 +98,7 @@ fn save_as(label: u64, id_out: *mut rt.Buf) -> bool {
     var why: themefile.ThemeFile = themefile.themefile_new()
     rt.buf_set_len(id_out, 0)
     if current.document(name, true, &d) && themeact.act_save_as(&d, name, id_out, &why) {
+        keep_look(folders.view(id_out))
         return true
     }
     // colours an app could not read: save without them, [system] still holds the whole look
@@ -80,13 +107,30 @@ fn save_as(label: u64, id_out: *mut rt.Buf) -> bool {
         return false
     }
     bring.strip_colors(&d)
-    return themeact.act_save_as(&d, name, id_out, &why)
+    let ok: bool = themeact.act_save_as(&d, name, id_out, &why)
+    if ok {
+        keep_look(folders.view(id_out))
+    }
+    return ok
+}
+
+fn keep_look(id: str) {
+    var own: rt.Buf = rt.buf_new()
+    if folders.dir_own(&own) {
+        stylesheet.adopt(folders.view(&own), id)
+    }
+    rt.buf_free(&own)
 }
 
 fn export_at(i: u64, to: u64) -> bool {
     var text: rt.Buf = rt.buf_new()
     let ok: bool = shelf.text_of(i, &text)
         && folders.write_text(folders.cstr(to), rt.buf_ptr(&text), rt.buf_len(&text))
+    var source: rt.Buf = rt.buf_new()
+    if ok && shelf.file_of(i, &source) {
+        stylesheet.follow(folders.view(&source), folders.cstr(to))
+    }
+    rt.buf_free(&source)
     rt.buf_free(&text)
     return ok
 }
@@ -98,6 +142,11 @@ fn import_from(from: u64, fallback: u64, id_out: *mut rt.Buf) -> bool {
     var text: rt.Buf = rt.buf_new()
     let ok: bool = folders.read_small(folders.cstr(from), &text)
         && bring.bring_in(rt.buf_ptr(&text), rt.buf_len(&text), folders.cstr(fallback), id_out)
+    var own: rt.Buf = rt.buf_new()
+    if ok && folders.dir_own(&own) {
+        stylesheet.bring(folders.cstr(from), folders.view(&own), folders.view(id_out))
+    }
+    rt.buf_free(&own)
     rt.buf_free(&text)
     return ok
 }
@@ -107,5 +156,14 @@ fn remove_at(i: u64) -> bool {
     if i >= shelf.count() || shelf.origin_at(i) != shelf.O_OWN {
         return false
     }
-    return themestore.store_remove(folders.cstr(shelf.id_at(i)))
+    let id: str = folders.cstr(shelf.id_at(i))
+    if !themestore.store_remove(id) {
+        return false
+    }
+    var own: rt.Buf = rt.buf_new()
+    if folders.dir_own(&own) {
+        stylesheet.forget(folders.view(&own), id)
+    }
+    rt.buf_free(&own)
+    return true
 }

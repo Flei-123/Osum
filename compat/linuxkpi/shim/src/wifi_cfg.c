@@ -20,7 +20,10 @@ static void wiphy_run(struct work_struct *work)
 		struct wiphy_work *item = list_first_entry(&wiphy_pending, struct wiphy_work, entry);
 
 		list_del_init(&item->entry);
+		/* As in cfg80211_wiphy_work(): a work that parks keeps the lock, so no op runs inside it. */
+		wiphy_lock(wiphy_active);
 		item->func(wiphy_active, item);
+		wiphy_unlock(wiphy_active);
 	}
 }
 

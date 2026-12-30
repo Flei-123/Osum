@@ -50,7 +50,7 @@ stats() { # stats <serial>  ->  judged cycles, max compared, sum compared, sum d
 }
 
 echo "== 1. the desktop with the shadow compositor =="
-run shd "" window_alpha=100 shadow=on
+run shd "" shadow=on
 S="$D/shd/serial.txt"
 grep -a '^wmd:' "$S" | sed 's/^/        /' | head -110
 grep -aq '^wmd: ' "$S" || { echo "        (no wmd line; capture log tail:)"; tail -n 12 "$D/shd.log" | sed 's/^/        /'; grep -a "desk:\|wmd\|exec\|spawn\|fault\|page" "$S" | head -20 | cut -c1-200 | sed 's/^/        D: /'; grep -a "wmd\|ELF\|elf\|error\|Error" "$D/shd.log" | head -10 | cut -c1-200 | sed 's/^/        L: /'; }
@@ -75,7 +75,7 @@ echo "        shadow windows (max per cycle)=$SHW shadow pixels (max per cycle)=
 [ "${SHW:-0}" -ge 1 ] && [ "${SHP:-0}" -ge 2000 ] && ok "wmd composed the shadow of $SHW window(s), $SHP pixels in one cycle, and no judged pixel differs" || bad "the shadow was not composed (windows=$SHW pixels=$SHP)"
 
 echo "== 2. counter-proof: noshare -- no shared buffer, wmd can judge nothing =="
-run nsh "noshare" window_alpha=100
+run nsh "noshare"
 S2="$D/nsh/serial.txt"
 read N2 CM2 CS2 DS2 UM2 < <(stats "$S2")
 echo "        cycles=$N2 max_area=$CM2 compared_sum=$CS2 differ_sum=$DS2"
@@ -114,7 +114,7 @@ fi
 # the kernel's shadow is on the screen, ours is not there, so the judge MUST see differences. Without this the "0 differ" above could mean
 # that the ring is simply not looked at.
 echo "== 3. counter-proof: noshadow -- the ring is judged but the shadow is not composed =="
-WMDARGS="noshadow=1" run nsd "" window_alpha=100 shadow=on
+WMDARGS="noshadow=1" run nsd "" shadow=on
 S3="$D/nsd/serial.txt"
 read N3 CM3 CS3 DS3 UM3 < <(stats "$S3")
 SHP3=$(grep -a '^wmd: cycle ' "$S3" | tr ' ' '\n' | awk -F= '$1 == "shadowpx" { s += $2 } END { print s + 0 }')

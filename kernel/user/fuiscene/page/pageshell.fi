@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one pane of the shell's frameless windows (start menu, calendar, tray, menus, bubbles, quick settings): the `.popup`
+// rule painted by the program, the backdrop frosted by the window server. Desktop widgets take its colours.
+profile app
+
+import fui.painter
+import fui.render
+import fui.scene
+import fui.sheet
+import fui.style
+import fui.widget
+import fuiapp
+import fuiapp.hostax
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiscene.fscore
+import fuiscene.page.pagecolor
+import fuiscene.page.pageglass
+import fuiscene.page.pagesheet
+import fuiscene.page.panetone
+import std.rt
+import uikit.uisurface
+
+export { dress, paint_window, paint_pane, prepare, tint, ink, radius }
+
+const PERCENT: u64 = 10 // the sheet keeps saturation in per mille, the glass word in percent
+const WINDOWS: u64 = 16
+
+// A program has several panes (the task bar's process), so what each was told is kept per window.
+static mut told_h: [u64; 16] = [0 as u64; 16]
+static mut told_word: [u64; 16] = [0 as u64; 16]
+
+fn pane() -> sheet.Decl {
+    let _ready: bool = pagesheet.load("")
+    let _again: bool = pagesheet.follow()
+    return pagesheet.look_of("popup")
+}
+
+fn with_alpha(rgb: u32, a: u64) -> u32 {
+    // alpha 0 means opaque to the painter
+    var k: u64 = a
+    if k == 0 {
+        k = 1
+    }
+    return ((k << 24) as u32) | (rgb & 0xFFFFFF)
+}
+
+fn frost(h: u64, look: &style.Style) {
+    var copy: style.Style = *look
+    let word: u64 = pageglass.word_of(fscore.sp(copy.radius as u64), fscore.sp(copy.bd_blur as u64), copy.bd_sat as u64 / PERCENT)
+    var free: u64 = WINDOWS
+    var i: u64 = 0
+    while i < WINDOWS {
+        if told_h[i as usize] == h {
+            if told_word[i as usize] == word {
+                return
+            }
+            free = i
+            i = WINDOWS
+        } else {
+            if told_h[i as usize] == 0 && free == WINDOWS {
+                free = i
+            }
+            i = i + 1
+        }
+    }
+    // Not hostwin.win_glass: that remembers one window only, and the next pane would take it over.
+    let _r: u64 = hostwin.win_state(h, hostwinp.WS_GLASS, word)
+    if free < WINDOWS {
+        told_h[free as usize] = h
+        told_word[free as usize] = word
+    }
+}
+
+fn surface(z: *mut painter.Painter, s: *mut style.Style, w: f64, h: f64) {
+    let r: f64 = fscore.sp((*s).radius as u64) as f64
+    if style.style_is_flat_tint(s) {
+        painter.round_rect(z, 0.0, 0.0, w, h, r, with_alpha((*s).bg, (*s).g_a0 as u64))
+    } else {
+        painter.round_rect_grad(z, 0.0, 0.0, w, h, r, with_alpha((*s).bg, (*s).g_a0 as u64),
+            with_alpha((*s).bg2, (*s).g_a1 as u64), (*s).g_dx as f64 / 1000.0, (*s).g_dy as f64 / 1000.0)
+    }
+    painter.round_ring(z, 0.0, 0.0, w, h, r, fscore.sp(1) as f64, with_alpha((*s).border, (*s).border_a as u64))
+}
+
+// Puts the pane of `w` x `h` pixels in the window's corner and leaves the rest clear. It replaces the canvas instead of
+// painting over it: the frame starts with the theme's opaque ground, which the server would show instead of the backdrop.
+// High contrast keeps an opaque plate.
+fn paint_pane(w: u64, h: u64) {
+    if hostax.ax_high() != 0 || !pagesheet.load("") {
+        uisurface.paint_window(uisurface.K_FLYOUT, 0, 0, w, h)
+        return
+    }
+    var d: sheet.Decl = pane()
+    pagecolor.decl(&d)
+    let s: *mut style.Style = sheet.decl_style(&d)
+    rt.mem_set(fuiapp.px(), 0 as u8, (fuiapp.width() * fuiapp.height() * 4) as usize)
+    surface(render.ctx_painter(fuiapp.ctx()), s, w as f64, h as f64)
+    frost(fscore.handle(), &(*s))
+}
+
+fn paint_window() {
+    panetone.wear()
+    paint_pane(fuiapp.width(), fuiapp.height())
+}
+
+// Tells the server about the glass of a window that has not painted yet. A menu window must: switched on during its first
+// frame (still in the large size, at the corner of the screen) that frame stays visible there.
+fn prepare(h: u64) {
+    if hostax.ax_high() != 0 || !pagesheet.load("") {
+        return
+    }
+    var d: sheet.Decl = pane()
+    frost(h, &(*sheet.decl_style(&d)))
+}
+
+fn draw(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    paint_window()
+}
+
+// Call from a window's build function when nothing else paints its ground.
+fn dress() {
+    panetone.wear()
+    scene.node_set_draw(fscore.sc(), scene.scene_root(fscore.sc()), 0, draw)
+}
+
+// What a plate drawn into a surface without a frosted backdrop takes (desktop widgets): 0xAARRGGBB, the two ends of
+// the pane's ramp averaged.
+fn tint() -> u64 {
+    var d: sheet.Decl = pane()
+    let s: *mut style.Style = sheet.decl_style(&d)
+    var other: u64 = (*s).bg as u64
+    if !style.style_is_flat_tint(s) {
+        other = (*s).bg2 as u64
+    }
+    var rgb: u64 = 0
+    var shift: u64 = 0
+    while shift < 24 {
+        rgb = rgb | ((((((*s).bg as u64 >> shift) & 255) + ((other >> shift) & 255)) / 2) << shift)
+        shift = shift + 8
+    }
+    return ((((*s).g_a0 as u64 + (*s).g_a1 as u64) / 2) << 24) | rgb
+}
+
+fn ink() -> u64 {
+    var d: sheet.Decl = pane()
+    return (*sheet.decl_style(&d)).fg as u64 & 0xFFFFFF
+}
+
+fn radius() -> u64 {
+    var d: sheet.Decl = pane()
+    return fscore.sp((*sheet.decl_style(&d)).radius as u64)
+}

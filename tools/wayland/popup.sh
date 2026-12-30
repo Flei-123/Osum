@@ -11,6 +11,8 @@
 #   2. xdg_popup: positioner placement (anchor + gravity), configure, a frameless window at the parent origin + placement,
 #      pixels on the screen, a click inside the popup reaches the popup surface, a click outside sends popup_done and the
 #      window goes away
+#   3. per-pixel alpha, inside the parent and hanging over its edge: there the desktop must show, not black
+#      (counter-proof: BASE_WAYD=<older wayd> paints black)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -26,7 +28,7 @@ mkdir -p "$TMPD/bin"
 WLB=${WLBUILD:-/root/wl-build}
 PROGS="sh sleep echo cat ls wayd"
 POPUP_X=40; POPUP_Y=50; POPUP_W=120; POPUP_H=80
-RING_CLEAR=6; RING_SHADE=4; PARENT_GREY=242; SHADE_EXPECT=121; TOLERANCE=2
+PARENT_W=300; EDGE_INSIDE=20; RING_CLEAR=6; RING_SHADE=4; PARENT_GREY=242; SHADE_EXPECT=121; TOLERANCE=2
 
 echo "== 1. build =="
 . tools/lib/firnenv.sh
@@ -63,7 +65,7 @@ fi
 cat > "$TMPD/g.sh" <<EOS
 wayd /tmp/wayland-0 2000000000 ${WAYD_TRACE:-} &
 sleep 2
-wlpop /tmp/wayland-0 240 P churn popup ring &
+wlpop /tmp/wayland-0 240 P churn popup edge &
 sleep 5
 echo ==W-READY==
 sleep 700
@@ -198,6 +200,24 @@ near "$c_clear" "$PARENT_GREY,$PARENT_GREY,$PARENT_GREY" && ok "alpha 0 shows th
 near "$c_shade" "$SHADE_EXPECT,$SHADE_EXPECT,$SHADE_EXPECT" && near "$c_shade_far" "$SHADE_EXPECT,$SHADE_EXPECT,$SHADE_EXPECT" \
     && ok "half-black pixels are blended with the parent ($c_shade, $c_shade_far)" || bad "shade pixels $c_shade $c_shade_far (want about $SHADE_EXPECT)"
 [ "$c_core" = "224,0,0" ] && ok "opaque pixels stay as they are" || bad "opaque pixel is $c_core"
+
+echo "== 6. popup hanging over the parent's edge =="
+M=$(L | wc -l)
+klick $((PGX + 250)) $((PGY + 180))
+for _ in $(seq 1 60); do L | tail -n +$((M + 1)) | grep -qF "popup ring up" && break; sleep 1; done
+has "$(L | tail -n +$((M + 1)))" "popup ring up" "the client opened the ARGB popup at the parent's right edge"
+sleep 4
+shot "$TMPD/edge.ppm"
+EX=$((PGX + PARENT_W - EDGE_INSIDE)); FAR=$((EX + POPUP_W - RING_CLEAR + 1)); HALF=$((EX + POPUP_W - RING_CLEAR - 2))
+points="$FAR $((PY + 40)) $HALF $((PY + 40))"
+read -r desk_far desk_half <<< "$(pixels "$TMPD/closed.ppm" $points)"
+read -r c_far c_half <<< "$(pixels "$TMPD/edge.ppm" $points)"
+note "desktop $desk_far $desk_half, popup over it $c_far $c_half"
+[ "$desk_far" != "0,0,0" ] && ok "the desktop behind is not black, so black would be visible" || bad "black desktop: this measures nothing"
+near "$c_far" "$desk_far" && ok "alpha 0 outside the parent shows the desktop ($c_far)" || bad "alpha 0 outside the parent is $c_far, desktop is $desk_far"
+IFS=',' read -r dr dg db <<< "$desk_half"
+near "$c_half" "$((dr * 127 / 255)),$((dg * 127 / 255)),$((db * 127 / 255))" \
+    && ok "the half-black ring darkens the desktop ($c_half)" || bad "half-black ring outside the parent is $c_half"
 
 kill $QPID 2>/dev/null
 wait $QPID 2>/dev/null

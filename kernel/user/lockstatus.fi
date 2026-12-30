@@ -7,6 +7,7 @@ import fui.traypower
 import fui.ds_symbol
 import fuiscene
 import signin
+import batteryguard.notice
 import netsym.symbols
 import netsym.wifisym
 import netsym.statussym
@@ -18,6 +19,7 @@ import netd.netstatus
 export { poll, report, battery_extra, lay_battery, paint_net }
 
 const BATTERY_W: u64 = 84
+const COUNTDOWN_W: u64 = 260
 const NET_STATE_NONE: u64 = 9
 const PERCENT_MAX: u64 = 100
 const NG_UPKIND: u64 = 24
@@ -27,6 +29,7 @@ const TEXT_GAP_PT: u64 = 6
 const GLYPH_PAD_PT: u64 = 10
 
 static mut bat_seen: u64 = 0
+static mut countdown: u64 = 0
 static mut net_state: u64 = NET_STATE_NONE
 static mut net_kind: u64 = 0
 static mut net_level: u64 = 0
@@ -84,22 +87,33 @@ fn poll() -> bool {
     let bat: u64 = battery.poll()
     let b: bool = bat != bat_seen
     bat_seen = bat
+    let secs: u64 = notice.seconds()
+    let c: bool = secs != countdown
+    countdown = secs
     let n: bool = poll_net()
-    return b || n
+    return b || n || c
 }
 
 // Width the battery tile and its gap add to the status row, 0 on a machine without a battery.
 fn battery_extra() -> u64 {
     if battery.present() {
-        return BATTERY_W + signin.TILE_GAP
+        return tile_w() + signin.TILE_GAP
     }
     return 0
+}
+
+// The tile widens for powerd's shutdown countdown, the one place a locked or signed-out screen can show it.
+fn tile_w() -> u64 {
+    if countdown != 0 {
+        return COUNTDOWN_W
+    }
+    return BATTERY_W
 }
 
 // The battery tile of the status row, the same on the lock and the sign-in screen; nothing without a battery.
 fn lay_battery(bar: usize) {
     if battery.present() {
-        let _b: usize = signin.lay_canvas(bar, 0, BATTERY_W, signin.FIELD_H, paint_battery)
+        let _b: usize = signin.lay_canvas(bar, 0, tile_w(), signin.FIELD_H, paint_battery)
     }
 }
 
@@ -132,11 +146,24 @@ fn paint_battery(x: u64, y: u64, w: u64, h: u64) {
     let gx: u64 = x + fuiscene.sp(GLYPH_PAD_PT)
     let flags: u32 = statussym.battery_flags(traypower.state(1, battery.percent(), battery.charging() as u64, battery.on_mains() as u64))
     let _drawn: bool = statussym.draw(render.ctx_painter(fuiapp.ctx()), ds_symbol.BATTERY, battery.percent() as i64,
-        flags, gx as f64, (y + (h - gs) / 2) as f64, gs as f64, ink, ink, ink)
+        flags, gx as f64, (y + (h - gs) / 2) as f64, gs as f64, ink)
     format_percent()
+    var warning: [u8; 96] = [0 as u8; 96]
+    var shown: u64 = (&pct_text[0 as usize]) as u64
+    if countdown != 0 {
+        notice.line(countdown, (&warning[0 as usize]) as u64)
+        shown = (&warning[0 as usize]) as u64
+    }
     let tx: u64 = gx + gs + fuiscene.sp(TEXT_GAP_PT)
     fuiscene.cv_text_rgb(tx, y + (h + fuiscene.sp(TEXT_PT)) / 2 - fuiscene.sp(3), x + w - tx,
-        (&pct_text[0 as usize]) as u64, fuiscene.sp(TEXT_PT), false, ink)
+        shown, fuiscene.sp(TEXT_PT), false, ink)
+}
+
+fn net_flags(cls: u64) -> u32 {
+    if cls == symbols.C_WLAN_WARN {
+        return ds_symbol.WARN
+    }
+    return 0 as u32
 }
 
 // The network tile of the lock and the sign-in screen: Wi-Fi fan or wired symbol, in the scene state `st`.
@@ -149,5 +176,5 @@ fn paint_net(x: u64, y: u64, w: u64, h: u64, st: u64) {
     let ink: u64 = signin.glass_chip(x, y, w, h, st, false)
     let s: u64 = fuiscene.sp(GLYPH_PT)
     let _drawn: bool = wifisym.draw(render.ctx_painter(fuiapp.ctx()), (x + (w - s) / 2) as f64,
-        (y + (h - s) / 2) as f64, s as f64, net_level, ink, signin.dim_ink(ink), ink)
+        (y + (h - s) / 2) as f64, s as f64, net_level, net_flags(cls), ink)
 }

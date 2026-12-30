@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import fs.mapview
 import block.blk
 import fs.deferfree
 import fs.dirindex
@@ -17,6 +18,7 @@ import fs.fs.fscattr
 import fs.fs.fscbase
 import fs.fs.fscfree
 import fs.fs.fscgeom
+import fs.fs.fscrelease
 
 fn inode_alloc(state: u64, kind: u64) -> u64 {
     wbscope.before_alloc(state)
@@ -46,27 +48,34 @@ fn inode_alloc(state: u64, kind: u64) -> u64 {
 fn file_truncate(state: u64, ino: u64) {
     let flags: u64 = fscgeom.lock_only(state)
     let scoped: bool = wbscope.begin(state)
-    file_truncate_run(state, ino)
+    let held: u64 = fscgeom.enter(state)
+    reclaim_due(state)
+    let _ok: bool = release_content(state, ino, 0)
+    mapview.cut(state, ino, 0)
+    fscgeom.leave(state, held)
     let _flushed: bool = wbscope.finish(state, scoped)
     fscgeom.unlock_only(state, flags)
+    drop_views(state, ino)
+}
+
+// Cuts a file down to `new_size`. Runs inside the caller's transaction and may commit it on the way (fscrelease), so
+// it takes no transaction of its own and the volume has to be consistent when it is called.
+fn release_content(state: u64, ino: u64, new_size: u64) -> bool {
+    deferfree.scope_begin(state)
+    fscalloc.free_batch_begin()
+    fscrelease.release_tail(state, ino, (new_size + fscbase.BS - 1) / fscbase.BS)
+    fscalloc.free_batch_end(state)
+    let ok: bool = size_write(state, ino, new_size, false)
+    deferfree.scope_end()
+    deferfree.seal(state, blk.wb_epoch(state))
+    return ok
+}
+
+// What memory still shows of a file whose content changed.
+fn drop_views(state: u64, ino: u64) {
     pcache.drop_ino(state, ino)
     fileshare.drop_ino(state, ino)
     dirindex.touch(state, ino)
-}
-
-fn file_truncate_run(state: u64, ino: u64) {
-    let vk_flags: u64 = fscgeom.enter(state)
-    reclaim_due(state)
-    deferfree.scope_begin(state)
-    fscalloc.free_batch_begin()
-    if fscfree.truncate_directs(state, ino) {
-        fscfree.truncate_indirects(state, ino)
-    }
-    fscalloc.free_batch_end(state)
-    size_write(state, ino, 0, false)
-    deferfree.scope_end()
-    deferfree.seal(state, blk.wb_epoch(state))
-    fscgeom.leave(state, vk_flags)
 }
 
 // ------------------------------------------------ RUNDE SPEICHER
@@ -311,9 +320,11 @@ fn link_target_len(state: u64, ino: u64) -> u64 {
     return fscattr.inode_get(state, ino, fscbase.I_SIZE)
 }
 
+// The last name of `ino` is gone: give its blocks and the inode back. Inside the caller's transaction.
 fn orphan_release(state: u64, ino: u64) {
-    file_truncate(state, ino)
     fscattr.inode_set(state, ino, fscbase.I_NLINK, 0)
+    let _ok: bool = release_content(state, ino, 0)
+    drop_views(state, ino)
     if deferfree.push_inode(state, ino) {
         deferfree.seal(state, blk.wb_epoch(state))
         return

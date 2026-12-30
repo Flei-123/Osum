@@ -28,7 +28,7 @@ rule_folders() {
 # the running look, not theme files.
 rule_keys() {
     grep -rnaE '"(\\n)?(taskbar_alpha|taskbar_blur|window_alpha)=?(\\0)*"' "$1/kernel" --include=*.fi 2>/dev/null \
-        | grep -vE "^$1/kernel/user/(themebook/|uitheme/thengine\.fi|settings/setcore\.fi)"
+        | grep -vE "^$1/kernel/user/themebook/"
 }
 
 # The formats and the reader from before.

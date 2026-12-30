@@ -29,6 +29,7 @@ PROGS="sh ls cat echo sleep orientbus act settingsd settings jarvisctl"
 SCALE=${SCALE:-1}
 echo "== 1. build =="
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1 && ok "programs build" \
     || { bad "programs do not build"; tail -8 "$TMPD/b.txt"; echo "TRUSTDLG: $pass passed, $fail failed"; exit 1; }
 musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none \
@@ -37,7 +38,7 @@ musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none 
 KSRC=$ROOT
 if [ -n "${KERNEL_REF:-}" ]; then
     KSRC="$TMPD/kref"; mkdir -p "$KSRC"
-    git archive "$KERNEL_REF" | tar -x -C "$KSRC"
+    old_tree "$KERNEL_REF" "$KSRC"
     firnenv_prepare_old_tree "$KSRC"
     echo "        kernel from $KERNEL_REF"
 fi

@@ -6,7 +6,6 @@
 # Run through heavy; SPLASHDIAG_KEEP=<dir> keeps the serial logs and screendumps.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
 STICK_BPS=${STICK_BPS:-35000000}
 STRIP_WAIT=${STRIP_WAIT:-120}
@@ -18,6 +17,8 @@ ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 OUT=$(mktemp -d); QP=
 trap '[ -n "$QP" ] && kill "$QP" 2>/dev/null; [ -n "${SPLASHDIAG_KEEP:-}" ] && cp "$OUT"/*.ser "$OUT"/*.ppm "$SPLASHDIAG_KEEP"/ 2>/dev/null; rm -rf "$OUT"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$OUT" || exit 1
 
 boot_stick() {
     local name=$1 img=$2

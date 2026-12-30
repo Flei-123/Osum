@@ -4,20 +4,18 @@ profile kernel
 import drv.net.wlan.testbed.iwl_fakeap
 import drv.net.wlan.testbed.iwl_fakeap_frames
 import drv.net.wlan.testbed.iwl_fakeict
-import wlan.iwl_buf
 import libc.octets
 import drv.net.wlan.testbed.iwl_fakest
+import wlan.iwl_cmdq
 
 export {
-    FAKE_SCD_BASE, alive, alive_forced, ap_air, put_beacons, put_scan_complete, put_status, put_time_event, put_tx_resp, rx_begin, rx_commit, rx_enabled, rx_hdr
+    FAKE_SCD_BASE, alive, alive_forced, ap_air, put_beacons, put_scan_complete, put_status, put_time_event_answer, put_time_event_notif, put_tx_resp, rx_begin, rx_commit, rx_enabled, rx_hdr
 }
 
 const FAKE_SCD_BASE: u64 = 0x00800000
 const CMD_TIME_EVENT_NOTIF: u64 = 0x2A
 const TE_RESP_LEN: u64 = 16
 const TE_NOTIF_LEN: u64 = 24
-const TE_ACTION_START: u64 = 1
-const TE_ID_OFF: u64 = 8
 const CMD_RX_PHY: u64 = 0xC0
 const CMD_RX_MPDU: u64 = 0xC1
 const TX_CMD_HDR: u64 = 60
@@ -26,6 +24,7 @@ const REG_FH_INT: u64 = 0x010
 const INT_FH_RX: u64 = 0x80000000
 const FH_INT_RX_CHNL0: u64 = 0x00010000
 const RX_ENABLE: u64 = 0x80000000
+const FRAME_ALIGN: u64 = 64
 const CMD_SCAN_COMPLETE_UMAC: u64 = 0x0F
 const CMD_ALIVE: u64 = 0x01
 const ALIVE_V3_LEN: u64 = 68
@@ -60,11 +59,14 @@ fn rx_commit(ctx: u64) {
         octets.st32(ctx, REG_FH_INT, octets.ld32(ctx, REG_FH_INT) | FH_INT_RX_CHNL0)
     }
 }
+// One packet per buffer. The end mark behind it stops a driver from reading on into what an earlier packet left there.
 fn rx_hdr(rb: u64, plen: u64, cmd: u64, seq: u64) {
     octets.st32(rb, 0, 4 + plen)
     octets.st8(rb, 4, cmd)
     octets.st8(rb, 5, 0)
     octets.st16(rb, 6, seq)
+    let end: u64 = (8 + plen + FRAME_ALIGN - 1) / FRAME_ALIGN * FRAME_ALIGN
+    if end + 4 <= iwl_cmdq.CQ_RB_SIZE { octets.st32(rb, end, iwl_cmdq.FRAME_INVALID) }
 }
 const ADD_STA_SUCCESS: u64 = 1
 const PHY_LEN: u64 = 64
@@ -86,11 +88,7 @@ fn put_status(ctx: u64, cmd: u64, seq: u64) {
     octets.st32(rb, 8, status_of(cmd))
     rx_commit(ctx)
 }
-fn put_time_event(ctx: u64, cmd_base: u64, seq: u64) {
-    let payload: u64 = cmd_base + iwl_buf.HDR
-    let id: u64 = octets.ld32(payload, TE_ID_OFF)
-    let color: u64 = octets.ld32(payload, 0)
-    let uid: u64 = seq + 1
+fn put_time_event_answer(ctx: u64, seq: u64, id: u64, uid: u64, color: u64) {
     let rb: u64 = rx_begin(ctx)
     if rb == 0 { return }
     rx_hdr(rb, TE_RESP_LEN, iwl_fakest.CMD_TIME_EVENT, seq)
@@ -99,14 +97,16 @@ fn put_time_event(ctx: u64, cmd_base: u64, seq: u64) {
     octets.st32(rb, 16, uid)
     octets.st32(rb, 20, color)
     rx_commit(ctx)
-    let nb: u64 = rx_begin(ctx)
-    if nb == 0 { return }
-    rx_hdr(nb, TE_NOTIF_LEN, CMD_TIME_EVENT_NOTIF, iwl_fakest.SEQ_RX_FRAME)
-    octets.zero(nb + 8, TE_NOTIF_LEN)
-    octets.st32(nb, 16, uid)
-    octets.st32(nb, 20, color)
-    octets.st32(nb, 24, TE_ACTION_START)
-    octets.st32(nb, 28, 1)
+}
+fn put_time_event_notif(ctx: u64, uid: u64, color: u64, action: u64) {
+    let rb: u64 = rx_begin(ctx)
+    if rb == 0 { return }
+    rx_hdr(rb, TE_NOTIF_LEN, CMD_TIME_EVENT_NOTIF, iwl_fakest.SEQ_RX_FRAME)
+    octets.zero(rb + 8, TE_NOTIF_LEN)
+    octets.st32(rb, 16, uid)
+    octets.st32(rb, 20, color)
+    octets.st32(rb, 24, action)
+    octets.st32(rb, 28, 1)
     rx_commit(ctx)
 }
 fn put_tx_resp(ctx: u64, seq: u64) {

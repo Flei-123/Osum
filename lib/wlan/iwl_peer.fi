@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The access point in the firmware: its station, its transmit queue and the association in the MAC context.
+// remove() keeps the order of Linux (iwl_mvm_rm_sta, iwl_mvm_bss_info_changed_station). Any other order kills the
+// firmware: it asserts on the next scan when the MAC context is associated without its station, and when a queue
+// closes with frames in it.
+import wlan.caps
+import wlan.iwl_card
+import wlan.iwl_dtim
+import wlan.iwl_fwcaps
+import wlan.iwl_mvm
+import wlan.iwl_mvm_ctx
+import wlan.iwl_mvm_rs
+import wlan.iwl_mvm_sta
+import wlan.iwl_mvm_txq
+import wlan.iwl_rs
+import wlan.iwl_session
+import wlan.iwl_buf
+import libc.octets
+
+export { add, associated, remove, capabilities, mac_context, rate_table }
+
+const ALL_CCK_RATES: u64 = 0xF
+const ALL_OFDM_RATES: u64 = 0xFF
+const FILTER_ACCEPT_GROUP: u64 = 4
+const BEACON_INTERVAL_DEFAULT: u64 = 100
+const TIDS_DISABLED: u64 = 0xFFFF
+const STATION_FLAGS_MSK_LINUX: u64 = 0x3C020000
+
+fn mac_filter(o: *mut iwl_card.Mvm) -> u64 {
+    if (*o).grp_pass && iwl_card.quirk_on(o, iwl_fwcaps.Q_GRP) { return FILTER_ACCEPT_GROUP }
+    return 0
+}
+
+fn mac_context(o: *mut iwl_card.Mvm, action: u64, assoc: bool, aid: u64) -> i64 {
+    let a: u64 = iwl_card.cmd_addr(o)
+    var on: u64 = 0
+    if assoc { on = 1 }
+    let n: u64 = iwl_mvm_ctx.mvm_mac_ctx(a, (*o).cmd_queue, iwl_card.next_slot(o),
+        iwl_mvm_ctx.mvm_id_color(iwl_card.MAC_ID, 0), action, iwl_mvm_ctx.MAC_TYPE_BSS_STA, 0,
+        iwl_card.mac_addr(o), iwl_card.bssid_addr(o), ALL_CCK_RATES, ALL_OFDM_RATES, 0, 0, on, mac_filter(o), 1)
+    iwl_mvm_ctx.mvm_mac_ac(a, 0, 15, 1023, 3, 2, 0)
+    iwl_mvm_ctx.mvm_mac_ac(a, 1, 15, 1023, 7, 3, 0)
+    iwl_mvm_ctx.mvm_mac_ac(a, 2, 7, 15, 2, 1, 3008)
+    iwl_mvm_ctx.mvm_mac_ac(a, 3, 3, 7, 2, 0, 1504)
+    let d: *mut iwl_dtim.Dtim = &(*o).dtim
+    if assoc && iwl_dtim.dtim_have(d) {
+        iwl_mvm_ctx.mvm_mac_sta(a, on, iwl_dtim.dtim_time(d), iwl_dtim.dtim_tsf(d), iwl_dtim.dtim_bi(d),
+            iwl_dtim.dtim_interval(d), 0, 0, aid, iwl_dtim.dtim_arrive(d))
+    } else {
+        iwl_mvm_ctx.mvm_mac_sta(a, on, 0, 0, BEACON_INTERVAL_DEFAULT, 1, 0, 0, aid, 0)
+    }
+    return iwl_card.submit(o, n)
+}
+
+fn station_len(o: *mut iwl_card.Mvm, n: u64) -> u64 {
+    if !iwl_fwcaps.caps_sta_v8(iwl_card.caps(o)) { return n }
+    return iwl_mvm_sta.sta_v8(iwl_card.cmd_addr(o), n, iwl_mvm_sta.STA_TYPE_LINK)
+}
+
+fn station(o: *mut iwl_card.Mvm, mode: u64, aid: u64) -> i64 {
+    let a: u64 = iwl_card.cmd_addr(o)
+    let n: u64 = iwl_mvm.mvm_add_sta(a, (*o).cmd_queue, iwl_card.next_slot(o), mode,
+        iwl_mvm_ctx.mvm_id_color(iwl_card.MAC_ID, 0), iwl_card.bssid_addr(o), iwl_card.STA_AP, 0, 0, aid, (*o).queue_msk)
+    if iwl_card.quirk_on(o, iwl_fwcaps.Q_STA) {
+        octets.st16(a, iwl_buf.HDR + 2, TIDS_DISABLED)
+        octets.st32(a, iwl_buf.HDR + 24, STATION_FLAGS_MSK_LINUX)
+    }
+    return iwl_card.submit(o, station_len(o, n))
+}
+
+fn station_drain(o: *mut iwl_card.Mvm, on: bool) -> i64 {
+    let n: u64 = iwl_mvm_sta.mvm_sta_drain(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        iwl_mvm_ctx.mvm_id_color(iwl_card.MAC_ID, 0), iwl_card.STA_AP, on)
+    return iwl_card.submit(o, station_len(o, n))
+}
+
+fn station_remove(o: *mut iwl_card.Mvm) -> i64 {
+    return iwl_card.submit(o, iwl_mvm_sta.mvm_sta_remove(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        iwl_card.STA_AP))
+}
+
+fn queue_cfg(o: *mut iwl_card.Mvm, action: u64) -> i64 {
+    return iwl_card.submit(o, iwl_mvm_txq.mvm_scd_cfg(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        iwl_card.STA_AP, iwl_mvm_txq.TID_ALL, iwl_mvm_txq.DATA_QUEUE, action, 0))
+}
+
+fn queue_open(o: *mut iwl_card.Mvm) -> i64 {
+    if !iwl_card.dqa_on(o) { return 0 }
+    let r: i64 = queue_cfg(o, iwl_mvm_txq.SCD_ACTION_ENABLE)
+    if r < 0 { return r }
+    (*o).queue_msk = iwl_mvm_txq.queue_msk_of(iwl_mvm_txq.DATA_QUEUE)
+    return 0
+}
+
+// The transport returns from the flush only when the firmware has answered every frame in the queue.
+fn queue_flush(o: *mut iwl_card.Mvm) -> i64 {
+    return iwl_card.submit(o, iwl_mvm_txq.mvm_tx_flush(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        (*o).queue_msk))
+}
+
+fn queue_close(o: *mut iwl_card.Mvm) -> i64 {
+    if (*o).queue_msk == iwl_mvm_txq.QUEUE_MSK_LEGACY { return 0 }
+    var r: i64 = station_drain(o, true)
+    if r < 0 { return r }
+    r = queue_flush(o)
+    if r < 0 { return r }
+    r = station_drain(o, false)
+    if r < 0 { return r }
+    return queue_cfg(o, iwl_mvm_txq.SCD_ACTION_DISABLE)
+}
+
+fn quota(o: *mut iwl_card.Mvm, binding: u64, share: u64) -> i64 {
+    return iwl_card.submit(o, iwl_mvm_ctx.mvm_time_quota(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        binding, share, iwl_fwcaps.caps_quota_ll(iwl_card.caps(o))))
+}
+
+fn power_device(o: *mut iwl_card.Mvm) -> i64 {
+    return iwl_card.submit(o, iwl_mvm_ctx.mvm_power_device(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o), 0))
+}
+
+fn power_mac(o: *mut iwl_card.Mvm) -> i64 {
+    return iwl_card.submit(o, iwl_mvm_ctx.mvm_power_mac(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        iwl_mvm_ctx.mvm_id_color(iwl_card.MAC_ID, 0), 0, iwl_mvm_ctx.POWER_KEEP_ALIVE_SEC))
+}
+
+fn rate_table(o: *mut iwl_card.Mvm) -> i64 {
+    if !iwl_card.quirk_on(o, iwl_fwcaps.Q_LQ) { return 0 }
+    let a: u64 = iwl_card.cmd_addr(o)
+    let n: u64 = iwl_mvm_rs.mvm_lq_cmd(a, (*o).cmd_queue, iwl_card.next_slot(o), iwl_card.STA_AP, iwl_mvm_rs.RATE_LEGACY_6M_ANT_A)
+    iwl_rs.rs_fill(&(*o).rs, a + iwl_mvm_rs.LQ_RATE_OFF)
+    let r: i64 = iwl_card.submit(o, n)
+    if r < 0 { return r }
+    (*o).lq_sent = true
+    return 0
+}
+
+fn capabilities(o: *mut iwl_card.Mvm, ies: u64, n: usize) {
+    var c: caps.Caps = caps.caps_new()
+    let _r: i64 = caps.caps_parse(ies, n, &c)
+    iwl_rs.rs_set_peer(&(*o).rs, &c)
+}
+
+// Makes the access point known and gives it air time for the authentication.
+fn add(o: *mut iwl_card.Mvm, bssid: u64) -> i64 {
+    if !(*o).ctx_ready { return iwl_card.E_STATE }
+    var r: i64 = remove(o)
+    if r < 0 { return r }
+    octets.copy(iwl_card.bssid_addr(o), bssid, 6)
+    (*o).dtim = iwl_dtim.dtim_new()
+    r = queue_open(o)
+    if r < 0 { return r }
+    r = station(o, iwl_mvm_sta.MODE_ADD, 0)
+    if r < 0 { return r }
+    (*o).peer_added = true
+    r = mac_context(o, iwl_mvm_ctx.CTXT_MODIFY, false, 0)
+    if r < 0 { return r }
+    return iwl_session.ensure(o)
+}
+
+fn associated(o: *mut iwl_card.Mvm, aid: u64) -> i64 {
+    if !(*o).peer_added { return iwl_card.E_STATE }
+    (*o).aid = aid
+    var r: i64 = station(o, iwl_mvm_sta.MODE_MODIFY, aid)
+    if r < 0 { return r }
+    // Set before the command: when it fails halfway the firmware may be associated all the same.
+    (*o).assoc = true
+    r = mac_context(o, iwl_mvm_ctx.CTXT_MODIFY, true, aid)
+    if r < 0 { return r }
+    // All air time to our binding and no power save, as Linux does on association.
+    r = quota(o, iwl_mvm_ctx.mvm_id_color(iwl_card.BIND_ID, 0), iwl_mvm_ctx.QUOTA_MAX)
+    if r < 0 { return r }
+    r = power_device(o)
+    if r < 0 { return r }
+    r = power_mac(o)
+    if r < 0 { return r }
+    return rate_table(o)
+}
+
+fn remove(o: *mut iwl_card.Mvm) -> i64 {
+    if !(*o).peer_added { return 0 }
+    let r: i64 = leave(o)
+    forget(o)
+    return r
+}
+
+fn leave(o: *mut iwl_card.Mvm) -> i64 {
+    var r: i64 = iwl_session.stop(o)
+    if r < 0 { return r }
+    r = queue_close(o)
+    if r < 0 { return r }
+    if (*o).assoc {
+        // Still with the old BSSID: the firmware looks up the station of this access point while it disassociates.
+        r = mac_context(o, iwl_mvm_ctx.CTXT_MODIFY, false, 0)
+        if r < 0 { return r }
+    }
+    r = station_remove(o)
+    if r < 0 { return r }
+    if (*o).assoc {
+        r = quota(o, iwl_mvm_ctx.CTXT_INVALID, 0)
+        if r < 0 { return r }
+    }
+    octets.zero(iwl_card.bssid_addr(o), 6)
+    return mac_context(o, iwl_mvm_ctx.CTXT_MODIFY, false, 0)
+}
+
+fn forget(o: *mut iwl_card.Mvm) {
+    octets.zero(iwl_card.bssid_addr(o), 6)
+    (*o).peer_added = false
+    (*o).assoc = false
+    (*o).aid = 0
+    (*o).te_on = false
+    (*o).lq_sent = false
+    (*o).ptk_set = false
+    (*o).queue_msk = iwl_mvm_txq.QUEUE_MSK_LEGACY
+    (*o).rs = iwl_rs.rs_new()
+}

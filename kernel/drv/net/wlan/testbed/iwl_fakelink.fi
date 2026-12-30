@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What the model firmware keeps about the access point: association, station, quota and the running time event.
+// It is as strict as a real one. Frames leave only in air time: inside a time event, or with an association and a
+// quota. And it asserts when the driver takes the access point apart in the wrong order.
+profile kernel
+
+import bus.drvhw
+import drv.net.wlan.testbed.iwl_fakering
+import drv.net.wlan.testbed.iwl_fakest
+import libc.octets
+import serial
+import wlan.iwl_buf
+import wlan.iwl_mvm_ctx
+import wlan.iwl_mvm_sta
+import wlan.iwl_mvm_te
+import wlan.iwl_mvm_txq
+
+export { reset, air_time, expire, time_event, note, asserts, station_queues }
+
+const S_ASSOC: u64 = 0x3210
+const S_STATION: u64 = 0x3218 // station id + 1
+const S_QUOTA: u64 = 0x3220
+const S_EVENT: u64 = 0x3228 // unique id of the running time event
+const S_EVENT_END: u64 = 0x3230 // ms
+const S_EVENT_COLOR: u64 = 0x3238
+const STATE_BYTES: u64 = 48
+
+const CMD_SCAN_REQ_UMAC: u64 = 0x0D
+const MAC_IS_ASSOC: u64 = 100
+const STA_ID: u64 = 16
+const STA_MODIFY_MASK: u64 = 17
+const STA_QUEUES: u64 = 40
+const MODIFY_QUEUES: u64 = 0x80
+const TE_ACTION: u64 = 4
+const TE_ID: u64 = 8
+const TE_DURATION: u64 = 28
+const TE_STARTED: u64 = 1
+const TE_ENDED: u64 = 2
+const TU_US: u64 = 1024
+const NS_PER_MS: u64 = 1000000
+
+fn get(ctx: u64, slot: u64) -> u64 { return octets.ld64(ctx, slot) }
+
+fn set(ctx: u64, slot: u64, v: u64) { octets.st64(ctx, slot, v) }
+
+fn now_ms() -> u64 { return drvhw.clock_ns() / NS_PER_MS }
+
+fn reset(ctx: u64) { octets.zero(ctx + S_ASSOC, STATE_BYTES) }
+
+fn air_time(ctx: u64) -> bool {
+    return get(ctx, S_EVENT) != 0 || (get(ctx, S_ASSOC) != 0 && get(ctx, S_QUOTA) != 0)
+}
+
+fn end_event(ctx: u64) {
+    let uid: u64 = get(ctx, S_EVENT)
+    set(ctx, S_EVENT, 0)
+    iwl_fakering.put_time_event_notif(ctx, uid, get(ctx, S_EVENT_COLOR), TE_ENDED)
+}
+
+// Ends the time event whose time is over. The model has no clock of its own, it looks at every doorbell.
+fn expire(ctx: u64) {
+    if get(ctx, S_EVENT) != 0 && now_ms() >= get(ctx, S_EVENT_END) { end_event(ctx) }
+}
+
+// TIME_EVENT_CMD: an added event starts at once, a removed one is gone without a notification.
+fn time_event(ctx: u64, cb: u64, seq: u64) {
+    let a: u64 = cb + iwl_buf.HDR
+    let color: u64 = octets.ld32(a, 0)
+    let id: u64 = octets.ld32(a, TE_ID)
+    if octets.ld32(a, TE_ACTION) == iwl_mvm_te.TE_ACTION_REMOVE {
+        iwl_fakering.put_time_event_answer(ctx, seq, id, id, color)
+        if get(ctx, S_EVENT) == id { set(ctx, S_EVENT, 0) }
+        return
+    }
+    let uid: u64 = seq + 1
+    iwl_fakering.put_time_event_answer(ctx, seq, id, uid, color)
+    set(ctx, S_EVENT, uid)
+    set(ctx, S_EVENT_COLOR, color)
+    set(ctx, S_EVENT_END, now_ms() + octets.ld32(a, TE_DURATION) * TU_US / 1000)
+    iwl_fakering.put_time_event_notif(ctx, uid, color, TE_STARTED)
+}
+
+fn aux_station(a: u64) -> bool {
+    return octets.ld32(a, STA_QUEUES) == iwl_mvm_txq.queue_msk_of(iwl_mvm_txq.AUX_QUEUE)
+}
+
+// Whether an ADD_STA says which queues belong to the station of the access point. A change without the flag, such as
+// a drain, leaves them alone.
+fn station_queues(cb: u64) -> bool {
+    let a: u64 = cb + iwl_buf.HDR
+    if aux_station(a) { return false }
+    return octets.ld8(a, 0) == iwl_mvm_sta.MODE_ADD || (octets.ld8(a, STA_MODIFY_MASK) & MODIFY_QUEUES) != 0
+}
+
+fn quota_given(a: u64) -> u64 {
+    if octets.ld32(a, 0) == iwl_mvm_ctx.CTXT_INVALID { return 0 }
+    return octets.ld32(a, 4)
+}
+
+// Remembers what an accepted command changed.
+fn note(ctx: u64, cmd: u64, cb: u64) {
+    let a: u64 = cb + iwl_buf.HDR
+    if cmd == iwl_mvm_ctx.CMD_MAC_CONTEXT { set(ctx, S_ASSOC, octets.ld32(a, MAC_IS_ASSOC)) }
+    if cmd == iwl_mvm_ctx.CMD_TIME_QUOTA { set(ctx, S_QUOTA, quota_given(a)) }
+    if cmd == iwl_fakest.CMD_ADD_STA && !aux_station(a) { set(ctx, S_STATION, octets.ld8(a, STA_ID) + 1) }
+    if cmd == iwl_mvm_sta.CMD_REMOVE_STA && get(ctx, S_STATION) == octets.ld8(a, 0) + 1 { set(ctx, S_STATION, 0) }
+}
+
+// Whether a real firmware asserts on this command. `waiting`: frames are still in the queues of the station.
+fn asserts(ctx: u64, cmd: u64, cb: u64, waiting: bool) -> bool {
+    var s_scan: [u8; 56] = "fakefw: assert: scan while associated without a station\0"
+    var s_sta: [u8; 53] = "fakefw: assert: station removed with frames in queue\0"
+    if cmd == CMD_SCAN_REQ_UMAC && get(ctx, S_ASSOC) != 0 && get(ctx, S_STATION) == 0 { return say((&s_scan[0]) as u64) }
+    if cmd != iwl_mvm_sta.CMD_REMOVE_STA || !waiting { return false }
+    if get(ctx, S_STATION) != octets.ld8(cb, iwl_buf.HDR) + 1 { return false }
+    return say((&s_sta[0]) as u64)
+}
+
+fn say(text: u64) -> bool {
+    serial.puts(text)
+    serial.nl()
+    return true
+}

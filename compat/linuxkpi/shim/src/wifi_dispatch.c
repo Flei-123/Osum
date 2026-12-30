@@ -372,6 +372,8 @@ static int op_vif_cfg(struct lkpi_wifi_hw *w)
 	w->vif.vif.cfg.assoc = w->state.sta_state >= IEEE80211_STA_ASSOC;
 	if (w->ops->vif_cfg_changed)
 		w->ops->vif_cfg_changed(&w->hw, &w->vif.vif, BSS_CHANGED_ASSOC);
+	else if (w->ops->bss_info_changed)
+		w->ops->bss_info_changed(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, BSS_CHANGED_ASSOC);
 	return 0;
 }
 
@@ -487,16 +489,29 @@ static int dispatch_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
 	return LKPI80211_EINVAL;
 }
 
-/* An op runs like a mac80211 call under the driver's mutex: no work item may start while it waits for the firmware. */
+/* An op runs like a mac80211 call with the wiphy mutex held: it waits for a wiphy work that parked half done, and no
+ * work item may start while it waits for the firmware. The lock comes first: the parked work may need new items to end. */
+static void op_enter(struct lkpi_wifi_hw *w)
+{
+	wiphy_lock(w->wiphy);
+	lkpi_work_hold();
+}
+
+static void op_leave(struct lkpi_wifi_hw *w)
+{
+	lkpi_work_release();
+	wiphy_unlock(w->wiphy);
+}
+
 int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
 {
 	int rc;
 
 	if (lkpi_wifi_plan_stale_swallows(w, op))
 		return 0;
-	lkpi_work_hold();
+	op_enter(w);
 	rc = dispatch_op(w, op, arg);
-	lkpi_work_release();
+	op_leave(w);
 	return rc;
 }
 
@@ -506,9 +521,9 @@ void lkpi_wifi_reconfig_complete(struct lkpi_wifi_hw *w)
 {
 	if (!w->ops->reconfig_complete)
 		return;
-	lkpi_work_hold();
+	op_enter(w);
 	w->ops->reconfig_complete(&w->hw, IEEE80211_RECONFIG_TYPE_RESTART);
-	lkpi_work_release();
+	op_leave(w);
 }
 
 /* One op from the OS wlan stack. After a firmware error that stack only retries ops and stops calling rx_take, the

@@ -2,28 +2,26 @@
 profile app
 
 // The glass of the task bar islands: tint, rim and blur come from the stylesheet every glass window shares
-// (fuiscene/page, rules `.dock`, `.dock-gloss` and `.dock-over`), so the bar and the windows cannot drift apart. The user's
-// transparency choice still decides how opaque it is.
+// (fuiscene/page, rules `.dock`, `.dock-gloss` and `.dock-over`), so the bar and the windows cannot drift apart. A "clear" bar has
+// no glass at all.
 
+import fui.comp
 import fui.sheet
 import fui.style
 import fuiapp.hostax
 import fuiapp.hostwin
 import fuiscene.page.pageglass
 import fuiscene.page.pagesheet
-import libc.numeric
 import lineout
 import taskbar.tbshape
 import uikit.uiscale
 import uitheme
+import uitheme.thglass
 import uitheme.thquery
 
-export { Look, look, refresh, face, send }
+export { Look, look, refresh, face, lit, pick, send }
 
-const TRANS_SUBTLE: u64 = 1
 const FULL: u64 = 255
-// A bar that is not "clear" keeps at least this veil (of 255), so it stays a surface at any slider position.
-const MIN_VEIL: u64 = 64
 const PERMILLE_PER_PERCENT: u64 = 10
 
 // Colours are 0xRRGGBB, opacities 0..255, the blur is in screen pixels.
@@ -36,9 +34,14 @@ struct Look {
     gloss_a: u64,
     sigma: u64,
     saturation: u64,
+    // the colour of text and symbols, for their coverage over the glass (tbink.fi)
+    ink: u64,
 }
 
 static mut now: [u64; 8] = [0 as u64; 8]
+// The hover and active washes of the sheet (`.dock-lit`, `.dock-pick`), laid on the tint.
+static mut wash_lit: u64 = 0
+static mut wash_pick: u64 = 0
 static mut said_tint: u64 = 0xFFFFFFFF
 static mut sent: u64 = 0
 static mut sent_to: u64 = 0
@@ -49,13 +52,28 @@ static mut s_alpha: [u8; 8] = " alpha=\0"
 fn look() -> Look {
     return Look {
         tint: now[0], tint_a: now[1], rim: now[2], rim_a: now[3],
-        gloss: now[4], gloss_a: now[5], sigma: now[6], saturation: now[7],
+        gloss: now[4], gloss_a: now[5], sigma: now[6], saturation: now[7], ink: uitheme.theme(uitheme.T_FG) & 0xFFFFFF,
     }
 }
 
 // What the bar paints its items on: the tint itself.
 fn face() -> u64 {
     return now[0]
+}
+
+// What a highlighted item stands on.
+fn lit() -> u64 {
+    return wash_lit
+}
+
+fn pick() -> u64 {
+    return wash_pick
+}
+
+fn washed(name: str) -> u64 {
+    var d: sheet.Decl = pagesheet.look_of(name)
+    let s: *mut style.Style = sheet.decl_style(&d)
+    return comp.mix(now[0], (*s).bg as u64 & 0xFFFFFF, (*s).g_a0 as u64, FULL)
 }
 
 // The opaque bar of the theme: high contrast, and a program without memory for the sheet.
@@ -65,6 +83,8 @@ fn plain() {
     now[3] = 0
     now[5] = 0
     now[6] = 0
+    wash_lit = uitheme.theme(uitheme.T_BTNHI) & 0xFFFFFF
+    wash_pick = uitheme.theme(uitheme.C_BUTTON_HOVER) & 0xFFFFFF
 }
 
 fn tint_of(d: &sheet.Decl) {
@@ -100,25 +120,16 @@ fn veil_of(d: &sheet.Decl) {
     }
 }
 
-fn percent(v: u64) -> u64 {
-    return v * FULL / 100
-}
-
+// The tint already belongs to the glass level (pagesheet.fi); only "no glass" and the clear bar differ from the sheet.
 fn user_choice() {
     if thquery.tb_clear() {
-        now[1] = percent(thquery.tb_alpha_fx())
+        now[1] = 0
         now[3] = 0
         now[5] = 0
         now[6] = 0
-        return
-    }
-    if !thquery.glass_shows() {
+    } else if !thglass.shows() {
         now[1] = FULL
         now[6] = 0
-        return
-    }
-    if uitheme.transparency() != TRANS_SUBTLE {
-        now[1] = numeric.umax(percent(thquery.tb_alpha_fx()), MIN_VEIL)
     }
 }
 
@@ -152,6 +163,8 @@ fn refresh() {
             veil_of(&veil)
         }
         user_choice()
+        wash_lit = washed("dock-lit")
+        wash_pick = washed("dock-pick")
     }
     say()
 }

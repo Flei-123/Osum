@@ -14,7 +14,7 @@ AREAS = {
     "ui":     ["kernel/ui/*", "kernel/gfx/*", "lib/fui/*", "lib/font/*", "assets/schemes/*", "assets/shapes/*",
                "assets/themes/*", "etc/themes/*", "etc/shapes/*", "etc/schemas/*"],
     "apps":   ["kernel/user/*", "assets/apps/*", "assets/icons/*", "etc/orientbus/*"],
-    "net":    ["kernel/net/*", "lib/net/*", "lib/httpget/*", "lib/tls/*", "lib/wg/*", "lib/socks/*", "etc/ssl/*", "etc/netview/*"],
+    "net":    ["kernel/net/*", "lib/net/*", "lib/httpget/*", "lib/tls/*", "lib/wg/*", "lib/socks/*", "etc/ssl/*", "etc/netview/*", "etc/hosts"],
     "fs":     ["kernel/fs/*", "kernel/block/*", "lib/disks/*"],
     "core":   ["kernel/arch/*", "kernel/sched/*", "kernel/mm/*", "kernel/sync/*", "kernel/ipc/*", "kernel/core.fi",
                "kernel/kmain.fi", "kernel/init/*", "kernel/kcore.fi", "kernel/tasks.fi", "kernel/klog.fi", "kernel/serial.fi", "kernel/lib/*",
@@ -128,6 +128,9 @@ def check_runners(old, cur):
         if len(f) != 3 or not f[1] or not f[2]:
             problems.append(f"runners.tsv:{n}: '{g}' needs gate<TAB>command<TAB>requires")
             continue
+        # gates.sh takes any other word for a missing file and skips the gate without a verdict.
+        if not all(item == "-" or item.startswith(("env:", "/")) for item in f[2].split(",")):
+            problems.append(f"runners.tsv:{n}: '{g}' requires '{f[2]}', allowed are -, env:NAME and absolute paths")
         if g not in old:
             problems.append(f"runners.tsv:{n}: gate '{g}' has no row in gates.tsv")
         if f[1] == NO_RUNNER:

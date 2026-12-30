@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Start of the cards with a context-info block (AX2xx), opt-in with the word `iwlboot`: the runtime image goes into
+// DMA memory, the card gets the address of a page that describes it. NOT MEASURED on silicon.
+profile kernel
+
+import drv.net.wlan.iwl.iwl_alivewait
+import drv.net.wlan.iwl.iwl_dma
+import drv.net.wlan.iwl.iwl_fwfile
+import libc.regio
+import wlan.iwl_alive
+import wlan.iwl_ctxt
+import wlan.iwl_fw
+import wlan.iwl_probe
+
+export { start }
+
+const SECTIONS_MAX: usize = 32
+const CONTEXT_PAGES: u64 = 5
+const HCMD_QUEUE_SIZE_CODE: u64 = 5
+const RX_RING_LOG2: u64 = 8
+
+fn section_pages(f: *mut iwl_fw.FwInfo, i: usize) -> u64 {
+    return (iwl_fw.fw_sec_len(f, iwl_fw.IMG_RT, i) + iwl_dma.PAGE - 1) / iwl_dma.PAGE
+}
+
+// Copies every section to its own pages; `bus` takes their addresses.
+fn place_image(state: u64, blob: u64, f: *mut iwl_fw.FwInfo, sections: usize, bus: *mut u64) -> bool {
+    var pages: u64 = 0
+    var i: usize = 0
+    while i < sections {
+        pages = pages + section_pages(f, i)
+        i = i + 1
+    }
+    var at: u64 = iwl_dma.take(state, iwl_dma.IMAGE, pages)
+    if at == 0 { return false }
+    i = 0
+    while i < sections {
+        regio.copy(at, blob + iwl_fw.fw_sec_off(f, iwl_fw.IMG_RT, i), iwl_fw.fw_sec_len(f, iwl_fw.IMG_RT, i))
+        *(((bus as u64) + (i as u64) * 8) as *mut u64) = at
+        at = at + section_pages(f, i) * iwl_dma.PAGE
+        i = i + 1
+    }
+    return true
+}
+
+fn start(state: u64, p: *mut iwl_probe.Probe, blob: u64, f: *mut iwl_fw.FwInfo) -> i64 {
+    var bus: [u64; 32] = [0 as u64; 32]
+    let sections: usize = iwl_fw.fw_sec_count(f, iwl_fw.IMG_RT)
+    if sections == 0 || sections > SECTIONS_MAX { return iwl_fwfile.E_FW_IMAGE }
+    if !place_image(state, blob, f, sections, (&bus[0]) as *mut u64) { return iwl_fwfile.E_FW_MEM }
+    let page: u64 = iwl_dma.take(state, iwl_dma.CONTEXT, CONTEXT_PAGES)
+    if page == 0 { return iwl_fwfile.E_FW_MEM }
+    iwl_ctxt.ctxt_init(page, (*p).hw_rev, RX_RING_LOG2)
+    var r: i64 = iwl_ctxt.ctxt_set_rbd(page, page + iwl_dma.PAGE, page + 2 * iwl_dma.PAGE, page + 3 * iwl_dma.PAGE)
+    if r != 0 { return r }
+    r = iwl_ctxt.ctxt_set_hcmd(page, page + 4 * iwl_dma.PAGE, HCMD_QUEUE_SIZE_CODE)
+    if r != 0 { return r }
+    r = iwl_ctxt.ctxt_fill_dram(page, f, iwl_fw.IMG_RT, (&bus[0]) as u64)
+    if r != 0 { return r }
+    if !iwl_ctxt.ctxt_check(page, (*p).hw_rev) { return iwl_fwfile.E_FW_IMAGE }
+    var ac: iwl_alive.AliveCtx = iwl_alive.alive_new()
+    iwl_alivewait.hooks(state, &ac, 0)
+    return iwl_alive.boot_fw(p, page, &ac)
+}

@@ -111,6 +111,7 @@ fn surface_commit(c: u64, sid: u64) {
     let gh: u64 = wl_popup.field(geo, 3) as u64
     let pop: u64 = wd_xdgnav.popup_of(c, sid)
     let icon: bool = wd_dragicon.is_icon(c, sid)
+    var created: bool = false
     if win == 0 {
         if wd_objtab.obj_get(c, sid, wd_state.O_C) == 0 && !icon {
             let unroled: u64 = wd_wire.ev_begin(c, bid, 0)
@@ -130,6 +131,7 @@ fn surface_commit(c: u64, sid: u64) {
             wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
             return
         }
+        created = true
         var xy: u64 = 0
         var opts: u64 = 0
         var tries: u64 = wd_wmcall.WM_RETRY_TOPLEVEL
@@ -192,6 +194,7 @@ fn surface_commit(c: u64, sid: u64) {
     if pop == 0 && !icon {
         wd_deco.sync_window(c, sid, win)
     }
+    wd_paint.sync_window_alpha(c, sid, win, created)
     paint_surface(c, sid, win, src, stride, geo)
     wd_objtab.aux_set(c, sid, bid)
     wd_state.n_commits = wd_state.n_commits + 1
@@ -206,14 +209,10 @@ fn paint_surface(c: u64, sid: u64, win: u64, src: u64, stride: u64, geo: u64) {
     let gy: u64 = wl_popup.field(geo, 1) as u64
     let gw: u64 = wl_popup.field(geo, 2) as u64
     let gh: u64 = wl_popup.field(geo, 3) as u64
-    let bid: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
-    let blend: bool = (wd_xdgnav.popup_of(c, sid) != 0 || wd_dragicon.is_icon(c, sid)) && wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888
     let kids: bool = wd_subtree.has_subsurfaces(c, sid)
-    wd_paint.paint_begin(c, win, sid, blend)
-    let rects: u64 = wl_damage.take_rects(wd_subtree.surface_slot(c, sid), gx, gy, gw, gh, blend || kids)
-    if blend {
-        wd_paint.paint_main(win, src + gy * stride + gx * 4, stride, gw, gh)
-    } else if rects != 0 {
+    wd_paint.paint_begin(c, win, sid, false)
+    let rects: u64 = wl_damage.take_rects(wd_subtree.surface_slot(c, sid), gx, gy, gw, gh, kids)
+    if rects != 0 {
         var cover: u64 = 0
         if kids {
             cover = wd_subpaint.opaque_cover(c, sid, win)
@@ -223,11 +222,14 @@ fn paint_surface(c: u64, sid: u64, win: u64, src: u64, stride: u64, geo: u64) {
             wd_paint.blit_around(win, wl_damage.rect_at(k), cover, wd_subpaint.cover_insets, src + gy * stride + gx * 4, stride)
             k = k + 1
         }
-        wd_paint.blit_done(win)
+        // With children the last blit_done composes; an earlier one would show a see-through popup without its content.
+        if !kids {
+            wd_paint.blit_done(win)
+        }
     }
-    if blend || kids {
+    if kids {
         wd_subpaint.sub_paint_all(c, sid, win)
-        ulib.sys(wd_wmcall.WM_FLUSH, win, 0, 0)
+        wd_paint.blit_done(win)
     }
 }
 

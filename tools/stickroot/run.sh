@@ -3,7 +3,6 @@
 #   STICK_IMG=<new stick> [OLD_STICK_IMG=<stick before the fix>] [CASES="1 2 3"] bash tools/stickroot/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
 CASES=${CASES:-1 2 3 4 5 6 7}
 . tools/stickroot/lib.sh

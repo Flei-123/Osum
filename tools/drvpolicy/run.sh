@@ -76,6 +76,7 @@ for pair in "def:$P1" "test:$P2" "both:$P3" "floor:$P4" "rel:$P5"; do
 done
 has "$D/kb-rel.txt" "module key profile: release" "--product kernel uses the release key profile"
 has "$D/kb-def.txt" "module key profile: test" "plain kernel build uses the test key profile"
+grep -Eq '^[[:space:]]*KEY_PROFILE=test\b' tools/usbimg/build.sh && bad "usbimg can build an image that honours testmode=1" || ok "no usbimg profile builds a kernel that honours testmode=1"
 [ "$fail" -eq 0 ] || fin
 cat > "$D/s.sh" <<'EOS'
 echo ==DRIVERS==

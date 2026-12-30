@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The window that saw a button go down keeps the pointer until the last button is up, wherever the pointer goes: a
+// slider, a scroll bar or a text selection goes on outside its window, and every press gets its release. Positions
+// outside the window are sent as they are (signed 16 bit, `wmevent.ev_push`).
+// Drag and drop is the exception: there the window under the pointer counts. A running drag of our own programs
+// (`wmgate.dh_live`) ends the capture by itself, wayd asks for it (`wmgrab.GRAB_NONE`).
+profile kernel
+
+import ui.wm.wmbase
+import ui.wm.wmgate
+import ui.wm.wmlayout
+
+export { take, drop, holds, target }
+
+// Index + 1 (0 = nobody) and id: the index of a closed window is used again.
+static mut s_win: u64 = 0
+static mut s_id: u64 = 0
+
+fn take(state: u64, i: u64) {
+    s_win = i + 1
+    s_id = wmlayout.wg(state, i, wmlayout.W_ID)
+}
+
+fn drop() {
+    s_win = 0
+}
+
+fn holds(state: u64, i: u64) -> bool {
+    return s_win == i + 1 && wmbase.valid(state, i) && wmlayout.wg(state, i, wmlayout.W_ID) == s_id
+}
+
+fn may_keep(state: u64, i: u64) -> bool {
+    return holds(state, i) && wmgate.dh_live == 0 && wmgate.input_allowed(state, i)
+        && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & (wmlayout.F_HIDDEN | wmlayout.F_TABBED)) == 0
+}
+
+// The window a pointer event belongs to: the one that holds the pointer, else the one under it.
+fn target(state: u64, under: u64) -> u64 {
+    if s_win == 0 {
+        return under
+    }
+    let i: u64 = s_win - 1
+    if may_keep(state, i) {
+        return i
+    }
+    drop()
+    return under
+}

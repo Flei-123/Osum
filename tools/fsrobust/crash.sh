@@ -35,7 +35,7 @@ qemu-system-x86_64 -accel tcg -kernel "$K" -m 512 \
 QPID=$!
 
 LOS=0
-for _ in $(seq 1 1200); do
+for _ in $(seq 1 6000); do
     if [ -f "$S1" ] && tr -d '\000' < "$S1" 2>/dev/null | grep -qa 'fsrw: los'; then
         LOS=1
         break

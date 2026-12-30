@@ -25,9 +25,9 @@
 #   5. COUNTER-PROOF: the same with the kernel flag `noglasgrow` (the rule that
 #      grows the dirty area to the blurring window is off): the same checks
 #      MUST find the smear, otherwise they never measured anything.
-#   6. all of it twice: with the theme's default (opaque menu) and with a
-#      translucent menu (`window_alpha=55`: the acrylic shows through, so a
-#      blur read from the window's OWN old pixels is visible as a ghost).
+#   6. all of it twice: with the shipped glass level and with the strong one
+#      (more of the backdrop shows through, so a blur read from the window's
+#      OWN old pixels is visible as a ghost).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 TMPD=$(mktemp -d)
@@ -69,9 +69,8 @@ run() { # run <name> <extra capture args...>
     grep -a "FEHLGESCHLAGEN" "$TMPD/$name.log" | head -3
 }
 
-for V in opaque translucent; do
-    ARGS=()
-    [ "$V" = translucent ] && ARGS=(window_alpha=55)
+for V in subtle strong; do
+    ARGS=(glass=$V)
     echo "== $V menu: build and run (blur on, Super key, hover, click) =="
     run "$V" "${ARGS[@]}"
     D="$TMPD/$V"
@@ -79,7 +78,7 @@ for V in opaque translucent; do
         || bad "$V: pictures are missing: $(tail -3 "$TMPD/$V.log" | tr '\n' ' ')"
     grep -aq '^taskbar: startmenu open' "$D/serial.txt" \
         && ok "$V: the Super key opened the start menu (taskbar: startmenu open)" \
-        || bad "$V: no 'startmenue auf' -- the Super key did nothing"
+        || bad "$V: no 'startmenu open' -- the Super key did nothing"
     grep -aq '^wm: schlieren .*blur=[1-9]' "$D/serial.txt" \
         && ok "$V: the blur is on in this run: the check measures what the Dell has" \
         || bad "$V: the blur is not on -- the run proves nothing"

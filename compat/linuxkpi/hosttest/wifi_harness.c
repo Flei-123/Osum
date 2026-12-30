@@ -2,6 +2,7 @@
 #include <osum/macplan_ops.h>
 #include <linux/ieee80211.h>
 #include "lkpi_common.h"
+#include "wifi_wiphy_lock_stub.h"
 
 #define LOG_MAX 64
 #define EDCA_ALL_ACS ((1u << IEEE80211_NUM_ACS) - 1)
@@ -55,6 +56,8 @@ struct fake {
 	u8 assoc_mask0;
 	u8 assoc_mask2;
 	u32 legacy_bss_calls;
+	u32 legacy_joined;
+	u32 legacy_left;
 	u32 mc_prepared;
 	u32 mc_configured;
 	u32 sta_dirty;
@@ -377,6 +380,12 @@ static void f_bss_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struc
 		       u64 changed)
 {
 	fake.legacy_bss_calls++;
+	if (!(changed & BSS_CHANGED_ASSOC))
+		return;
+	if (vif->cfg.assoc)
+		fake.legacy_joined++;
+	else
+		fake.legacy_left++;
 }
 
 static void f_link_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *info,
@@ -1162,6 +1171,37 @@ static void mgmt_txq_routing(void)
 	ieee80211_free_hw(hw);
 }
 
+/* iwlmvm for the 8265 has the interface from before multi-link: bss_info_changed is all it hears. Without the association
+ * it never asks for air time, and the handshake waits in its queue. */
+static void legacy_driver(void)
+{
+	static struct ieee80211_ops legacy_ops;
+	struct ieee80211_hw *hw;
+	u64 join[8] = { MACPLAN_OP_START, MACPLAN_OP_ADD_INTERFACE, MACPLAN_OP_ADD_CHANCTX, MACPLAN_OP_ASSIGN_VIF_CHANCTX,
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_ASSOC << MACPLAN_ARG_SHIFT), MACPLAN_OP_VIF_CFG_CHANGED };
+	u64 leave[4] = { MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+			 MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			 MACPLAN_OP_STA_STATE | (IEEE80211_STA_NOTEXIST << MACPLAN_ARG_SHIFT), MACPLAN_OP_VIF_CFG_CHANGED };
+
+	zero(&fake, sizeof(fake));
+	legacy_ops = fake_ops;
+	legacy_ops.link_info_changed = NULL;
+	legacy_ops.vif_cfg_changed = NULL;
+	hw = ieee80211_alloc_hw(64, &legacy_ops);
+	hw->sta_data_size = 32;
+	hw->chanctx_data_size = 32;
+	check(ieee80211_register_hw(hw) == 0, "legacy: hw registered");
+	lkpi80211_set_upcalls(hw, &upcalls, NULL);
+	check(lkpi80211_apply(hw, join, 8) == 0, "legacy: joined");
+	check(fake.legacy_joined == 1 && fake.legacy_left == 0, "legacy: the driver hears that it is associated");
+	check(lkpi80211_apply(hw, leave, 4) == 0, "legacy: left");
+	check(fake.legacy_joined == 1 && fake.legacy_left == 1, "legacy: the driver hears that it is no longer associated");
+	ieee80211_unregister_hw(hw);
+	ieee80211_free_hw(hw);
+}
+
 /* mac80211 numbers frames that are not QoS data from one counter per interface and flags them ASSIGN_SEQ. The OS stack
  * builds every frame with sequence 0; an AP then drops every retransmission as a duplicate. */
 static void tx_sequence(void)
@@ -1362,6 +1402,7 @@ int main_entry(void)
 	ieee80211_free_hw(hw);
 	mgmt_txq_routing();
 	tx_sequence();
+	legacy_driver();
 	ap_caps_paths();
 
 	zero(&fake, sizeof(fake));

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The file side of shared mappings: which page object a mmap/mremap gets, and write-back at msync, munmap, exec and
+// exit. There is one object per file (object page = file page, fs/mapview): every MAP_SHARED mapping maps its frames,
+// whatever its offset or protection. sys/sysmem enters the pages; this module does not import it back.
+// Lock order: vm lock of the task, then the fs lock.
+profile kernel
+
+import fs.file
+import fs.mapfile
+import fs.mnt
+import fs.unixsock
+import fs.vfsops
+import lib.errno
+import sys.sysconst
+import sys.sysfd
+import sys.sysuser
+import sync.fslock
+
+export { flush_maps, release_all, object_for, remap_object, plain_file }
+
+const ROOT_MOUNT: u64 = 0
+const INO_LIMIT: u64 = 0xFFFFFFFE
+const MAX_OFFSET: u64 = 0x7FFFFFFF000
+
+fn plain_file(state: u64, of: u64) -> bool {
+    if of >= file.MAX_OPEN {
+        return false
+    }
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_FILE {
+        return true
+    }
+    return kind == file.K_VFILE && file.open_mnt(state, of) == ROOT_MOUNT && mnt.fstype(state, ROOT_MOUNT) == vfsops.FS_OFS
+}
+
+// msync, munmap, exec, exit: write back what the writable mappings of address space `owner` overlapping [addr, addr + len) cover.
+fn flush_maps(state: u64, owner: u64, addr: u64, len: u64) {
+    if unixsock.map_live(state) == 0 {
+        return
+    }
+    let fl: u64 = fslock.enter(state)
+    var k: u64 = 0
+    while k < unixsock.UMAP_MAX {
+        let base: u64 = unixsock.map_rec_base(state, k)
+        let w: u64 = unixsock.map_rec_word(state, k)
+        let pages: u64 = (w >> 32) & unixsock.UM_PAGES_MASK
+        let mine: bool = base != 0 && (w & 0xFFFF) == owner && (w & unixsock.UM_WRITE) != 0
+        if mine && overlaps(base, pages * sysconst.PAGE, addr, len) {
+            let first: u64 = unixsock.map_rec_first(k)
+            let _ok: bool = mapfile.flush_range(state, (w >> 16) & 0xFFFF, first, first + pages)
+        }
+        k = k + 1
+    }
+    fslock.leave(state, fl)
+}
+
+// `len` may be "everything" (all ones), so the sums must not overflow.
+fn overlaps(base: u64, bytes: u64, addr: u64, len: u64) -> bool {
+    if base < addr {
+        return addr - base < bytes
+    }
+    return base - addr < len
+}
+
+// The end of an address space (exit, exec): write back, then give the object references back.
+fn release_all(state: u64, owner: u64) {
+    flush_maps(state, owner, 0, 0xFFFFFFFFFFFFFFFF)
+    let _maps: u64 = unixsock.map_release_all(state, owner)
+}
+
+fn find_or_make(state: u64, ino: u64, create: bool) -> u64 {
+    var i: u64 = unixsock.shm_file_find(state, ino)
+    if i < unixsock.USHM_MAX || !create {
+        return i
+    }
+    i = unixsock.shm_new_any(state)
+    if i < unixsock.USHM_MAX {
+        unixsock.shm_file_mark(state, i, ino)
+    }
+    return i
+}
+
+// The object of the file behind `of`, holding what the file has in [off, off + len), with a reference for the caller.
+// USHM_MAX = none and `create` false; -errno otherwise. The caller holds the fs lock.
+fn object_for(state: u64, of: u64, off: u64, len: u64, create: bool) -> u64 {
+    let ino: u64 = file.open_ino(state, of)
+    if off >= MAX_OFFSET || len >= MAX_OFFSET || ino >= INO_LIMIT {
+        return sysuser.neg(errno.E_NODEV)
+    }
+    let i: u64 = find_or_make(state, ino, create)
+    if i >= unixsock.USHM_MAX {
+        if create {
+            return sysuser.neg(errno.E_NOMEM)
+        }
+        return unixsock.USHM_MAX
+    }
+    let first: u64 = off / sysconst.PAGE
+    let end: u64 = first + sysfd.page_up(len) / sysconst.PAGE
+    if unixsock.shm_grow(state, i, end) == 0 && mapfile.fill(state, i, ino, first, end) {
+        return i
+    }
+    unixsock.shm_unref(state, i)
+    return sysuser.neg(errno.E_NOMEM)
+}
+
+// The object of mapping record `k`, filled for a mapping of `len` bytes from the record's first page, with a
+// reference for the caller; USHM_MAX if that is not possible. The caller holds the fs lock.
+fn remap_object(state: u64, k: u64, len: u64) -> u64 {
+    let i: u64 = (unixsock.map_rec_word(state, k) >> 16) & 0xFFFF
+    if !unixsock.shm_ref_live(state, i) {
+        return unixsock.USHM_MAX
+    }
+    let first: u64 = unixsock.map_rec_first(k)
+    let end: u64 = first + sysfd.page_up(len) / sysconst.PAGE
+    let key: u64 = unixsock.shm_file_key(state, i)
+    if unixsock.shm_grow(state, i, end) == 0 && (key == 0 || mapfile.fill(state, i, key - 1, first, end)) {
+        return i
+    }
+    unixsock.shm_unref(state, i)
+    return unixsock.USHM_MAX
+}

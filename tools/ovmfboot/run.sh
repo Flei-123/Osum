@@ -43,7 +43,8 @@ sed 's/^timeout .*/timeout 1/' "$D/stick.cfg" > "$D/l_norm.conf"
 
 # boot name machine firmware(uefi|bios) conf
 boot() {
-    local name=$1 mach=$2 fw=$3 conf=$4 secs=${5:-45} bus=${6:-ehci}
+    # secs is only the emergency stop: the wait ends on the marker, and a loaded host boots several times slower.
+    local name=$1 mach=$2 fw=$3 conf=$4 secs=${5:-300} bus=${6:-ehci}
     local busargs
     local want=${WANT:-glogin: rect}
     case "$bus" in
@@ -91,9 +92,9 @@ boot uq35 q35 uefi "$D/l_norm.conf"; check_good uq35 "OVMF q35"
 echo "== OVMF i440fx =="
 boot ui440 pc uefi "$D/l_norm.conf"; check_good ui440 "OVMF i440fx"
 echo "== OVMF q35 + xHCI usb-storage =="
-boot uxhci q35 uefi "$D/l_norm.conf" 60 xhci; check_good uxhci "OVMF q35 xHCI"
+boot uxhci q35 uefi "$D/l_norm.conf" 300 xhci; check_good uxhci "OVMF q35 xHCI"
 echo "== OVMF q35 + NVMe =="
-boot unvme q35 uefi "$D/l_norm.conf" 60 nvme; check_good unvme "OVMF q35 NVMe"
+boot unvme q35 uefi "$D/l_norm.conf" 300 nvme; check_good unvme "OVMF q35 NVMe"
 echo "== SeaBIOS control =="
 boot bq35 q35 bios "$D/l_norm.conf"; check_good bq35 "SeaBIOS q35"
 
@@ -102,28 +103,28 @@ with_word fakeraid raid
 with_word fakewlan wlan
 SYSDISK=(-drive "file=$D/blank.img,format=raw,if=none,id=sysd")
 echo "== OVMF q35 + AHCI boot medium (HP SATA layout) =="
-boot uahci q35 uefi "$D/l_norm.conf" 60 ahci; check_good uahci "OVMF q35 AHCI"
+boot uahci q35 uefi "$D/l_norm.conf" 300 ahci; check_good uahci "OVMF q35 AHCI"
 echo "== OVMF q35 + xHCI stick + AHCI system disk =="
 XDEV=("${SYSDISK[@]}" -device ide-hd,drive=sysd,bus=ide.1)
-boot usysa q35 uefi "$D/l_norm.conf" 60 xhci; check_good usysa "OVMF stick + AHCI system disk"
+boot usysa q35 uefi "$D/l_norm.conf" 300 xhci; check_good usysa "OVMF stick + AHCI system disk"
 grep -aq "pci: .*class=01:06:01" "$D/usysa.txt" && ok "AHCI system disk: controller class 01:06:01 listed" || bad "AHCI system disk: no class 01:06:01 pci line"
 echo "== OVMF q35 + xHCI stick + NVMe system disk =="
 XDEV=("${SYSDISK[@]}" -device nvme,drive=sysd,serial=hpsys)
-boot usysn q35 uefi "$D/l_norm.conf" 60 xhci; check_good usysn "OVMF stick + NVMe system disk"
+boot usysn q35 uefi "$D/l_norm.conf" 300 xhci; check_good usysn "OVMF stick + NVMe system disk"
 grep -aq "nvme" "$D/usysn.txt" && ok "NVMe system disk: driver line present" || bad "NVMe system disk: no nvme line"
 echo "== Intel RST layout (fakeraid): notice names the BIOS setting =="
 XDEV=("${SYSDISK[@]}" -device ide-hd,drive=sysd,bus=ide.1)
-boot uraid q35 uefi "$D/l_raid.conf" 60 xhci; check_good uraid "OVMF RST layout"
+boot uraid q35 uefi "$D/l_raid.conf" 300 xhci; check_good uraid "OVMF RST layout"
 grep -aq "pci: .*class=01:04:00" "$D/uraid.txt" && ok "RST: controller listed as class 01:04:00" || bad "RST: no class 01:04:00 pci line"
 grep -aq "BIOS: set SATA mode to AHCI" "$D/uraid.txt" && ok "RST: boot text says BIOS: set SATA mode to AHCI" || bad "RST: notice missing"
 grep -aq "BIOS: set SATA mode to AHCI" "$D/usysa.txt" && bad "counter-proof: notice shown WITHOUT fakeraid" || ok "counter-proof: no RST notice without fakeraid"
 echo "== missing/unknown hardware: no PS/2, fake Intel 8265 id, HDA without codec =="
 XDEV=("${SYSDISK[@]}" -device ide-hd,drive=sysd,bus=ide.1 -device e1000 -device intel-hda -device usb-kbd -device usb-mouse)
-boot uodd q35,i8042=off uefi "$D/l_wlan.conf" 60 xhci; check_good uodd "no PS/2 + fake 8265 + HDA without codec"
+boot uodd q35,i8042=off uefi "$D/l_wlan.conf" 300 xhci; check_good uodd "no PS/2 + fake 8265 + HDA without codec"
 check_clean uodd "no PS/2 + fake 8265 + HDA without codec"
 grep -aq "iwl: .*id=8086:24fd" "$D/uodd.txt" && ok "fake 8265 probed without fault (iwl line names id=8086:24fd, mac=unknown)" || bad "fake 8265 not seen in the iwl line: $(grep -a 'iwl:' "$D/uodd.txt" | head -1)"
 XDEV=("${SYSDISK[@]}" -device ide-hd,drive=sysd,bus=ide.1 -device e1000 -device usb-kbd -device usb-mouse)
-boot unowl q35,i8042=off uefi "$D/l_norm.conf" 60 xhci; check_good unowl "no PS/2 control"
+boot unowl q35,i8042=off uefi "$D/l_norm.conf" 300 xhci; check_good unowl "no PS/2 control"
 grep -aq "iwl: no device" "$D/unowl.txt" && ok "counter-proof: without fakewlan the e1000 stays a wired card (iwl: no device)" || bad "counter-proof: iwl line without fakewlan: $(grep -a 'iwl:' "$D/unowl.txt" | head -1)"
 XDEV=()
 echo "== counter-proof: blank AHCI / NVMe disk must NOT boot =="

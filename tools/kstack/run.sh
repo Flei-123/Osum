@@ -6,8 +6,7 @@
 #
 # 1. Audit machine (KVM, modern theme, default drehbuch: Esc, Start, File Explorer, Settings, ...):
 #    the serial log must NOT contain `KERNEL STACK OVERFLOW` (sched.guard_check, one line per broken guard word).
-# 2. Static bound: the deepest call path below sys.dispatch / syscall_entry (tools/kstack/depth.py) must stay under
-#    KSTACK_FRAMES * 4096 minus 16 KiB (room for an interrupt on top).
+# 2. The static budget of the same kernel (depth.py, README.md).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 OUT=${1:-}
@@ -21,13 +20,7 @@ S="$OUT/serial.txt"
 grep -aq 'launcher: ready' "$S" && ok "launcher up" || bad "launcher up"
 grep -aq 'explorer: ready' "$S" && ok "start menu opened and Explorer started" || bad "start menu opened and Explorer started"
 n=$(grep -ac 'KERNEL STACK OVERFLOW' "$S")
-[ "$n" = 0 ] && ok "no KERNEL STACK OVERFLOW line" || { bad "KERNEL STACK OVERFLOW x$n"; grep -a 'KERNSTAPEL' "$S" | head -3; }
-frames=$(grep -oE '^const KSTACK_FRAMES: u64 = [0-9]+' kernel/sched/taskconst.fi | grep -oE '[0-9]+$')
-cap=$((frames * 4096 - 16384))
-for root in _F0.sys__dispatch syscall_entry; do
-  d=$(python3 -I tools/kstack/depth.py "$DESIGNBUILD/k0.mb.elf" "$root" | grep -oE '[0-9]+ octets' | grep -oE '^[0-9]+')
-  echo "  static depth $root = ${d:-?} (cap $cap)"
-  [ -n "$d" ] && [ "$d" -le "$cap" ] && ok "static depth below $root within the stack" || bad "static depth below $root"
-done
+[ "$n" = 0 ] && ok "no KERNEL STACK OVERFLOW line" || { bad "KERNEL STACK OVERFLOW x$n"; grep -a 'KERNEL STACK OVERFLOW' "$S" | head -3; }
+python3 -I tools/kstack/depth.py "$DESIGNBUILD/k0.mb.elf" && ok "stack budget of this kernel" || bad "stack budget of this kernel"
 echo "kstack: $pass/$fail OK/FAIL"
 [ "$fail" = 0 ]

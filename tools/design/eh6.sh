@@ -26,8 +26,6 @@ ton=nein
 netz=nein
 usb=ja
 schatten=aus
-# r486: the glass key of /etc/theme.conf (empty = the theme default; see tools/comp/shadow.sh)
-window_alpha=""
 # r486: `tafel=nein` leaves out the diagnostic board (it paints over the screen, a compositor judge compares the screen)
 tafel=ja
 extra=""
@@ -64,7 +62,6 @@ for a in "$@"; do
         netz=*) netz=${a#*=} ;;
         usb=*) usb=${a#*=} ;;
         schatten=*) schatten=${a#*=} ;;
-        window_alpha=*) window_alpha=${a#*=} ;;
         tafel=*) tafel=${a#*=} ;;
         extra=*) extra=${a#*=} ;;
         tbextra=*) tbextra=${a#*=} ;;
@@ -135,7 +132,6 @@ printf '# taskbar.conf\nedge=bottom\nwidth=104\nautohide=0\nontop=1\nalign=left\
   printf 'mode=%s\naccent=%s\nshape=osum\nlight_start=07:00\ndark_start=19:00\n' \
     "$mode" "$accent"
   if [ "$schatten" = an ]; then printf 'shadow=on\n'; else printf 'shadow=off\n'; fi
-  [ -n "$window_alpha" ] && printf 'window_alpha=%s\n' "$window_alpha"
   [ -n "$themeextra" ] && printf '%s\n' "${themeextra//;/$'\n'}"
 } > "$OUT/theme.conf"
 printf '%s\n' "$textsmooth" > "$OUT/textsmooth.conf"
@@ -224,12 +220,14 @@ elif [ -n "${EH_APPREG_DIR:-}" ]; then
 else
     while read -r reg_spec; do ARGS+=("$reg_spec"); done < <(bash tools/appreg/args.sh "$OUT/appreg") || exit 1
 fi
-ARGS+=(/users/ /users/tester/ /users/tester/config/
+# The home belongs to its person, as on the product image; a root-owned one takes no new file.
+ARGS+=(/users/ /users/tester/@0755:1000:1000 /users/tester/config/@0755:1000:1000
        "/users/tester/config/locale=$OUT/userlocale@0644")
-[ -n "${EH_HOME_EXTRA:-}" ] && ARGS+=(${EH_HOME_EXTRA})
 mkdir -p "$OUT/heim"
 printf 'Notizen zur Runde ECHTHARDWARE-5.\n' > "$OUT/heim/notizen.txt"
 printf 'a,b,c\n1,2,3\n' > "$OUT/heim/tabelle.csv"
+# EH_HOME_EXTRA: files inside the test user's home (its config directory exists by now)
+for e in ${EH_HOME_EXTRA:-}; do ARGS+=("$e"); done
 ARGS+=("/users/tester/notizen.txt=$OUT/heim/notizen.txt@0644"
        "/users/tester/tabelle.csv=$OUT/heim/tabelle.csv@0644")
 rm -rf "$OUT/apps"; cp -a "${APPS_DIR:-assets/apps}" "$OUT/apps"

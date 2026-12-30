@@ -9,13 +9,14 @@ Implementation of `ota system apply` and the other `ota` commands, split out of 
 - `oastore`: Store-owned apps (generated `lib/store/storelist.fi`): overlay/link/sysapp entries of an app whose bundle exists are skipped.
 - `oafiles`: path checks, download-to-staging helpers, gunzip, symlink and exec-bit rules.
 - `oafetch`: fetch lock, kill/running checks.
+- `oadrivers`: driver packages shipped with the stand (`sysfile driver` lines); only installed packages are renewed. `otacmd` counts them into `su_nfiles`.
 - `oaoverlay`: overlay journal (stage, swap, restore, drop).
 - `oakernel`: kernel image fetch, predownload, root apply, auto-check.
 - `oaapply`: live apply, trial boot/service commands, apply report.
 - `oaguard`: `ota trialguard`, restarts an unconfirmed kernel trial after `guard=` s (spawned by `kernel/init/bootguard.fi`).
 - `oasystem`: `ota system search|apply|status` command handlers.
 
-Layering is strictly downward (`oabase` < `oaesp` < `oastore` < `oafiles` < `oafetch` < `oaoverlay` < `oakernel` < `oaguard` < `oaapply` < `oasystem`).
+Layering is strictly downward (`oabase` < `oaesp` < `oastore` < `oadrivers` < `oafiles` < `oafetch` < `oaoverlay` < `oakernel` < `oaguard` < `oaapply` < `oasystem`).
 Pure move: the kernel disassembly equals the pre-split one modulo symbol names.
 
-Gates: `osupdate`, `loaderupdate`, `abkernel`, `jsigheal`, `ota` (see `tools/qa/gates.tsv`).
+Gates: `osupdate` (section 31 covers driver packages), `loaderupdate`, `abkernel`, `jsigheal`, `ota` (see `tools/qa/gates.tsv`).

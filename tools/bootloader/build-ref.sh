@@ -10,9 +10,11 @@ OUT=$(realpath -m "$2")
 TREE=$(mktemp -d)
 trap 'rm -rf "$TREE"' EXIT
 git -C "$ROOT" archive "$REF" boot lib firn.toolchain | tar -x -C "$TREE"
-mkdir -p "$TREE/tools/bootloader" "$TREE/tools/lib"
+mkdir -p "$TREE/tools/bootloader" "$TREE/tools/lib" "$TREE/tools/kernel"
 cp "$ROOT/tools/bootloader/build.sh" "$TREE/tools/bootloader/"
 cp "$ROOT/tools/lib/firnenv.sh" "$TREE/tools/lib/"
-unset FIRNC FIRNC1 FIRN_VERSION
+cp "$ROOT/tools/kernel/firnc-cached.sh" "$ROOT/tools/kernel/buildcache.sh" "$TREE/tools/kernel/"
+# The caller has sourced firnenv.sh for its own compiler; this tree resolves its own.
+unset FIRNC FIRNC_REAL FIRNC0 FIRNC1 FIRN_VERSION
 cd "$TREE"
 bash tools/bootloader/build.sh "$OUT"

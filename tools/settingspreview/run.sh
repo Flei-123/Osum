@@ -4,6 +4,7 @@
 #
 #   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.5|2]
 #                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [scheme=<name>] [out=<dir>] [settle=<ms>]
+#                                                      [pointer="<x>,<y>,<buttons> ..."]
 #
 # Page numbers: kernel/user/settings.d/settings.pagemap. One PNG per page: <out>/page-<N>.png (+ page-<N>.log).
 # The program is the same settings.elf the image ships; osumrun (src/) runs it on the Linux host and answers its
@@ -13,16 +14,16 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 HERE=tools/settingspreview
 
-pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" scheme="" out="" settle=400
+pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" scheme="" out="" settle=400 pointer=""
 for a in "$@"; do
     case "$a" in
-        mode=*|res=*|scale=*|lang=*|text=*|fake=*|scheme=*|out=*|settle=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
+        mode=*|res=*|scale=*|lang=*|text=*|fake=*|scheme=*|out=*|settle=*|pointer=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
         all) pages=($(awk '/^page /{print $2}' kernel/user/settings.d/settings.pagemap | sort -n | uniq)) ;;
         ''|*[!0-9]*) echo "settingspreview: unknown argument '$a'" >&2; exit 2 ;;
         *) pages+=("$a") ;;
     esac
 done
-[ "${#pages[@]}" -gt 0 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
+[ "${#pages[@]}" -gt 0 ] || { sed -n '3,10p' "$0" >&2; exit 2; }
 # fake= names: nonet (alone: no network stack) tpoldconf wififail moldconf mfalseconf (alone: legacy touchpad.conf, failed Wi-Fi join, mouse.conf with accel=0 / accel=false) wifi wifisaved net touchpad touchscreen mouse sleep battery lid profile backlight gfx multihead audio mic usbnet bt (all = every one)
 [ "$fake" = all ] && fake=wifi,net,touchpad,touchscreen,mouse,sleep,battery,lid,profile,backlight,gfx,multihead,audio,mic,usbnet,bt
 case "$mode" in light|dark) ;; *) echo "settingspreview: mode must be light|dark" >&2; exit 2 ;; esac
@@ -66,7 +67,7 @@ render_page() {
 export -f render_page
 has_fake() { case ",$fake," in *",$1,"*) return 0 ;; esac; return 1; }
 { has_fake wifi || has_fake net; } && export OSUMRUN_FAKE_NET=1
-export OSUMRUN_FAKE_HW="$fake"
+export OSUMRUN_FAKE_HW="$fake" OSUMRUN_POINTER="$pointer"
 export W CACHE RESW RESH pct settle
 
 t0=$EPOCHREALTIME

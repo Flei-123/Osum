@@ -14,7 +14,15 @@ painted widgets.
   (`kernel/ui/wm/wmwinglass.fi`)
 - `pagecolor.fi` turns colours into the channel order of the canvas; a drawn sign with colours goes through `markup`
 - `pageform.fi` + `form.fss` form controls (switch, segments, drop-down, push button), loaded by `pagesheet.with_forms()`
+- `pageshell.fi` the pane of every frameless shell window (start menu, calendar, tray, menus, bubbles, quick settings): the
+  `.popup` rule painted by the program, the backdrop frosted by the server; desktop widgets take its colours
+- `panetone.fi` the painted widgets of a shell pane wear the same rules as page elements (`.plate`, `button`, `textbox`,
+  `.link.on`, `.part.on`), translucent; `paneink.fi` text colours for hand-painted content
 - `pageframe.fi` hooks the page into `fsrun.rebuild` / `fsrun.paint`; `pagekeep.fi` keeps the words of one build
+
+A panel has no colour token of its own: `.popup` stands on `var(--pane)` like `.window`. Because panels float over anything,
+`panel-*.fss` puts a denser built-in pane under them; a theme that names `--pane` colours panels and windows alike. After the built-in sheets comes the device
+stylesheet (`../lookfile`), which a theme replaces.
 
 Look and measures belong into the sheets, never into the program. Without transparency `--pane` is the solid colour.
 
@@ -26,4 +34,4 @@ A panel without a header (quick settings) calls `fuiscene.use_popup(SHEET)` inst
 no caption buttons, and the program sizes the window to its page (`fuiscene.arrange_page`).
 
 Users: `kernel/user/explorer/page`, `kernel/user/settings/page`, `kernel/user/qspanel`. Gates: `tools/explorerdesign`,
-`tools/explorerglass`, `tools/settingsglass`, `tools/panelpreview`.
+`tools/explorerglass`, `tools/settingsglass`, `tools/panelpreview`, `tools/shellglass`.

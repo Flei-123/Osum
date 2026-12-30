@@ -208,11 +208,25 @@ fn lazy_file_neighbor(e: u64, ino: u64, pg: u64) -> bool {
     return (e & PTE_FILE_REF_MASK) == PTE_FILE_REF_WANT && lazy_file_ino(e) == ino && lazy_file_pg(e) == pg
 }
 
+// The missing pages of one cluster are pulled from disk with a single command before they are copied page by page.
+fn prefetch_missing(state: u64, ino: u64, first_pg: u64, missing: u64) {
+    var lo: u64 = 0
+    while ((missing >> lo) & 1) == 0 {
+        lo = lo + 1
+    }
+    var hi: u64 = FAULT_AROUND_PAGES - 1
+    while ((missing >> hi) & 1) == 0 {
+        hi = hi - 1
+    }
+    prochooks.prefetch(state, ino, (first_pg +% lo) * mmframe.FRAME_SIZE, (hi - lo + 1) * mmframe.FRAME_SIZE)
+}
+
 fn lazy_file_readahead(state: u64, pt: u64, s: u64, e0: u64) -> u64 {
     let ino: u64 = lazy_file_ino(e0)
     let pg: u64 = lazy_file_pg(e0)
     let first: u64 = s - s % FAULT_AROUND_PAGES
     var cached: u64 = 0
+    var missing: u64 = 0
     var i: u64 = first
     while i < first + FAULT_AROUND_PAGES {
         var e: u64 = e0
@@ -222,9 +236,22 @@ fn lazy_file_readahead(state: u64, pt: u64, s: u64, e0: u64) -> u64 {
         if (i == s || pg + i >= s) && lazy_file_neighbor(e, ino, pg + i - s) {
             if fileshare.lookup(state, ino, pg + i - s) != 0 {
                 cached = cached | ((1 as u64) << (i - first))
-            } else if fileshare.has_room(state) {
-                let _k: u64 = lazy_file_cache_page(state, ino, pg + i - s, true)
+            } else {
+                missing = missing | ((1 as u64) << (i - first))
             }
+        }
+        i = i + 1
+    }
+    if missing == 0 || !fileshare.has_room(state) {
+        return cached
+    }
+    // Slot number of the cluster's file page; wraps only for slots that are not in `missing`.
+    let first_pg: u64 = pg +% first -% s
+    prefetch_missing(state, ino, first_pg, missing)
+    i = 0
+    while i < FAULT_AROUND_PAGES {
+        if ((missing >> i) & 1) != 0 && fileshare.has_room(state) {
+            let _k: u64 = lazy_file_cache_page(state, ino, first_pg +% i, true)
         }
         i = i + 1
     }
@@ -437,7 +464,7 @@ fn lazy_fault(state: u64, cur: u64, addr: u64, err: u64) -> bool {
     let e: u64 = procpt.read_entry(pt, s)
     if (e & procbase.PAGE_PRESENT) != 0 {
         ok = true
-    } else if (e & procbase.PAGE_LAZY) != 0 && (e & procbase.PAGE_USER) != 0 {
+    } else if (e & (procbase.PAGE_LAZY | procbase.PAGE_FMAP)) == procbase.PAGE_LAZY && (e & procbase.PAGE_USER) != 0 {
         var denied: bool = false
         if (err & 2) != 0 && (e & procbase.PAGE_WRITE) == 0 {
             denied = true
@@ -554,6 +581,10 @@ fn user_ok(state: u64, i: u64, addr: u64, len: u64) -> bool {
         if ready != p {
             p = ready
             continue
+        }
+        // A kernel copy must find the file pages a shared mapping has not been given yet.
+        if procmap.translate(state, i, p) == 0 && prochooks.file_fault(state, i, p, 0) == 2 {
+            return false
         }
         if procmap.translate(state, i, p) == 0 && procmap.page_free(state, i, p) {
             let _shm: bool = demand_fault(state, i, p, 0)

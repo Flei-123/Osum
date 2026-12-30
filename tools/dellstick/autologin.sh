@@ -3,7 +3,6 @@
 #   STICK_IMG=<test stick built with AUTOLOGIN=1> [USER_NAME=tester] [BOOT_SECS=240] bash tools/dellstick/autologin.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image (raw)}
 USER_NAME=${USER_NAME:-tester}
 BOOT_SECS=${BOOT_SECS:-240}
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
@@ -13,6 +12,8 @@ ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 D=$(mktemp -d)
 trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
+. tools/lib/stick-img.sh
+AUTOLOGIN=1 need_stick_img "$D" || exit 1
 QP=
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 cp --reflink=auto "$STICK_IMG" "$D/stick.img"

@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Joins, leaves and session protection of the native Intel driver over a loopback transport that answers TIME_EVENT
+// and has a clock. Prints every command after a "mark <scenario>" line; leave.py knows what Linux sends there.
+import std.rt
+import std.io
+import libc.octets
+import wlan.device
+import wlan.iwl_card
+import wlan.iwl_fwcaps
+import wlan.iwl_mvm_te
+import wlan.iwl_ops
+import wlan.iwl_peer
+import wlan.iwl_session
+
+const HDR: u64 = 4
+const ANSWER_LEN: usize = 20
+const NOTIF_LEN: usize = 28
+const FIRST_UID: u64 = 0x1001
+const STARTED: u64 = 1
+const ENDED: u64 = 2
+const AID: u64 = 5
+const TXPATH_FLUSH: u64 = 0x1E
+const NO_COMMAND: u64 = 0x100
+
+static mut mac: [u8; 6] = [2, 0, 0, 0, 1, 0]
+static mut ap_a: [u8; 6] = [2, 0, 0, 0, 0, 0xA]
+static mut ap_b: [u8; 6] = [2, 0, 0, 0, 0, 0xB]
+static mut now: u64 = 1000
+static mut next_uid: u64 = FIRST_UID
+static mut answer: [u8; 20] = [0; 20]
+static mut answer_len: usize = 0
+static mut notif: [u8; 28] = [0; 28]
+static mut notif_len: usize = 0
+static mut quiet: bool = false
+static mut fail_cmd: u64 = NO_COMMAND
+
+fn t_clock(ctx: u64) -> u64 { return now }
+
+// Like iwl_xport: a command drops the answer of the one before.
+fn t_submit(ctx: u64, buf: u64, len: usize) -> i64 {
+    answer_len = 0
+    let cmd: u64 = octets.ld8(buf, 0)
+    if !quiet {
+        io.fmt_print(f"cmd")
+        var i: usize = 0
+        while i < len {
+            io.fmt_print(f" {rt.ld8(buf, i)}")
+            i = i + 1
+        }
+        io.fmt_print(f"\n")
+    }
+    if cmd == fail_cmd { return -70 }
+    if cmd == iwl_mvm_te.CMD_TIME_EVENT && octets.ld32(buf, HDR + 4) == iwl_mvm_te.TE_ACTION_ADD { answer_time_event() }
+    return 0
+}
+
+fn answer_time_event() {
+    let a: u64 = (&answer[0]) as u64
+    octets.zero(a, ANSWER_LEN as u64)
+    octets.st8(a, 0, iwl_mvm_te.CMD_TIME_EVENT)
+    octets.st32(a, HDR + 8, next_uid)
+    next_uid = next_uid + 1
+    answer_len = ANSWER_LEN
+}
+
+fn t_poll(ctx: u64, buf: u64, room: usize) -> i64 {
+    var n: usize = answer_len
+    var from: u64 = (&answer[0]) as u64
+    if n == 0 {
+        n = notif_len
+        from = (&notif[0]) as u64
+        notif_len = 0
+    }
+    answer_len = 0
+    octets.copy(buf, from, n as u64)
+    return n as i64
+}
+
+fn notify(g: *mut device.Device, uid: u64, action: u64, status: u64) {
+    let a: u64 = (&notif[0]) as u64
+    octets.zero(a, NOTIF_LEN as u64)
+    octets.st8(a, 0, iwl_mvm_te.CMD_TIME_EVENT_NOTIF)
+    octets.st32(a, HDR + 8, uid)
+    octets.st32(a, HDR + 16, action)
+    octets.st32(a, HDR + 20, status)
+    notif_len = NOTIF_LEN
+    var frame: [u8; 256] = [0; 256]
+    let _r: i64 = device.receive(g, (&frame[0]) as u64, 256)
+}
+
+fn setup(g: *mut device.Device, o: *mut iwl_card.Mvm, own_queue: bool) -> bool {
+    if own_queue { iwl_fwcaps.caps_set(iwl_card.caps(o), iwl_fwcaps.W_FLAGS, iwl_fwcaps.CAPS_KNOWN | iwl_fwcaps.CAPS_DQA) }
+    iwl_card.set_address(o, (&mac[0]) as u64)
+    quiet = true
+    let ok: bool = iwl_ops.attach(g, o, 0, t_submit, t_poll)
+    iwl_card.clock_set(o, t_clock)
+    let r: i64 = iwl_ops.setup(o)
+    quiet = false
+    return ok && r == 0
+}
+
+fn join(o: *mut iwl_card.Mvm, assoc: bool) {
+    quiet = true
+    if iwl_peer.add(o, (&ap_a[0]) as u64) != 0 { io.fmt_print(f"join failed\n") }
+    if assoc && iwl_peer.associated(o, AID) != 0 { io.fmt_print(f"assoc failed\n") }
+    quiet = false
+}
+
+fn mark(name: str) { io.fmt_print(f"mark {name}\n") }
+
+fn leave(g: *mut device.Device) {
+    let r: i64 = device.key_set(g, device.KEY_OFF, 0, 0, 0)
+    io.fmt_print(f"rc {r}\n")
+}
+
+fn leaving(own_queue: bool) {
+    var g: device.Device = device.device_new()
+    var o: iwl_card.Mvm = iwl_card.mvm_new()
+    if !setup(&g, &o, own_queue) { io.fmt_print(f"setup failed\n"); return }
+    join(&o, false)
+    if own_queue { mark("unassociated") } else { mark("unassociated-shared") }
+    leave(&g)
+    join(&o, true)
+    if own_queue { mark("associated") } else { mark("associated-shared") }
+    leave(&g)
+    mark("again")
+    leave(&g)
+    if !own_queue { return }
+    join(&o, true)
+    mark("replaced")
+    let r: i64 = iwl_peer.add(&o, (&ap_b[0]) as u64)
+    io.fmt_print(f"rc {r}\n")
+    leave(&g)
+    join(&o, true)
+    fail_cmd = TXPATH_FLUSH
+    mark("transport-fails")
+    leave(&g)
+    fail_cmd = NO_COMMAND
+    mark("after-failure")
+    leave(&g)
+}
+
+fn renew(o: *mut iwl_card.Mvm, name: str, at: u64) {
+    now = at
+    mark(name)
+    let r: i64 = iwl_session.ensure(o)
+    io.fmt_print(f"rc {r}\n")
+}
+
+fn sessions() {
+    var g: device.Device = device.device_new()
+    var o: iwl_card.Mvm = iwl_card.mvm_new()
+    if !setup(&g, &o, true) { io.fmt_print(f"setup failed\n"); return }
+    now = 1000
+    next_uid = FIRST_UID
+    join(&o, false)
+    renew(&o, "fresh", 1100)
+    renew(&o, "second-try", 2000)
+    now = 2200
+    notify(&g, FIRST_UID + 1, STARTED, 1)
+    renew(&o, "enough-left", 2600)
+    renew(&o, "too-little-left", 2620)
+    notify(&g, 0x9999, ENDED, 1)
+    renew(&o, "foreign-end", 2700)
+    notify(&g, FIRST_UID + 2, ENDED, 1)
+    renew(&o, "ended", 2800)
+    notify(&g, FIRST_UID + 3, STARTED, 0)
+    renew(&o, "not-scheduled", 2900)
+    mark("running-leave")
+    leave(&g)
+}
+
+fn main() -> i32 {
+    leaving(true)
+    leaving(false)
+    sessions()
+    return 0
+}

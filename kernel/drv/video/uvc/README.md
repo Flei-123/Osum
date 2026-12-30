@@ -18,13 +18,15 @@ USB Video Class camera driver: negotiate a frame format and stream frames over i
   exceeds the armed setting failed the bind with step 9 / why 6 (Lenovo 04f2:b71f); gate case `widen` in tools/uvc/qemu.sh.
 - xHCI: `xhci.isoc_lencell` makes every completed TD store its length (`LEN_DONE`, `LEN_ERR` for error completion codes) below its buffer,
   `xhci.isoc_flush` empties the ring before the interface goes back to alt 0 (QEMU asserts on isoc TDs for a vanished endpoint).
-- Streaming rules: 12 TDs in flight (the endpoint ring has 16 TRBs); `uvstream.pump` runs from the idle loop (`v4l2dev.idle`) and from every
-  blocking wait; frames the assembler finishes while no buffer is queued are counted (`S_OVERRUN`) and dropped; a TD with an error code taints
-  its frame; a frame must have the exact YUY2 size or valid JPEG markers.
+- Streaming rules: the ring is refilled in ONE place, `uvstream.pump`, called by `usbbind.service` right after USB completions were taken
+  (xHCI interrupt, or the poll pass without one). Readers, poll() and the idle loop never feed it. 160 packets are in flight
+  (20 ms of high speed microframes; Linux uvcvideo has 5 URBs x 32) on a 256 TRB ring of their own (`xhci` `X_ISORING`); each TD
+  interrupts, moderated to 1 ms (IMOD). Frames that finish while no buffer is queued are counted (`S_OVERRUN`) and dropped; a TD with
+  an error code taints its frame; a frame must have the exact YUY2 size or valid JPEG markers.
 - Limits (honest): the endpoint context is built at bind time for the largest setting of the endpoint, so only frames whose PROBE payload fits a setting of
   that endpoint can stream (others: STREAMON fails with ENOSPC); one camera at a time (global driver state, one `/dev/video0`; a second function gets `busy`,
-  a function without a YUY2/MJPEG format such as an IR sensor gets `noformat`, judged in a scratch record so it never disturbs the streaming camera); pumping at idle/interrupt rate cannot keep a 16 TRB ring full at 125 us microframes
-  (needs an interrupt-driven refill); no SuperSpeed companion bursts; nothing proven on real silicon since this change (HP 05c8, Surface 045e:0990, Lenovo 04f2:b71f: commands in docs/UVC.md).
+  a function without a YUY2/MJPEG format such as an IR sensor gets `noformat`, judged in a scratch record so it never disturbs the streaming camera);
+  no SuperSpeed companion bursts; interrupt refill not yet proven on real silicon (HP 05c8, Surface 045e:0990, Lenovo 04f2:b71f: commands in docs/UVC.md).
 - Gates: tools/uvc/qemu.sh (usbredir camera model tools/usbredir/uvcmodel.py; the model reads the endpoint context the guest built and refuses packets that do not match the selected setting), tools/uvc/guest.sh, tools/uvc/run.sh (host protocol half), tools/uvc/paths.sh (one start path), tools/uvc/mutant.sh (counter-proofs).
 
 ## Bind diagnostics (r1355)

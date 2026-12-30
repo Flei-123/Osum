@@ -14,7 +14,8 @@ trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-[ -f "${STICK_IMG:-}" ] || { echo "klogkeep: STICK_IMG=<osum-usb.img> required"; exit 1; }
+. tools/lib/stick-img.sh
+need_stick_img "$T" || exit 1
 RUN_S=${RUN_S:-40}
 DISK_BUS=${DISK_BUS:-usb}
 KVM=(-accel tcg)

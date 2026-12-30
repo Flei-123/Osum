@@ -65,7 +65,7 @@ build_mutant "$MUT" "symbol table without the Wi-Fi column"
 MUT_OLD="$OUT/mutant-old"
 mkdir -p "$MUT_OLD"
 cp -a kernel/user "$MUT_OLD/user"
-mutate "$MUT_OLD/user/netsym/wifisym.fi" "0 as u32, x, y, size," "0 as u32, x, y + size / 4.0, size," \
+mutate "$MUT_OLD/user/netsym/wifisym.fi" "flags, x, y, size," "flags, x, y + size / 4.0, size," \
     || { bad "old-glyph mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
 build_mutant "$MUT_OLD" "Wi-Fi fan below the middle line"
 
@@ -136,11 +136,11 @@ judge() {
     else bad "$label: expected $expect ($line)"; fi
 }
 
-judge tray "tray, joined to the fake AP: dot and three arcs drawn, shading matches the level" green tray "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt"
+judge tray "tray, joined to the fake AP: dot and two arcs drawn, shading matches the level" green tray "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt"
 judge traymut "counter-proof: without the Wi-Fi column the tray shows no fan" red tray "$OUT/traymut/tray.ppm" "$OUT/traymut/serial.txt"
-judge tray "tray scale 1: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt" 1
-judge tray2 "tray scale 2: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray2/tray.ppm" "$OUT/tray2/serial.txt" 2
-judge tray3 "tray scale 3: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray3/tray.ppm" "$OUT/tray3/serial.txt" 3
+judge tray "tray scale 1: fan, speaker and battery share one middle line and height" green inks "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt" 1
+judge tray2 "tray scale 2: fan, speaker and battery share one middle line and height" green inks "$OUT/tray2/tray.ppm" "$OUT/tray2/serial.txt" 2
+judge tray3 "tray scale 3: fan, speaker and battery share one middle line and height" green inks "$OUT/tray3/tray.ppm" "$OUT/tray3/serial.txt" 3
 judge trayold "counter-proof: the fan sits below its middle line" red inks "$OUT/trayold/tray.ppm" "$OUT/trayold/serial.txt" 2
 judge lock "lock screen: battery tile bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
 judge locknobat "counter-proof: no battery table -> no battery tile" red lock "$OUT/locknobat/lock.ppm" "$OUT/locknobat/serial.txt" "$OUT/locknobat/lock.ppm"

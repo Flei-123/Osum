@@ -14,7 +14,7 @@ fuel/breath interruption, and 8 GiB + 64 KiB PROT_NONE guard-region linear memor
 - `wh_cli.fi` — CLI flag parsing, structured logging, clock/sleep helpers, and OrientOS key-name mapping.
 - `wh_manifest.fi` — Strict capability manifest (`manifest=2` INFO) parser, policy enforcement, and path-jail validator.
 - `wh_aotcache.fi` — On-disk x86-64 AOT cache backend for Certus `wcache`/`waot_cache`. Stores `<sha256_32>.aot` via atomic `.tmp` + `fsync` + `rename` and swaps the `current` pointer atomically; preserves the previous entry across one swap for 0-downtime updates and prunes obsolete `.aot`/`.tmp` files on `--cleanup` or the next clean `--precompile`.
-- `wh_cpu.fi` — Hash of the exact CPU (leaf 1 model/features, leaf 7, leaf 0x80000001; no APIC id) via `osum_cpuid` in `kernel/user/sysstub.s`.
+- `wh_cpu.fi` — Hash of the exact CPU (leaf 1 model/features, leaf 7, leaf 0x80000001; no APIC id) via `libc.cpuid` (the Certus-profile build routes it through `osum_cpuid` in `kernel/user/sysstub.s`).
 - `wh_buildid.fi` — Compiler id (SHA-256 prefix over `lib/wasm/*.fi`); committed as a stub, `build.sh` writes the real value into the staged copy.
 - `wh_bundle.fi` — Bundle mode paths: `<dir>.osp/{INFO,app.wasm,aot/}`, data in `/data/<id>`, window app id = bundle id.
 - `wh_sha256.fi` — Pure-Firn SHA-256 for AOT cache and integrity verification.

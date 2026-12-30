@@ -4,21 +4,20 @@ profile kernel
 import ui.frameprof
 import lib.kstate
 import lib.modes.words_boot
-import mm.mmframe
 import serial
-import fs.unixsock
 import ui.wm.wmanim
 import ui.wm.wmbase
+import ui.wm.wmbuffer
 import ui.wm.wmdamage
 import ui.wm.wmdraw
 import ui.wm.wmevent
 import ui.wm.wmgeom
 import ui.wm.wmhooks
+import ui.wm.wmkeep
 import ui.wm.wmlayout
 import ui.wm.wmwinglass
 import ui.wm.wmpanes
 import ui.wmplug
-import ui.wm.wmshared
 
 fn layer_rank(l: u64) -> u64 {
     if l == wmlayout.L_FLOAT {
@@ -55,21 +54,16 @@ fn create_ex(state: u64, owner: u64, x: i64, y: i64, w: u64, h: u64,
     while i < wmbase.MAX_WIN {
         if wmlayout.wg(state, i, wmlayout.W_USED) == 0 {
             let bytes: u64 = w * h * 4
-            var frame: u64 = (bytes + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
-            var buf: u64 = 0
+            var held: u64 = 0
             if sbase != 0 {
                 if sbytes < bytes {
                     return wmbase.MAX_WIN
                 }
-                buf = sbase
-                frame = sbytes / mmframe.FRAME_SIZE
+                held = wmbuffer.adopt(state, sidx)
             } else {
-
-                if buf == 0 {
-                    buf = mmframe.frame_run(state, frame)
-                }
+                held = wmbuffer.allocate(state, bytes)
             }
-            if buf == 0 {
+            if held == 0 {
                 return wmbase.MAX_WIN
             }
             wmlayout.wsv(state, i, wmlayout.W_USED, 1)
@@ -88,17 +82,13 @@ fn create_ex(state: u64, owner: u64, x: i64, y: i64, w: u64, h: u64,
             wmlayout.wsv(state, i, wmlayout.W_Y, wy as u64)
             wmlayout.wsv(state, i, wmlayout.W_W, w)
             wmlayout.wsv(state, i, wmlayout.W_H, h)
-            wmlayout.wsv(state, i, wmlayout.W_BUF, buf)
-            wmlayout.wsv(state, i, wmlayout.W_BUFBYTES, frame * mmframe.FRAME_SIZE)
-            wmlayout.wsv(state, i, wmlayout.W_SHM, 0)
+            wmbuffer.publish(state, i, held)
             wmlayout.wsv(state, i, wmlayout.W_CURSOR, 0)
             wmwinglass.set(state, i, 0)
             wmlayout.wsv(state, i, wmlayout.W_BL_MEAN, 0)
             wmlayout.wsv(state, i, wmlayout.W_BL_RUNS, 0)
             wmlayout.wsv(state, i, wmlayout.W_BL_HITS, 0)
             if sbase != 0 {
-                unixsock.shm_ref(state, sidx)
-                wmlayout.wsv(state, i, wmlayout.W_SHM, sidx + 1)
                 wmlayout.ss(state, wmlayout.S_SH_ATT, wmlayout.gs(state, wmlayout.S_SH_ATT) + 1)
             }
             wmlayout.wsv(state, i, wmlayout.W_KIND, kind)
@@ -210,17 +200,9 @@ fn destroy(state: u64, i: u64) -> bool {
     wmlayout.wsv(state, i, wmlayout.W_USED, 0)
     wmlayout.wsv(state, i, wmlayout.W_ANK, 0)
     wmlayout.wsv(state, i, wmlayout.W_ANMS, 0)
-    if wmlayout.wg(state, i, wmlayout.W_BUF) != 0 {
-        if wmlayout.wg(state, i, wmlayout.W_SHM) != 0 {
-
-            unixsock.shm_unref(state, wmlayout.wg(state, i, wmlayout.W_SHM) - 1)
-            wmlayout.wsv(state, i, wmlayout.W_SHM, 0)
-        } else {
-            mmframe.frame_free_run(state, wmlayout.wg(state, i, wmlayout.W_BUF),
-                wmlayout.wg(state, i, wmlayout.W_BUFBYTES) / mmframe.FRAME_SIZE)
-        }
-        wmlayout.wsv(state, i, wmlayout.W_BUF, 0)
-    }
+    wmbuffer.release(state, wmlayout.wg(state, i, wmlayout.W_SHM))
+    wmlayout.wsv(state, i, wmlayout.W_SHM, 0)
+    wmlayout.wsv(state, i, wmlayout.W_BUF, 0)
 
     var k: u64 = 0
     while k < wmbase.MAX_WIN {
@@ -597,10 +579,6 @@ fn resize_win(state: u64, i: u64, w: u64, h: u64) -> bool {
         return false
     }
 
-    var keep_buf: u64 = 0
-    var keep_w: u64 = 0
-    var keep_h: u64 = 0
-    var keep_free: u64 = 0
     var min_w: u64 = 32
     var min_h: u64 = 16
     if !win_deco(state, i) {
@@ -611,55 +589,16 @@ fn resize_win(state: u64, i: u64, w: u64, h: u64) -> bool {
         return false
     }
 
-    if wmlayout.wg(state, i, wmlayout.W_SHM) != 0 && wmlayout.wg(state, i, wmlayout.W_W) == w && wmlayout.wg(state, i, wmlayout.W_H) == h {
+    if wmbuffer.client_shared(state, i) && wmlayout.wg(state, i, wmlayout.W_W) == w && wmlayout.wg(state, i, wmlayout.W_H) == h {
         return true
     }
-    if wmlayout.wg(state, i, wmlayout.W_SHM) != 0 {
-
-        keep_buf = wmlayout.wg(state, i, wmlayout.W_BUF)
-        keep_w = wmlayout.wg(state, i, wmlayout.W_W)
-        keep_h = wmlayout.wg(state, i, wmlayout.W_H)
-        if !wmshared.detach_buf(state, i, w * h * 4) {
-            return false
-        }
-    } else if wmlayout.wg(state, i, wmlayout.W_BUF) != 0 && !resize_clear_an(state) {
-
-        let bytes: u64 = w * h * 4
-        let frame: u64 = (bytes + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
-        let fresh: u64 = mmframe.frame_run(state, frame)
-        if fresh == 0 {
-            return false
-        }
-        keep_buf = wmlayout.wg(state, i, wmlayout.W_BUF)
-        keep_w = wmlayout.wg(state, i, wmlayout.W_W)
-        keep_h = wmlayout.wg(state, i, wmlayout.W_H)
-        keep_free = wmlayout.wg(state, i, wmlayout.W_BUFBYTES) / mmframe.FRAME_SIZE
-        wmlayout.wsv(state, i, wmlayout.W_BUF, fresh)
-        wmlayout.wsv(state, i, wmlayout.W_BUFBYTES, frame * mmframe.FRAME_SIZE)
-    } else if w * h * 4 > wmlayout.wg(state, i, wmlayout.W_BUFBYTES) {
-        let bytes: u64 = w * h * 4
-        let frame: u64 = (bytes + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
-        let fresh: u64 = mmframe.frame_run(state, frame)
-        if fresh == 0 {
-            return false
-        }
-        wmlayout.wsv(state, i, wmlayout.W_BUF, fresh)
-        wmlayout.wsv(state, i, wmlayout.W_BUFBYTES, frame * mmframe.FRAME_SIZE)
-    }
     wmdamage.damage_win(state, i)
-    wmlayout.wsv(state, i, wmlayout.W_W, w)
-    wmlayout.wsv(state, i, wmlayout.W_H, h)
+    if !wmkeep.rebuffer(state, i, w, h, !resize_clear_an(state)) {
+        return false
+    }
 
     if (wmlayout.wg(state, i, wmlayout.W_SAVWH) >> 63) != 0 {
         wmlayout.wsv(state, i, wmlayout.W_SAVWH, 0)
-    }
-    if keep_buf != 0 && !resize_clear_an(state) {
-        keep_resized(state, i, keep_buf, keep_w, keep_h)
-        if keep_free != 0 {
-            mmframe.frame_free_run(state, keep_buf, keep_free)
-        }
-    } else {
-        wmdraw.fill(state, i, 0, 0, w, h, wmlayout.wg(state, i, wmlayout.W_BG))
     }
     wmevent.ev_push(state, i, wmlayout.E_RESIZE, w, h, 0)
     wmdamage.damage_win(state, i)
@@ -670,35 +609,3 @@ fn resize_clear_an(state: u64) -> bool {
     return kstate.mode_on(state, words_boot.M_RESCLEAR)
 }
 
-fn keep_resized(state: u64, i: u64, old: u64, ow: u64, oh: u64) {
-    let nw: u64 = wmlayout.wg(state, i, wmlayout.W_W)
-    let nh: u64 = wmlayout.wg(state, i, wmlayout.W_H)
-    let nb: u64 = wmlayout.wg(state, i, wmlayout.W_BUF)
-    if nb == 0 || old == 0 {
-        wmdraw.fill(state, i, 0, 0, nw, nh, wmlayout.wg(state, i, wmlayout.W_BG))
-        return
-    }
-    var cw: u64 = ow
-    if nw < cw {
-        cw = nw
-    }
-    var ch: u64 = oh
-    if nh < ch {
-        ch = nh
-    }
-    var y: u64 = 0
-    while y < ch {
-        wmdraw.copy_words(nb +% y *% nw *% 4, old +% y *% ow *% 4, cw / 2)
-        if (cw & 1) != 0 {
-            __mmio_write32((nb +% y *% nw *% 4 +% (cw - 1) *% 4) as *mut u32,
-                __mmio_read32((old +% y *% ow *% 4 +% (cw - 1) *% 4) as *mut u32))
-        }
-        y = y + 1
-    }
-    if nw > cw {
-        wmdraw.fill(state, i, cw, 0, nw - cw, ch, wmlayout.wg(state, i, wmlayout.W_BG))
-    }
-    if nh > ch {
-        wmdraw.fill(state, i, 0, ch, nw, nh - ch, wmlayout.wg(state, i, wmlayout.W_BG))
-    }
-}

@@ -148,7 +148,11 @@ crash_once() {
         && python3 -I tools/fsstall/durable.py "$img" "$log" >> "$log.check" 2>&1; then
         ok "crash $1 under load: consistent, $(grep -a "^durable:" "$log.check")"
     else
-        bad "crash $1 under load: $(grep -a "BEFUND\|INFO\|durable:\|LOST" "$log.check" 2>/dev/null | head -3 | tr '\n' ' ')"
+        local why
+        why=$(grep -a "BEFUND\|INFO\|durable:\|LOST" "$log.check" 2>/dev/null | head -3 | tr '\n' ' ')
+        grep -qa "fsstall: load started" "$log" || why="the load never started"
+        [ -n "$why" ] || { grep -qa "osum: mount=1" "$log.remount" || why="remount failed: $(tail -n 3 "$log.remount" | tr '\n' ' ')"; }
+        bad "crash $1 under load: $why"
     fi
 }
 

@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Page table entries of shared file mappings that have no page yet (beyond the end of the file, or cut off by it).
+// Such a marker is a non-present lazy entry: release and fork handle it like any other, but only fs/mapfault may
+// make it present, because the page is the file's and not a zero page.
+profile kernel
+
+import mm.mmlock
+import sched.proc.procbase
+import sched.proc.procpt
+
+export { is_marker, entry, place, withdraw, resolve }
+
+fn is_marker(e: u64) -> bool {
+    let mask: u64 = procbase.PAGE_PRESENT | procbase.PAGE_LAZY | procbase.PAGE_FMAP
+    return (e & mask) == (procbase.PAGE_LAZY | procbase.PAGE_FMAP)
+}
+
+fn marker_of(e: u64) -> u64 {
+    return (e & ~(procbase.PAGE_PRESENT | procbase.ADDR_MASK)) | procbase.PAGE_LAZY | procbase.PAGE_FMAP
+}
+
+fn entry(state: u64, task: u64, va: u64) -> u64 {
+    let pt: u64 = procpt.pt_for(state, task, va, false)
+    if pt == 0 {
+        return 0
+    }
+    return procpt.read_entry(pt, procpt.pt_slot(va))
+}
+
+// `bits` are those of the present entry the page will get, without PAGE_PRESENT.
+fn place(state: u64, task: u64, va: u64, bits: u64) -> bool {
+    let pt: u64 = procpt.pt_for(state, task, va, true)
+    if pt == 0 {
+        return false
+    }
+    procpt.write_entry(pt, procpt.pt_slot(va), marker_of(bits))
+    return true
+}
+
+// Turns a present mapping of `frame` back into a marker. The caller flushes the TLB before the frame is freed.
+fn withdraw(state: u64, task: u64, va: u64, frame: u64) -> bool {
+    let pt: u64 = procpt.pt_for(state, task, va, false)
+    if pt == 0 {
+        return false
+    }
+    let s: u64 = procpt.pt_slot(va)
+    var done: bool = false
+    mmlock.demand_lock(state)
+    let e: u64 = procpt.read_entry(pt, s)
+    let want: u64 = procbase.PAGE_PRESENT | procbase.PAGE_SHARED
+    if (e & want) == want && (e & procbase.ADDR_MASK) == frame {
+        procpt.write_entry(pt, s, marker_of(e))
+        done = true
+    }
+    mmlock.demand_unlock(state)
+    return done
+}
+
+// Makes marker `seen` present with `frame`; if another thread did that meanwhile nothing changes.
+fn resolve(state: u64, task: u64, va: u64, seen: u64, frame: u64) {
+    let pt: u64 = procpt.pt_for(state, task, va, false)
+    if pt == 0 {
+        return
+    }
+    let s: u64 = procpt.pt_slot(va)
+    mmlock.demand_lock(state)
+    if procpt.read_entry(pt, s) == seen {
+        let bits: u64 = seen & ~(procbase.PAGE_LAZY | procbase.PAGE_FMAP)
+        procpt.write_entry(pt, s, bits | procbase.PAGE_PRESENT | frame)
+    }
+    mmlock.demand_unlock(state)
+}

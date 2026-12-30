@@ -81,7 +81,9 @@ esac
 # r1423: a delivered image trusts only the release module key: kernel and user programs
 # (drvctl) compile against a release policy, and every package it carries is signed with
 # that key too (all signing tools read OSUM_MODULE_SEED).
-KEY_PROFILE=test
+# Every other image may end up on real hardware: "transition" trusts the dev key as well but ignores testmode=1, so no
+# settings file can switch the signature check off. Only gate kernels use the "test" profile.
+KEY_PROFILE=transition
 if [ "$IMAGE_PROFILE" = public ]; then
     KEY_PROFILE=release
     export OSUM_MODULE_SEED=${OSUM_MODULE_SEED:-$(python3 tools/module/signkey.py seed release)}
@@ -826,6 +828,9 @@ ARGS+=(/etc/orientbus/ /etc/actions.d/
        "/etc/actions.d/xfx.actions=etc/actions.d/xfx.actions"
        "/etc/actions.d/sysext.actions=etc/actions.d/sysext.actions"
        "/etc/store.conf=etc/store.conf")
+# Linux programs resolve "localhost" and the own host name from this file instead of waiting for DNS
+cp -f etc/hosts "$OUT/hosts"
+ARGS+=("/etc/hosts=$OUT/hosts@0644")
 cp -f "${HANDLERS_CONF:-etc/handlers.conf}" "$OUT/handlers.conf"
 ARGS+=("/etc/handlers.conf=$OUT/handlers.conf@0644")
 ARGS+=("/etc/hotkeys.conf=$OUT/hotkeys.conf@0644"
@@ -1137,7 +1142,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /bin/axd /bin/sysextd /etc/actions.d/a11y.actions /etc/actions.d/sysext.actions /etc/actions.d/screenreader.actions /etc/screenreader.conf \
 /bin/pdfview /apps/pdfview.osp/start /apps/pdfview.osp/INFO /usr/share/appreg/pdfview/symbol \
 /bin/open /etc/handlers.conf \
-/bin/store /bin/stored /bin/mediad /etc/actions.d/store.actions /etc/actions.d/media.actions /etc/store.conf \
+/bin/store /bin/stored /bin/mediad /etc/actions.d/store.actions /etc/actions.d/media.actions /etc/store.conf /etc/hosts \
 /apps/store.osp/start /apps/store.osp/INFO /usr/share/appreg/store/symbol \
 /bin/sysinfo /bin/hwinv /bin/privacy /bin/welcome /bin/elevate /bin/msgbox /apps/welcome.osp/start /apps/welcome.osp/INFO /bin/runbox /apps/run.osp/start /apps/run.osp/INFO /usr/share/appreg/run/symbol /bin/osk /apps/osk.osp/start /apps/osk.osp/INFO /usr/share/appreg/osk/symbol /bin/charmap /bin/deskicons /apps/charmap.osp/start /apps/charmap.osp/INFO /usr/share/appreg/charmap/symbol /bin/devmgr /apps/devmgr.osp/start /apps/devmgr.osp/INFO /usr/share/appreg/devmgr/symbol /bin/vplay /apps/vplay.osp/start /apps/vplay.osp/INFO /usr/share/appreg/vplay/symbol /bin/xclip /bin/cliphist /apps/cliphist.osp/start /apps/cliphist.osp/INFO /usr/share/appreg/cliphist/symbol /bin/snip /apps/snip.osp/start /apps/snip.osp/INFO /usr/share/appreg/snip/symbol \
 /users/$KONTO/ /users/$KONTO/config/"

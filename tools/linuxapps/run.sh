@@ -9,6 +9,7 @@
 # Env: KERNEL=<k0.img|osum.mb> (default: builds stufe 0), MEM (MiB, 3072), TMO (s, 600), BLOCKS (512-byte blocks, at least; 900000, grows with the content), DRIVE (ide|ahci|nvme),
 #      KARGS (default "osum vfs nokbd nosched noproc nofs fremdtrace"), SMP (1), DONE (marker the guest prints at the end, FX-END),
 #      SPEC (an existing mkroot spec; default <workdir>/fxrun/spec.txt), KEEP=1 (keep the disk image),
+#      DISK (image to reuse across boots, built when missing), DRIVE_SNAP=1 (never write it), DRIVE_OPTS (more -drive options),
 #      GUI=1 (replace busybox sh/sleep/echo/cat/ls by the Osum programs, add wayd, fonts and keymaps: the guest script is then an Osum-sh script),
 #      EXTRA="/guest/path=host/path@755 ..." (more spec entries; they replace entries of the same guest path).
 #      QEMU_EXTRA="-vga std -netdev ... -device ..." (more QEMU arguments, word-split).
@@ -54,6 +55,8 @@ if [ -f "$WD/fx-root/usr/share/mime/mime.cache" ]; then
     grep -qxF "/usr/share/mime/@755" "$OUT/spec.txt" || { grep -qxF "/usr/share/@755" "$OUT/spec.txt" || echo "/usr/share/@755" >> "$OUT/spec.txt"; echo "/usr/share/mime/@755" >> "$OUT/spec.txt"; }
     grep -q "^/usr/share/mime/mime.cache=" "$OUT/spec.txt" || echo "/usr/share/mime/mime.cache=$WD/fx-root/usr/share/mime/mime.cache@644" >> "$OUT/spec.txt"
 fi
+# The product's hosts file, not the Alpine one: without the own name in it every getaddrinfo(hostname) waits for DNS.
+EXTRA="/etc/hosts=$ROOT/etc/hosts@644 ${EXTRA:-}"
 # An EXTRA entry replaces the root's entry at the same guest path (e.g. a package's newer libdrm).
 if [ -n "${EXTRA:-}" ]; then
     printf '%s\n' $EXTRA > "$OUT/extra.txt"
@@ -64,12 +67,16 @@ ulimit -s 65536
 mapfile -t SP < "$OUT/spec.txt"
 BLOCKS=$(python3 -I tools/linuxapps/imagesize.py "$OUT/spec.txt" "$BLOCKS" "/etc/fx.sh=$OUT/fx.sh@755") \
     || { echo "LINUXAPPS: cannot size the disk image"; exit 1; }
-bash tools/mkfsfi/mkfs.sh build "$OUT/disk.img" "$BLOCKS" --v3 --inodes=${INODES:-4096} "${SP[@]}" "/etc/fx.sh=$OUT/fx.sh@755" "/etc/inittab=$OUT/inittab" > "$OUT/mkfs.log" 2>&1 \
-    || { echo "LINUXAPPS: mkfs failed"; tail -5 "$OUT/mkfs.log"; exit 1; }
-echo "LINUXAPPS: disk $(stat -c%s "$OUT/disk.img") bytes, kernel $KERNEL"
-DRV=(-drive "file=$OUT/disk.img,format=raw${DRIVE_SNAP:+,snapshot=on},if=ide,index=0")
-[ "$DRIVE" = ahci ] && DRV=(-device ahci,id=ahci -drive "file=$OUT/disk.img,format=raw${DRIVE_SNAP:+,snapshot=on},if=none,id=d0" -device ide-hd,drive=d0,bus=ahci.0)
-[ "$DRIVE" = nvme ] && DRV=(-drive "file=$OUT/disk.img,format=raw${DRIVE_SNAP:+,snapshot=on},if=none,id=d0" -device nvme,drive=d0,serial=fxnvme)
+IMG=${DISK:-$OUT/disk.img}
+if [ -z "${DISK:-}" ] || [ ! -s "$IMG" ]; then
+    bash tools/mkfsfi/mkfs.sh build "$IMG" "$BLOCKS" --v3 --inodes=${INODES:-4096} "${SP[@]}" "/etc/fx.sh=$OUT/fx.sh@755" "/etc/inittab=$OUT/inittab" > "$OUT/mkfs.log" 2>&1 \
+        || { echo "LINUXAPPS: mkfs failed"; tail -5 "$OUT/mkfs.log"; exit 1; }
+fi
+echo "LINUXAPPS: disk $(stat -c%s "$IMG") bytes, kernel $KERNEL"
+FILE="file=$IMG,format=raw${DRIVE_SNAP:+,snapshot=on}${DRIVE_OPTS:-}"
+DRV=(-drive "$FILE,if=ide,index=0")
+[ "$DRIVE" = ahci ] && DRV=(-device ahci,id=ahci -drive "$FILE,if=none,id=d0" -device ide-hd,drive=d0,bus=ahci.0)
+[ "$DRIVE" = nvme ] && DRV=(-drive "$FILE,if=none,id=d0" -device nvme,drive=d0,serial=fxnvme)
 SOCK="$OUT/mon.sock"; rm -f "$SOCK"
 timeout "$TMO" qemu-system-x86_64 "${ACC[@]}" -smp "${SMP:-1}" -kernel "$KERNEL" -m "$MEM" -append "$KARGS" \
     -serial "file:$OUT/ser.txt" -display none -no-reboot -monitor "unix:$SOCK,server,nowait" "${DRV[@]}" \

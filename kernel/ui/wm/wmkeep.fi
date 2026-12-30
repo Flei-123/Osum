@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one way a window gets a picture of another size (resize, maximise, snap, leaving a tab group). Until the client
+// repaints, the compositor shows this buffer, so it must be a complete picture before the window points at it: the old
+// content, with its last column and row continued into the new area.
+profile kernel
+
+import fs.unixsock
+import ui.wm.wmbuffer
+import ui.wm.wmdraw
+import ui.wm.wmlayout
+import ui.wm.wmshared
+
+export { rebuffer }
+
+struct Picture { base: u64, w: u64, h: u64 }
+
+fn pair(color: u64) -> u64 {
+    return (color & 0xFFFFFFFF) | ((color & 0xFFFFFFFF) << 32)
+}
+
+fn fill_run(p: u64, n: u64, color: u64) {
+    wmdraw.fill_words(p, pair(color), n / 2)
+    if (n & 1) != 0 {
+        __mmio_write32((p +% (n - 1) *% 4) as *mut u32, color as u32)
+    }
+}
+
+fn copy_run(dst: u64, src: u64, n: u64) {
+    wmdraw.copy_words(dst, src, n / 2)
+    if (n & 1) != 0 {
+        __mmio_write32((dst +% (n - 1) *% 4) as *mut u32, __mmio_read32((src +% (n - 1) *% 4) as *mut u32))
+    }
+}
+
+// edges = false fills the new area with bg instead: a terminal's last column holds glyph pixels, not background.
+fn extend(new: &Picture, old: &Picture, bg: u64, edges: bool) {
+    var cw: u64 = (*old).w
+    if (*new).w < cw {
+        cw = (*new).w
+    }
+    var y: u64 = 0
+    while y < (*new).h {
+        let row: u64 = (*new).base +% y *% (*new).w *% 4
+        if y < (*old).h {
+            copy_run(row, (*old).base +% y *% (*old).w *% 4, cw)
+            var color: u64 = bg
+            if edges {
+                color = __mmio_read32((row +% (cw - 1) *% 4) as *mut u32) as u64
+            }
+            fill_run(row +% cw *% 4, (*new).w - cw, color)
+        } else if edges {
+            copy_run(row, row -% (*new).w *% 4, (*new).w)
+        } else {
+            fill_run(row, (*new).w, bg)
+        }
+        y = y + 1
+    }
+}
+
+fn paint(state: u64, i: u64, new: &Picture, old: &Picture, keep: bool) {
+    let bg: u64 = wmlayout.wg(state, i, wmlayout.W_BG)
+    if keep && (*old).base != 0 && (*old).w != 0 && (*old).h != 0 {
+        extend(new, old, bg, wmlayout.wg(state, i, wmlayout.W_KIND) != wmlayout.K_TERM)
+        return
+    }
+    fill_run((*new).base, (*new).w * (*new).h, bg)
+}
+
+// Gives window i a w x h picture and publishes buffer and size. A shared buffer goes back to its client, which attaches
+// one of the new size later. keep = false is the word `resclear` (empty window, the counter-proof of gate winhalf).
+// false = no memory, the window is unchanged.
+fn rebuffer(state: u64, i: u64, w: u64, h: u64, keep: bool) -> bool {
+    let old: Picture = Picture { base: wmlayout.wg(state, i, wmlayout.W_BUF), w: wmlayout.wg(state, i, wmlayout.W_W), h: wmlayout.wg(state, i, wmlayout.W_H) }
+    if old.base != 0 && old.w == w && old.h == h {
+        return true
+    }
+    let held: u64 = wmlayout.wg(state, i, wmlayout.W_SHM)
+    let client: bool = wmbuffer.client_shared(state, i)
+    // Never rearranged in place while the content is kept: the compositor may be reading it.
+    let fresh: bool = client || (keep && old.base != 0) || w * h * 4 > wmlayout.wg(state, i, wmlayout.W_BUFBYTES)
+    var next: u64 = held
+    var base: u64 = old.base
+    if fresh {
+        next = wmbuffer.allocate(state, w * h * 4)
+        if next == 0 {
+            wmshared.wm_note(state, 0, i, w * h * 4)
+            return false
+        }
+        base = unixsock.shm_base(state, next - 1)
+    }
+    let new: Picture = Picture { base: base, w: w, h: h }
+    paint(state, i, &new, &old, keep)
+    if fresh {
+        wmbuffer.publish(state, i, next)
+    }
+    wmlayout.wsv(state, i, wmlayout.W_W, w)
+    wmlayout.wsv(state, i, wmlayout.W_H, h)
+    if client {
+        wmshared.wm_note(state, 1, i, w * h * 4)
+        wmlayout.ss(state, wmlayout.S_SH_DET, wmlayout.gs(state, wmlayout.S_SH_DET) + 1)
+    }
+    if fresh {
+        wmbuffer.release(state, held)
+    }
+    return true
+}

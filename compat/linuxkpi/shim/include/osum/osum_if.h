@@ -111,6 +111,7 @@ unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, 
 #define OSUM_DRMF_SEEK 8ULL    /* a = offset, b = whence; returns the position */
 #define OSUM_DRMF_LOAD 9ULL    /* no file; a = struct osum_gpu_load */
 #define OSUM_DRMF_TICK 10ULL   /* no file; only runs what is due: timers, work, polled interrupts */
+#define OSUM_DRMF_HEAP 11ULL   /* no file; returns the bytes the module's heap holds */
 
 /* What the engines did since the driver started. Classes: render, copy, video, video enhance (enum drm_i915_gem_engine_class). */
 #define OSUM_GPU_CLASSES 4
@@ -147,6 +148,10 @@ unsigned long long k_drm_uaccess(unsigned long long to, unsigned long long from,
 #define OSUM_DRM_FD_BIND 2ULL    /* a = descriptor, b = struct file */
 #define OSUM_DRM_FD_DROP 3ULL    /* a = reserved descriptor */
 #define OSUM_DRM_FD_TOKEN 4ULL   /* a = descriptor; returns the struct file or 0 */
+#define OSUM_DRM_FD_SHM_PIN 5ULL   /* a = shared-memory descriptor; returns a cookie or -errno */
+#define OSUM_DRM_FD_SHM_PAGES 6ULL /* a = cookie; returns the page count */
+#define OSUM_DRM_FD_SHM_FRAME 7ULL /* a = cookie, b = page; returns its physical address or 0 */
+#define OSUM_DRM_FD_SHM_UNPIN 8ULL /* a = cookie; needs no process */
 unsigned long long k_drm_fd(unsigned long long op, unsigned long long a, unsigned long long b);
 
 #define OSUM_WIFI_HW_RESET 1ULL

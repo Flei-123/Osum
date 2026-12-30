@@ -20,6 +20,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 PROGS="sh ls cat echo id whoami sleep wc true false seq svc init ps kill reboot shutdown cp rm mkdir mount odbd bench"
 BLOCKS=16384
 ODBC="python3 -I $ROOT/tools/odbc/odbc.py"
@@ -70,7 +71,7 @@ ok "built (kernel $(stat -c%s "$B/k0.mb") octets, bench $(stat -c%s "$B/bench.el
 # kernel without /proc/bench (counter-proof B)
 if [ ! -f "$B/kold.mb" ]; then
     mkdir -p "$TMPD/old"
-    git archive "${BENCH_OLD_REF:-HEAD}" kernel lib tools editions firn.toolchain 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
+    old_tree "${BENCH_OLD_REF:-HEAD}" "$TMPD/old" kernel lib tools editions firn.toolchain 2>/dev/null
     if [ -z "${BENCH_OLD_REF:-}" ]; then
         sed -i 's|var gb: \[u8; 6\] = "bench\\0"|var gb: [u8; 7] = "nobnch\\0"|' "$TMPD/old/kernel/fs/procfs/pfnode.fi"
         grep -q nobnch "$TMPD/old/kernel/fs/procfs/pfnode.fi" || bad "could not strip /proc/bench from the old tree"

@@ -23,7 +23,7 @@ keep() {
 }
 fin() { keep; echo "LKPI80211-QEMU: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 SHIM=compat/linuxkpi/shim
-PROGS="sh cat echo drvctl sleep ping"
+PROGS="sh cat echo drvctl sleep ping wlanctl"
 SSID_PSK_GOOD='ssid OrientFake\npsk orient-fake-pw1\n'
 SSID_PSK_BAD='ssid OrientFake\npsk wrong-passphrase\n'
 
@@ -39,7 +39,9 @@ mutant_pack() {
 }
 PK_NOBSSID=$(mutant_pack nobssid src/wifi_hw.c '/memcpy(w->bssid/d')
 PK_NOSTA=$(mutant_pack nosta src/wifi_hw.c '/memcpy(w->sta.sta.addr/d')
-[ -d "$PK_OK" ] && [ -d "$PK_NOBSSID" ] && [ -d "$PK_NOSTA" ] && ok "store packages built (good, no-bssid mutant, no-sta-addr mutant)" || { bad "packages"; fin; }
+# every op that runs while a parked wiphy work is half done is reported by the fake driver
+PK_PARK=$(mutant_pack park driver/wifi_fake.c 's/^#define FAKE_WIPHY_PARK_MS 0$/#define FAKE_WIPHY_PARK_MS 60/')
+[ -d "$PK_OK" ] && [ -d "$PK_NOBSSID" ] && [ -d "$PK_NOSTA" ] && ok "store packages built (good, no-bssid mutant, no-sta-addr mutant)" || { bad "packages: $PK_OK $PK_NOBSSID $PK_NOSTA $PK_PARK"; fin; }
 
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/p.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/p.txt"; fin; }
@@ -73,17 +75,33 @@ mkimg() {
     bash tools/mkfsfi/mkfs.sh build "$D/d-$name.img" 20000 /lib/ \
         /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ \
         $(for p in $PROGS; do echo "/bin/$p=$D/bin/$p.elf"; done) \
-        "/t/s.sh=$D/s.sh" "/etc/drvstore.conf=$drvconf" "/etc/wlan.conf=$wconf" $files > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
+        "/t/s.sh=${5:-$D/s.sh}" "/etc/drvstore.conf=$drvconf" "/etc/wlan.conf=$wconf" $files > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
 }
 runvm() {
-    local name=$1
-    timeout 300 qemu-system-x86_64 -accel "$ACC" -smp 1 -kernel "$D/k0.img" -m 512 \
+    local name=$1 limit=${2:-300}
+    timeout "$limit" qemu-system-x86_64 -accel "$ACC" -smp 1 -kernel "$D/k0.img" -m 512 \
         -append "osum vfs nic script=sh /t/s.sh;exit" \
         -serial "file:$D/o-$name.txt" -display none -no-reboot -nic none -device edu \
         -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
     tr -cd '\11\12\15\40-\176' < "$D/o-$name.txt" > "$D/$name.klar"
 }
+RECONNECTS=100
+{
+    echo 'echo ==START=='
+    echo 'sleep 20'
+    for i in $(seq "$RECONNECTS"); do
+        echo 'wlanctl forget'
+        echo 'wlanctl scan &'
+        echo 'wlanctl connect OrientFake orient-fake-pw1'
+        echo 'sleep 3'
+    done
+    echo 'sleep 10'
+    echo 'cat /proc/wlan'
+    echo 'cat /proc/klog'
+    echo 'echo ==END=='
+} > "$D/r.sh"
+mkimg reconnect "$D/conf-both" "$D/good.conf" "$PK_PARK" "$D/r.sh"
 mkimg ok "$D/conf-both" "$D/good.conf" "$PK_OK"
 mkimg badpsk "$D/conf-both" "$D/bad.conf" "$PK_OK"
 mkimg nobssid "$D/conf-both" "$D/good.conf" "$PK_NOBSSID"
@@ -91,7 +109,16 @@ mkimg nosta "$D/conf-both" "$D/good.conf" "$PK_NOSTA"
 mkimg native "$D/conf-native" "$D/good.conf" "$PK_OK"
 mkimg nopkg "$D/conf-both" "$D/good.conf" ""
 for v in ${LKPI80211_SCEN:-ok badpsk nobssid nosta native nopkg}; do runvm $v & done
+runvm reconnect 1500 &
 wait
+R="$D/reconnect.klar"
+has "$R" "==END==" "reconnect: script ran to the end"
+hasnot "$R" "EXCEPTION" "reconnect: no kernel exception"
+JOINS=$(grep -ac "fakeap: m4 ok" "$R")
+[ "$JOINS" -ge "$RECONNECTS" ] && ok "reconnect: $JOINS WPA2 handshakes" || bad "reconnect: only $JOINS handshakes"
+has "$R" "lkpi: fake wiphy work done" "reconnect: wiphy works parked and finished"
+INSIDE=$(grep -ac "ran inside a wiphy work" "$R")
+[ "$INSIDE" = 0 ] && ok "reconnect: no op ran inside a wiphy work" || bad "reconnect: $INSIDE ops ran inside a wiphy work"
 
 for v in ok badpsk nobssid nosta native nopkg; do
     has "$D/$v.klar" "==END==" "$v: script ran to the end"

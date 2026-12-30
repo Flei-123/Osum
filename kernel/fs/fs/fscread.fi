@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import fs.mapview
 import block.blk
 import fs.dirindex
 import mm.fileshare
@@ -69,6 +70,27 @@ fn read_at_wide(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
     return read_blocks(state, ino, off, dst, len, blk.S_SECTORS_WIDE)
 }
 
+// Loads the disk span behind [off, off+len) into a stream buffer with one command, for a caller that then reads it
+// page by page. Pointer blocks sit between the data blocks, so the span is longer than the file range and a fixed
+// window would need a second, mostly wasted command.
+fn prefetch(state: u64, ino: u64, off: u64, len: u64) {
+    let flags: u64 = fscgeom.enter(state)
+    let size: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
+    if off < size && len != 0 {
+        var end: u64 = off + len
+        if end > size {
+            end = size
+        }
+        let first: u64 = file_block(state, ino, off / fscbase.BS, false)
+        let last: u64 = file_block(state, ino, (end - 1) / fscbase.BS, false)
+        // A hole or a fragmented range is left to the per-block reads.
+        if first != 0 && last >= first && last - first < blk.S_SECTORS_MAX {
+            let _ok: bool = ofsj.read_stream_span(state, first, fscgeom.buf_dt(state), last - first + 1)
+        }
+    }
+    fscgeom.leave(state, flags)
+}
+
 fn read_at_cached(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
     return read_blocks(state, ino, off, dst, len, 0)
 }
@@ -89,6 +111,11 @@ fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) ->
     var grp: u64 = 0xFFFFFFFFFFFFFFFF
     var leaf: u64 = 0
     var n: u64 = 0
+    // Paging reads jump between clusters: a whole window loaded just to get a pointer block would be thrown away.
+    var pointer_span: u64 = span
+    if span == blk.S_SECTORS_WIDE {
+        pointer_span = blk.S_HELD_ONLY
+    }
     while n < want {
         let pos: u64 = off + n
         let inb: u64 = pos % fscbase.BS
@@ -106,7 +133,7 @@ fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) ->
                 grp = g
                 leaf = fscmap.leaf_of(state, ino, index, dn)
                 if leaf != 0 {
-                    if !fscfree.read_pointer_block(state, leaf, span) {
+                    if !fscfree.read_pointer_block(state, leaf, pointer_span) {
                         leaf = 0
                     }
                 }
@@ -143,22 +170,13 @@ fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) ->
     return n
 }
 
-// ROUND UNTERBAU: ftruncate() to any size. Growing leaves a hole (a hole reads as zeros). Shrinking first zeroes what lies beyond the
-// new end in the blocks that exist -- otherwise a later growth (or a write past the end) would show the old content again.
+// ROUND UNTERBAU: ftruncate() to any size. Growing leaves a hole (a hole reads as zeros). Shrinking first zeroes what is
+// left of the last block -- otherwise a later growth (or a write past the end) would show the old content again -- and
+// gives every block behind it back.
 fn set_size(state: u64, ino: u64, new_size: u64) -> bool {
     let flags: u64 = fscgeom.lock_only(state)
     blk.wb_begin(state)
-    var ok: bool = true
-    let held: u64 = fscgeom.enter(state)
-    let had_data: bool = new_size == 0 && fscattr.inode_size(state, ino) != 0
-    if had_data {
-        fscentry.file_truncate_run(state, ino)
-        fscattr.touch_mtime(state, ino)
-        fscgeom.leave(state, held)
-    } else {
-        fscgeom.leave(state, held)
-        ok = set_size_run(state, ino, new_size)
-    }
+    let ok: bool = set_size_run(state, ino, new_size)
     let flushed: bool = blk.wb_end(state)
     fscgeom.unlock_only(state, flags)
     pcache.drop_ino(state, ino)
@@ -169,48 +187,41 @@ fn set_size(state: u64, ino: u64, new_size: u64) -> bool {
 
 fn set_size_run(state: u64, ino: u64, new_size: u64) -> bool {
     let flags: u64 = fscgeom.enter(state)
-    let old: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
-    if new_size < old {
-        var bi: u64 = new_size / fscbase.BS
-        let inb: u64 = new_size % fscbase.BS
-        let last: u64 = (old + fscbase.BS - 1) / fscbase.BS
-        if inb != 0 {
-            let b: u64 = file_block(state, ino, bi, false)
-            if b != 0 {
-                if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
-                    fscgeom.leave(state, flags)
-                    return false
-                }
-                octets.zero(fscgeom.buf_dt(state) + inb, fscbase.BS - inb)
-                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
-                    fscgeom.leave(state, flags)
-                    return false
-                }
-            }
-            bi = bi + 1
-        }
-        while bi < last {
-            if ofsj.enabled(state) && ofsj.room(state) < ofsj.STEP_RESERVE {
-                ofsj.chunk(state)
-            }
-            let b: u64 = file_block(state, ino, bi, false)
-            if b != 0 && bi >= fscgeom.directs(state) {
-                octets.zero(fscgeom.buf_dt(state), fscbase.BS)
-                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
-                    fscgeom.leave(state, flags)
-                    return false
-                }
-            }
-            bi = bi + 1
-        }
-        fscfree.free_direct_tail(state, ino, (new_size + fscbase.BS - 1) / fscbase.BS, last)
+    fscentry.reclaim_due(state)
+    var ok: bool = true
+    let old_size: u64 = fscattr.inode_size(state, ino)
+    if old_size < new_size {
+        mapview.cut(state, ino, old_size)
+    } else {
+        mapview.cut(state, ino, new_size)
     }
-    let ok: bool = fscentry.size_write(state, ino, new_size, false)
+    if new_size < old_size {
+        ok = zero_block_tail(state, ino, new_size) && fscentry.release_content(state, ino, new_size)
+    } else {
+        ok = fscentry.size_write(state, ino, new_size, false)
+    }
     if ok {
         fscattr.touch_mtime(state, ino)
     }
     fscgeom.leave(state, flags)
     return ok
+}
+
+// The bytes behind `size` in the block that holds it; nothing to do on a block boundary or in a hole.
+fn zero_block_tail(state: u64, ino: u64, size: u64) -> bool {
+    let inb: u64 = size % fscbase.BS
+    if inb == 0 {
+        return true
+    }
+    let b: u64 = file_block(state, ino, size / fscbase.BS, false)
+    if b == 0 {
+        return true
+    }
+    if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
+        return false
+    }
+    octets.zero(fscgeom.buf_dt(state) + inb, fscbase.BS - inb)
+    return ofsj.write(state, b, fscgeom.buf_dt(state))
 }
 
 fn overwrite_block(state: u64, ino: u64, index: u64) -> u64 {

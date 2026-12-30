@@ -42,11 +42,12 @@ bc_tree_hash() {
     find "$@" -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -c1-64
 }
 
-# bc_common_key FIRNC ROOT_DIR(kernel copy parent) STUFE
+# bc_common_key FIRNC ROOT_DIR(kernel copy parent) STUFE [FLAGS...]
 bc_common_key() {
     local firnc=$1 work=$2 stufe=$3
+    shift 3
     {
-        echo "format=$BC_FORMAT stufe=$stufe"
+        echo "format=$BC_FORMAT stufe=$stufe flags=$*"
         sha256sum "$firnc" | cut -d' ' -f1
         cat "${FIRN_TOOLCHAIN:-/nonexistent}/COMMIT" 2>/dev/null
         (cd "$work" && bc_tree_hash kernel)
@@ -57,17 +58,18 @@ bc_common_key() {
     } | sha256sum | cut -c1-64
 }
 
-# bc_compile FIRNC WORK COMMONKEY ROOT_REL OUT
+# bc_compile FIRNC WORK COMMONKEY ROOT_REL OUT [FLAGS...]   (the flags belong into COMMONKEY too)
 #   compiles WORK/ROOT_REL into OUT with cwd=WORK (relative path), or copies the cached object.
 bc_compile() {
     local firnc=$1 work=$2 ck=$3 rel=$4 out=$5 dir key t0 t1 tmpo
+    shift 5
     t0=$(date +%s%N)
     if dir=$(bc_dir) && [[ -n $ck ]]; then
         key=$(printf '%s %s' "$ck" "$rel" | sha256sum | cut -c1-64)
         if [[ -f $dir/$key.o ]] && cp -f "$dir/$key.o" "$out" 2>/dev/null; then
             touch "$dir/$key.o"
             if [[ ${OSUM_BUILD_CACHE_VERIFY:-0} == 1 ]]; then
-                (cd "$work" && "$firnc" -o "$out.verify" "$rel") || return 1
+                (cd "$work" && "$firnc" "$@" -o "$out.verify" "$rel") || return 1
                 cmp -s "$out" "$out.verify" || { echo "buildcache: VERIFY FAILED for $rel (cached object differs from fresh compile)" >&2; return 1; }
                 rm -f "$out.verify"
             fi
@@ -75,14 +77,14 @@ bc_compile() {
             echo "buildcache: hit  $rel key=${key:0:12} ($(( (t1 - t0) / 1000000 )) ms)" >&2
             return 0
         fi
-        (cd "$work" && "$firnc" -o "$out" "$rel") || return 1
+        (cd "$work" && "$firnc" "$@" -o "$out" "$rel") || return 1
         mkdir -p "$dir" && tmpo=$(mktemp "$dir/.put.XXXXXX") && cp -f "$out" "$tmpo" && mv -f "$tmpo" "$dir/$key.o"
         t1=$(date +%s%N)
         echo "buildcache: miss $rel key=${key:0:12} ($(( (t1 - t0) / 1000000 )) ms)" >&2
         bc_prune "$dir"
         return 0
     fi
-    (cd "$work" && "$firnc" -o "$out" "$rel")
+    (cd "$work" && "$firnc" "$@" -o "$out" "$rel")
 }
 
 # bc_prune DIR: drop the least recently used objects above the size limit.  One pruner at a time and at most every ten

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Where the signed-in person's own files live. The ONE way to name a file in $HOME/config: programs that run
+// as root on the person's behalf (taskbar) resolve to the session's person, not to root.
+profile kernel
+
+import ulib
+import pw
+
+export { home_of_person, config_file, home_file, make_parents }
+
+const NAME_CAP: u64 = 40
+const HOME_CAP: u64 = 120
+const SLASH: u64 = 47
+
+static mut s_config: [u8; 8] = "config/\0"
+
+fn home_of_person(out: u64, max: u64) -> bool {
+    var uid: u64 = ulib.sys(102, 0, 0, 0)
+    if uid == 0 {
+        uid = pw.session_uid()
+    }
+    var name: [u8; 40] = [0 as u8; 40]
+    let n: u64 = (&name[0 as usize]) as u64
+    return pw.name_of_uid(uid, n, NAME_CAP) && pw.home_of_name(n, out, max)
+}
+
+fn length(p: u64) -> u64 {
+    var n: u64 = 0
+    while *((p + n) as *mut u8) != 0 as u8 {
+        n = n + 1
+    }
+    return n
+}
+
+// out = home + "/" + middle + leaf; false when it does not fit.
+fn compose(out: u64, max: u64, middle: u64, leaf: u64) -> bool {
+    if !home_of_person(out, HOME_CAP) {
+        return false
+    }
+    var at: u64 = length(out)
+    if at + 1 + length(middle) + length(leaf) + 1 > max {
+        return false
+    }
+    // root's home is "/", which already ends the directory
+    if at == 0 || *((out + at - 1) as *mut u8) != SLASH as u8 {
+        *((out + at) as *mut u8) = SLASH as u8
+        at = at + 1
+    }
+    at = at + ulib.strcpy(out + at, middle)
+    let _end: u64 = ulib.strcpy(out + at, leaf)
+    return true
+}
+
+fn config_file(leaf: u64, out: u64, max: u64) -> bool {
+    return compose(out, max, (&s_config[0 as usize]) as u64, leaf)
+}
+
+fn home_file(leaf: u64, out: u64, max: u64) -> bool {
+    var none: [u8; 1] = [0 as u8; 1]
+    return compose(out, max, (&none[0 as usize]) as u64, leaf)
+}
+
+// Creates the missing directories above `path`. The path is cut in place and restored; an existing one is fine.
+fn make_parents(path: u64) {
+    var i: u64 = 1
+    while *((path + i) as *mut u8) != 0 as u8 {
+        if *((path + i) as *mut u8) == SLASH as u8 {
+            *((path + i) as *mut u8) = 0 as u8
+            let _made: u64 = ulib.sys(83, path, 493, 0)
+            *((path + i) as *mut u8) = SLASH as u8
+        }
+        i = i + 1
+    }
+}

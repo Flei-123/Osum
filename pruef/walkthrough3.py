@@ -161,12 +161,12 @@ def start_qemu(extra=""):
 
 def menu_open(m, versuche=4):
     for _ in range(versuche):
-        vor = s().count("startmenue auf")
+        vor = s().count("startmenu open")
         vr = s().count("launcher: ready")
         m.klick_auf(18, HEIGHT - 20)
         time.sleep(2.2)
         j = s()
-        if j.count("startmenue auf") > vor or j.count("launcher: ready") > vr:
+        if j.count("startmenu open") > vor or j.count("launcher: ready") > vr:
             return True
     return False
 
@@ -225,7 +225,7 @@ def main():
     merke("2.3", "Startknopf sichtbar", "GEHT" if sb else "GEHT NICHT",
           sb.group(0) if sb else "-")
 
-    if "startmenue zu" not in s()[-4000:]:
+    if "startmenu closed" not in s()[-4000:]:
         m.klick_auf(18, HEIGHT - 20)
         time.sleep(1.8)
     auf = menu_open(m)
@@ -240,18 +240,18 @@ def main():
     time.sleep(1.6)
     b_zu = photo(m, "04-vor-super")
     vor_hk = s().count("taskbar: klinke")
-    vor_auf = s().count("startmenue auf")
+    vor_auf = s().count("startmenu open")
     m.key_press("meta_l")
     time.sleep(2.5)
     b_super = photo(m, "05-nach-super")
     d_super = diff(b_zu, b_super)
     t_now = s()
     hk_kam = t_now.count("taskbar: klinke") > vor_hk
-    auf_kam = t_now.count("startmenue auf") > vor_auf
+    auf_kam = t_now.count("startmenu open") > vor_auf
     merke("2.5", "Startmenue per Super-Taste",
           "GEHT" if (auf_kam and (d_super or 0) > 1.0) else
           ("TEILWEISE" if hk_kam or auf_kam else "GEHT NICHT"),
-          "Klinke=%s 'startmenue auf'=%s  Bildpunkte %s %%"
+          "Klinke=%s 'startmenu open'=%s  Bildpunkte %s %%"
           % (hk_kam, auf_kam, d_super))
 
     merke("2.6", "Netzanzeige / DHCP", "EIGENER LAUF",
@@ -419,7 +419,7 @@ def main():
             # hat in dieser Runde als einziger alle sechs Programme
             # gestartet (gemessen: pid=19 und pid=24 auf der Leitung,
             # sechs `ready`-Meldungen). Ein Versuch, statt fester Pausen
-            # auf ein frisches `taskbar: startmenue auf` zu warten, hat
+            # auf ein frisches `taskbar: startmenu open` zu warten, hat
             # es SCHLECHTER gemacht: die Leiste sagt in diesem Bau immer
             # `auf` und nie `zu` (gemessen: 11 mal `auf`, kein einziges
             # `zu`), also ist diese Meldung als Zustandsanzeige

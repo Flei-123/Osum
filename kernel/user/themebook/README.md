@@ -8,6 +8,9 @@ the running system.
   remove. `account`: copies next to the account's files.
 - `look`: the desktop look of a parsed theme. `state`: writes `/etc/theme.conf` and
   `/etc/taskbar.conf`. `themeconf` (kernel profile): single keys of `theme.conf`.
+- `stylesheet`: `<id>.fss` beside a theme becomes `/etc/style.fss` (checked by `fuiscene/lookfile` when read). It travels
+  with the theme: import, export, "save as", account copy and removal take it along. `theme.conf`
+  records its stamp so running programs notice.
 - `legacy`: presets saved before the shared format (files without a suffix in
   `/etc/themes.local/` and the account folder) become user themes; the old files stay.
 

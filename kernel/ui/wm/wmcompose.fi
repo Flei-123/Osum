@@ -24,6 +24,8 @@ import gfx.ttf
 import gfx.drm.kmspause
 import ui.wm.wmanim
 import ui.wm.wmbase
+import ui.wm.wmbuffer
+import ui.wm.wmcontentdmg
 import ui.wm.wmblur
 import ui.wm.wmblurplan
 import ui.wm.wmcaption
@@ -36,6 +38,7 @@ import ui.wm.wmglass
 import ui.wm.wmicon
 import ui.wm.wmlayout
 import ui.wm.wmpanes
+import libc.cpuid
 import libc.numeric
 import ui.wm.wmmag
 import ui.wmplug
@@ -98,13 +101,6 @@ fn rgn_take(state: u64, out: u64, bx0: u64, by0: u64, bx1: u64, by1: u64) -> u64
     return n
 }
 
-fn win_shm(state: u64, i: u64) -> u64 {
-    if !wmbase.valid(state, i) {
-        return 0
-    }
-    return wmlayout.wg(state, i, wmlayout.W_SHM)
-}
-
 const TAB_MAGIC: u64 = 0x42415457
 
 const TAB_ROW: u64 = 12
@@ -113,6 +109,23 @@ const TAB_HEAD: u64 = 16
 
 fn tab_plain(state: u64, i: u64) -> bool {
     return wmcull.plain_window(state, i)
+}
+
+// Damage words of the window table, one per window SLOT (row word 0, high half): rows move, slots do not.
+const TAB_DMG: u64 = TAB_HEAD + 32 * TAB_ROW
+const TAB_F_PIXEL_ALPHA: u64 = 0x1000000000000
+
+fn tab_publish_damage(state: u64) {
+    let f: u64 = wmlayout.gs(state, wmlayout.S_TABF)
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        var word: u64 = 0
+        if wmlayout.wg(state, i, wmlayout.W_USED) != 0 {
+            word = wmcontentdmg.packed_take(i, wmlayout.wg(state, i, wmlayout.W_W), wmlayout.wg(state, i, wmlayout.W_H))
+        }
+        wmanim.tw(f, TAB_DMG + i, word)
+        i = i + 1
+    }
 }
 
 const CHR_MAGIC: u64 = 0x52484357
@@ -164,7 +177,11 @@ fn tab_publish(state: u64) {
             if wmbase.deko(state, i) && !win_hidden(state, i) {
                 shad = 1
             }
-            wmanim.tw(f, r + 11, (wmlayout.wg(state, i, wmlayout.W_OPAC) & 0xFFFFFFFF) | (plain << 32) | (shad << 33) | wmblurpub.row_bits(state, i))
+            var alpha: u64 = 0
+            if wmbase.pixel_alpha(state, i) {
+                alpha = TAB_F_PIXEL_ALPHA
+            }
+            wmanim.tw(f, r + 11, (wmlayout.wg(state, i, wmlayout.W_OPAC) & 0xFFFFFFFF) | (plain << 32) | (shad << 33) | wmblurpub.row_bits(state, i) | alpha)
 
             let cf: u64 = wmlayout.gs(state, wmlayout.S_CHRF)
             if cf != 0 {
@@ -505,10 +522,7 @@ const PL_F_MULTI: u64 = 16
 const PL_F_DIRECT: u64 = 32
 
 fn pl_core() -> u64 {
-    var v: u64 = 0
-    asm("push rbx\nmov eax, 1\ncpuid\nmov eax, ebx\nshr eax, 24\npop rbx",
-        out("rax") & v, clobber("rcx"), clobber("rdx"))
-    return (v >> 0) & 0xFF
+    return cpuid.ebx(1, 0) >> 24
 }
 
 fn pl_hash(state: u64) -> u64 {
@@ -519,7 +533,7 @@ fn pl_hash(state: u64) -> u64 {
     var h: u64 = 0xCBF29CE484222325
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
-        if win_shm(state, i) != 0 && !win_hidden(state, i) {
+        if wmbuffer.client_shared(state, i) && !win_hidden(state, i) {
             let b: u64 = wmlayout.wg(state, i, wmlayout.W_BUF)
             let n: u64 = wmlayout.wg(state, i, wmlayout.W_BUFBYTES) / 8
             if b != 0 {

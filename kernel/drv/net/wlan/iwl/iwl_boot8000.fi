@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Start of a family-8000 card (8260/8265): INIT image -> ALIVE -> NVM and calibration exchange -> stop -> runtime
+// image -> ALIVE -> configuration. Every step says `iwl: boot2 <step> rc=<n>`, every wait is bounded. After a failure
+// the interrupts of the card are off.
+profile kernel
+
+import drv.net.wlan.iwl.iwl_bootdiag
+import drv.net.wlan.iwl.iwl_cq
+import drv.net.wlan.iwl.iwl_dma
+import drv.net.wlan.iwl.iwl_fwfile
+import drv.net.wlan.iwl.iwl_heldmac
+import drv.net.wlan.iwl.iwl_image
+import drv.net.wlan.iwl.iwl_quirks
+import drv.net.wlan.iwl.iwl_xport
+import lib.kstate
+import lib.modes.modeadhoc
+import lib.modes.words_iwl
+import wlan.iwl_boot
+import wlan.iwl_cmdq
+import wlan.iwl_diag
+import wlan.iwl_fw
+import wlan.iwl_paging
+import wlan.iwl_phydb
+import wlan.iwl_probe
+import wlan.iwl_pwr
+
+export { bounce, start }
+
+// Exchange memory: one command, one answer, the NVM image, the calibration pool, the pending answer of the transport.
+const XB_CMD: u64 = 4096
+const XB_RX: u64 = 4096
+const XB_NVM: u64 = 32768
+const XB_POOL: u64 = 32768
+const XB_RX_OFF: u64 = 4096
+const XB_NVM_OFF: u64 = 8192
+const XB_POOL_OFF: u64 = 8192 + 32768
+const XB_PEND_OFF: u64 = 8192 + 65536
+const XB_PAGES: u64 = 2 + 1 + 16 + 1
+const XB_POLLS: u64 = 16
+const INIT_COMPLETE_WAIT_MS: u64 = 4000
+const CMD_PHY_CONFIGURATION: u64 = 0x6A
+
+// Memory the loader copies the image through, 0 when there is none.
+fn bounce(state: u64) -> u64 { return iwl_dma.take(state, iwl_dma.BOUNCE, iwl_image.BOUNCE_BYTES / iwl_dma.PAGE) }
+
+fn refuse(state: u64, tag: u64, r: i64) -> i64 {
+    iwl_image.say(tag, r)
+    iwl_bootdiag.step(state, iwl_diag.PH_FW_LOAD_INIT)
+    iwl_bootdiag.bad(state, r)
+    return r
+}
+
+fn power(c: *mut iwl_image.Card) -> i64 {
+    var t_pw: [u8; 6] = "power\0"
+    var r: i64 = iwl_pwr.power_up((*c).p)
+    if r == 0 {
+        let _f: i64 = iwl_pwr.start_fw((*c).p)
+        r = iwl_pwr.nic_config((*c).p, (*(*c).f).phy_sku)
+    }
+    if r != 0 { return refuse((*c).state, (&t_pw[0]) as u64, r) }
+    return 0
+}
+
+fn rt_variant(state: u64) -> u64 {
+    return iwl_quirks.flag(state, modeadhoc.M_IWLRT0) | (iwl_quirks.flag(state, modeadhoc.M_IWLRT1) << 1) | (iwl_quirks.flag(state, modeadhoc.M_IWLRT2) << 2)
+}
+
+fn boot_plan(state: u64, f: *mut iwl_fw.FwInfo, xb: u64) -> iwl_boot.Boot {
+    var bt: iwl_boot.Boot = iwl_boot.boot_new(xb, XB_CMD, xb + XB_RX_OFF, XB_RX, xb + XB_NVM_OFF, XB_NVM, xb + XB_POOL_OFF, XB_POOL)
+    if kstate.mode_on(state, words_iwl.M_IWLOLDTYPE) { iwl_phydb.phydb_set_legacy(&bt.db, 1) }
+    bt.polls = XB_POLLS
+    bt.wait_ms = INIT_COMPLETE_WAIT_MS
+    bt.phy_cfg = (*f).phy_sku
+    bt.ev_trig = iwl_fw.fw_calib_ev(f, iwl_fw.CALIB_INIT)
+    bt.fl_trig = iwl_fw.fw_calib_fl(f, iwl_fw.CALIB_INIT)
+    bt.rt_ev_trig = iwl_fw.fw_calib_ev(f, iwl_fw.CALIB_REGULAR)
+    bt.rt_fl_trig = iwl_fw.fw_calib_fl(f, iwl_fw.CALIB_REGULAR)
+    if iwl_fw.fw_tx_ant(f) != 0 { bt.tx_ant = iwl_fw.fw_tx_ant(f) }
+    if iwl_fw.fw_cmd_ver(f, CMD_PHY_CONFIGURATION) == 3 { bt.phy_ver = 3 }
+    bt.rt_var = rt_variant(state)
+    if kstate.mode_on(state, words_iwl.M_IWLOLDINIT) { bt.old_init = 1 }
+    return bt
+}
+
+fn exchange_failed(x: *mut iwl_xport.XCtx) {
+    var t_xe: [u8; 10] = "xport err\0"
+    iwl_image.say((&t_xe[0]) as u64, iwl_xport.xp_last_err(x))
+    iwl_bootdiag.fw_tables(x)
+}
+
+fn init_image(c: *mut iwl_image.Card, bt: *mut iwl_boot.Boot, x: *mut iwl_xport.XCtx) -> i64 {
+    var t_sm: [u8; 9] = "init nvm\0"
+    let _q: i64 = iwl_cq.cq_stage_init((*c).state, (*c).cq, (*c).p)
+    var r: i64 = iwl_image.load(c, iwl_fw.IMG_INIT)
+    if r != 0 { return r }
+    iwl_bootdiag.mark(iwl_diag.ST_NVM)
+    r = iwl_boot.init_stage(bt, iwl_bootdiag.record())
+    iwl_diag.diag_calib_drops(iwl_bootdiag.record(), iwl_cmdq.cq_drops((*c).cq))
+    iwl_image.say((&t_sm[0]) as u64, r)
+    if r != 0 {
+        exchange_failed(x)
+        return r
+    }
+    iwl_heldmac.store(bt, iwl_quirks.bits((*c).state))
+    return 0
+}
+
+fn stop_init(c: *mut iwl_image.Card) -> i64 {
+    var t_st: [u8; 10] = "init stop\0"
+    iwl_pwr.int_disable((*c).p)
+    iwl_bootdiag.mark(iwl_diag.ST_INIT_STOP)
+    let r: i64 = iwl_pwr.stop_master((*c).p)
+    iwl_pwr.sw_reset((*c).p)
+    iwl_image.say((&t_st[0]) as u64, r)
+    return r
+}
+
+fn paging_prepare(c: *mut iwl_image.Card, bt: *mut iwl_boot.Boot) {
+    var pl: iwl_paging.Plan = iwl_paging.plan_new()
+    var rc: i64 = iwl_paging.plan_make((*c).f, &pl)
+    if rc == iwl_paging.PLAN_NONE { return }
+    var region: u64 = 0
+    if rc == 0 {
+        region = iwl_dma.take((*c).state, iwl_dma.PAGING, iwl_paging.plan_pages(&pl))
+        if region == 0 { rc = iwl_fwfile.E_FW_MEM }
+    }
+    if rc != 0 {
+        iwl_diag.diag_paging(iwl_bootdiag.record(), 0, 0, rc)
+        return
+    }
+    iwl_paging.plan_fill(&pl, (*c).blob, region)
+    (*bt).pg_n = pl.n_blk
+    (*bt).pg_last = pl.last_pages
+    (*bt).pg_css = region
+    (*bt).pg_blk = iwl_paging.plan_blk_base(region)
+    iwl_diag.diag_paging(iwl_bootdiag.record(), pl.n_blk, pl.last_pages, 0)
+}
+
+fn runtime_image(c: *mut iwl_image.Card, bt: *mut iwl_boot.Boot, x: *mut iwl_xport.XCtx) -> i64 {
+    iwl_bootdiag.mark(iwl_diag.ST_POWER_RT)
+    var r: i64 = power(c)
+    if r != 0 { return r }
+    let _q: i64 = iwl_cq.cq_stage_init((*c).state, (*c).cq, (*c).p)
+    r = iwl_image.load(c, iwl_fw.IMG_RT)
+    if r != 0 { return r }
+    iwl_bootdiag.mark(iwl_diag.ST_RT_STAGE)
+    paging_prepare(c, bt)
+    r = iwl_boot.rt_stage(bt, iwl_bootdiag.record())
+    if r != 0 { exchange_failed(x) }
+    return r
+}
+
+#[allow_escape]
+fn run_images(c: *mut iwl_image.Card) -> i64 {
+    var t_no: [u8; 11] = "no init fw\0"
+    var t_mem: [u8; 7] = "memory\0"
+    if iwl_fw.fw_sec_count((*c).f, iwl_fw.IMG_INIT) == 0 { return refuse((*c).state, (&t_no[0]) as u64, iwl_fwfile.E_FW_IMAGE) }
+    (*c).scratch = iwl_dma.take((*c).state, iwl_dma.SCRATCH, 1)
+    let xb: u64 = iwl_dma.take((*c).state, iwl_dma.EXCHANGE, XB_PAGES)
+    if (*c).bounce == 0 || (*c).scratch == 0 || xb == 0 { return refuse((*c).state, (&t_mem[0]) as u64, iwl_fwfile.E_FW_MEM) }
+    iwl_bootdiag.watch((*c).p)
+    iwl_bootdiag.mark(iwl_diag.ST_POWER_INIT)
+    var r: i64 = power(c)
+    if r != 0 { return r }
+    var x: iwl_xport.XCtx = iwl_xport.xctx_new((*c).state, (*c).cq as u64, (*c).p as u64, xb + XB_PEND_OFF)
+    var bt: iwl_boot.Boot = boot_plan((*c).state, (*c).f, xb)
+    bt.x = iwl_xport.xport_make(&x)
+    r = init_image(c, &bt, &x)
+    if r != 0 { return r }
+    r = stop_init(c)
+    if r != 0 { return r }
+    return runtime_image(c, &bt, &x)
+}
+
+// `bounce_at` is memory from bounce(); the queues in `cq` are fresh.
+fn start(state: u64, p: *mut iwl_probe.Probe, f: *mut iwl_fw.FwInfo, blob: u64, bounce_at: u64, cq: *mut iwl_cmdq.Cq) -> i64 {
+    var c: iwl_image.Card = iwl_image.Card { state: state, p: p, f: f, cq: cq, blob: blob, bounce: bounce_at, scratch: 0 }
+    let r: i64 = run_images(&c)
+    if r != 0 { iwl_pwr.int_disable(p) }
+    return r
+}

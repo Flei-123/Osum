@@ -6,7 +6,7 @@ import libc.octets
 
 export {
     DATA_QUEUE, AUX_QUEUE, TX_FIFO_MCAST, SCD_CFG_LEN, SCD_ACTION_DISABLE, SCD_ACTION_ENABLE, TX_FIFO_BE, TID_ALL, BC_TABLE_BYTES, BC_DUP_BELOW,
-    QUEUE_MSK_LEGACY, DATA_PATH_GROUP, CMD_DQA_ENABLE, DQA_LEN, queue_msk_of, mvm_dqa_enable, mvm_scd_cfg, mvm_scd_cfg_fifo, bc_entry, bc_entry_bytes, bc_store, scd_cfg_check
+    QUEUE_MSK_LEGACY, DATA_PATH_GROUP, CMD_DQA_ENABLE, DQA_LEN, CMD_TXPATH_FLUSH, TX_FLUSH_LEN, mvm_tx_flush, queue_msk_of, mvm_dqa_enable, mvm_scd_cfg, mvm_scd_cfg_fifo, bc_entry, bc_entry_bytes, bc_store, scd_cfg_check
 }
 
 const DATA_QUEUE: u64 = 4
@@ -24,6 +24,9 @@ const SCD_WINDOW: u64 = 64
 const DATA_PATH_GROUP: u64 = 5
 const CMD_DQA_ENABLE: u64 = 0x00
 const DQA_LEN: u64 = iwl_buf.HDR + 4
+const CMD_TXPATH_FLUSH: u64 = 0x1E
+const TX_FLUSH_LEN: u64 = iwl_buf.HDR + 8
+const DUMP_TX_FIFO_FLUSH: u64 = 2
 
 fn queue_msk_of(q: u64) -> u64 { return 1 << q }
 
@@ -53,11 +56,22 @@ fn mvm_scd_cfg_fifo(a: u64, qid: u64, slot: u64, sta_id: u64, tid: u64, queue: u
     return SCD_CFG_LEN
 }
 
+// TXPATH_FLUSH v1: the firmware answers every frame in the queues of `queue_msk` without sending it.
+fn mvm_tx_flush(a: u64, qid: u64, slot: u64, queue_msk: u64) -> u64 {
+    octets.zero(a, TX_FLUSH_LEN)
+    iwl_buf.hdr(a, CMD_TXPATH_FLUSH, qid, slot)
+    octets.st32(a, iwl_buf.HDR, queue_msk)
+    octets.st16(a, iwl_buf.HDR + 4, DUMP_TX_FIFO_FLUSH)
+    return TX_FLUSH_LEN
+}
+
 fn scd_cfg_check(a: u64, n: u64, aggregate_max: u64) -> bool {
     let h: u64 = iwl_buf.HDR
     if n != SCD_CFG_LEN { return false }
     if octets.ld8(a, h + 3) >= 32 { return false }
     if octets.ld8(a, h + 4) > 1 { return false }
+    // Linux names only the queue when it switches one off.
+    if octets.ld8(a, h + 4) != SCD_ACTION_ENABLE { return true }
     if octets.ld8(a, h + 5) > aggregate_max { return false }
     if octets.ld8(a, h + 6) > 7 { return false }
     if octets.ld8(a, h + 7) != SCD_WINDOW { return false }

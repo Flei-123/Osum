@@ -5,16 +5,16 @@ import gfx.fb
 import lib.kstate
 import lib.kstate.ksio
 import lib.kstate.ksproc
-import mm.mmframe
 import sched.sched
 import sched.taskconst
 import sched.taskslot
 import serial
 import sched.time
 import fs.unixsock
-import drv.gpu.vgpu.vgpu3dwmdmg
+import ui.wm.wmcontentdmg
 import ui.wm.wmanim
 import ui.wm.wmbase
+import ui.wm.wmbuffer
 import ui.wm.wmcompose
 import ui.wm.wmcore
 import ui.wm.wmdamage
@@ -35,7 +35,7 @@ fn attach_buf(state: u64, i: u64, sbase: u64, sbytes: u64, sidx: u64) -> bool {
         return true
     }
 
-    if wmlayout.wg(state, i, wmlayout.W_SHM) == 0 && wmlayout.wg(state, i, wmlayout.W_BUF) != 0 && !wmcore.resize_clear_an(state) {
+    if !wmbuffer.client_shared(state, i) && wmlayout.wg(state, i, wmlayout.W_BUF) != 0 && !wmcore.resize_clear_an(state) {
         let cb: u64 = wmlayout.wg(state, i, wmlayout.W_W) * wmlayout.wg(state, i, wmlayout.W_H) * 4
         if cb <= wmlayout.wg(state, i, wmlayout.W_BUFBYTES) {
             wmdraw.copy_words(sbase, wmlayout.wg(state, i, wmlayout.W_BUF), cb / 8)
@@ -46,16 +46,9 @@ fn attach_buf(state: u64, i: u64, sbase: u64, sbytes: u64, sidx: u64) -> bool {
             }
         }
     }
-    if wmlayout.wg(state, i, wmlayout.W_SHM) != 0 {
-        unixsock.shm_unref(state, wmlayout.wg(state, i, wmlayout.W_SHM) - 1)
-    } else if wmlayout.wg(state, i, wmlayout.W_BUF) != 0 {
-        mmframe.frame_free_run(state, wmlayout.wg(state, i, wmlayout.W_BUF), wmlayout.wg(state, i, wmlayout.W_BUFBYTES) / mmframe.FRAME_SIZE)
-    }
-    unixsock.shm_ref(state, sidx)
+    wmbuffer.release(state, wmlayout.wg(state, i, wmlayout.W_SHM))
     wmshared.wm_note(state, 2, i, sbytes)
-    wmlayout.wsv(state, i, wmlayout.W_SHM, sidx + 1)
-    wmlayout.wsv(state, i, wmlayout.W_BUF, sbase)
-    wmlayout.wsv(state, i, wmlayout.W_BUFBYTES, sbytes)
+    wmbuffer.publish(state, i, wmbuffer.adopt(state, sidx))
     wmlayout.ss(state, wmlayout.S_SH_ATT, wmlayout.gs(state, wmlayout.S_SH_ATT) + 1)
     wmdamage.damage_win(state, i)
     return true
@@ -78,7 +71,7 @@ fn damage_rect(state: u64, i: u64, x: u64, y: u64, w: u64, h: u64) -> u64 {
     if y + bh > wh {
         bh = wh - y
     }
-    vgpu3dwmdmg.note_rect(state, i, x, y, bw, bh)
+    wmcontentdmg.note_rect(state, i, x, y, bw, bh)
     let sx: i64 = wmbase.win_x(state, i) + wmbase.inx(state, i) as i64 + x as i64
     let sy: i64 = wmbase.win_y(state, i) + wmbase.iny(state, i) as i64 + y as i64
     if wmlayout.gs(state, wmlayout.S_PL_ON) != 0 {
@@ -204,6 +197,21 @@ fn cp_present(state: u64, me: u64) -> u64 {
     }
     wmpresent.cp_unlock(state)
     return px
+}
+
+// Publishes the window table together with what changed inside each window since the last take. One step under the
+// compose lock: a change made after it lands in the next take, none is lost between table and damage.
+fn cp_take(state: u64, me: u64) -> u64 {
+    if wmlayout.gs(state, wmlayout.S_CP_TASK) != me + 1 {
+        return CP_NOT
+    }
+    if wmpageobj.tab_object(state) >= unixsock.USHM_MAX || !wmpresent.cp_lock(state) {
+        return CP_BUSY
+    }
+    wmcompose.tab_publish(state)
+    wmcompose.tab_publish_damage(state)
+    wmpresent.cp_unlock(state)
+    return wmlayout.gs(state, wmlayout.S_TABSEQ)
 }
 
 fn cp_wait(state: u64, me: u64, seen: u64, ms: u64) -> u64 {
@@ -345,7 +353,7 @@ fn flush_win(state: u64, i: u64) {
     if !wmbase.valid(state, i) {
         return
     }
-    vgpu3dwmdmg.note_full(state, i)
+    wmcontentdmg.note_full(state, i)
 
     if wmcompose.win_hidden(state, i) && !fb.nohidskip_an(state) {
         return

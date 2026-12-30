@@ -7,6 +7,7 @@ trusted-key policy compiled into every kernel (`lib/modpolicy/policydata.fi`).
 - `build.sh <out.omod> --source <file.fi> [--seed FILE]` — compile one module and sign it (`mkomod.py build`; extra options go to it, e.g. `--flip-sig`).
 - `mkomod.py` — `.omod` container + Ed25519 signature; `show` prints a file.
 - `mksperre.py` — signed `/lib/omod.sperre` revocation list.
+- `resign.py <out> <package>...` — re-signs driver packages with the release key (see rollout below).
 - `mkpolicy.py <out> --profile release|transition|test` — trusted keys (`keys.<profile>`) + `banfloor.txt` -> policy. Release refuses keys from `keys.revoked`. Called by `tools/build-kernel.sh` (`--key-profile`).
 - `signkey.py seed dev|release | default-seed | pub <seed>` — where the private seeds live.
 
@@ -19,13 +20,22 @@ trusted-key policy compiled into every kernel (`lib/modpolicy/policydata.fi`).
   `keys.transition` = dev + old delivery + release, no testmode (device rollout step, see below).
 
 ## Device rollout after the rotation
-Devices running a kernel from before the rotation trust only the dev and old delivery keys, so a
-release-signed module does not load there, and a release kernel rejects their dev-signed modules.
-1. OTA a `transition` kernel (`OSUM_KEY_PROFILE=transition bash tools/ota/feed-dev.sh ...`): old modules keep working.
-2. Publish the re-signed (release key) module/driver packages; the transition kernel accepts them.
-3. OTA a `release` kernel (default of `feed-dev.sh`); from then on the dev key is dead on that device.
+Devices running a kernel from before the rotation trust only the dev and old delivery keys, so a release kernel
+rejects their dev-signed driver packages. One update carries both halves:
+1. Get every driver package installed on the devices (a directory per package, as in `/lib/drivers/<name>`).
+2. `python3 tools/module/resign.py <driver-dir> <package>... --seed <release.seed>` checks each package against the
+   keys of `keys.transition` and writes the re-signed copy into `<driver-dir>/<name>/`.
+3. Publish the `release` kernel with those packages (`FEED_DRIVERS=<driver-dir> bash tools/ota/feed-dev.sh ...`, the one
+   way driver packages travel, see `kernel/user/ota/apply/`): the old device renews the packages it has, accepts the
+   update (feed signing is a separate key), and after the confirmed trial boot only the release key loads.
+   A rolled back trial restores the old kernel together with the old packages. Packages that feed-dev builds itself are
+   already signed with the module seed of the build.
+A package left out is rejected afterwards; `--key-profile transition` (dev + old delivery + release)
+is the fallback when the installed packages of a device are unknown.
 
 ## Tests
 - Gate `drvpolicy` (`tools/drvpolicy/run.sh`): key files, no tracked seed, release kernel rejects an
   old-seed module and accepts a release-signed one, testmode=1 ignored on release, honoured on test.
+- `OSU_SECS=30 bash tools/osupdate/run.sh` (`tools/osupdate/sec_keyrotate.sh`): old device -> real update -> only the
+  release key is trusted.
 - Gates `module`, `drvstore`, `drvtest`, `testmark`, `fonts` sign with the dev seed under the test profile.

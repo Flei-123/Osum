@@ -15,7 +15,7 @@ lu_stub() { # name
 }
 
 lu_old_tree() { # ref
-    mkdir -p "$D/old" && git archive "$1" boot kernel lib | tar -x -C "$D/old"
+    old_tree "$1" "$D/old" boot kernel lib
 }
 
 lu_loaders() {

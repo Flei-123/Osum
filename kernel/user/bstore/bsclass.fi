@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// WHAT MAY TRAVEL (docs/BACKUP-SECRETS.md). The table lives in the program, not on the
+// stick: a policy an attacker can edit is not a policy.
+
+import ulib
+import libc.text
+import machineid
+
+export { CLASS_PLAIN, CLASS_SECRET, CLASS_NEVER, class_of, class_in_tree, class_char, class_of_char }
+
+// Ordered by strictness, class_in_tree relies on it.
+const CLASS_PLAIN: u64 = 0
+const CLASS_SECRET: u64 = 1
+const CLASS_NEVER: u64 = 2
+
+const SLASH: u8 = 47
+
+fn byte(p: u64, i: u64) -> u8 {
+    return *((p + i) as *mut u8)
+}
+
+// `p` is `dir` itself or lies below it.
+fn under(p: u64, dir: u64) -> bool {
+    var i: u64 = 0
+    while byte(dir, i) != 0 as u8 {
+        if byte(p, i) != byte(dir, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return byte(p, i) == 0 as u8 || byte(p, i) == SLASH
+}
+
+// `tail` starts with '/', so only whole path components match.
+fn ends_with(p: u64, tail: u64) -> bool {
+    let n: u64 = text.length(p)
+    let m: u64 = text.length(tail)
+    return n >= m && ulib.streq(p + (n - m), tail)
+}
+
+// `dir` starts with '/' and names a directory at any depth.
+fn within(p: u64, dir: u64) -> bool {
+    var i: u64 = 0
+    while byte(p, i) != 0 as u8 {
+        if byte(p, i) == SLASH && under(p + i, dir) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn never_path(p: u64) -> bool {
+    var d_dev: [u8; 8] = "/device\0"
+    var d_ses: [u8; 15] = "/state/session\0"
+    var f_devkey: [u8; 12] = "/device.key\0"
+    var f_token: [u8; 13] = "/local.token\0"
+    var f_remote: [u8; 25] = "/freeviewer/identity.txt\0"
+    // A PIN has so few digits that its hash is as good as the PIN, and it only means something on this device.
+    var f_pin: [u8; 9] = "/etc/pin\0"
+    if under(p, (&d_dev[0]) as u64) || under(p, (&d_ses[0]) as u64) || ulib.streq(p, machineid.path()) {
+        return true
+    }
+    return ends_with(p, (&f_devkey[0]) as u64) || ends_with(p, (&f_token[0]) as u64) || ends_with(p, (&f_remote[0]) as u64) || ends_with(p, (&f_pin[0]) as u64)
+}
+
+// Credential files are matched by name, so that a backup of any sub-directory still knows them.
+fn credential_file(p: u64) -> bool {
+    var f_conf: [u8; 11] = "/wlan.conf\0"
+    var f_prof: [u8; 15] = "/wlan.profiles\0"
+    var f_eap: [u8; 10] = "/wlan.eap\0"
+    var f_esp: [u8; 10] = "/wlan.cnf\0"
+    var f_remote: [u8; 16] = "/xremote.secret\0"
+    var f_host: [u8; 22] = "/ssh_host_ed25519_key\0"
+    var f_odb: [u8; 11] = "/odb.token\0"
+    var f_dbg: [u8; 14] = "/dbgsrv.token\0"
+    var f_shadow: [u8; 12] = "/etc/shadow\0"
+    // pw.set_shadow keeps the previous file and builds the next one beside it: same hashes.
+    var f_shold: [u8; 16] = "/etc/shadow.alt\0"
+    var f_shnew: [u8; 16] = "/etc/shadow.neu\0"
+    return ends_with(p, (&f_conf[0]) as u64) || ends_with(p, (&f_prof[0]) as u64) || ends_with(p, (&f_eap[0]) as u64)
+        || ends_with(p, (&f_esp[0]) as u64) || ends_with(p, (&f_remote[0]) as u64) || ends_with(p, (&f_host[0]) as u64)
+        || ends_with(p, (&f_odb[0]) as u64) || ends_with(p, (&f_dbg[0]) as u64) || ends_with(p, (&f_shadow[0]) as u64)
+        || ends_with(p, (&f_shold[0]) as u64) || ends_with(p, (&f_shnew[0]) as u64)
+}
+
+fn class_of(p: u64) -> u64 {
+    var d_vault: [u8; 9] = "/secrets\0"
+    var d_vpn: [u8; 17] = "/config/vpn/keys\0"
+    var d_ssh: [u8; 6] = "/.ssh\0"
+    if never_path(p) {
+        return CLASS_NEVER
+    }
+    if under(p, (&d_vault[0]) as u64) || under(p, (&d_vpn[0]) as u64) || within(p, (&d_ssh[0]) as u64) {
+        return CLASS_SECRET
+    }
+    if credential_file(p) {
+        return CLASS_SECRET
+    }
+    return CLASS_PLAIN
+}
+
+// A file counts with the stricter of its place in the backed up tree and its real place.
+fn class_in_tree(full: u64, relative: u64) -> u64 {
+    let a: u64 = class_of(full)
+    let b: u64 = class_of(relative)
+    if a > b {
+        return a
+    }
+    return b
+}
+
+// One letter for the snapshot line, so that a person reading `S-...` with `cat` can see it.
+fn class_char(c: u64) -> u64 {
+    if c == CLASS_SECRET {
+        return 115 // 's'
+    }
+    if c == CLASS_NEVER {
+        return 110 // 'n'
+    }
+    return 100 // 'd', for data
+}
+
+fn class_of_char(c: u64) -> u64 {
+    if c == 115 {
+        return CLASS_SECRET
+    }
+    if c == 110 {
+        return CLASS_NEVER
+    }
+    return CLASS_PLAIN
+}

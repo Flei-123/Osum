@@ -30,6 +30,19 @@ if FIRNLIB="$PWD/lib" $FC --profile=app tools/power/host.fi -o "$T/host" > "$T/h
 else
     bad "host.fi does not build"; grep -v '^warning' "$T/host.build" | head -20
 fi
+echo "== 1b. host test of the low-battery decision, with mutants that must turn it red =="
+lowbatt_host() { FIRNLIB="$1" $FC --profile=app tools/power/lowbatt_host.fi -o "$T/lowbatt" > "$T/lowbatt.build" 2>&1 && "$T/lowbatt" > "$T/lowbatt.out"; }
+if lowbatt_host "$PWD/lib"; then
+    ok "lowbatt_host.fi: $(tail -1 "$T/lowbatt.out")"
+else
+    bad "lowbatt_host.fi"; grep -v '^warning' "$T/lowbatt.build" | head -10; grep '^FAIL' "$T/lowbatt.out" | head -10
+fi
+for mutant in 's/^const HOLD_MS: u64 = .*/const HOLD_MS: u64 = 0/' 's/^const JUMP_POINTS: u64 = .*/const JUMP_POINTS: u64 = 100/' 's/var keep: bool = (\*s).present \&\& !(\*s).mains/var keep: bool = true/'; do
+    rm -rf "$T/mutant"; cp -r lib "$T/mutant"; sed -i "$mutant" "$T/mutant/power/lowbatt.fi"
+    if cmp -s lib/power/lowbatt.fi "$T/mutant/power/lowbatt.fi"; then bad "mutant did not apply: $mutant"
+    elif lowbatt_host "$T/mutant"; then bad "mutant stays green: $mutant"
+    else ok "mutant goes red: $mutant"; fi
+done
 echo "== 2. kernel-profile compile checks =="
 for f in lib/power/policy.fi lib/power/mwait.fi lib/fui/traypower.fi kernel/user/powerd.fi; do
     printf 'profile kernel\n' > "$T/k.fi"
@@ -48,7 +61,8 @@ for k in lid_bat lid_ac screen_bat screen_ac standby_bat standby_ac profile_bat 
         && ok "key $k: in the schema and read by policy.fi" || bad "key $k: schema and policy.fi disagree"
 done
 grep -q 'powerd' tools/usbimg/build.sh && ok "powerd is in the image program list" || bad "powerd missing in tools/usbimg/build.sh"
-grep -q '/bin/powerd' kernel/user/glogin.fi && ok "glogin starts powerd" || bad "glogin does not start powerd"
+grep -qF 'powerd:*:respawn:/bin/powerd' kernel/user/init.fi && ok "init starts powerd as a system service" || bad "init does not start powerd"
+grep -q '/bin/powerd' kernel/user/glogin.fi && bad "glogin starts a second powerd again" || ok "glogin no longer starts powerd"
 echo "== 4. kernel entries =="
 grep -qa 'const PS_BLANKAFTER' kernel/sys/syssvc.fi && grep -qa 'fn set_blank_after' kernel/pwr/pwr.fi && ok "PS_BLANKAFTER / pwr.set_blank_after" || bad "PS_BLANKAFTER missing"
 grep -qa 'const PS_INJECT' kernel/sys/syssvc.fi && grep -q 'fn inject' kernel/acpi/acpiev.fi && ok "PS_INJECT / acpiev.inject" || bad "PS_INJECT missing"
@@ -115,14 +129,14 @@ echo ==FULL==
 powerd inject 1 100 0 1
 sleep -m 1200
 powerd status
-echo ==LIDAC==
-powerd inject 0 100 0 1
-sleep -m 1500
-echo ==SVC==
-cat /run/svc.cmd
 echo ==BACKBAT==
 powerd inject 1 60 1 0
 sleep -m 1500
+echo ==LIDAC==
+powerd inject 1 100 0 1
+sleep -m 1200
+powerd inject 0 100 0 1
+sleep -m 6000
 echo ==END==
 SCRIPT
 bash tools/mkfsfi/mkfs.sh build "$T/disk.img" 20000 /bin/ /etc/ /run/ /tmp/ /t/ "/etc/power.conf=$T/power.conf" \
@@ -134,6 +148,7 @@ timeout 240 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -kernel "$K" -m 512 \
     -serial "file:$T/ser.txt" -display none -no-reboot \
     -drive "file=$T/disk.img,format=raw,if=ide,index=0" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
+lid_rc=$?
 tr -cd '\11\12\15\40-\176' < "$T/ser.txt" | tr -d '\r' > "$T/ser.klar" 2>/dev/null
 if [ -n "${POWER_KEEP:-}" ]; then cp "$T/ser.klar" "$POWER_KEEP"; fi
 has() { grep -qaF -- "$1" "$T/ser.klar" && ok "$2" || bad "$2 -- '$1' missing"; }
@@ -149,12 +164,13 @@ chk BAT5 LIDBAT "tray=5" "5 % on battery -> tray state 'critical'"
 chk BAT5 LIDBAT "battery critical" "tooltip says 'battery critical'"
 chk CHARGING FULL "tray=2" "mains + charging -> tray state 'charging'"
 chk CHARGING FULL "ac=1" "mains adapter seen (_PSR)"
-chk FULL LIDAC "tray=3" "mains, full -> tray state 'plugged'"
+chk FULL BACKBAT "tray=3" "mains, full -> tray state 'plugged'"
 chk LIDBAT CHARGING "powerd: lid closed mains=0 action=nothing" "lid closed on battery -> action 'nothing'"
 chk LIDBAT CHARGING "powerd: lid opened mains=0" "lid opened is seen"
-chk LIDAC SVC "powerd: lid closed mains=1 action=shutdown" "lid closed on mains -> action 'shutdown'"
-chk SVC BACKBAT "shutdown" "shutdown action wrote 'shutdown' to /run/svc.cmd"
-chk BACKBAT END "powerd: source mains=0" "mains unplugged -> battery source applied again"
+chk BACKBAT LIDAC "powerd: source mains=0" "mains unplugged -> battery source applied again"
+chk LIDAC END "powerd: lid closed mains=1 action=shutdown" "lid closed on mains -> action 'shutdown'"
+[ "$lid_rc" = 0 ] && ! grep -aq '^==END==' "$T/ser.klar" && ok "action 'shutdown' powers the machine off, like the power menu" \
+    || bad "action 'shutdown' did not power off (qemu rc=$lid_rc)"
 grep -aq "powerd: standby after idle" "$T/ser.klar" && bad "idle standby fired although standby_bat=0" || ok "standby_bat=0 -> no idle standby"
 # second boot: idle timer (standby_bat=6 seconds, no input at all)
 cp "$T/power.conf" "$T/power1.conf"

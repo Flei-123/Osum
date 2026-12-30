@@ -11,12 +11,11 @@ differences divided by the commit count. With `check` the thresholds of the zero
 import re
 import sys
 
-WIDTH, HEIGHT = 400, 300
 SMALL, SCATTER = 32, 16
+LAYER_BLITS_MAX = 64  # one middle block plus the rows of two 12 px corner radii, with room for a split per side
 # Three rectangles plus the one self-healing full commit wayd makes every 240 commits (wl_damage.FULL_EVERY), 5 % slack.
-SCATTER_PX_MAX = (3 * SCATTER * SCATTER + WIDTH * HEIGHT / 100) * 1.05
 CULLED_MIN_PX = 500  # of the 1024 px a small commit damages; the rest sits in the corner margin the cull keeps clear
-PHASES = ("full", "small", "scatter")
+PHASES = ("full", "small", "scatter", "layer_full", "layer_small")
 
 
 def read_log(path):
@@ -49,9 +48,11 @@ def report(snaps, facts):
         if row is None:
             print("MISSING phase %s" % phase)
             continue
-        print("%-8s blits/commit %.2f  copied px/commit %.0f  composes/commit %.2f  copy us %.1f  compose us %.1f  frame us %.1f  culled px %.0f"
+        print("%-11s blits/commit %.2f  copied px/commit %.0f  composes/commit %.2f  copy us %.1f  compose us %.1f  "
+              "frame us %.1f  culled px %.0f  commit ms %.2f"
               % (phase, row["blit.calls"], row["blit.px"], row["blit.composes"], row["blit.copy_us"],
-                 row["blit.compose_us"], row["comp.us"], row["comp.culled_px"]))
+                 row["blit.compose_us"], row["comp.us"], row["comp.culled_px"],
+                 facts.get(phase + ".ms", 0) / facts[phase + ".commits"]))
     if "paced.frames" in facts and facts.get("paced.ms"):
         print("paced    %d callbacks in %d ms = %.1f per second" % (facts["paced.frames"], facts["paced.ms"],
                                                                   facts["paced.frames"] * 1000.0 / facts["paced.ms"]))
@@ -72,12 +73,19 @@ def check(table, facts):
     if not (full and small and scatter):
         verdict("all three phases measured", False)
         return 1
+    width, height = facts.get("width", 0), facts.get("height", 0)
+    scatter_px_max = (3 * SCATTER * SCATTER + width * height / 100) * 1.05
+    layer = table["layer_full"]
+    verdict("an ARGB layer with rounded corners is copied as row blocks, not painted pixel by pixel (%.0f px)"
+            % (layer["blit.px"] if layer else 0), bool(layer) and layer["blit.px"] >= width * height * 0.99)
+    verdict("the plain rows of that layer leave as blocks, only the corner rows are split (%.0f blits)"
+            % (layer["blit.calls"] if layer else -1), bool(layer) and layer["blit.calls"] <= LAYER_BLITS_MAX)
     verdict("full damage copies the whole surface once (%.0f px)" % full["blit.px"],
-            WIDTH * HEIGHT * 0.99 <= full["blit.px"] <= WIDTH * HEIGHT * 1.01)
+            width * height * 0.99 <= full["blit.px"] <= width * height * 1.01)
     verdict("small damage copies only the rectangle (%.0f px)" % small["blit.px"],
             small["blit.px"] <= SMALL * SMALL * 1.5)
     verdict("scattered damage copies only the three rectangles (%.0f px)" % scatter["blit.px"],
-            scatter["blit.px"] <= SCATTER_PX_MAX)
+            scatter["blit.px"] <= scatter_px_max)
     verdict("one compose per commit (%.2f)" % scatter["blit.composes"], scatter["blit.composes"] <= 1.05)
     verdict("an opaque window over the damage: no desktop or lower window painted (%.0f px culled per commit)"
             % small["comp.culled_px"], small["comp.culled_px"] >= CULLED_MIN_PX)

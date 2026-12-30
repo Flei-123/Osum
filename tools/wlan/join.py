@@ -89,7 +89,7 @@ def ref_assoc(ch, ssid=SSID):
 
 def scenario(pw=PW, ap_pw=PW, beacon="ok", auth=0, assoc=0, skip=(), tamper_m3=False,
              ack_art=5, dhcp_key=None, ssid_beacon=SSID, offer_xid=XID, offer_art=2, stale_offer=False,
-             multi_addr=False, late_offer=False):
+             multi_addr=False, late_offer=False, auth_from=1):
     pmk_ap = pmk_aus_psk(ap_pw, SSID)
     pmk_dev = pmk_aus_psk(pw, SSID)
     ap = Authenticator(SSID, ap_pw, BSSID, MAC, anonce=ANONCE, gtk=GTK,
@@ -125,7 +125,8 @@ def scenario(pw=PW, ap_pw=PW, beacon="ok", auth=0, assoc=0, skip=(), tamper_m3=F
         parts["m1"] = b""
     line = "join %s %s %s %s %s %s %s %s %s %s %s" % (
         SSID.hex(), pmk_dev.hex(), SNONCE.hex(), hx(b), hx(parts["auth"]), hx(parts["assoc"]),
-        hx(parts["m1"]), hx(parts["m3"]), hx(parts["offer"]), hx(parts["ack"]), "02" if late_offer else "01" if stale_offer else "00")
+        hx(parts["m1"]), hx(parts["m3"]), hx(parts["offer"]), hx(parts["ack"]),
+        "02" if late_offer else "01" if stale_offer else {1: "00", 3: "03", None: "04"}[auth_from])
     return line.strip(), zp, tk
 
 
@@ -174,7 +175,7 @@ def eapol_of(frame):
 def check_all():
     names = ["good", "wrong_pw", "auth_denied", "assoc_denied", "no_beacon", "other_ssid", "no_assoc",
              "no_m1", "no_m3", "bad_m3_mic", "open_net", "no_offer", "nak", "foreign_dhcp", "wrong_xid", "ack_as_offer", "stale_offer",
-             "multi_addr", "late_offer"]
+             "multi_addr", "late_offer", "third_auth", "deaf_ap"]
     scs = {
         "good": scenario(),
         "wrong_pw": scenario(pw=b"falschespasswort"),
@@ -195,6 +196,8 @@ def check_all():
         "stale_offer": scenario(stale_offer=True),
         "multi_addr": scenario(multi_addr=True),
         "late_offer": scenario(late_offer=True),
+        "third_auth": scenario(auth_from=3),
+        "deaf_ap": scenario(auth_from=None),
     }
     out = run([scs[n][0] for n in names])
     runs = split_runs(out)
@@ -208,8 +211,9 @@ def check_all():
     g = r["good"]
     ok(g.rc == 0 and g.detail == 0, "join returns 0")
     ok(g.nets == 1 and g.may == 1, "one network found, data allowed")
-    want_ids = [0x18, 0x08, 0x28, 0x2B, 0x0C, 0x0D, 0x08, 0x18, 0x28, 0x29, 0x1C, 0x1C, 0x18, 0x28, 0x2C, 0x77, 0xA9, 0x1C, 0x1C, 0x1C, 0x1C, 0x1C]
-    ok(g.ids == want_ids, "command sequence %s" % " ".join("%02x" % i for i in g.ids))
+    to_first_auth = [0x18, 0x08, 0x28, 0x2B, 0x0C, 0x0D, 0x08, 0x18, 0x28, 0x29, 0x1C]
+    associated = [0x18, 0x28, 0x2C, 0x77, 0xA9]
+    ok(g.ids == to_first_auth + [0x1C] + associated + [0x1C] * 5, "command sequence %s" % " ".join("%02x" % i for i in g.ids))
     ok(g.keys == 0, "software crypto: no key sent to firmware")
     ok(len(g.tx) == 7, "seven frames transmitted (auth, assoc, M2, M4, DHCP discover, DHCP request, data)")
     if len(g.tx) == 7:
@@ -248,6 +252,15 @@ def check_all():
     ok(g.dhcp is not None and g.dhcp["mask"] == ip2i("255.255.255.0") and g.dhcp["gw"] == ip2i("192.168.0.1")
        and g.dhcp["kind"] == 5, "DHCP lease: mask, gateway, ACK")
     ok(g.send > 0 and len(g.tx) == 7 and g.tx[6][1] & 0x40 != 0, "data frame goes out protected after the join")
+
+    print("== air time for every auth frame ==")
+    another_auth = [0x29, 0x29, 0x1C]
+    t = r["third_auth"]
+    ok(t.rc == 0 and t.may == 1, "the access point answers the third auth frame only: joined")
+    ok(t.ids[:len(to_first_auth) + 7] == to_first_auth + another_auth * 2 + [0x1C],
+       "each further auth frame gets a new time event, the association uses the last one: %s" % " ".join("%02x" % i for i in t.ids))
+    f = r["deaf_ap"]
+    ok(f.rc == -105 and f.ids == to_first_auth + another_auth * 2, "an access point without answers: timeout after three frames, each with air time")
 
     print("== counter checks ==")
     w = r["wrong_pw"]

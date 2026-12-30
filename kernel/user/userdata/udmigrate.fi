@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Sign-in, still root: personal data that used to sit in system folders moves into the person's home, once.
+// Nothing is removed before its copy has been read back; an existing new file wins and the old one stays.
+profile kernel
+
+import ulib
+import userdata.udpath
+
+export { run }
+
+const SYS_CHMOD: u64 = 90
+const SYS_CHOWN: u64 = 92
+const PRIVATE: u64 = 384
+const PRIVATE_DIR: u64 = 448
+const WRITE_NEW: u64 = 577
+const DATA_MAX: u64 = 65536
+const PATH_CAP: u64 = 192
+const ENTRIES: u64 = 8
+
+static mut data: [u8; 65536] = [0 as u8; 65536]
+static mut check: [u8; 65536] = [0 as u8; 65536]
+
+static mut o_contacts: [u8; 14] = "/etc/contacts\0"
+static mut n_contacts: [u8; 9] = "contacts\0"
+static mut o_calendar: [u8; 17] = "/etc/calendar.ev\0"
+static mut n_calendar: [u8; 12] = "calendar.ev\0"
+static mut o_mail: [u8; 15] = "/etc/mail.conf\0"
+static mut n_mail: [u8; 10] = "mail.conf\0"
+static mut o_resume: [u8; 22] = "/var/recent/vplay.pos\0"
+static mut n_resume: [u8; 17] = "recent/vplay.pos\0"
+static mut o_editor: [u8; 24] = "/var/recent/editor.list\0"
+static mut n_editor: [u8; 19] = "recent/editor.list\0"
+static mut o_explorer: [u8; 26] = "/var/recent/explorer.list\0"
+static mut n_explorer: [u8; 21] = "recent/explorer.list\0"
+static mut o_files: [u8; 32] = "/var/recent/explorer-files.list\0"
+static mut n_files: [u8; 27] = "recent/explorer-files.list\0"
+static mut o_video: [u8; 23] = "/var/recent/vplay.list\0"
+static mut n_video: [u8; 18] = "recent/vplay.list\0"
+static mut o_trash: [u8; 13] = "/.papierkorb\0"
+static mut n_trash: [u8; 12] = ".papierkorb\0"
+
+fn entry(i: u64, old: *mut u64, leaf: *mut u64) {
+    var olds: [u64; 8] = [0 as u64; 8]
+    var leaves: [u64; 8] = [0 as u64; 8]
+    olds[0] = (&o_contacts[0 as usize]) as u64
+    leaves[0] = (&n_contacts[0 as usize]) as u64
+    olds[1] = (&o_calendar[0 as usize]) as u64
+    leaves[1] = (&n_calendar[0 as usize]) as u64
+    olds[2] = (&o_mail[0 as usize]) as u64
+    leaves[2] = (&n_mail[0 as usize]) as u64
+    olds[3] = (&o_resume[0 as usize]) as u64
+    leaves[3] = (&n_resume[0 as usize]) as u64
+    olds[4] = (&o_editor[0 as usize]) as u64
+    leaves[4] = (&n_editor[0 as usize]) as u64
+    olds[5] = (&o_explorer[0 as usize]) as u64
+    leaves[5] = (&n_explorer[0 as usize]) as u64
+    olds[6] = (&o_files[0 as usize]) as u64
+    leaves[6] = (&n_files[0 as usize]) as u64
+    olds[7] = (&o_video[0 as usize]) as u64
+    leaves[7] = (&n_video[0 as usize]) as u64
+    *old = olds[i as usize]
+    *leaf = leaves[i as usize]
+}
+
+fn exists(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return ulib.is_dir(path)
+    }
+    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+// Bytes of `path` in `out`; DATA_MAX for "unreadable or too big", which keeps the old file where it is.
+fn slurp(path: u64, out: u64) -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return DATA_MAX
+    }
+    var n: u64 = 0
+    var more: bool = true
+    while more && n < DATA_MAX {
+        let got: u64 = ulib.sys(ulib.SYS_READ, fd, out + n, DATA_MAX - n)
+        if ulib.bad(got) {
+            n = DATA_MAX
+        } else {
+            n = n + got
+        }
+        more = !ulib.bad(got) && got > 0
+    }
+    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return n
+}
+
+fn store(path: u64, len: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, WRITE_NEW, PRIVATE)
+    if ulib.bad(fd) {
+        return false
+    }
+    var at: u64 = 0
+    var good: bool = true
+    while good && at < len {
+        let n: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&data[0 as usize]) as u64 + at, len - at)
+        good = !ulib.bad(n) && n > 0
+        if good {
+            at = at + n
+        }
+    }
+    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return good
+}
+
+fn same(len: u64) -> bool {
+    var i: u64 = 0
+    while i < len && data[i as usize] == check[i as usize] {
+        i = i + 1
+    }
+    return i == len
+}
+
+fn copy_checked(old: u64, fresh: u64) -> bool {
+    let len: u64 = slurp(old, (&data[0 as usize]) as u64)
+    if len >= DATA_MAX || !store(fresh, len) {
+        return false
+    }
+    let _sync: u64 = ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return slurp(fresh, (&check[0 as usize]) as u64) == len && same(len)
+}
+
+// The folders root had to create on the way belong to the person.
+fn hand_over(path: u64, home_len: u64, uid: u64, gid: u64) {
+    var i: u64 = home_len + 1
+    while *((path + i) as *mut u8) != 0 as u8 {
+        if *((path + i) as *mut u8) == 47 as u8 {
+            *((path + i) as *mut u8) = 0 as u8
+            let _o: u64 = ulib.sys(SYS_CHOWN, path, uid, gid)
+            let _m: u64 = ulib.sys(SYS_CHMOD, path, PRIVATE_DIR, 0)
+            *((path + i) as *mut u8) = 47 as u8
+        }
+        i = i + 1
+    }
+}
+
+fn move_file(old: u64, fresh: u64, home_len: u64, uid: u64, gid: u64) {
+    if !exists(old) || exists(fresh) {
+        return
+    }
+    udpath.make_parents(fresh)
+    hand_over(fresh, home_len, uid, gid)
+    if !copy_checked(old, fresh) {
+        let _undo: u64 = ulib.sys(ulib.SYS_UNLINK, fresh, 0, 0)
+        return
+    }
+    let _o: u64 = ulib.sys(SYS_CHOWN, fresh, uid, gid)
+    let _gone: u64 = ulib.sys(ulib.SYS_UNLINK, old, 0, 0)
+}
+
+// The trash is a folder on the same volume: one rename keeps every entry, so nothing is copied.
+fn move_trash(home: u64, uid: u64, gid: u64) {
+    var fresh: [u8; 192] = [0 as u8; 192]
+    let f: u64 = (&fresh[0 as usize]) as u64
+    var at: u64 = ulib.strcpy(f, home)
+    if at > 1 {
+        at = at + ulib.strcpy(f + at, (&o_trash[0 as usize]) as u64)
+        if exists((&o_trash[0 as usize]) as u64) && !exists(f) {
+            if !ulib.bad(ulib.sys(ulib.SYS_RENAME, (&o_trash[0 as usize]) as u64, f, 0)) {
+                let _o: u64 = ulib.sys(SYS_CHOWN, f, uid, gid)
+                let _m: u64 = ulib.sys(SYS_CHMOD, f, PRIVATE_DIR, 0)
+            }
+        }
+    }
+}
+
+fn run(home: u64, uid: u64, gid: u64) {
+    var home_len: u64 = 0
+    while *((home + home_len) as *mut u8) != 0 as u8 {
+        home_len = home_len + 1
+    }
+    if home_len < 2 || home_len >= 100 {
+        return
+    }
+    var i: u64 = 0
+    while i < ENTRIES {
+        var old: u64 = 0
+        var leaf: u64 = 0
+        entry(i, &old, &leaf)
+        var fresh: [u8; 192] = [0 as u8; 192]
+        let f: u64 = (&fresh[0 as usize]) as u64
+        var at: u64 = ulib.strcpy(f, home)
+        var middle: [u8; 9] = "/config/\0"
+        at = at + ulib.strcpy(f + at, (&middle[0 as usize]) as u64)
+        let _l: u64 = ulib.strcpy(f + at, leaf)
+        move_file(old, f, home_len, uid, gid)
+        i = i + 1
+    }
+    move_trash(home, uid, gid)
+}

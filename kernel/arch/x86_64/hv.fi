@@ -16,6 +16,7 @@ import bzload
 import gwalk
 import ipc.cap
 import sched.sched
+import libc.cpuid
 
 export {
     parse, stage, mode_of, on,
@@ -51,7 +52,8 @@ const S_HSAVE: u64 = 0x010 // VM_HSAVE_PA: was VMRUN selbst rettet
 const S_HOSTVMCB: u64 = 0x018 // was `vmsave`/`vmload` rettet
 const S_IOPM: u64 = 0x020
 const S_MSRPM: u64 = 0x028
-const S_REV: u64 = 0x030 // CPUID 0x8000000A eax
+const SVM_LEAF: u64 = 0x8000000A
+const S_REV: u64 = 0x030 // CPUID SVM_LEAF eax
 const S_NASID: u64 = 0x038 // ebx: wie viele Adressraumkennungen
 const S_FEAT: u64 = 0x040 // edx: nested paging, nrip save, ...
 const S_VMS: u64 = 0x048 // angelegte Maschinen
@@ -459,38 +461,7 @@ fn value_put(state: u64, n: u64, v: u64) {
 }
 
 fn cpu_has_svm() -> bool {
-    var c: u64 = 0
-    asm("push rbx\nmov eax, 0x80000001\ncpuid\nmov rax, rcx\npop rbx",
-        out("rax") & c, clobber("rcx"), clobber("rdx"))
-    return (c & 4) != 0
-}
-
-fn cpu_max_ext() -> u64 {
-    var a: u64 = 0
-    asm("push rbx\nmov eax, 0x80000000\ncpuid\npop rbx",
-        out("rax") & a, clobber("rcx"), clobber("rdx"))
-    return a & 0xFFFFFFFF
-}
-
-fn svm_rev() -> u64 {
-    var a: u64 = 0
-    asm("push rbx\nmov eax, 0x8000000A\ncpuid\npop rbx",
-        out("rax") & a, clobber("rcx"), clobber("rdx"))
-    return a & 0xFFFFFFFF
-}
-
-fn svm_nasid() -> u64 {
-    var b: u64 = 0
-    asm("push rbx\nmov eax, 0x8000000A\ncpuid\nmov rax, rbx\npop rbx",
-        out("rax") & b, clobber("rcx"), clobber("rdx"))
-    return b & 0xFFFFFFFF
-}
-
-fn svm_feat() -> u64 {
-    var d: u64 = 0
-    asm("push rbx\nmov eax, 0x8000000A\ncpuid\npop rbx",
-        out("rdx") & d, clobber("rax"), clobber("rcx"))
-    return d & 0xFFFFFFFF
+    return (cpuid.ecx(0x80000001, 0) & 4) != 0
 }
 
 // ------------------------------------------------------------ aufsetzen
@@ -498,16 +469,16 @@ fn enable(state: u64) -> u64 {
     if !cpu_has_svm() {
         return 1
     }
-    if cpu_max_ext() < 0x8000000A {
+    if cpuid.max_extended_leaf() < SVM_LEAF {
         return 2
     }
-    set(state, S_REV, svm_rev())
-    set(state, S_NASID, svm_nasid())
-    set(state, S_FEAT, svm_feat())
+    set(state, S_REV, cpuid.eax(SVM_LEAF, 0))
+    set(state, S_NASID, cpuid.ebx(SVM_LEAF, 0))
+    set(state, S_FEAT, cpuid.edx(SVM_LEAF, 0))
     if (msr.rd0(state, MSR_VM_CR) & VM_CR_SVMDIS) != 0 {
         return 3
     }
-    if svm_nasid() < 2 {
+    if cpuid.ebx(SVM_LEAF, 0) < 2 {
         return 4
     }
 
@@ -1102,6 +1073,8 @@ fn tick_inject(state: u64, i: u64, b: u64) -> bool {
     return true
 }
 
+// Never embedded: tools/kstack/README.md.
+#[no_inline]
 fn vm_run(state: u64, i: u64) -> u64 {
     if i >= MAX_VMS {
         return R_ERR

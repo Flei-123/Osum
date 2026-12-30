@@ -14,8 +14,11 @@
 #include "xdg-shell-client-protocol.h"
 
 
+#ifndef WIDTH
 #define WIDTH 400
 #define HEIGHT 300
+#endif
+#define CORNER_RADIUS 12
 #define PHASE_FRAMES 100
 #define PACED_FRAMES 60
 #define SCATTER_SIZE 16
@@ -33,6 +36,7 @@ static uint32_t *px;
 static struct wl_buffer *buf;
 static struct xdg_toplevel *tl;
 static int frame_cbs;
+static struct wl_subcompositor *subcomp;
 
 static long now_ms(void)
 {
@@ -90,6 +94,8 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t n, const char *i
         shm = wl_registry_bind(r, n, &wl_shm_interface, 1);
     else if (!strcmp(iface, "xdg_wm_base"))
         wmbase = wl_registry_bind(r, n, &xdg_wm_base_interface, 3);
+    else if (!strcmp(iface, "wl_subcompositor"))
+        subcomp = wl_registry_bind(r, n, &wl_subcompositor_interface, 1);
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t n) {}
 static const struct wl_registry_listener reg_l = { reg_global, reg_remove };
@@ -116,21 +122,22 @@ static void frame_done(void *d, struct wl_callback *cb, uint32_t time)
 }
 static const struct wl_callback_listener frame_l = { frame_done };
 
-static int make_buffer(void)
+static struct wl_buffer *shm_buffer(uint32_t format, uint32_t **pixels)
 {
     int stride = WIDTH * 4, size = stride * HEIGHT;
     int fd = syscall(SYS_memfd_create, "wlzc", 0);
     struct wl_shm_pool *pool;
+    struct wl_buffer *made;
     if (fd < 0 || ftruncate(fd, size) < 0)
-        return 0;
-    px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (px == MAP_FAILED)
-        return 0;
+        return NULL;
+    *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (*pixels == MAP_FAILED)
+        return NULL;
     pool = wl_shm_create_pool(shm, fd, size);
-    buf = wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, stride, WL_SHM_FORMAT_XRGB8888);
+    made = wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, stride, format);
     wl_shm_pool_destroy(pool);
     close(fd);
-    return buf != NULL;
+    return made;
 }
 
 
@@ -179,6 +186,51 @@ static void run_phase(const char *name, int kind)
     snap(label);
 }
 
+/* Firefox-like content: an ARGB subsurface over the whole window, opaque except for its rounded corners. */
+static int corner_clear(int x, int y)
+{
+    int dx = x < CORNER_RADIUS ? CORNER_RADIUS - x : x - (WIDTH - 1 - CORNER_RADIUS);
+    int dy = y < CORNER_RADIUS ? CORNER_RADIUS - y : y - (HEIGHT - 1 - CORNER_RADIUS);
+    return dx > 0 && dy > 0 && dx * dx + dy * dy > CORNER_RADIUS * CORNER_RADIUS;
+}
+
+static void run_layer_phase(const char *name, struct wl_surface *layer, struct wl_buffer *lbuf, int w, int h)
+{
+    char label[32];
+    long t0;
+    int i;
+    snprintf(label, sizeof label, "%s.begin", name);
+    snap(label);
+    t0 = now_ms();
+    for (i = 0; i < PHASE_FRAMES; i++) {
+        wl_surface_attach(layer, lbuf, 0, 0);
+        wl_surface_damage_buffer(layer, (WIDTH - w) / 2, (HEIGHT - h) / 2, w, h);
+        wl_surface_commit(layer);
+        wl_display_roundtrip(dpy);
+    }
+    printf("wlzc: %s.commits=%d\nwlzc: %s.ms=%ld\n", name, PHASE_FRAMES, name, now_ms() - t0);
+    snprintf(label, sizeof label, "%s.end", name);
+    snap(label);
+}
+
+static void run_layer(void)
+{
+    uint32_t *lpx;
+    struct wl_buffer *lbuf = shm_buffer(WL_SHM_FORMAT_ARGB8888, &lpx);
+    struct wl_surface *layer = wl_compositor_create_surface(comp);
+    struct wl_subsurface *sub = wl_subcompositor_get_subsurface(subcomp, layer, surf);
+    int x, y;
+    if (!lbuf)
+        return;
+    for (y = 0; y < HEIGHT; y++)
+        for (x = 0; x < WIDTH; x++)
+            lpx[y * WIDTH + x] = corner_clear(x, y) ? 0 : 0xFF000000u | ((x * 5) ^ (y * 7));
+    run_layer_phase("layer_full", layer, lbuf, WIDTH, HEIGHT);
+    run_layer_phase("layer_small", layer, lbuf, SMALL_SIZE, SMALL_SIZE);
+    wl_subsurface_destroy(sub);
+    wl_surface_destroy(layer);
+}
+
 /* One frame callback request per commit, the next commit waits for the callback: the callback rate is the pace the
  * compositor gives a client that renders as fast as it is allowed to. */
 static void run_paced(void)
@@ -225,7 +277,8 @@ int main(int argc, char **argv)
     reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &reg_l, NULL);
     wl_display_roundtrip(dpy);
-    if (!comp || !shm || !wmbase || !make_buffer())
+    if (!comp || !shm || !wmbase || !subcomp ||
+        !(buf = shm_buffer(WL_SHM_FORMAT_XRGB8888, &px)))
         return 2;
     xdg_wm_base_add_listener(wmbase, &wm_l, NULL);
     surf = wl_compositor_create_surface(comp);
@@ -245,6 +298,9 @@ int main(int argc, char **argv)
     run_phase("small", 1);
     run_phase("scatter", 2);
     run_paced();
+    say("width", WIDTH);
+    say("height", HEIGHT);
+    run_layer();
     run_hidden();
     say("done", 1);
     pump_ms(600000);
