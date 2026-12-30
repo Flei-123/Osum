@@ -158,7 +158,8 @@ static void check_page_order(int fd)
 }
 
 /* A mapping holds the buffer: closing the handle must not free the pages under it. */
-#define MANY_BUFFERS 120
+// above both former limits of the kernel: 256 driver mappings and, with the objects the system holds, the old 512
+#define MANY_BUFFERS 320
 #define MANY_BYTES (9 * PAGE_BYTES)
 
 /* Buffers spread over the driver's memory: every page of every one is mapped and is its own. */

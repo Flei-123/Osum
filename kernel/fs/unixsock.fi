@@ -33,7 +33,7 @@ export {
     push_fd, pop_fd, fd_waiting, fd_room,
     map_room, map_note, map_fork, map_release, map_release_all, maps_live, map_rec_base, map_rec_word, shm_file_find, shm_file_mark, shm_file_unmark, shm_file_is, shm_file_key, shm_file_used, shm_release_from, map_rec_first, map_same_space,
     map_arena_find, shm_demand, shm_lazy, shm_file_any, shm_frame_demand, shm_frame_publish, shm_resident, UM_LAZY, UM_WRITE,
-    shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_wrap_owned, shm_contig, shm_base, shm_flags, shm_max_pages, shm_new_foreign, shm_place, shm_cache_attr,
+    reserve, shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_wrap_owned, shm_contig, shm_base, shm_flags, shm_max_pages, shm_new_foreign, shm_place, shm_cache_attr,
     shm_ref, shm_ref_live, shm_unref, shm_refs, shm_size, shm_set_size,
     shm_seals, shm_add_seals, shm_wmaps, shm_wmap_take, shm_wmap_drop, shm_foreign,
     socks_live, shms_live, bytes_moved, fds_moved,
@@ -51,8 +51,9 @@ const UNAME_STEP: u64 = 64
 const UNAME_BYTES: u64 = 144
 const USUN_MAX: u64 = 108
 
-const USHM_OFF: u64 = 0x1CC000
-const USHM_MAX: u64 = 512
+// Every window picture and every driver buffer mapping is one object. Node numbers of /dev/shm (devfs.SHM_BASE + i)
+// must stay below devdri.D_DRI (4096), which bounds this.
+const USHM_MAX: u64 = 2048
 const USHM_PAGED: u64 = 16
 const USHM_BYTES: u64 = 64
 
@@ -200,7 +201,7 @@ fn name_grow(state: u64) -> bool {
 }
 
 fn sm_at(i: u64) -> u64 {
-    return USHM_OFF + i * USHM_BYTES
+    return kswin.rel(kswin.USHM) + i * USHM_BYTES
 }
 
 fn pg_at(i: u64, p: u64) -> u64 {
@@ -230,10 +231,16 @@ fn pg_slot_make(state: u64, i: u64, p: u64) -> u64 {
     return shmdir.slot_make(state, kstate.get(state, sm_at(i) + SM_BASE), kstate.get(state, sm_at(i) + SM_TABN), p - cap)
 }
 
+// Before any other shm call: the object table lives in the window and is read without a bounds check.
+fn reserve(state: u64) -> bool {
+    return kwindow.commit(state, kswin.USHM, USHM_MAX * USHM_BYTES)
+}
+
 fn init(state: u64) {
     reset_all(state)
 }
 
+// Runs before the kernel window exists, so it must not touch the shm table: reserve() commits that one zeroed.
 fn reset_all(state: u64) {
     var i: u64 = 0
     while i < sock_top {
@@ -252,17 +259,6 @@ fn reset_all(state: u64) {
         kstate.set(state, nm_at(i) + NM_USED, 0)
         kstate.set(state, nm_at(i) + NM_SOCK, USOCK_MAX)
         kstate.set(state, nm_at(i) + NM_LEN, 0)
-        i = i + 1
-    }
-    i = 0
-    while i < USHM_MAX {
-        kstate.set(state, sm_at(i) + SM_USED, 0)
-        kstate.set(state, sm_at(i) + SM_REFS, 0)
-        kstate.set(state, sm_at(i) + SM_PAGES, 0)
-        kstate.set(state, sm_at(i) + SM_SIZE, 0)
-        kstate.set(state, sm_at(i) + SM_SEALS, 0)
-        kstate.set(state, sm_at(i) + SM_BASE, 0)
-        kstate.set(state, sm_at(i) + SM_FLAGS, 0)
         i = i + 1
     }
     i = 0
