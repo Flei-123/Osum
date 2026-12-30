@@ -23,7 +23,7 @@ and the device tests in `tools/gpueu`.
 - `pen.prepare()` comes before the binding tables of every draw: it may start a new state block, and offsets count from its start.
 - Every draw writes its whole state. Nothing is remembered between draws except the address ranges in `fetch.Seen` and the depth and
   stencil buffers in `tests.Bound`.
-- Depth must lie in `tile.Y` and stencil in `tile.W`. Colors and textures may be linear, but filling them is up to three times slower.
+- Depth must lie in `tile.Y`, stencil in `tile.stencil_mode()`. Colors and textures may be linear, but filling them is up to three times slower.
 - Draws of one job do not see what the others wrote, except their color in the same target. `pen.barrier()` changes that.
 
 ## Checking a change
