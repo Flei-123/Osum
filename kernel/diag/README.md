@@ -2,6 +2,8 @@
 
 Boot diagnostics and crash handling (panic notes, hang watchdogs, hardware dumps).
 
+`keyscrub.fi` (called by `klogsave` at the first save of a boot): blanks typed keys that older systems left in `/var/log`, `/var/crash`, `/var/jarvis`. Gate: `klogpersist` section 5.
+
 Safe mode lives in three files:
 - `safe.fi` boot state machine (CMOS phase/fails/crumb), good-boot mark, `/proc/safe` state.
 - `safefilter.fi` command-line filter levels (gpu, full with remote way, full) and the escalation rule.

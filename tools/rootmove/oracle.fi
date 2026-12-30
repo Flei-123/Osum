@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/disks/rootgrow.fi on the Surface's partition layout: plan, schedule, take back, the
+// switch with a power cut after every write, and the cleanup. Only the two GPT areas of the disk are kept.
+import std.rt
+import std.io
+import disks.table
+import disks.gptw
+import disks.rootgrow
+
+const EDGE: u64 = 64
+const TOTAL: u64 = 1000215216
+const P_ESP: u64 = 2048
+const P_WIN: u64 = 1882112
+const WIN_SECTORS: u64 = 700000000
+const P_RECOVERY: u64 = 980879360
+const RECOVERY_SECTORS: u64 = 2551808
+const P_ROOT: u64 = 983431168
+const ROOT_SECTORS: u64 = 16779264
+const ROOT_FIRST: u64 = 983431176
+
+static mut head: [u8; 32768] = [0 as u8; 32768]
+static mut tail: [u8; 32768] = [0 as u8; 32768]
+static mut keep_head: [u8; 32768] = [0 as u8; 32768]
+static mut keep_tail: [u8; 32768] = [0 as u8; 32768]
+static mut scratch: [u8; 32768] = [0 as u8; 32768]
+static mut budget: u64 = 1000000
+static mut torn: u64 = 0
+static mut failures: u64 = 0
+
+fn at(lba: u64) -> u64 {
+    if lba < EDGE {
+        return (&head[0]) as u64 + lba * 512
+    }
+    if lba >= TOTAL - EDGE && lba < TOTAL {
+        return (&tail[0]) as u64 + (lba - (TOTAL - EDGE)) * 512
+    }
+    return 0
+}
+
+fn rd(lba: u64, n: u64, dst: u64) -> u64 {
+    var i: u64 = 0
+    while i < n {
+        if at(lba + i) == 0 {
+            return 1
+        }
+        rt.mem_copy(dst + i * 512, at(lba + i), 512)
+        i = i + 1
+    }
+    return 0
+}
+
+fn put(lba: u64, n: u64, src: u64) -> u64 {
+    var i: u64 = 0
+    while i < n {
+        if at(lba + i) == 0 {
+            return 1
+        }
+        rt.mem_copy(at(lba + i), src + i * 512, 512)
+        i = i + 1
+    }
+    return 0
+}
+
+// The write that exceeds the budget is the power cut; `torn` lets half of it land.
+fn wr(lba: u64, n: u64, src: u64) -> u64 {
+    if budget == 0 {
+        if torn == 1 && n > 1 {
+            let _r: u64 = put(lba, n / 2, src)
+        }
+        return 1
+    }
+    budget = budget - 1
+    return put(lba, n, src)
+}
+
+fn check(ok: bool, what: str) {
+    if ok {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+        failures = failures + 1
+    }
+    io.print_line(what)
+}
+
+fn sc() -> u64 {
+    return (&scratch[0]) as u64
+}
+
+fn add(start: u64, sectors: u64, kind: u64) {
+    var name: [u8; 2] = "p\0"
+    let rc: u64 = gptw.create(rd, wr, TOTAL, start, sectors, kind, (&name[0]) as u64, start, sc())
+    if rc != gptw.E_OK {
+        check(false, "fixture partition")
+    }
+}
+
+fn build(windows: u64) {
+    rt.mem_set((&head[0]) as u64, 0, 32768)
+    rt.mem_set((&tail[0]) as u64, 0, 32768)
+    budget = 1000000
+    let _i: u64 = gptw.init(wr, TOTAL, 7, sc())
+    add(P_ESP, 1085440, table.K_EFI)
+    add(P_WIN, windows, table.K_BASIC)
+    add(P_RECOVERY, RECOVERY_SECTORS, table.K_BASIC)
+    add(P_ROOT, ROOT_SECTORS, table.K_OFS)
+}
+
+// Kind of the partition starting at `start`, as the kernel would see it after its boot-time repair.
+fn kind_at(start: u64) -> u64 {
+    let tab: u64 = sc() + 8192
+    if gptw.load(rd, TOTAL, sc()) == gptw.E_NOTABLE {
+        let _r: u64 = gptw.repair(rd, wr, TOTAL, sc())
+    }
+    if table.read_table(rd, TOTAL, sc(), sc() + 8192) != table.SCH_GPT {
+        return 99
+    }
+    var i: u64 = 0
+    while i < table.count(sc()) {
+        if table.start_of(sc(), i) == start {
+            return table.kind_of(sc(), i)
+        }
+        i = i + 1
+    }
+    return 98
+}
+
+fn keep() {
+    rt.mem_copy((&keep_head[0]) as u64, (&head[0]) as u64, 32768)
+    rt.mem_copy((&keep_tail[0]) as u64, (&tail[0]) as u64, 32768)
+}
+
+fn back() {
+    rt.mem_copy((&head[0]) as u64, (&keep_head[0]) as u64, 32768)
+    rt.mem_copy((&tail[0]) as u64, (&keep_tail[0]) as u64, 32768)
+}
+
+fn switch_cuts(gap: u64) {
+    keep()
+    var cut: u64 = 0
+    var cuts_ok: bool = true
+    var done_cuts: u64 = 0
+    while cut <= 4 {
+        var t: u64 = 0
+        while t <= 1 {
+            back()
+            budget = cut
+            torn = t
+            let _rc: u64 = gptw.retype(rd, wr, TOTAL, gap, table.K_OFS, P_ROOT, table.K_OFS_OLD, sc())
+            budget = 1000000
+            torn = 0
+            let new_kind: u64 = kind_at(gap)
+            let old_kind: u64 = kind_at(P_ROOT)
+            let before: bool = new_kind == table.K_OFS_MOVE && old_kind == table.K_OFS
+            let after: bool = new_kind == table.K_OFS && old_kind == table.K_OFS_OLD
+            if !before && !after {
+                cuts_ok = false
+            }
+            done_cuts = done_cuts + 1
+            t = t + 1
+        }
+        cut = cut + 1
+    }
+    check(cuts_ok && done_cuts == 10, "switch: every cut leaves the old or the new pair, never anything else")
+    check(kind_at(gap) == table.K_OFS && kind_at(P_ROOT) == table.K_OFS_OLD, "switch: the uncut run lands on the new pair")
+}
+
+fn main() -> i32 {
+    build(WIN_SECTORS)
+    let s: rootgrow.Survey = rootgrow.survey(rd, TOTAL, ROOT_FIRST, sc())
+    check(s.state == rootgrow.S_CAN, "plan: a shrunk Windows leaves a usable gap that does not touch the root")
+    check(s.root_start == P_ROOT && s.root_sectors == ROOT_SECTORS, "plan: the mounted root is found behind a header offset")
+    check(s.gap_start >= P_WIN + WIN_SECTORS && s.gap_start + s.gap_sectors <= P_RECOVERY, "plan: the gap lies between Windows and recovery")
+
+    build(P_RECOVERY - P_WIN)
+    let full: rootgrow.Survey = rootgrow.survey(rd, TOTAL, ROOT_FIRST, sc())
+    check(full.state == rootgrow.S_NO_ROOM, "plan: without free space nothing is offered")
+
+    build(WIN_SECTORS)
+    check(rootgrow.start(rd, wr, TOTAL, ROOT_FIRST, sc(), 11) == rootgrow.S_PENDING, "start: the move is scheduled")
+    check(kind_at(s.gap_start) == table.K_OFS_MOVE && kind_at(P_WIN) == table.K_BASIC, "start: only an empty move partition appears")
+    let again: rootgrow.Survey = rootgrow.survey(rd, TOTAL, ROOT_FIRST, sc())
+    check(again.state == rootgrow.S_PENDING, "plan: a scheduled move is reported, not offered twice")
+    check(!rootgrow.finish(rd, wr, TOTAL, ROOT_FIRST, sc()), "finish: before the switch nothing is freed")
+    check(rootgrow.cancel(rd, wr, TOTAL, sc()) && kind_at(s.gap_start) == 98, "cancel: the move partition is gone")
+    check(kind_at(P_ROOT) == table.K_OFS, "cancel: the root is untouched")
+
+    let _st: u64 = rootgrow.start(rd, wr, TOTAL, ROOT_FIRST, sc(), 11)
+    switch_cuts(s.gap_start)
+
+    check(!rootgrow.finish(rd, wr, TOTAL, ROOT_FIRST, sc()), "finish: not while still running from the old partition")
+    check(kind_at(P_ROOT) == table.K_OFS_OLD, "finish: the old partition survived that")
+    check(rootgrow.finish(rd, wr, TOTAL, s.gap_start + 8, sc()), "finish: after a start from the new one")
+    check(kind_at(P_ROOT) == 98 && kind_at(s.gap_start) == table.K_OFS, "finish: only the old partition is gone")
+    check(kind_at(P_ESP) == table.K_EFI && kind_at(P_WIN) == table.K_BASIC && kind_at(P_RECOVERY) == table.K_BASIC, "foreign partitions unchanged")
+    if failures != 0 {
+        return 1
+    }
+    return 0
+}

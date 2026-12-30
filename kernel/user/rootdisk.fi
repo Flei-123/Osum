@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/rootdisk.fi -- the disk under the root file system, as a program sees it: sector I/O for
+// lib/disks, and the write unlock around a table change.
+
+profile kernel
+
+import ulib
+import dbgio
+import instkern
+import wunlock
+import libc.io
+
+export { open, close, total, first, rd, wr, begin_write, end_write, query_rescan }
+
+const OP_DEV: u64 = 19
+const Q_DEVICE: u64 = 0
+const Q_FIRST: u64 = 1
+const Q_RESCAN: u64 = 2
+const DEV_ATA: u64 = 1
+const DEV_NVME: u64 = 2
+const DEV_AHCI: u64 = 5
+const SECTOR: u64 = 512
+
+static mut P_HDA: [u8; 9] = "/dev/hda\0"
+static mut P_SDA: [u8; 9] = "/dev/sda\0"
+static mut P_NVME: [u8; 11] = "/dev/nvme0\0"
+
+static mut dev_fd: u64 = 0
+
+fn query(what: u64) -> u64 {
+    return dbgio.call(OP_DEV, what, 0, 0, 0)
+}
+
+fn query_rescan() -> u64 {
+    return query(Q_RESCAN)
+}
+
+fn path() -> u64 {
+    let kind: u64 = query(Q_DEVICE)
+    if kind == DEV_ATA {
+        return (&P_HDA[0 as usize]) as u64
+    }
+    if kind == DEV_AHCI {
+        return (&P_SDA[0 as usize]) as u64
+    }
+    if kind == DEV_NVME {
+        return (&P_NVME[0 as usize]) as u64
+    }
+    return 0
+}
+
+// First sector of the mounted root file system (0: not on a partition).
+fn first() -> u64 {
+    return query(Q_FIRST)
+}
+
+fn open() -> bool {
+    let p: u64 = path()
+    if p == 0 || first() == 0 {
+        return false
+    }
+    dev_fd = ulib.sys(ulib.SYS_OPEN, p, ulib.O_RDWR, 0)
+    return !ulib.bad(dev_fd)
+}
+
+fn close() {
+    ulib.sys(ulib.SYS_CLOSE, dev_fd, 0, 0)
+}
+
+fn total() -> u64 {
+    return io.size_of(path()) / SECTOR
+}
+
+fn rd(lba: u64, n: u64, dst: u64) -> u64 {
+    if instkern.read_at(dev_fd, lba, dst, n * SECTOR) {
+        return 0
+    }
+    return 1
+}
+
+fn wr(lba: u64, n: u64, src: u64) -> u64 {
+    if instkern.write_at(dev_fd, lba, src, n * SECTOR) {
+        return 0
+    }
+    return 1
+}
+
+fn begin_write() -> bool {
+    return wunlock.unlock(path())
+}
+
+fn end_write() {
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    wunlock.relock()
+}

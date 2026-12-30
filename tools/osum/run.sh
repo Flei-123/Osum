@@ -96,7 +96,7 @@ fi
 run_kernel() {
     local image=$1 append=$2 out=$3
     shift 3
-    timeout 120 $QEMU_X86 -kernel "$image" -m 128 -append "$append execlog" \
+    timeout 120 $QEMU_X86 -kernel "$image" -m 128 -append "$append execlog keylog" \
         -serial "file:$out" -display none -no-reboot "$@" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
     local rc=$?
@@ -484,7 +484,7 @@ echo "== 9. the keyboard reaches the shell =="
 rm -f "$TMPD/mon.sock" "$TMPD/kbd.txt" "$TMPD/kbd.rc"
 cp "$TMPD/disk.img" "$TMPD/kbd.img"
 ( timeout 120 $QEMU_X86 -kernel "$TMPD/k0.mb" -m 128 \
-    -append "osum nosched noproc nofs noring3 execlog" \
+    -append "osum nosched noproc nofs noring3 execlog keylog" \
     -serial "file:$TMPD/kbd.txt" -display none -no-reboot \
     -drive "file=$TMPD/kbd.img,format=raw,if=ide,index=0" \
     -monitor "unix:$TMPD/mon.sock,server,nowait" \

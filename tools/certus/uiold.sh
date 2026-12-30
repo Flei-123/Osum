@@ -36,7 +36,7 @@ ui_old_tree() {
 ui_old_build() { # <elf>
     local support=$OUT/old-support
     bash "$CERTUS_REPO/tools/osum/support.sh" "$support" > "$OUT/old-support.log" 2>&1 || return 1
-    CERTUS_REPO=$CERTUS_OLD_REPO CERTUS_SUPPORT=$support bash kernel/user/certus/build.sh "$1" > "$OUT/old-build.log" 2>&1
+    CERTUS_TREE=$CERTUS_OLD_REPO CERTUS_SUPPORT=$support bash kernel/user/certus/build.sh "$1" > "$OUT/old-build.log" 2>&1
 }
 
 ui_old_gate() {

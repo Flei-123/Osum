@@ -5,9 +5,13 @@
 set -uo pipefail
 WD=${1:?workdir}; HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$WD/fx-root" "$WD/fxrun"; cd "$WD"
 tar -xzf /root/fremdquellen/alpine-minirootfs-3.24.2-x86_64.tar.gz -C fx-root && cp /etc/resolv.conf fx-root/etc/resolv.conf
+# gcompat: the glibc shim Google's Widevine module needs on musl (fxdrm/install.sh)
 # libpulse: Firefox (cubeb) plays through the sound server /bin/pulsed
-timeout 900 chroot fx-root /sbin/apk add --no-cache firefox libpulse font-dejavu > apk-fx.log 2>&1 || { tail -3 apk-fx.log; exit 1; }
+# font-droid-nonlatin: CJK and other scripts DejaVu lacks; part of the Store pack, not of the base image
+timeout 900 chroot fx-root /sbin/apk add --no-cache firefox libpulse gcompat font-dejavu font-droid-nonlatin > apk-fx.log 2>&1 || { tail -3 apk-fx.log; exit 1; }
 bash "$HERE/fxfonts/install.sh" "$WD/fx-root"
+bash "$HERE/fxdrm/install.sh" "$WD/fx-root"
+chroot fx-root /usr/bin/fc-cache -f || { echo "prep: fc-cache failed"; exit 1; }
 if [ -n "${FX_STUB_SCUDO:-}" ]; then
     mkdir -p scudo-stub && echo 'int scudo_stub_marker = 1;' > scudo-stub/s.c
     cp fx-root/usr/lib/libscudo.so scudo-stub/libscudo.so.orig

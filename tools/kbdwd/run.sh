@@ -20,7 +20,7 @@ run() { # name extra-words
     local n=$1 extra=$2
     cp "$STICK_DIR/root.img" "$W/$n.img"
     timeout 150 qemu-system-x86_64 "${KVM[@]}" -m 512 -kernel "$W/osum.mb" \
-        -append "gfx fbres=1024x768 wm wig desk wmshell wmdauer herz nosched noproc nofs lang=de uiscale=1 $extra" \
+        -append "gfx fbres=1024x768 wm wig desk wmshell wmdauer herz nosched noproc nofs lang=de uiscale=1 keylog $extra" \
         -serial "file:$W/$n.ser" -display none -no-reboot \
         -device VGA,edid=on,xres=1024,yres=768,vgamem_mb=32 \
         -monitor "unix:$W/$n.mon,server,nowait" \

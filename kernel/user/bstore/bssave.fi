@@ -9,9 +9,12 @@ import libc.errno
 import bsec
 import bstore.bsbase
 import bstore.bsindex
+import bstore.bspack
 import bstore.bswalk
 import bstore.bspour
 import bstore.bslock
+
+const EXIT_TARGET: u64 = 3
 
 fn save(src: u64, store: u64, name: u64, orphans: u64, tree: u64,
         tick: fn(u64) -> u64) -> u64 {
@@ -36,6 +39,7 @@ fn save(src: u64, store: u64, name: u64, orphans: u64, tree: u64,
     var l_sec: [u8; 15] = "secret files: \0"
     var l_lft: [u8; 18] = "secret left out: \0"
     var l_nev: [u8; 12] = "never out: \0"
+    var e_space: [u8; 39] = "backup: the target is full or was lost\0"
     var e_hdr: [u8; 41] = "backup: cannot write the store header\0\0\0\0"
 
     bsbase.n_files = 0
@@ -71,8 +75,8 @@ fn save(src: u64, store: u64, name: u64, orphans: u64, tree: u64,
         ulib.esay_line((&e_full[0]) as u64, 0)
         return 1
     }
-    let pack: u64 = bsbase.open_pack_append(store)
-    if errno.failed(pack) {
+    bsbase.write_failed = false
+    if !bspack.open_write(store, bsbase.pack_end) {
         ulib.esay_line((&e_store[0]) as u64, store)
         return 1
     }
@@ -82,7 +86,7 @@ fn save(src: u64, store: u64, name: u64, orphans: u64, tree: u64,
     bsbase.cancelled = false
     let snap: u64 = io.create(bspour.temp_name(store, name))
     if errno.failed(snap) {
-        io.close(pack)
+        bspack.close()
         ulib.esay_line((&e_snap[0]) as u64, name)
         return 1
     }
@@ -96,23 +100,27 @@ fn save(src: u64, store: u64, name: u64, orphans: u64, tree: u64,
         io.write_all(snap, (&c_enc[0]) as u64, 27)
     }
 
-    var rc: u64 = bswalk.walk(src, 0, store, pack, snap, tick)
+    var rc: u64 = bswalk.walk(src, 0, store, snap, tick)
     // THE ONE EXCEPTION, and it runs into the SAME pack and the SAME
     // snapshot: an orphan is not a second backup, it is part of this one,
     // so it dedupes against everything already written and `restore`,
     // `get` and `verify` need to know nothing about it.
     if rc == 0 && orphans != 0 {
         let before: u64 = bsbase.b_written
-        rc = bswalk.save_orphans(tree, orphans, store, pack, snap, tick)
+        rc = bswalk.save_orphans(tree, orphans, store, snap, tick)
         bsbase.b_orphan = bsbase.b_written - before
     }
     // THE END LINE. A snapshot without it is incomplete, and every
     // reader here refuses one. This is what makes "the stick filled up
     // half way" a visible failure instead of a backup that lies.
-    if rc == 0 {
-        bspour.write_end(snap, bsbase.n_files, bsbase.b_read)
+    if rc == 0 && !bspour.write_end(snap, bsbase.n_files, bsbase.b_read) {
+        bsbase.write_failed = true
+        rc = 1
     }
-    io.close(pack)
+    if !bspack.close() && rc == 0 {
+        bsbase.write_failed = true
+        rc = 1
+    }
     io.close(snap)
     if rc != 0 {
         // No `S-` was ever created, so there is nothing that looks whole.
@@ -121,6 +129,10 @@ fn save(src: u64, store: u64, name: u64, orphans: u64, tree: u64,
         // run, because the index will find them again by their hashes.
         io.unlink(bspour.temp_name(store, name))
         ulib.esay_line((&e_part[0]) as u64, name)
+        if bsbase.write_failed {
+            ulib.esay_line((&e_space[0]) as u64, 0)
+            return EXIT_TARGET
+        }
         return rc
     }
     if !bsindex.ix_flush(store) {

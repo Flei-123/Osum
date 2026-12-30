@@ -167,11 +167,14 @@ timeout 150 $QEMU_X86 -kernel "$K" -m 256 \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
 UC=$(zahl "$TMPD/u.txt" 'comp=[0-9]+')
 UH=$(zahl "$TMPD/u.txt" 'halt=[0-9]+')
+# The start-up window animation draws as many frames as the host manages to render in its duration;
+# those are movement, not idle drawing.
+UF=$(zahl "$TMPD/u.txt" 'frames=[0-9]+')
 UP=$(grep -a 'wm: composites=' "$TMPD/u.txt" | tail -1)
 if [ -n "$UC" ] && [ -n "$UH" ] && [ "$UH" -gt 0 ] 2>/dev/null; then
-    RATE=$((UC / UH))
+    RATE=$(((UC - ${UF:-0}) / UH))
     [ "$RATE" -le 20 ] \
-        && ok "without input ${RATE} draws per second ($UC in ${UH}s) -- frugal as before" \
+        && ok "without input ${RATE} draws per second ($UC draws, ${UF:-0} of them animation frames, in ${UH}s) -- frugal as before" \
         || bad "without input ${RATE}/s -- the frugality is gone"
 else
     bad "the rate could not be read"

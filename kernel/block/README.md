@@ -1,6 +1,7 @@
 # kernel/block
 
 Block layer: device table and cache (`blk`), root selection (`rootsel`, `stickfind`, `bootpart`, `wechsel`), stick fallback to the RAM copy (`rootspare`, `rootnote`), write guards (`wlock`, `blkguard`).
+`rootmove` moves the root into a bigger partition before it is mounted (gate `tools/rootmove`).
 
 - `ramsrc.fi`: `/dev/ram0` reads come from the boot RAM module while it is kept; `rootspare.release` keeps it when at least 1 GiB of frames is free, so the installer never reads the stick during the copy.
 - Called from `kernel/init/bootroot.fi` and `kernel/fs/devfs.fi`.

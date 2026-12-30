@@ -44,7 +44,7 @@ printf 'export PATH=/usr/bin:/bin:/usr/sbin:/sbin\nbusybox sh /etc/xd.sh\necho F
 SER=$OUT/ser.txt
 SPEC="$WD/spec.txt" GUI=1 GUI_EXTRA="lxapp zenity portald taskbar rm mkdir" DONE=FX-END DRIVE=ahci \
     BLOCKS=${BLOCKS:-3000000} INODES=${INODES:-60000} MEM=${MEM:-4096} SMP=${SMP:-4} TMO=${TMO:-1500} EXTRA="$EXTRA" \
-    KARGS="gfx disp wm wmdauer wmshell osum vfs bus script=sh /etc/fx.sh;exit" \
+    KARGS="gfx disp wm wmdauer wmshell osum vfs bus keylog script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" "$T/start.sh" "$OUT" > "$OUT/run.log" 2>&1 &
 RUNNER=$!
 

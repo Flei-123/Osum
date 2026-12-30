@@ -63,7 +63,7 @@ run_case() { # <name> <touchpad.conf>
     while [ ! -S "$sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
     EH_ETC_EXTRA="/etc/mouse.conf=$TMPD/mouse.conf@0644 /etc/touchpad.conf=$conf@0644" \
     EH_QEMU_EXTRA="-chardev socket,id=ec,path=$sock,server=off -device pci-serial,chardev=ec" \
-    DESIGNBUILD="$out/build" bash tools/design/eh6.sh "$out/o" res=1280x800 accel=kvm progs="$PROGS" extra="samsim hidgest" \
+    DESIGNBUILD="$out/build" bash tools/design/eh6.sh "$out/o" res=1280x800 accel=kvm progs="$PROGS" extra="samsim hidgest keylog" \
         drehbuch="$TMPD/dreh.txt" > "$out/o.log" 2>&1
 }
 # PADTAP_CASES="on" runs only run A; PADTAP_KEEP=<dir> keeps the serial logs

@@ -31,7 +31,7 @@ fi
 run_kernel() {
     local limit=$1 image=$2 append=$3 out=$4
     shift 4
-    timeout "$limit" $QEMU_X86 -kernel "$image" -m 128 -append "$append execlog" \
+    timeout "$limit" $QEMU_X86 -kernel "$image" -m 128 -append "$append execlog keylog" \
         -serial "file:$out" -display none -no-reboot "$@" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
 }

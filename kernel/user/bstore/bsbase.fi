@@ -14,31 +14,33 @@ const RD_CTX: u64 = 528
 const SYS_CHMOD: u64 = 90
 
 const CHUNK: u64 = 4096
-const MAX_CHUNKS: u64 = 16384
-const IX_SLOTS: u64 = 32768
+const MAX_CHUNKS: u64 = 4194304 // 16 GiB of distinct data; the tables are demand-zero mappings
+const IX_SLOTS: u64 = 8388608
 const HASHES_PER_LINE: u64 = 256
-const MAX_DEPTH: u64 = 8
+const MAX_DEPTH: u64 = 24
 const PATH_MAX: u64 = 256
 const LINE_MAX: u64 = 65536
 const ENTRY_LINE_MAX: u64 = 1024
 
 // ------------------------------------------------------------ the index
 
-static mut ix_hash: [u8; 524288] = [0 as u8; 524288] // MAX_CHUNKS * 32
-static mut ix_off: [u64; 16384] = [0 as u64; 16384]
-static mut ix_len: [u64; 16384] = [0 as u64; 16384]
-static mut ix_tab: [u64; 32768] = [0 as u64; 32768] // IX_SLOTS, entry index + 1
+static mut ix_hash: u64 = 0 // MAX_CHUNKS * 32 octets
+static mut ix_off: u64 = 0
+static mut ix_len: u64 = 0
+static mut ix_tab: u64 = 0 // IX_SLOTS words, entry index + 1
 static mut ix_n: u64 = 0
 static mut ix_base: u64 = 0 // how many were already in the store
 static mut pack_end: u64 = 0
+static mut write_failed: bool = false // the target stopped taking octets
+static mut paced: bool = false // background run: give the machine a breather between blocks
 
 // ------------------------------------------------------- the walk state
 
-static mut dbuf: [u8; 4096] = [0 as u8; 4096] // MAX_DEPTH * 512
-static mut dfd: [u64; 8] = [0 as u64; 8]
-static mut dlen: [u64; 8] = [0 as u64; 8]
-static mut dat: [u64; 8] = [0 as u64; 8]
-static mut dcut: [u64; 8] = [0 as u64; 8]
+static mut dbuf: [u8; 12288] = [0 as u8; 12288] // MAX_DEPTH * 512
+static mut dfd: [u64; 24] = [0 as u64; 24]
+static mut dlen: [u64; 24] = [0 as u64; 24]
+static mut dat: [u64; 24] = [0 as u64; 24]
+static mut dcut: [u64; 24] = [0 as u64; 24]
 
 static mut relp: [u8; 256] = [0 as u8; 256] // the path inside the tree
 static mut full: [u8; 256] = [0 as u8; 256] // source root + relp
@@ -139,18 +141,6 @@ fn store_path(store: u64, name: u64) -> u64 {
     ulib.strcat((&spath[0]) as u64, (&sl[0]) as u64)
     ulib.strcat((&spath[0]) as u64, name)
     return (&spath[0]) as u64
-}
-
-fn open_pack_append(store: u64) -> u64 {
-    var n: [u8; 5] = "PACK\0"
-    let p: u64 = store_path(store, (&n[0]) as u64)
-    // O_WRONLY | O_CREAT | O_APPEND -- 1 | 64 | 1024
-    return io.open(p, 1 | 64 | 1024)
-}
-
-fn open_pack_read(store: u64) -> u64 {
-    var n: [u8; 5] = "PACK\0"
-    return io.open(store_path(store, (&n[0]) as u64), 0)
 }
 
 fn snap_name(store: u64, name: u64) -> u64 {

@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/block/rootmove.fi -- move the root partition into a bigger one before it is mounted.
+//
+// Userland (lib/disks/rootgrow.fi) only creates an empty partition of type T_OFS_MOVE. Here, with nothing
+// mounted, the root is copied sector for sector (ciphertext stays ciphertext), verified, and the two types
+// are swapped in one table commit. The source is never written, so a power cut at any point boots either
+// the old root (and copies again) or the new one.
+
+profile kernel
+
+import serial
+import lib.kstate
+import mm.mmframe
+import block.blk
+import block.part
+import block.wlock
+import disks.gptw
+import disks.table
+
+export { apply }
+
+const SECTOR: u64 = 512
+const CHUNK: u64 = 128
+// Flush every 256 MiB: one flush of the whole copy can outlast the drivers' 30 s command limit.
+const FLUSH_SECTORS: u64 = 524288
+const FRAME: u64 = 4096
+// Source chunk, destination chunk and the GPT scratch area, in one frame run.
+const BUF_FRAMES: u64 = 37
+const DST_AT: u64 = 65536
+const GPT_AT: u64 = 131072
+
+static mut g_state: u64 = 0
+static mut g_dev: u64 = 0
+
+fn dev_read(lba: u64, n: u64, dst: u64) -> u64 {
+    var i: u64 = 0
+    while i < n {
+        if !blk.read_on(g_state, g_dev, lba + i, dst + i * SECTOR) {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn dev_write(lba: u64, n: u64, src: u64) -> u64 {
+    if !blk.write_run_on(g_state, g_dev, lba, src, n) {
+        return 1
+    }
+    // Each table write is durable before the next one starts: the commit order is the crash safety.
+    if !blk.flush_on(g_state, g_dev) {
+        return 1
+    }
+    return 0
+}
+
+fn say(text: u64, v: u64) {
+    serial.puts(text)
+    serial.dec(v)
+    serial.nl()
+}
+
+fn same(a: u64, b: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if kstate.get(a, i) != kstate.get(b, i) {
+            return false
+        }
+        i = i + 8
+    }
+    return true
+}
+
+// One pass over the source: `verify` compares the target instead of writing it.
+fn pass(from: u64, to: u64, sectors: u64, buf: u64, verify: bool) -> bool {
+    var s_copy: [u8; 27] = "rootmove: copying percent=\0"
+    var s_check: [u8; 29] = "rootmove: verifying percent=\0"
+    var done: u64 = 0
+    var shown: u64 = 100
+    while done < sectors {
+        var n: u64 = sectors - done
+        if n > CHUNK {
+            n = CHUNK
+        }
+        if !blk.read_run_on(g_state, g_dev, from + done, buf, n) {
+            return false
+        }
+        if verify {
+            if !blk.read_run_on(g_state, g_dev, to + done, buf + DST_AT, n) || !same(buf, buf + DST_AT, n * SECTOR) {
+                return false
+            }
+        } else if !blk.write_run_on(g_state, g_dev, to + done, buf, n) {
+            return false
+        }
+        done = done + n
+        if !verify && (done % FLUSH_SECTORS == 0 || done == sectors) && !blk.flush_on(g_state, g_dev) {
+            return false
+        }
+        let step: u64 = done * 10 / sectors
+        if step != shown {
+            shown = step
+            if verify {
+                say((&s_check[0]) as u64, step * 10)
+            } else {
+                say((&s_copy[0]) as u64, step * 10)
+            }
+        }
+    }
+    return true
+}
+
+fn copy_verified(from: u64, to: u64, sectors: u64, buf: u64) -> bool {
+    if !pass(from, to, sectors, buf, false) {
+        return false
+    }
+    return pass(from, to, sectors, buf, true)
+}
+
+// A power cut inside a table commit leaves the primary GPT with a bad CRC and the backup intact.
+fn repair_table(total: u64, scratch: u64) {
+    var s_fix: [u8; 49] = "rootmove: primary table restored from the backup\0"
+    if gptw.repair(dev_read, dev_write, total, scratch) == gptw.E_OK {
+        serial.puts((&s_fix[0]) as u64)
+        serial.nl()
+    }
+}
+
+// Retype source and target. On failure of the copy the target becomes T_OFS_OLD (freed by userland) so a
+// bad sector cannot make every boot spend minutes copying.
+fn switch_over(total: u64, root: u64, move_at: u64, ok: bool, scratch: u64) -> bool {
+    if ok {
+        return gptw.retype(dev_read, dev_write, total, move_at, table.K_OFS, root, table.K_OFS_OLD, scratch) == gptw.E_OK
+    }
+    return gptw.retype(dev_read, dev_write, total, move_at, table.K_OFS_OLD, root, table.K_OFS, scratch) == gptw.E_OK
+}
+
+fn move_root(state: u64, src: u64, dst: u64, total: u64, buf: u64) {
+    var s_start: [u8; 27] = "rootmove: sectors to move=\0"
+    var s_done: [u8; 35] = "rootmove: the system now lives at \0"
+    var s_fail: [u8; 46] = "rootmove: copy failed, keeping the old system\0"
+    var s_table: [u8; 41] = "rootmove: could not switch the partition\0"
+    let root: u64 = part.start(state, src)
+    let move_at: u64 = part.start(state, dst)
+    let sectors: u64 = part.blocks(state, src)
+    say((&s_start[0]) as u64, sectors)
+    let ok: bool = copy_verified(root, move_at, sectors, buf)
+    if !ok {
+        serial.puts((&s_fail[0]) as u64)
+        serial.nl()
+    }
+    if !switch_over(total, root, move_at, ok, buf + GPT_AT) {
+        serial.puts((&s_table[0]) as u64)
+        serial.nl()
+    } else if ok {
+        say((&s_done[0]) as u64, move_at)
+    }
+}
+
+// Call after part.scan and before the root partition is picked.
+fn apply(state: u64, dev: u64) {
+    let dst: u64 = part.find_kind(state, dev, part.T_OFS_MOVE)
+    let broken: bool = part.count(state) == 0
+    if dst >= part.MAX_PARTS && !broken {
+        return
+    }
+    let buf: u64 = mmframe.frame_run(state, BUF_FRAMES)
+    if buf == 0 {
+        return
+    }
+    g_state = state
+    g_dev = dev
+    let total: u64 = blk.blocks_on(state, dev)
+    wlock.unlock(dev)
+    if broken {
+        repair_table(total, buf + GPT_AT)
+        let _n: u64 = part.scan(state, dev)
+    }
+    let to: u64 = part.find_kind(state, dev, part.T_OFS_MOVE)
+    let from: u64 = part.find_kind(state, dev, part.T_OFS)
+    if to < part.MAX_PARTS && from < part.MAX_PARTS && part.blocks(state, to) >= part.blocks(state, from) {
+        move_root(state, from, to, total, buf)
+        let _n: u64 = part.scan(state, dev)
+    }
+    wlock.lock(dev)
+    mmframe.frame_free_run(state, buf, BUF_FRAMES)
+}

@@ -40,7 +40,7 @@ run_case() { # <name> <touchpad.conf>
     EH_ETC_EXTRA="/etc/mouse.conf=$TMPD/mouse.conf@0644 /etc/touchpad.conf=$conf@0644" \
     EH_QEMU_EXTRA="-chardev socket,id=ec,path=$sock,server=off -device pci-serial,chardev=ec" \
     DESIGNBUILD="$out/build" bash tools/design/eh6.sh "$out/o" res=1280x800 accel=kvm progs="$PROGS" \
-        extra="samsim hidgest inputdiag usbpoll" drehbuch="$TMPD/dreh.txt" > "$out/o.log" 2>&1
+        extra="samsim hidgest inputdiag usbpoll keylog" drehbuch="$TMPD/dreh.txt" > "$out/o.log" 2>&1
 }
 for c in on off; do run_case "$c" "$TMPD/touchpad-$c.conf" & done
 wait

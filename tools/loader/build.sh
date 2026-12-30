@@ -67,15 +67,13 @@ for p in $APPS; do
     echo "   app       $p ($(stat -c%s "$OUT/bin/$p") Oktette)"
 done
 
-if [ -d "${CERTUS_REPO:-/root/certus-ui}/lib/browser" ]; then
-    if bash kernel/user/certus/build.sh "$OUT/bin/certus" \
-            > "$OUT/certus.log" 2>&1; then
-        echo "   browser   certus ($(stat -c%s "$OUT/bin/certus") Oktette)"
-    else
-        echo "== certus cannot be built:"
-        tail -12 "$OUT/certus.log"
-    fi
+if [ "${CERTUS_BUILD:-1}" = 0 ]; then
+    echo "   browser   skipped (CERTUS_BUILD=0)"
+elif bash kernel/user/certus/build.sh "$OUT/bin/certus" > "$OUT/certus.log" 2>&1; then
+    echo "   browser   certus ($(stat -c%s "$OUT/bin/certus") Oktette)"
 else
-    echo "   browser   skipped (no Certus tree in ${CERTUS_REPO:-/root/certus-ui})"
+    echo "== certus cannot be built:"
+    tail -12 "$OUT/certus.log"
+    exit 1
 fi
 exit 0

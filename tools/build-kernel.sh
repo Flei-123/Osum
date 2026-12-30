@@ -182,6 +182,12 @@ if [[ $OHNE_NTFS == 1 ]]; then
 fi
 weg ntfs-off
 
+# Passwords are typed on the keyboard that the key log names: shipped (--product) kernels do not contain it.
+KEYLOG=${OSUM_KEYLOG:-$([[ ${PRODUCT:-0} == 1 ]] && echo off || echo on)}
+case "$KEYLOG" in on|off) ;; *) echo "OSUM_KEYLOG takes on or off, not '$KEYLOG'" >&2; exit 1 ;; esac
+[[ $KEYLOG == off ]] && { ersetze keylog-off keylog || exit 1; }
+weg keylog-off
+
 if [[ $TESTBED == off ]]; then
     ersetze bedwire-off bedwire || exit 1
     find "$TMP/kernel/drv/net/wlan/testbed" -type f -name '*.fi' ! -name bedwire.fi -delete
@@ -313,4 +319,4 @@ if [[ ${PRODUCT:-0} == 1 ]]; then
 else
     objcopy -O elf32-i386 --strip-all "$TMP/osum.elf" "$AUS" || exit 1
 fi
-echo "$AUS ($(stat -c%s "$AUS") bytes, level $STUFE, gui=$GUI, tunnel=$TUNNEL, ps2m=$([[ $OHNE_PS2M == 1 ]] && echo module || echo builtin), symbols=$SYMBOLE, ext4=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on), ntfs=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on), testbed=$TESTBED, boottests=$BOOTTESTS)"
+echo "$AUS ($(stat -c%s "$AUS") bytes, level $STUFE, gui=$GUI, tunnel=$TUNNEL, ps2m=$([[ $OHNE_PS2M == 1 ]] && echo module || echo builtin), symbols=$SYMBOLE, ext4=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on), ntfs=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on), testbed=$TESTBED, boottests=$BOOTTESTS, keylog=$KEYLOG)"

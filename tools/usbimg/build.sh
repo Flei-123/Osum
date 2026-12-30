@@ -85,6 +85,7 @@ esac
 # settings file can switch the signature check off. Only gate kernels use the "test" profile.
 KEY_PROFILE=transition
 if [ "$IMAGE_PROFILE" = public ]; then
+    [ "${OSUM_KEYLOG:-off}" = off ] || fehler "a delivered image must not log keys: unset OSUM_KEYLOG"
     KEY_PROFILE=release
     export OSUM_MODULE_SEED=${OSUM_MODULE_SEED:-$(python3 tools/module/signkey.py seed release)}
     [ -r "$OSUM_MODULE_SEED" ] || fehler "release image needs the release module seed $OSUM_MODULE_SEED (set OSUM_KEY_DIR)"
@@ -179,7 +180,7 @@ grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term shasum noise \
-orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr camera deskicons vplay snip osk apprights wmplug hotkeyd wlanpersist drvctl drvfeed lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd sysextd lxapp vaultd vaultctl vaultprompt vaultui dialogd zenity portald"}
+orientbus act settingsd axd sntp accountcli devname edition pdfview open certus store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr camera deskicons vplay snip osk apprights wmplug hotkeyd wlanpersist drvctl drvfeed lspci wlanctl backup backupd recover resetsys oobe screenreader xfx xfxd sysextd lxapp vaultd vaultctl vaultprompt vaultui dialogd zenity portald"}
 PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$([ "$UNIVERSAL" = 1 ] && echo universal || echo "$IMAGE_PROFILE")")}
 for preset_ in $PRESET_PACKAGES; do
     case " $(preset_known) " in *" $preset_ "*) ;; *) fehler "PRESET_PACKAGES: unknown package $preset_" ;; esac
@@ -264,10 +265,17 @@ build_prog() {
 }
 built_list=""
 CERTUS_REAL=${CERTUS:-}
-if [ -z "$CERTUS_REAL" ] && [ "${CERTUS_BUILD:-1}" = 1 ] && [[ " $PROGS " == *" certus "* ]]; then
-    CERTUS_REAL=$(bash tools/certus/ensure.sh 2>"$OUT/certus.ensure.log")
+# The browser is part of the base system: only CERTUS_BUILD=0 gives an image with the placeholder instead.
+if [ "${CERTUS_BUILD:-1}" = 0 ]; then
+    [ "${IMAGE_PROFILE:-}" != public ] || { echo "== CERTUS_BUILD=0 is for test images, not the public profile" >&2; exit 1; }
+elif [[ " $PROGS " == *" certus "* ]]; then
+    if [ -z "$CERTUS_REAL" ] && ! CERTUS_REAL=$(bash tools/certus/ensure.sh 2>"$OUT/certus.ensure.log"); then
+        cat "$OUT/certus.ensure.log" >&2
+        echo "== the Certus browser does not build; CERTUS_BUILD=0 builds a test image without it" >&2
+        exit 1
+    fi
+    [ -s "$CERTUS_REAL" ] || { echo "== CERTUS=$CERTUS_REAL is empty or missing" >&2; exit 1; }
 fi
-[ -n "$CERTUS_REAL" ] && [ ! -s "$CERTUS_REAL" ] && { echo "== NOTE: CERTUS=$CERTUS_REAL is empty or missing -- the placeholder is used" >&2; CERTUS_REAL=""; }
 [ -n "$CERTUS_REAL" ] && sagen "browser     certus $(stat -c%s "$CERTUS_REAL") Oktette aus $CERTUS_REAL"
 if [ -n "$CERTUS_REAL" ] && [ -z "${FS_BLOCKS_SET:-}" ]; then
     FS_BLOCKS=$(( FS_BLOCKS + ($(stat -c%s "$CERTUS_REAL") + 511) / 512 + 4096 ))
@@ -1144,6 +1152,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /bin/open /etc/handlers.conf \
 /bin/store /bin/stored /bin/mediad /etc/actions.d/store.actions /etc/actions.d/media.actions /etc/store.conf /etc/hosts \
 /apps/store.osp/start /apps/store.osp/INFO /usr/share/appreg/store/symbol \
+/bin/certus /apps/certus.osp/start /apps/certus.osp/INFO /usr/share/appreg/certus/symbol \
 /bin/sysinfo /bin/hwinv /bin/privacy /bin/welcome /bin/elevate /bin/msgbox /apps/welcome.osp/start /apps/welcome.osp/INFO /bin/runbox /apps/run.osp/start /apps/run.osp/INFO /usr/share/appreg/run/symbol /bin/osk /apps/osk.osp/start /apps/osk.osp/INFO /usr/share/appreg/osk/symbol /bin/charmap /bin/deskicons /apps/charmap.osp/start /apps/charmap.osp/INFO /usr/share/appreg/charmap/symbol /bin/devmgr /apps/devmgr.osp/start /apps/devmgr.osp/INFO /usr/share/appreg/devmgr/symbol /bin/vplay /apps/vplay.osp/start /apps/vplay.osp/INFO /usr/share/appreg/vplay/symbol /bin/xclip /bin/cliphist /apps/cliphist.osp/start /apps/cliphist.osp/INFO /usr/share/appreg/cliphist/symbol /bin/snip /apps/snip.osp/start /apps/snip.osp/INFO /usr/share/appreg/snip/symbol \
 /users/$KONTO/ /users/$KONTO/config/"
 [ -f "$OUT/autologin" ] && PFLICHT="$PFLICHT /etc/autologin"

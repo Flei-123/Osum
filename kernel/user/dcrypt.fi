@@ -22,7 +22,7 @@ import libc.octets
 
 export {
     setup, ready, header_ptr, enc_sectors, dec_sectors, forget_key,
-    verify_pass, load_key, argmem, HDR_SECTORS, DEF_T, DEF_M, DEF_P
+    verify_pass, load_key, options, argmem, HDR_SECTORS, DEF_T, DEF_M, DEF_P
 }
 
 const HDR_SECTORS: u64 = 8
@@ -31,6 +31,10 @@ const HDR_BYTES: u64 = 4096
 const KEY_LEN: u64 = 64
 const WRAP_LEN: u64 = 96
 const SALT_LEN: u64 = 32
+const SLOT_BASE: u64 = 0x100
+const SLOT_SIZE: u64 = 256
+const H_LAYOUT: u64 = 0x50
+const RECOVERY_LEN: u64 = 40
 const SYS_GETRANDOM: u64 = 318
 
 // Same defaults as the kernel (t=2, m=32 MiB, p=4).
@@ -38,6 +42,9 @@ const DEF_T: u64 = 2
 const DEF_M: u64 = 32768
 const DEF_P: u64 = 4
 
+static mut RECOVERY: [u8; 40] = [0 as u8; 40]
+static mut st_recovery: u64 = 0
+static mut st_layout: u64 = 0
 static mut HDR: [u8; 4096] = [0 as u8; 4096]
 static mut KEY: [u8; 64] = [0 as u8; 64]
 static mut WRAP: [u8; 96] = [0 as u8; 96]
@@ -130,8 +137,29 @@ fn setup(pw: u64, pwlen: u64, t: u64, m: u64, p: u64, total: u64) -> bool {
     if same == 0 {
         return false
     }
-    // slot 0
-    let sl: u64 = hdr + 0x100
+    if !fill_slot(0, pw, pwlen, t, m, p) {
+        return false
+    }
+    if st_recovery == 1 && !fill_slot(1, (&RECOVERY[0 as usize]) as u64, RECOVERY_LEN, t, m, p) {
+        return false
+    }
+    put32(hdr, H_LAYOUT, st_layout)
+    // header checksum: SHA-256 over all 4096 octets with the sum field as zeros
+    let sum: u64 = (&SUM[0 as usize]) as u64
+    sha256.hash(hdr, HDR_BYTES as usize, sum)
+    var j: u64 = 0
+    while j < 32 {
+        octets.st8(hdr, 0x30 + j, octets.ld8(sum, j))
+        j = j + 1
+    }
+    st_ready = 1
+    return true
+}
+
+// The master key wrapped with one secret.
+fn fill_slot(slot: u64, pw: u64, pwlen: u64, t: u64, m: u64, p: u64) -> bool {
+    let sl: u64 = (&HDR[0 as usize]) as u64 + SLOT_BASE + slot * SLOT_SIZE
+    let key: u64 = (&KEY[0 as usize]) as u64
     if !rnd(sl + 0x10, SALT_LEN) {
         return false
     }
@@ -151,16 +179,18 @@ fn setup(pw: u64, pwlen: u64, t: u64, m: u64, p: u64, total: u64) -> bool {
     sha256.hmac(wrap + 64, 32, sl + 0x30, KEY_LEN as usize, sl + 0x70)
     put32(sl, 0x00, 1)
     octets.zero(wrap, WRAP_LEN)
-    // header checksum: SHA-256 over all 4096 octets with the sum field as zeros
-    let sum: u64 = (&SUM[0 as usize]) as u64
-    sha256.hash(hdr, HDR_BYTES as usize, sum)
-    i = 0
-    while i < 32 {
-        octets.st8(hdr, 0x30 + i, octets.ld8(sum, i))
-        i = i + 1
-    }
-    st_ready = 1
     return true
+}
+
+// Keyboard layout of the boot prompt and the recovery key (RECOVERY_LEN digits, 0 = none) for the
+// next setup().
+fn options(layout: u64, recovery: u64) {
+    st_layout = layout
+    st_recovery = 0
+    if recovery != 0 {
+        octets.copy((&RECOVERY[0 as usize]) as u64, recovery, RECOVERY_LEN)
+        st_recovery = 1
+    }
 }
 
 // Encrypt `n` sectors from `src` into `dst`; `first` is the sector number
@@ -197,11 +227,10 @@ fn dec_sectors(first: u64, src: u64, dst: u64, n: u64) -> bool {
     return true
 }
 
-// Re-open slot 0 of the header we built with a passphrase (self check for the
-// installer: proves the header can be unlocked before the disk is declared done).
-fn verify_pass(pw: u64, pwlen: u64) -> bool {
-    let hdr: u64 = (&HDR[0 as usize]) as u64
-    let sl: u64 = hdr + 0x100
+// Re-open a slot of the header we built (self check for the installer: proves the header can be
+// unlocked before the disk is declared done).
+fn verify_slot(slot: u64, pw: u64, pwlen: u64) -> bool {
+    let sl: u64 = (&HDR[0 as usize]) as u64 + SLOT_BASE + slot * SLOT_SIZE
     let wrap: u64 = (&WRAP[0 as usize]) as u64
     let t: u64 = octets.ld8(sl, 4) | (octets.ld8(sl, 5) << 8)
     let m: u64 = octets.ld8(sl, 8) | (octets.ld8(sl, 9) << 8) | (octets.ld8(sl, 10) << 16)
@@ -221,6 +250,13 @@ fn verify_pass(pw: u64, pwlen: u64) -> bool {
     }
     octets.zero(wrap, WRAP_LEN)
     return diff == 0
+}
+
+fn verify_pass(pw: u64, pwlen: u64) -> bool {
+    if !verify_slot(0, pw, pwlen) {
+        return false
+    }
+    return st_recovery == 0 || verify_slot(1, (&RECOVERY[0 as usize]) as u64, RECOVERY_LEN)
 }
 
 fn load_key(src: u64) {

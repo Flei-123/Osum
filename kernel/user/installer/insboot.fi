@@ -20,6 +20,7 @@ import kbdconf
 import lineout
 import ulib
 import wunlock
+import installer.inscrypt
 import installer.insdual
 import installer.insptable
 import installer.insacctio
@@ -151,7 +152,7 @@ fn install_beside_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
         return false
     }
 
-    if to_pos - from_pos + 1 < src_sect {
+    if to_pos - from_pos + 1 < src_sect + inscrypt.header_sectors() {
         report_at(77)
         ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
         ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
@@ -178,8 +179,17 @@ fn install_beside_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
     lineout.end_line()
 
     report_step(w_step, instkern.S_COPY)
-    if !instrun.copy_pumped(dst_fd, src_fd, from_pos, src_sect) {
+    let blocks: u64 = to_pos - from_pos + 1
+    if !inscrypt.begin(dst_fd, from_pos, blocks) {
+        report_at(79)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    let cry_off: u64 = instkern.crypt_off()
+    if !instrun.copy_pumped(dst_fd, src_fd, from_pos + cry_off, src_sect) {
         busy.close()
+        inscrypt.end()
         report_at(79)
         ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
         ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
@@ -187,13 +197,15 @@ fn install_beside_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
     }
 
     report_step(w_step, instkern.S_GROW)
-    if instrun.grow_pumped(dst_fd, from_pos, to_pos - from_pos + 1) == 0 {
+    if instrun.grow_pumped(dst_fd, from_pos + cry_off, blocks - cry_off) == 0 {
         busy.close()
+        inscrypt.end()
         report_at(80)
         ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
         ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
         return false
     }
+    inscrypt.end()
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
     instlog.close()
     ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)

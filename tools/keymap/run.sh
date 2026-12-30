@@ -93,7 +93,7 @@ run_tree() {
     mkdir -p "$out"
     ( cd "$tree" && firnenv_prepare_old_tree . >/dev/null 2>&1
       ALLTAGBUILD="$out.build" bash tools/alltag/build.sh "$out" kbd=no warten=1 uitrace=yes lang=en \
-        extra="modfs osum wmshell wmdauer usb hidgen lang=en" hold=no waitfor="eingabe: ber=" \
+        extra="modfs osum wmshell wmdauer usb hidgen lang=en keylog" hold=no waitfor="eingabe: ber=" \
         progs="desktop taskbar sh echo ls cat" xfile=/etc/keyboard.conf="$T/keyboard.conf" tbconf="$T/taskbar.conf" \
         qemu="-device qemu-xhci -device usb-kbd -qmp unix:$out/qmp.sock,server,nowait" \
         hook="python3 $ROOT/tools/keymap/drive.py $out/qmp.sock $out/serial.txt $out 8" ) > "$out.log" 2>&1
@@ -141,7 +141,7 @@ echo "== 4b. QEMU: self test program (KB_SET, KB_COUNT, /etc/keyboard.conf round
 D="$T/self"
 mkdir -p "$D"
 ( ALLTAGBUILD="$D.build" bash tools/alltag/build.sh "$D" shot=no desk=no script="kbdconft;exit" progs="kbdconft sh" \
-    extra="nokbd nosched noproc nofs noring3 osum" ) > "$D.log" 2>&1
+    extra="nokbd nosched noproc nofs noring3 osum keylog" ) > "$D.log" 2>&1
 P=$(grep -aoE 'kbdconft: pass=[0-9]+' "$D/serial.txt" | tail -1 | sed 's/.*=//')
 Fl=$(grep -aoE 'kbdconft: pass=[0-9]+ fail=[0-9]+' "$D/serial.txt" | tail -1 | sed 's/.*fail=//')
 [ "${P:-0}" -ge 8 ] && [ "${Fl:-9}" = 0 ] && ok "kbdconft: $P checks, 0 failed" || { bad "kbdconft: pass=${P:-?} fail=${Fl:-?}"; grep -a "kbdconft:" "$D/serial.txt" | head -12; tail -n 8 "$D.log"; }

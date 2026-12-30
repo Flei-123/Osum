@@ -77,7 +77,7 @@ lauf() {
     shift 3
     cp "$img" "$TMPD/live-$name.img"
     timeout 480 $QEMU_X86 -kernel "$TMPD/k0.img" -m 256 \
-        -append "$app" -serial "file:$TMPD/$name.txt" -display none \
+        -append "$app keylog" -serial "file:$TMPD/$name.txt" -display none \
         -no-reboot -drive "file=$TMPD/live-$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         "$@" > /dev/null 2>&1
@@ -88,7 +88,7 @@ kernlauf() {
     local name=$1 app=$2
     shift 2
     timeout 480 $QEMU_X86 -kernel "$TMPD/k0.img" -m 256 \
-        -append "$app" -serial "file:$TMPD/$name.txt" -display none -no-reboot \
+        -append "$app keylog" -serial "file:$TMPD/$name.txt" -display none -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 "$@" > /dev/null 2>&1
     echo $?
 }

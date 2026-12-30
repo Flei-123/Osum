@@ -83,7 +83,7 @@ fi
 run_kernel() {
     local image=$1 append=$2 out=$3
     shift 3
-    timeout 90 $QEMU_X86 -kernel "$image" -m 128 -append "$append" \
+    timeout 90 $QEMU_X86 -kernel "$image" -m 128 -append "$append keylog" \
         -serial "file:$out" -display none -no-reboot "$@" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
     return $?
@@ -325,7 +325,7 @@ echo "== 7. the keyboard (keys through the QEMU monitor) =="
 if [ -f "$TMPD/k0.mb" ]; then
     rm -f "$TMPD/mon.sock" "$TMPD/kbd.txt" "$TMPD/kbd.rc"
     ( timeout 90 $QEMU_X86 -kernel "$TMPD/k0.mb" -m 128 \
-        -append "noring3 nosched noproc nofs" \
+        -append "noring3 nosched noproc nofs keylog" \
         -serial "file:$TMPD/kbd.txt" -display none -no-reboot \
         -monitor "unix:$TMPD/mon.sock,server,nowait" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1

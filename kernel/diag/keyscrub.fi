@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Older systems wrote every typed key, passwords included, into the persisted logs. This blanks those lines in
+// place (same length, rest of the log stays readable). It runs on every boot because a rollback to the previous
+// system slot writes such lines again.
+
+import lib.kstate
+import fs.fs
+
+export { scrub_logs }
+
+const CHUNK: u64 = 4096
+const PATH_CAP: u64 = 300
+// Offset of the name inside a directory entry.
+const NAME_AT: u64 = 8
+
+static mut chunk: [u8; 4096] = [0 as u8; 4096]
+static mut entry: [u8; 264] = [0 as u8; 264]
+static mut path: [u8; 300] = [0 as u8; 300]
+
+// Position inside the current line, carried across chunk borders. `alive` has one bit per pattern that still
+// matches (two of them share their first byte).
+struct Scan {
+    matched: u64,
+    alive: u64,
+    blank: bool,
+    boundary: bool,
+}
+
+const PATTERNS: u64 = 3
+const ALL_ALIVE: u64 = 7
+
+fn pattern_byte(which: u64, i: u64) -> u64 {
+    var key: [u8; 6] = "key: \0"
+    var alt: [u8; 12] = "kbd: alt c=\0"
+    var plug: [u8; 16] = "wm: plugkey c=\0\0"
+    if which == 0 {
+        return key[i as usize] as u64
+    }
+    if which == 1 {
+        return alt[i as usize] as u64
+    }
+    return plug[i as usize] as u64
+}
+
+// The patterns out of `alive` whose byte i is c.
+fn narrow(alive: u64, i: u64, c: u64) -> u64 {
+    var left: u64 = 0
+    var p: u64 = 0
+    while p < PATTERNS {
+        if (alive >> p) & 1 == 1 && pattern_byte(p, i) == c {
+            left = left | (1 << p)
+        }
+        p = p + 1
+    }
+    return left
+}
+
+fn complete(alive: u64, len: u64) -> bool {
+    return narrow(alive, len, 0) != 0
+}
+
+// Feeds one byte; true when this byte belongs to a key and must be blanked. A pattern counts only at the start of
+// a line or after a space, so `hotkey: ` is left alone.
+fn feed(scan: *mut Scan, c: u64) -> bool {
+    if c == 10 {
+        scan.matched = 0
+        scan.blank = false
+        scan.boundary = true
+        return false
+    }
+    if scan.blank {
+        return true
+    }
+    if scan.matched > 0 {
+        scan.alive = narrow(scan.alive, scan.matched, c)
+    } else if scan.boundary {
+        scan.alive = narrow(ALL_ALIVE, 0, c)
+    } else {
+        scan.alive = 0
+    }
+    if scan.alive != 0 {
+        scan.matched = scan.matched + 1
+        scan.blank = complete(scan.alive, scan.matched)
+    } else {
+        scan.matched = 0
+    }
+    scan.boundary = c == 32
+    return false
+}
+
+fn scrub_file(state: u64, ino: u64) {
+    var scan: Scan = Scan { matched: 0, alive: 0, blank: false, boundary: true }
+    let c: u64 = (&chunk[0 as usize]) as u64
+    var at: u64 = 0
+    while true {
+        let n: u64 = fs.read_at(state, ino, at, c, CHUNK)
+        if n == 0 || n > CHUNK {
+            return
+        }
+        var changed: bool = false
+        var i: u64 = 0
+        while i < n {
+            if feed(&scan, kstate.get8(c + i)) && kstate.get8(c + i) != 42 {
+                kstate.set8(c + i, 42 as u8)
+                changed = true
+            }
+            i = i + 1
+        }
+        if changed && fs.write_at(state, ino, at, c, n) != n {
+            return
+        }
+        at = at + n
+    }
+}
+
+// Writes "<dir>/<name of the entry buffer>" into `path`; false if it does not fit.
+fn join(dir: u64) -> bool {
+    let p: u64 = (&path[0 as usize]) as u64
+    var n: u64 = 0
+    while kstate.get8(dir + n) != 0 {
+        kstate.set8(p + n, kstate.get8(dir + n) as u8)
+        n = n + 1
+    }
+    kstate.set8(p + n, 47 as u8)
+    n = n + 1
+    let name: u64 = (&entry[NAME_AT as usize]) as u64
+    var i: u64 = 0
+    while kstate.get8(name + i) != 0 {
+        if n + 1 >= PATH_CAP {
+            return false
+        }
+        kstate.set8(p + n, kstate.get8(name + i) as u8)
+        n = n + 1
+        i = i + 1
+    }
+    kstate.set8(p + n, 0 as u8)
+    return true
+}
+
+fn scrub_dir(state: u64, dir: u64) {
+    let d: u64 = fs.path(state, dir)
+    if d == 0 {
+        return
+    }
+    let e: u64 = (&entry[0 as usize]) as u64
+    var index: u64 = 0
+    while fs.entry_at(state, d, index, e, fs.ENTRY_MAX) != 0 {
+        if join(dir) {
+            let ino: u64 = fs.path(state, (&path[0 as usize]) as u64)
+            if ino != 0 && fs.inode_type(state, ino) == fs.T_FILE {
+                scrub_file(state, ino)
+            }
+        }
+        index = index + 1
+    }
+}
+
+// Every place the kernel persists log lines: the klog segments, crash reports and panic copies.
+fn scrub_logs(state: u64) {
+    var logs: [u8; 9] = "/var/log\0"
+    var crashes: [u8; 11] = "/var/crash\0"
+    var panics: [u8; 12] = "/var/jarvis\0"
+    scrub_dir(state, (&logs[0 as usize]) as u64)
+    scrub_dir(state, (&crashes[0 as usize]) as u64)
+    scrub_dir(state, (&panics[0 as usize]) as u64)
+}

@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/diskexpandui.fi -- the "more room" button of the disk manager: says in plain words what
+// would happen (or what to do in Windows first) and schedules or takes back the move.
+
+profile app
+
+import dtext
+import msg
+import fuiscene
+import diskexpand
+import disks.rootgrow
+
+export { build_button, open, on_dialog, K_EXPAND }
+
+const K_EXPAND: u64 = 12
+const MIB_PER_GIB: u64 = 1024
+
+static mut k_btn: [u8; 17] = "disks.expand.btn\0"
+static mut k_title: [u8; 19] = "disks.expand.title\0"
+static mut k_can: [u8; 17] = "disks.expand.can\0"
+static mut k_can2: [u8; 18] = "disks.expand.can2\0"
+static mut k_noroom: [u8; 20] = "disks.expand.noroom\0"
+static mut k_pending: [u8; 21] = "disks.expand.pending\0"
+static mut k_unsup: [u8; 25] = "disks.expand.unsupported\0"
+static mut k_done: [u8; 18] = "disks.expand.done\0"
+static mut k_fail: [u8; 18] = "disks.expand.fail\0"
+static mut k_yes: [u8; 17] = "disks.expand.yes\0"
+static mut k_no: [u8; 16] = "disks.expand.no\0"
+static mut k_ok: [u8; 16] = "disks.expand.ok\0"
+static mut k_undo: [u8; 18] = "disks.expand.undo\0"
+static mut k_gib: [u8; 5] = " GB \0"
+
+static mut text_buf: [u8; 1024] = [0 as u8; 1024]
+// The dialog on screen: 0 none of ours, 1 schedule, 2 take back, 3 information only.
+static mut asking: u64 = 0
+
+fn word(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn build_button(bar: usize) {
+    let b: usize = fuiscene.button(bar, word((&k_btn[0 as usize]) as u64), K_EXPAND)
+    fuiscene.set_size(b, 120, 32)
+    fuiscene.set_noshrink(b)
+}
+
+fn show(body: u64, yes: u64, no: u64, kind: u64) {
+    asking = kind
+    fuiscene.dialog_open(word((&k_title[0 as usize]) as u64), body, yes, no)
+}
+
+fn inform(key: u64) {
+    show(word(key), word((&k_ok[0 as usize]) as u64), 0, 3)
+}
+
+fn offer() {
+    let d: u64 = (&text_buf[0 as usize]) as u64
+    var at: u64 = dtext.put(d, 0, word((&k_can[0 as usize]) as u64))
+    at = dtext.put_n(d, at, diskexpand.system_mib() / MIB_PER_GIB)
+    at = dtext.put(d, at, (&k_gib[0 as usize]) as u64)
+    at = dtext.put(d, at, word((&k_can2[0 as usize]) as u64))
+    at = dtext.put_n(d, at, diskexpand.gap_mib() / MIB_PER_GIB)
+    let _end: u64 = dtext.put(d, at, (&k_gib[0 as usize]) as u64)
+    show(d, word((&k_yes[0 as usize]) as u64), word((&k_no[0 as usize]) as u64), 1)
+}
+
+fn open() {
+    let state: u64 = diskexpand.look()
+    if state == rootgrow.S_CAN {
+        offer()
+    } else if state == rootgrow.S_PENDING {
+        show(word((&k_pending[0 as usize]) as u64), word((&k_undo[0 as usize]) as u64),
+            word((&k_ok[0 as usize]) as u64), 2)
+    } else if state == rootgrow.S_NO_ROOM {
+        inform((&k_noroom[0 as usize]) as u64)
+    } else {
+        inform((&k_unsup[0 as usize]) as u64)
+    }
+}
+
+// True when the dialog that just closed was one of this module's.
+fn on_dialog() -> bool {
+    if asking == 0 {
+        return false
+    }
+    let kind: u64 = asking
+    asking = 0
+    let yes: bool = fuiscene.dialog_result() == 1
+    let _esc: bool = fuiscene.dialog_cancelled()
+    if yes && kind == 1 {
+        if diskexpand.request() == rootgrow.S_PENDING {
+            inform((&k_done[0 as usize]) as u64)
+        } else {
+            inform((&k_fail[0 as usize]) as u64)
+        }
+    } else if yes && kind == 2 && !diskexpand.withdraw() {
+        inform((&k_fail[0 as usize]) as u64)
+    }
+    return true
+}

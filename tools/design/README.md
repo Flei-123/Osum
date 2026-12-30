@@ -5,6 +5,7 @@ The desktop test beds and their driver; many gates in `tools/*/run.sh` call them
 - `audit.sh`, `capture.sh`, `eh5.sh`, `eh6.sh`, `eh6-two.sh` -- build kernel, programs and disk, boot one QEMU machine, run a driving
   script and leave `serial.txt` and the pictures in the output folder.  Usage is in the head of each file.
 - `drive.py` -- runs the driving script (`drehbuch=`): one step per line, `drive.py --help` lists the steps.
+- `keymap.py` -- QEMU key names per guest layout; a script booting a German system says `layout de` before `tippe`.
 
 Writing a script that stays green and quick:
 

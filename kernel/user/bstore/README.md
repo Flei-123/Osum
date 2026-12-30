@@ -13,5 +13,7 @@ the export block, thin forwarders and the counters; the bodies live here. Caller
 - `bslock`: store header, password unlock/relock.
 - `bssave`, `bsrestore`, `bsverify`: the `save`, `list`/`restore`/`get`, `verify` commands.
 - `bssnaps`: snapshot/entry iterators for browsers.
+- `bspack`: chunk octets split into segment files (`PACK`, `PACK.n`).
+- `bsprune`: the `prune` command (retention of `auto-*` snapshots, space reclaim).
 
-Gates: `bstorestream`, `recover`, `vault`, `bsecrets`.
+Gates: `bstorestream`, `recover`, `vault`, `bsecrets`, `tools/autobackup/run.sh`.

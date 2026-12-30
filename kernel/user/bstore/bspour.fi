@@ -10,10 +10,11 @@ import libc.errno
 import bsec
 import bstore.bsbase
 import bstore.bsindex
+import bstore.bspack
 import bstore.bsemit
 
 // Splits one snapshot line and does what it says.
-fn one_line(m: u64, pack: u64, target: u64, only: u64) -> bool {
+fn one_line(m: u64, target: u64, only: u64) -> bool {
     var path: [u8; 256] = [0 as u8; 256]
     var out: [u8; 256] = [0 as u8; 256]
 
@@ -81,7 +82,7 @@ fn one_line(m: u64, pack: u64, target: u64, only: u64) -> bool {
         if !pour_begin(target, kset, 0, false) {
             return false
         }
-        return pour_hashes(at, m, pack)
+        return pour_hashes(at, m)
     }
     // target + path, except for the root line, whose path is "/"
     ulib.strncpy((&out[0]) as u64, target, 255)
@@ -99,7 +100,7 @@ fn one_line(m: u64, pack: u64, target: u64, only: u64) -> bool {
     if !pour_begin((&out[0]) as u64, kset, mode, true) {
         return false
     }
-    if !pour_hashes(at, m, pack) {
+    if !pour_hashes(at, m) {
         return false
     }
     bsbase.n_files = bsbase.n_files + 1
@@ -141,7 +142,7 @@ fn pour_finish(ok: bool) {
     }
 }
 
-fn pour_hashes(at: u64, m: u64, pack: u64) -> bool {
+fn pour_hashes(at: u64, m: u64) -> bool {
     var e_miss: [u8; 37] = "backup: a chunk is not in the store\0\0"
     var e_tag: [u8; 53] = "backup: a block does not match its seal -- tampered?\0"
     var dig: [u8; 32] = [0 as u8; 32]
@@ -163,10 +164,9 @@ fn pour_hashes(at: u64, m: u64, pack: u64) -> bool {
                 ulib.esay_line((&e_miss[0]) as u64, 0)
                 ok = false
             } else {
-                io.seek(pack, bsbase.ix_off[s as usize], 0)
-                let n: u64 = io.read_full(pack, (&bsbase.chunk[0]) as u64,
-                    bsbase.ix_len[s as usize])
-                if n != bsbase.ix_len[s as usize] {
+                let len: u64 = bsindex.len_of(s)
+                let n: u64 = bspack.read_at(bsindex.off_of(s), (&bsbase.chunk[0]) as u64, len)
+                if n != len {
                     ok = false
                 } else {
                     let pl: u64 = bsec.unseal(bsbase.pour_kset, (&bsbase.chunk[0]) as u64, n,
@@ -242,7 +242,7 @@ fn two_at(p: u64, sep: u64, v: u64) -> u64 {
     return k + 2
 }
 
-fn write_end(snap: u64, files: u64, octets: u64) {
+fn write_end(snap: u64, files: u64, octets: u64) -> bool {
     var out: [u8; 64] = [0 as u8; 64]
     var w_end: [u8; 4] = "end\0"
     var k: u64 = 0
@@ -255,7 +255,7 @@ fn write_end(snap: u64, files: u64, octets: u64) {
     k = k + bsindex.put_num((&out[0]) as u64 + k, octets)
     out[k as usize] = 10 as u8
     k = k + 1
-    io.write_all(snap, (&out[0]) as u64, k)
+    return !errno.failed(io.write_all(snap, (&out[0]) as u64, k))
 }
 
 // The temporary file becomes the real one. This kernel has no `rename`
@@ -289,6 +289,9 @@ fn publish(store: u64, name: u64) -> bool {
                 going = false
             }
         }
+    }
+    if errno.failed(io.fsync(dst)) {
+        ok = false
     }
     io.close(dst)
     io.close(src)

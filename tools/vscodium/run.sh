@@ -25,7 +25,7 @@ window_after_start() { awk '/VSC start up=/ { s = 1 } s && /wayd: window / { fou
 
 EXTRA="/etc/vsc-boot.sh=$HERE/guest/boot.sh@755 /etc/vsc-session.sh=$HERE/guest/session.sh@755 /etc/vsc-pty.js=$HERE/guest/pty.js@644 /etc/vsc-env.js=$HERE/guest/env.js@644" \
     SPEC=$WD/spec.txt GUI=1 DONE=FX-END DRIVE=ahci BLOCKS=3000000 INODES=40000 MEM=${MEM:-4096} SMP=${SMP:-4} TMO=${TMO:-600} \
-    KARGS="gfx disp wm wmdauer wmshell osum vfs bus script=sh /etc/fx.sh;exit" \
+    KARGS="gfx disp wm wmdauer wmshell osum vfs bus keylog script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" "$HERE/guest/start.sh" "$OUT" > "$OUT/run.log" 2>&1 &
 RUNNER=$!
 

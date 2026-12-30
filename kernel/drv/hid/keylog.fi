@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Every line that names a key the user pressed. Passwords are typed on the same keyboard, so nothing is written
+// unless the kernel was booted with `keylog` (gates only). Shipped kernels are built with keylog-off.fi instead
+// (tools/build-kernel.sh), so no boot word can turn it on there.
+
+import serial
+import lib.kstate
+import utf8
+
+export { enable, enabled, mute, key, text, seq, back_tab, alt, plug }
+
+static mut on: bool = false
+// Held while a secret is typed: a gate kernel keeps even its own test passphrase out of the log.
+static mut muted: bool = false
+
+// Searched for by the release checks (tools/keylog/marker.sh): present only in a kernel that can log keys.
+static mut marker: [u8; 24] = "osum-keylog-test-build\0\0"
+
+fn enable() {
+    on = true
+    serial.puts((&marker[0]) as u64)
+    serial.nl()
+}
+
+fn enabled() -> bool {
+    return on
+}
+
+fn mute(value: bool) {
+    muted = value
+}
+
+fn silent() -> bool {
+    return !on || muted
+}
+
+fn label() {
+    var s: [u8; 6] = "key: \0"
+    serial.puts((&s[0]) as u64)
+}
+
+// A key that is one byte: [enter], ^X for control codes, or the byte itself.
+fn say_byte(c: u64) {
+    if c == 10 {
+        var word: [u8; 8] = "[enter]\0"
+        serial.puts((&word[0]) as u64)
+    } else if c < 32 {
+        serial.put(94 as u8)
+        serial.put((c + 64) as u8)
+    } else {
+        serial.put(c as u8)
+    }
+}
+
+fn key(c: u64) {
+    if silent() {
+        return
+    }
+    label()
+    say_byte(c)
+    serial.nl()
+}
+
+// A code point with its n UTF-8 bytes at b.
+fn text(cp: u64, b: u64, n: u64) {
+    if silent() {
+        return
+    }
+    label()
+    if cp < 32 {
+        say_byte(cp)
+    } else {
+        var i: u64 = 0
+        while i < n {
+            serial.put(__mmio_read8((b +% i) as *mut u8))
+            i = i + 1
+        }
+    }
+    if cp >= 0x80 {
+        var u: [u8; 4] = " U+\0"
+        serial.puts((&u[0]) as u64)
+        hex4(cp)
+    }
+    serial.nl()
+}
+
+fn hex4(v: u64) {
+    var i: u64 = 4
+    while i > 0 {
+        i = i - 1
+        let d: u64 = (v >> (i * 4)) & 15
+        if d < 10 {
+            serial.put((48 + d) as u8)
+        } else {
+            serial.put((55 + d) as u8)
+        }
+    }
+}
+
+fn seq(final: u64) {
+    if silent() {
+        return
+    }
+    label()
+    serial.put(27 as u8)
+    serial.put(91 as u8)
+    if final > 255 {
+        serial.put((final - 256) as u8)
+        serial.put(126 as u8)
+    } else {
+        if final >= 10 {
+            serial.put((48 + (final / 10)) as u8)
+        }
+        serial.put((48 + (final % 10)) as u8)
+        serial.put(59 as u8)  // ';'
+        serial.put(53 as u8)  // '5' = Steuerung
+        serial.put(126 as u8) // '~'
+    }
+    serial.nl()
+}
+
+fn back_tab() {
+    if silent() {
+        return
+    }
+    var s: [u8; 12] = "key: ESC[Z\0\0"
+    serial.puts((&s[0]) as u64)
+    serial.nl()
+}
+
+fn pair(first: u64, c: u64, m: u64) {
+    var s_mod: [u8; 6] = " mod=\0"
+    serial.puts(first)
+    serial.dec(c)
+    serial.puts((&s_mod[0]) as u64)
+    serial.dec(m)
+    serial.put(10 as u8)
+}
+
+fn alt(c: u64, m: u64) {
+    if silent() {
+        return
+    }
+    var s: [u8; 12] = "kbd: alt c=\0"
+    pair((&s[0]) as u64, c, m)
+}
+
+// A key swallowed by a window-manager plugin.
+fn plug(c: u64, m: u64) {
+    if silent() {
+        return
+    }
+    var s: [u8; 16] = "wm: plugkey c=\0\0"
+    pair((&s[0]) as u64, c, m)
+}
