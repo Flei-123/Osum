@@ -834,10 +834,15 @@ zeile_farben() {
     if [ "$1" = 0 ]; then echo "$SSFG $SSEL $SSFG"; else echo "$SFG $SBG $SDIM"; fi
 }
 set -- $(zeile_farben "$FEI")
-FEFG="$1 $2 $3"; FEBG="$4 $5 $6"; FEDF="$7 $8 $9"
+FEFG="$1 $2 $3"; FEDF="$7 $8 $9"
 set -- $(zeile_farben "$EDI")
-EDFG="$1 $2 $3"; EDBG="$4 $5 $6"; EDDF="$7 $8 $9"
+EDFG="$1 $2 $3"; EDDF="$7 $8 $9"
 set --
+# The glass look paints a row as a translucent tint over the pane, so the colour under the glyphs is read
+# from the picture (a spot right of the text), not from the opaque colours the launcher reports.
+GROUND_DX=300
+row_ground() { python3 tools/gfx/checkshot.py pixel "$1" $((SCX + SRX + GROUND_DX)) $((SCY + SRB + $2 * SZH)); }
+FEBG=$(row_ground "$TMPD/start.ppm" "$FEI"); EDBG=$(row_ground "$TMPD/start.ppm" "$EDI")
 schau "the file manager row: its name, bold, per character" \
     tchain "$TMPD/start.ppm" "$BOLD_INK" 15 $((SCX + SRX)) $((SCY + SRB + FEI * SZH)) \
     $FEFG $FEBG "File Explorer" 96
@@ -907,10 +912,10 @@ case "$tf" in
 esac
 schau "in the picture it is in row 0 of the hit list" \
     tchain "$TMPD/suche.ppm" "$BOLD_INK" 15 $((SCX + SRX)) $((SCY + SRB)) \
-    $SSFG $SSEL "File Explorer" 96
+    $SSFG $(row_ground "$TMPD/suche.ppm" 0) "File Explorer" 96
 schau "with its description below" \
     tchain "$TMPD/suche.ppm" "$SANS_INK" 12 $((SCX + SRX)) $((SCY + SRB + SZH / 2)) \
-    $SSFG $SSEL "View files and folders" 96
+    $SSFG $(row_ground "$TMPD/suche.ppm" 0) "View files and folders" 96
 schau_nicht "and row 1 holds nothing more" \
     tchain "$TMPD/suche.ppm" "$BOLD_INK" 15 $((SCX + SRX)) $((SCY + SRB + SZH)) \
     $SFG $SBG "Terminal" 96
@@ -921,7 +926,7 @@ has "$TMPD/nokeys.txt" "launcher: apps=$soll" \
     "although the same directory with the same $soll programs was read"
 schau_nicht "and the picture then shows no row either" \
     tchain "$TMPD/nokeys.ppm" "$BOLD_INK" 15 $((SCX + SRX)) $((SCY + SRB)) \
-    $SSFG $SSEL "File Explorer" 96
+    $SSFG $(row_ground "$TMPD/nokeys.ppm" 0) "File Explorer" 96
 suchmon "$TMPD/unsinn.mon" 1.0 q u a s t e
 foto unsinn "gfx wm wigstart wmhold wiglong $GRUND" "$TMPD/unsinn.mon"
 has "$TMPD/unsinn.txt" "launcher: search [quaste] treffer=0 apps=0   dateien=0" \
@@ -1062,10 +1067,13 @@ grep -q '^/data/bilder/blau.ppm ' "$TMPD/disk.ls" \
     || bad "/data/bilder/blau.ppm is not in the image at all"
 schau "and in the picture its name is in row 0 of the hit list, bold, per character" \
     tchain "$TMPD/dsuche.ppm" "$BOLD_INK" 15 $((SCX + SRX)) $((SCY + SRB)) \
-    $SSFG $SSEL "blau.ppm" 96
+    $SSFG $(row_ground "$TMPD/dsuche.ppm" 0) "blau.ppm" 96
 schau "and below it the folder it lies in" \
     tchain "$TMPD/dsuche.ppm" "$SANS_INK" 12 $((SCX + SRX)) $((SCY + SRB + SZH / 2)) \
-    $SSFG $SSEL "/data/bilder" 96
+    $SSFG $(row_ground "$TMPD/dsuche.ppm" 0) "/data/bilder" 96
+[ "$(row_ground "$TMPD/dsuche.ppm" 0)" != "$(row_ground "$TMPD/dsuche.ppm" 1)" ] \
+    && ok "the selected hit stands out from the empty row below it" \
+    || bad "the selected hit is not marked"
 DIX=$(feld "$TMPD/dsuche.txt" "launcher: index" n)
 num "the launcher built an index over this many names for it" "$DIX" ge 40
 foto noidx "gfx wm wigstart wignoidx wmhold wiglong $GRUND" "$M"
@@ -1077,7 +1085,7 @@ has "$TMPD/noidx.txt" "launcher: apps=$soll" \
     "although the same application directory with the same $soll bundles was read"
 schau_nicht "and the picture then shows no file either" \
     tchain "$TMPD/noidx.ppm" "$BOLD_INK" 15 $((SCX + SRX)) $((SCY + SRB)) \
-    $SSFG $SSEL "blau.ppm" 96
+    $SSFG $(row_ground "$TMPD/noidx.ppm" 0) "blau.ppm" 96
 
 echo "== 15d. and the old images are the old ones, octet by octet =="
 head -c 20000 /dev/urandom > "$TMPD/probe.bin"
