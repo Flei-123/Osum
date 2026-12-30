@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/gpuref/zink.sh [dir] -- adds to the root of build.sh what tests OpenGL on top of our Vulkan driver: Mesa's translator Zink in the
 #   version we ship, the conformance tests of OpenGL ES 2 and 3, and lavapipe as the yardstick. Nothing of it is shipped.
-#   Run through heavy, about 15 minutes. Afterwards tools/gpuref/gles.sh runs tests.
+#   Run through heavy, about 15 minutes. Afterwards tools/gpuref/gles.py runs tests.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 DIR=${1:-${GPUREF:-/root/jarvis/data/gpuref}}

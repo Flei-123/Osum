@@ -47,7 +47,7 @@ VK_DRIVER_FILES=$LVP timeout 120 "$D/draw" libvulkan.so.1 1 "$D/lvpd" "$D/spv" >
 grep -q "^VK DONE bad=0" "$D/draw_lvp.txt" && ck "draw client: lavapipe reference passes" ok || ck "draw client: lavapipe reference passes" no
 CASES=$(cd "$D/lvpd" && ls *.rgba | sed 's/\.rgba$//') # every picture of the client, none can be forgotten
 n=$(wc -w <<< "$CASES")
-[ "$n" -ge 82 ] && ck "lavapipe drew $n pictures" ok || ck "lavapipe drew $n pictures, 82 or more expected" no
+[ "$n" -ge 90 ] && ck "lavapipe drew $n pictures" ok || ck "lavapipe drew $n pictures, 90 or more expected" no
 timeout 120 stdbuf -o0 "$D/draw" "$D/libvulkan.so.1" 0 "$D/oursd" "$D/spv" > "$D/draw_ours.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/draw_ours.txt" && ck "draw client: OrientOS ICD passes" ok || { ck "draw client: OrientOS ICD passes" no; grep FAIL "$D/draw_ours.txt" | head; }
 if [ ! -e /dev/dri/renderD128 ]; then # with a GPU this would be allowed to draw
@@ -147,6 +147,8 @@ mutate_draw "index buffer offset ignored" vulkan/vkvertex.fi 's/r.base = r.base 
 mutate_draw "vertex attribute offset ignored" vulkan/vkvertex.fi 's/ + ((\*a).offset as u64)$//'
 mutate_draw "texture slot shifted" vulkan/vkbind.fi 's/put_buffer(b, (\*u).image\[k\], /put_buffer(b, (*u).image[k] + 1, /'
 mutate_draw "scissor ignored" vulkan/vkrender.fi 's/if !(\*s).has_scissor { return r }/if true { return r }/'
+mutate_draw "draws share what a command changed" vulkan/vkrender.fi 's/if !is_watched(op, rec) { (\*s).settled = false }//'
+mutate_draw "draws share the state of another pipeline" vulkan/vkrender.fi '/^fn bind_pipeline/,/^}/ s/^    (\*s).settled = false$//'
 mutate_draw "viewport ignored" vulkan/vkrender.fi 's/if !(\*s).has_viewport {/if true {/'
 mutate_draw "sides of the viewport do not cut" vulkan/vkrender.fi 's/raster.common(&(\*s).attachments.area, &sides)/(*s).attachments.area/'
 mutate_draw "uniform buffer offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + (\*b).offset\[slot\]/(*b).offset[slot]/'

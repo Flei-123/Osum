@@ -820,6 +820,7 @@ static void case_wsi(void)
 #include "kernels.h"
 #include "stored.h"
 #include "states.h"
+#include "shared.h"
 #include "images.h"
 #include "results.h"
 #include "samples.h"
@@ -907,6 +908,7 @@ int main(int argc, char **argv)
     case_quad("quad_npot", VK_FORMAT_R8G8B8A8_UNORM, 5, 7, 2.0f);
     case_inst();
     case_many();
+    case_shared();
     case_dubo();
     case_area();
     case_rpass();
