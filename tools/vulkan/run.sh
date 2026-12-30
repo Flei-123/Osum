@@ -179,7 +179,7 @@ mutate_draw "offset in an update template ignored" vulkan/vktemplate.fi 's/data 
 mutate_draw "second color is the first one" gpu/cpu/link.fi 's/color_from(k, OUT_SECOND)/color_from(k, 0)/'
 mutate_draw "sample mask ignored" spirv/ir/mem.fi 's/    prog.ctl(p, op.OP_KILL)$//'
 mutate_draw "depth is not clamped" gpu/cpu/link.fi 's/if !(\*(\*k).s).depth_clamp {/if true {/'
-mutate_draw "cut off instead of clamped" gpu/cpu/clip.fi 's/if clamped { return SIDES }//'
+mutate_draw "cut off instead of clamped" gpu/cpu/clip.fi 's/if clamped { return SIDES }//; s/|| !clamped \&\& !(/|| !(/'
 mutate_draw "computed number of a texture ignored" spirv/ir/handle.fi 's/fixed((\*h).image + k \*/fixed((*h).image + 0 */'
 mutate_draw "barriers do not wait" spirv/ir/atomic.fi 's/== SCOPE_WORKGROUP {/== 99 {/'
 mutate_draw "atomics on images add nothing" gpu/cpu/texture/write.fi 's/prog.un(p, op.OP_BITI, value), old)/prog.iconst(p, 0), old)/'
