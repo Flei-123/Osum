@@ -135,7 +135,7 @@ mutate_draw "dynamic uniform offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) +
 mutate_draw "render area ignored" vulkan/vkattach.fi 's/(\*a).area = common(&(\*a).area, &all)/(*a).area = all/'
 mutate_draw "first instance ignored" vulkan/vkrender.fi 's/((\*r).instance + i) as u32/i as u32/'
 mutate_draw "instance rate ignored" vulkan/vkvertex.fi 's/if (\*v).per_instance {/if false {/'
-mutate_draw "repeat wrap ignored" gpu/cpu/texture/axis.fi 's/if wrap == state.WRAP_REPEAT { return .*/if wrap == state.WRAP_REPEAT { return t }/;s/if wrap == state.WRAP_REPEAT { return modulo.*/if wrap == state.WRAP_REPEAT { return i }/;s/if wrap != state.WRAP_REPEAT { return clamped/if wrap != 99 { return clamped/'
+mutate_draw "repeat wrap ignored" gpu/cpu/texture/axis.fi 's/{ return prog.bin(p, op.OP_FSUB, t, prog.un(p, op.OP_FFLOOR, t)) }/{ return t }/;s/if wrap != state.WRAP_REPEAT { return clamped/if wrap != 99 { return clamped/'
 mutate_draw "texel centre ignored" gpu/cpu/texture/axis.fi 's/if (\*q).linear { x = .*//'
 mutate_draw "flat varyings interpolated" gpu/cpu/setup.fi 's/if (\*l).mode\[k\] == link.FLAT/if (*l).mode[k] == 99/'
 mutate_draw "state set by commands ignored" vulkan/vkstate.fi 's/if open == 0 { return }/if true { return }/'
