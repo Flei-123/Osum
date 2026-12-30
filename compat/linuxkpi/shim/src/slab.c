@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Object caches, DMA pools and page-order allocations of the shared runtime, all on the shim heap: a cache is its object
-// size and constructor, a pool hands out coherent DMA blocks.
+// DMA pools and page-order allocations of the shared runtime, all on the shim heap: a pool hands out coherent DMA blocks.
 #include "lkpi_common.h"
 #include <linux/slab.h>
 #include <linux/mm.h>
@@ -11,11 +10,6 @@
 struct dma_pool {
 	size_t size;
 	bool managed;
-};
-
-struct kmem_cache {
-	size_t size;
-	void (*ctor)(void *object);
 };
 
 struct dma_pool *dma_pool_create(const char *name, struct device *dev, size_t size, size_t align, size_t boundary)
@@ -65,47 +59,6 @@ void *dma_pool_alloc(struct dma_pool *pool, gfp_t flags, dma_addr_t *handle)
 void dma_pool_free(struct dma_pool *pool, void *vaddr, dma_addr_t addr)
 {
 	dma_free_coherent(NULL, pool->size, vaddr, addr);
-}
-
-struct kmem_cache *kmem_cache_create(const char *name, unsigned int size, unsigned int align, unsigned long flags,
-				     void (*ctor)(void *))
-{
-	struct kmem_cache *cache;
-
-	(void)name;
-	(void)align;
-	(void)flags;
-	cache = kzalloc(sizeof(*cache), GFP_KERNEL);
-	if (cache) {
-		cache->size = size;
-		cache->ctor = ctor;
-	}
-	return cache;
-}
-
-void kmem_cache_destroy(struct kmem_cache *cache)
-{
-	kfree(cache);
-}
-
-void *kmem_cache_alloc(struct kmem_cache *cache, gfp_t flags)
-{
-	void *object = kmalloc(cache->size, flags);
-
-	if (object && cache->ctor)
-		cache->ctor(object);
-	return object;
-}
-
-void *kmem_cache_zalloc(struct kmem_cache *cache, gfp_t flags)
-{
-	return kzalloc(cache->size, flags);
-}
-
-void kmem_cache_free(struct kmem_cache *cache, void *object)
-{
-	(void)cache;
-	kfree(object);
 }
 
 unsigned long __get_free_pages(gfp_t gfp, unsigned int order)

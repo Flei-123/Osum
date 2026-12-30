@@ -13,7 +13,7 @@ Static host binaries (`ld -static -nostdlib`, raw syscalls) that run the linuxkp
 | `fake_frames.c/h` | the kernel's frame allocator and page windows (`k_frames`, `k_vmap`): scattered frames really appear in one piece, refused calls are counted | linked by `lkpi_link_harness` | `lkpii915load`, `gcbridge` |
 | `fake_ports.c/h` | an empty I/O port bus: emulates the `in`/`out` instructions a module may use in ring 0 (i915 VGA registers) | linked by `lkpi_link_harness` in `drmobjs.sh` | `lkpii915load`, `gcbridge` |
 | `inlines.c` | shim header inlines (list splice/rotate, atomic64, vma flags, min_not_zero, nsecs_to_jiffies) with 4 header mutants | `inline_check` in `compat/linuxkpi/hostbuild.sh` | `linuxkpi` |
-| `heap_harness.c`, `wifi_heap_stub.c` | page-run heap, size-class stub heap used by the wifi harnesses | `build_heap` in `wifibuild.sh` | `lkpi80211` |
+| `heap_harness.c`, `heap_caches.c`, `wifi_heap_stub.c` | page-run heap, object caches (a freed `SLAB_TYPESAFE_BY_RCU` object stays readable), size-class stub heap used by the wifi harnesses | `build_heap` in `wifibuild.sh` | `lkpi80211` |
 | `wifi_harness.c` | mac80211 object layer, op dispatch, upcalls, skb pool against a fake driver | `build_wifi` | `lkpi80211` |
 | `wifi_rt_harness.c` | shim runtime: dma, pages, work, timers, napi, time, firmware | `build_wifi_rt` | `lkpi80211` |
 | `rt_deferred_paths.c`, `rt_check.h` | wait queues, hrtimers, tasklets, completions, `schedule` on the real `sched.c`/`time.c` (linked into the `wifi_rt_harness.c` binary) | `build_wifi_rt` | `lkpi80211` |

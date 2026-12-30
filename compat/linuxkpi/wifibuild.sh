@@ -45,6 +45,9 @@ build_heap() {
         "$LKPI_CC" "${LKPI_CFLAGS[@]}" -I"$shim/src" -c "$shim/src/$n.c" -o "$out.$n.o" || return 1
         objs+=("$out.$n.o")
     done
-    "$LKPI_CC" "${LKPI_CFLAGS[@]}" -I"$shim/src" -c compat/linuxkpi/hosttest/heap_harness.c -o "$out.harness.o" || return 1
-    ld -static -nostdlib -e _start -o "$out" "$out.harness.o" "${objs[@]}"
+    for n in heap_harness heap_caches; do
+        "$LKPI_CC" "${LKPI_CFLAGS[@]}" -I"$shim/src" -Icompat/linuxkpi/hosttest -c "compat/linuxkpi/hosttest/$n.c" -o "$out.$n.o" || return 1
+        objs+=("$out.$n.o")
+    done
+    ld -static -nostdlib -e _start -o "$out" "${objs[@]}"
 }

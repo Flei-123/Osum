@@ -10,7 +10,7 @@ IRQ vector, D-states and saved config space, PCIe link caps), `pci_platform.c` (
 outside a hold, work items, `cond_resched` runs timers, busy waits (`cpu_relax`, `udelay`) only move the clock because a spinlock may be held; kernel clock reads of 0 or going backwards are ignored), `sg.c` (scatterlists, `dma_map_sgtable`), `task.c` (the one module task behind `current`) and `waitq.c` (wait-queue entries, wake callbacks, bit/var waits), `hrtimer.c` (hrtimers on the jiffy wheel), `tasklet.c` (tasklets on the high-priority work queue), `sched.c` (timers, completions, `schedule`, the
 softirq hook through which the Wi-Fi set's NAPI polls RX during sleeps), `workqueue.c` (work queues and delayed work,
 `lkpi_work_hold`/`release`), `flow.c` + `flow_switch.c` (the flows deferred work runs on, API in `flow.h`), `lock.c`
-(`mutex`, `rw_semaphore`, `down()`), `slab.c` / `kvmem.c` (object caches, DMA pools,
+(`mutex`, `rw_semaphore`, `down()`), `kmem_cache.c` (object caches; `SLAB_TYPESAFE_BY_RCU` keeps freed objects as they were, i915 looks at them), `slab.c` / `kvmem.c` (DMA pools,
 page orders, kv*/vmalloc/kmemdup on the heap), `device.c` (device names, drvdata, refcount, devres, `dev_printk`),
 `firmware.c` (registered and kernel-served firmware, `request_firmware*`) and `sysfs.c` (kobjects; sysfs, debugfs and
 seq_file are documented no-ops: there is no VFS for them, creation succeeds or returns `-ENODEV` like a kernel built

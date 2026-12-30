@@ -99,6 +99,11 @@ heapmutant nozero src/heap_pages.c "return memset(ptr, 0, count * FRAME_BYTES);"
 heapmutant wrongneighbour src/heap_blocks.c "		behind->before = size;" "		behind->before = 0;"
 heapmutant nomerge src/heap_blocks.c "if (behind && behind->state == FREE)" "if (0)"
 heapmutant smallblock src/heap_blocks.c "if (b->size >= need)" "if (b)"
+heapmutant linkinside src/kmem_cache.c "(char *)object + cache->size" "(char *)object"
+heapmutant freedgone src/kmem_cache.c "cache->keeps_freed = flags & SLAB_TYPESAFE_BY_RCU;" "cache->keeps_freed = false;"
+heapmutant keptforever src/kmem_cache.c "		kfree(object);
+	kfree(cache);" "		;
+	kfree(cache);"
 heapmutant leakrelease src/heap_pages.c "k_frames_free(page_arenas[i].base, page_arenas[i].frames);
 	page_arena_count = 0;" "page_arena_count = 0;"
 RT_MUTANT_SECONDS=120

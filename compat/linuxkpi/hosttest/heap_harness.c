@@ -1,4 +1,5 @@
 #include "lkpi.h"
+#include "rt_check.h"
 
 #define SYS_WRITE 1
 #define SYS_EXIT 60
@@ -60,7 +61,7 @@ static void out_num(const char *label, u64 v)
 	out("\n");
 }
 
-static void check(bool ok, const char *what)
+void check(bool ok, const char *what)
 {
 	checks++;
 	if (ok)
@@ -388,6 +389,7 @@ int main_entry(void)
 	neighbours_grow_together();
 	objects_come_and_go();
 	cost_does_not_grow();
+	object_caches();
 	blocks_naturally_aligned();
 	oversized_refused();
 	exhaustion_unwinds();
