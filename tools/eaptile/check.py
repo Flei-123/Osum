@@ -55,7 +55,9 @@ def white_ink_mask(rgb):
 
 
 def ocr(path):
-    rgb = Image.open(path).convert("RGB")
+    shot = Image.open(path).convert("RGB")
+    # The flyout is anchored bottom right; without the wallpaper half Tesseract keeps the small button labels.
+    rgb = shot.crop((shot.width // 2, 0, shot.width, shot.height))
     base = ImageOps.autocontrast(rgb.convert("L"))
     variants = (base, ImageOps.invert(base), white_ink_mask(rgb), brought_out(rgb))
     out = []
