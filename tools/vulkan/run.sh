@@ -150,7 +150,7 @@ mutate_draw "lines lose their direction" gpu/cpu/raster.fi 's/if math.fabs(acros
 mutate_draw "secondary command buffers skipped" vulkan/vkexec.fi 's/{ exec_list(rt.ld64(rec, 1), rs) }/{ }/'
 mutate_draw "count of indirect draws ignored" vulkan/vkindirect.fi 's/if said < r.count/if false/'
 mutate_draw "copies between images lose their place" vulkan/vktransfer.fi 's/pair(rt.ld32(g, 11), rt.ld32(g, 12))/0/'
-mutate_draw "element of a buffer array ignored" spirv/ir/mem.fi 's/(\*r).element = parse.const_word(m, ix)/(*r).element = 0/'
+mutate_draw "element of a buffer array ignored" spirv/ir/mem.fi 's/(\*r).element = inside(m, t, parse.const_word(m, ix))/(*r).element = 0/'
 mutate_draw "slots of a layout ignored" spirv/ir/translate.fi 's/f.slots = slots//'
 mutate_draw "offset in an update template ignored" vulkan/vktemplate.fi 's/data + rt.ld64(e, 2)/data/'
 mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, t.live) }//'
