@@ -7,6 +7,7 @@
  *   1 place:   1 chip, 2.. image, 13 level, 14 slice, 15 stencil?  -> x, y
  *   2 surface: 1 chip, 2.. image, 15 levels, 16 slices, 17 target?, 18..21 channels, 22 MOCS, 23 red and blue swapped? -> RENDER_SURFACE_STATE
  *   3 depth:   1 chip, 2.. depth image, 15.. stencil image, 28 has depth, 29 has stencil, 30 MOCS -> both commands
+ *   4 notes:   1 chip, 2.. image, 15 depth?, 16 MOCS, 17..20 value of the last clear -> pitch and size of the notes, then the words of 2 or 3
  * Image: format, kind, width, height, slices, levels, rows per slice, alignment x and y, pitch, tile mode, first level, first slice
  */
 #include <stdbool.h>
@@ -15,10 +16,10 @@
 #include "intel/dev/intel_device_info.h"
 #include "intel/isl/isl.h"
 
-enum { WORDS = 64, OUT = 32, STATE_WORDS = 16, MOST_REPORTS = 12 };
-static const uint64_t COLOR_AT = 0x1234560000, STENCIL_AT = 0x2345670000;
+enum { WORDS = 64, OUT = 32, STATE_WORDS = 16, MOST_REPORTS = 12, KINDS = 5 };
+static const uint64_t COLOR_AT = 0x1234560000, STENCIL_AT = 0x2345670000, NOTES_AT = 0x3456780000;
 static struct isl_device devices[2];
-static int checked[4], wrong[4];
+static int checked[KINDS], wrong[KINDS];
 
 static const struct isl_device *device(uint32_t id)
 {
@@ -196,10 +197,36 @@ static bool depth(const uint32_t *w)
     return differ(w, want, dev->info->ver == 12 ? 16 : 13);
 }
 
+/* pitch and size of the notes beside an image, then the image with them */
+static bool notes(const uint32_t *w)
+{
+    const struct isl_device *dev = device(w[1]);
+    bool deep = w[15];
+    isl_surf_usage_flags_t usage = deep ? ISL_SURF_USAGE_DEPTH_BIT : ISL_SURF_USAGE_RENDER_TARGET_BIT;
+    struct isl_surf s = surf(dev, w + 2, usage), aux;
+    if (!(deep ? isl_surf_get_hiz_surf(dev, &s, &aux) : isl_surf_get_ccs_surf(dev, &s, &aux, 0)))
+        return printf("isl has no notes for %ux%u\n", w[4], w[5]), true;
+    struct isl_view view = { .usage = usage, .format = w[2], .levels = 1, .array_len = 1, .swizzle = ISL_SWIZZLE_IDENTITY };
+    uint32_t want[64] = { aux.row_pitch_B, aux.size_B };
+    if (deep) {
+        float value;
+        memcpy(&value, w + 17, 4);
+        struct isl_depth_stencil_hiz_emit_info info = { .view = &view, .mocs = w[16], .depth_surf = &s, .depth_address = COLOR_AT, .hiz_surf = &aux,
+                                                        .hiz_usage = ISL_AUX_USAGE_HIZ, .hiz_address = NOTES_AT, .depth_clear_value = value };
+        isl_emit_depth_stencil_hiz_s(dev, want + 2, &info);
+        return differ(w, want, 2 + 21);
+    }
+    union isl_color_value value;
+    memcpy(&value, w + 17, sizeof value);
+    isl_surf_fill_state(dev, want + 2, .surf = &s, .view = &view, .address = COLOR_AT, .mocs = w[16], .aux_surf = &aux, .aux_usage = ISL_AUX_USAGE_CCS_E,
+                        .aux_address = NOTES_AT, .clear_color = value);
+    return differ(w, want, 2 + STATE_WORDS);
+}
+
 int main(int argc, char **argv)
 {
-    static bool (*const check[4])(const uint32_t *) = { format, place, surface, depth };
-    static const char *const names[4] = { "formats", "places of levels and slices", "surface states", "depth and stencil buffers" };
+    static bool (*const check[KINDS])(const uint32_t *) = { format, place, surface, depth, notes };
+    static const char *const names[KINDS] = { "formats", "places of levels and slices", "surface states", "depth and stencil buffers", "images with notes" };
     uint32_t w[WORDS];
     FILE *f = argc > 1 ? fopen(argv[1], "rb") : NULL;
     if (!f)
@@ -210,7 +237,7 @@ int main(int argc, char **argv)
         wrong[w[0]] += check[w[0]](w);
     }
     int rc = 0;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < KINDS; k++) {
         printf("%s  %d %s, %d differ from isl\n", wrong[k] || !checked[k] ? "FAIL" : "OK  ", checked[k], names[k], wrong[k]);
         rc |= wrong[k] || !checked[k];
     }

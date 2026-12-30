@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/cover.fi -- a draw that covers a part of its target: one triangle that is larger than the target, cut to the area by the
+// scissor. The vertex shader brings four words along, the same for all pixels. For draws of the driver itself, see clear.fi and copy.fi.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.gen
+import gpu.eu.slots
+import gpu.gfx.program
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.draw.types
+
+export { vertex, word, table, start }
+
+const WORDS: u32 = 0 // slot of the buffer, and location between the shaders
+const WORD_BYTES: u32 = 16
+
+// the corners lie at (-1, -1), (3, -1) and (-1, 3), the target reaches from -1 to 1
+fn corner(p: *mut prog.Prog, axis: u32) -> u32 {
+    let bit: u32 = prog.bin(p, op.OP_AND, prog.ldin(p, op.T_I, slots.VERTEX_INDEX), prog.iconst(p, 1 + axis))
+    let far: u32 = prog.un(p, op.OP_I2F, prog.bin(p, op.OP_SHL, bit, prog.iconst(p, 2 - axis)))
+    return prog.bin(p, op.OP_FADD, far, prog.fconst(p, -1.0f))
+}
+
+fn vertex() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    prog.stout(&p, slots.POSITION, corner(&p, 0))
+    prog.stout(&p, slots.POSITION + 1, corner(&p, 1))
+    prog.stout(&p, slots.POSITION + 2, prog.fconst(&p, 0.0f))
+    prog.stout(&p, slots.POSITION + 3, prog.fconst(&p, 1.0f))
+    var c: u32 = 0
+    while c < 4 {
+        prog.stout(&p, WORDS * 4 + c, prog.ldbuf(&p, op.T_I, WORDS, prog.iconst(&p, c * 4)))
+        c = c + 1
+    }
+    return p
+}
+
+// for the pixel shader: word k as a float. Whole numbers are not interpolated
+fn word(p: *mut prog.Prog, k: u32) -> u32 { return prog.cast(p, op.OP_BITF, prog.ldin(p, op.T_I, WORDS * 4 + k)) }
+
+// binding table with these entries
+fn table(s: *mut stream.Stream, first: u32, second: u32) -> u32 {
+    let t: stream.State = stream.table(s, 2)
+    rt.st32(t.map, 0, first)
+    rt.st32(t.map, 1, second)
+    return t.offset
+}
+
+fn words(s: *mut stream.Stream, x: *mut [f32; 4]) -> u64 {
+    let t: stream.State = stream.state(s, gen.BLOCK_BYTES, 64)
+    rt.mem_copy(t.map, (&(*x)[0]) as u64, WORD_BYTES as usize)
+    return stream.base_of(s) + (t.offset as u64)
+}
+
+// everything but the pixel table, the target and the area; shaders must be ready
+fn start(s: *mut stream.Stream, f: *mut types.Fetch, shaders: *mut program.Set, width: u32, height: u32, x: *mut [f32; 4]) -> types.Draw {
+    var d: types.Draw = types.draw_new(f, width, height)
+    d.vertex = &(*shaders).vertex
+    d.pixel = &(*shaders).pixel
+    d.pixel_wide = program.wide_of(shaders)
+    // by push or by table, that is up to the compiler
+    d.vertex_push[0] = words(s, x)
+    d.vertex_table = table(s, surface.buffer(s, d.vertex_push[0], WORD_BYTES as u64), 0)
+    return d
+}

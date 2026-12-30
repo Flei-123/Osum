@@ -6,6 +6,8 @@ On the host (`run.sh`, gate `gpueu`):
 
 - `random.fi`: random programs on a simulated core (`sim.fi`, `alu.fi`, `ports.fi`, `hazard.fi`) against the evaluator.
 - `stages.fi`: what the hardware hands to vertex, pixel and compute threads.
+- `uniforms.fi`: buffer words pushed or fetched once per thread, divisors known in advance.
+- `cases.fi`: compiles and runs one small program for the two above; `pushes.fi` hands the pushed words to a thread.
 - `encode.sh`, `listing.sh`: the machine code against Mesa's assembler and disassembler.
 - `shader.sh <9|12> <8|16> <file.spv>`: shows the machine code of a shader; no test, for a look at what the compiler makes of it.
 - `jobs.sh`: whole draw and compute jobs through Mesa's command decoder.

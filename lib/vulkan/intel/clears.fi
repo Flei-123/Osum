@@ -3,8 +3,12 @@
 import gpu.cpu.raster
 import gpu.gfx.draw.clear
 import gpu.gfx.draw.types
+import gpu.gfx.surface
+import gpu.gfx.tile
+import vulkan.vkimage
 import vulkan.vkview
 import vulkan.intel.engine
+import vulkan.intel.sides
 import vulkan.intel.targets
 
 export { clear }
@@ -47,11 +51,26 @@ fn group(c: *mut clear.Clear, views: *mut [vkview.View; 10], places: u32, layer:
     return engine.clear_images(c)
 }
 
+// an image that is cleared as a whole does not need its pixels touched
+fn fast(v: *mut vkview.View, area: *mut types.Area, value: *mut [u32; 4]) -> bool {
+    let x: *mut sides.Side = vkimage.side_of((*v).image)
+    if (*area).x0 != 0 || (*area).y0 != 0 || !sides.can_clear(x, (*v).format, value) { return false }
+    if (*area).x1 + 1 != vkview.width(v) as i64 || (*area).y1 + 1 != vkview.height(v) as i64 { return false }
+    var i: surface.Image = targets.target(v, 0, true)
+    var l: tile.Layout = vkimage.layout_of((*v).image)
+    return sides.clear(x, &i, i.at + tile.bytes_of(&l), value)
+}
+
 // false = the CPU has to do it, all of it
 fn clear(views: *mut [vkview.View; 10], places: u32, w: u32, h: u32, r: *mut raster.Rect, layer: u32, values: *mut [[u32; 4]; 10]) -> bool {
     if !engine.present() || !all_supported(views, places) { return false }
-    let area: types.Area = types.Area { x0: (*r).x0, y0: (*r).y0, x1: (*r).x1, y1: (*r).y1 }
+    var area: types.Area = types.Area { x0: (*r).x0, y0: (*r).y0, x1: (*r).x1, y1: (*r).y1 }
     var rest: u32 = places
+    var k: u32 = 0
+    while k < PLACE_STENCIL {
+        if is_wanted(places, k) && (*views)[k as usize].image != 0 && fast(&(*views)[k as usize], &area, &(*values)[k as usize]) { rest = rest & ~((1 as u32) << k) }
+        k = k + 1
+    }
     while rest != 0 {
         let color: u32 = rest & COLORS
         let now: u32 = (color & (~color +% 1)) | (rest & ~COLORS)

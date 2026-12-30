@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/uniforms.fi -- values that are the same for every lane: buffer words in long runs, more runs than the hardware pushes, and
+// divisors known in advance. Random programs hardly ever contain any of them.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.enc
+import gpu.eu.gen
+import cases
+import pushes
+
+const WORDS: usize = 128 // per buffer
+const SLOTS: usize = 3
+const RUNS: usize = 4
+
+struct Run { slot: u32, at: u32, blocks: u32 }
+
+// four runs, one more than there are pushes, all of a different length
+fn runs() -> [Run; 4] {
+    return [Run { slot: 1, at: 64, blocks: 2 }, Run { slot: 2, at: 32, blocks: 4 }, Run { slot: 0, at: 0, blocks: 3 }, Run { slot: 2, at: 256, blocks: 1 }]
+}
+
+struct Buffers { words: [[f32; 128]; 3], table: [u64; 6] }
+
+fn fill(b: *mut Buffers) {
+    var s: usize = 0
+    while s < SLOTS {
+        var i: usize = 0
+        while i < WORDS {
+            (*b).words[s][i] = (s * 1000 + i) as f32
+            i = i + 1
+        }
+        (*b).table[s * 2] = (&(*b).words[s][0]) as u64
+        (*b).table[s * 2 + 1] = (WORDS * 4) as u64
+        s = s + 1
+    }
+}
+
+// a different word of every block with a different weight
+fn at_of(r: Run, block: u32) -> u32 { return r.at + block * gen.BLOCK_BYTES + block * 4 }
+
+fn sum_of(p: *mut prog.Prog, r: Run) -> u32 {
+    var sum: u32 = prog.fconst(p, 0.0f)
+    var k: u32 = 0
+    while k < r.blocks {
+        let word: u32 = prog.ldbuf(p, op.T_F, r.slot, prog.iconst(p, at_of(r, k)))
+        sum = prog.bin(p, op.OP_FADD, sum, prog.bin(p, op.OP_FMUL, word, prog.fconst(p, (k + 1) as f32)))
+        k = k + 1
+    }
+    return sum
+}
+
+fn want_of(b: *mut Buffers, r: Run) -> f32 {
+    var sum: f32 = 0.0f
+    var k: u32 = 0
+    while k < r.blocks {
+        sum = sum + (*b).words[r.slot as usize][(at_of(r, k) / 4) as usize] * ((k + 1) as f32)
+        k = k + 1
+    }
+    return sum
+}
+
+fn same_everywhere(what: str, lanes: u32, want: f32, c: *mut cases.Case, channel: u32) -> bool {
+    var fine: bool = true
+    var l: u32 = 0
+    while l < lanes {
+        fine = cases.expect(what, l, cases.bits(want), (*c).m.color[(channel * lanes + l) as usize]) && fine
+        l = l + 1
+    }
+    return fine
+}
+
+fn start(p: *mut prog.Prog, which: u32, lanes: u32, b: *mut Buffers, c: *mut cases.Case) -> bool {
+    var o: gen.Options = cases.pixels(which, lanes, 0)
+    o.pushes = which == enc.GEN9
+    if !cases.prepare(p, o, c) { return false }
+    fill(b)
+    (*c).env.buffers = (&(*b).table[0]) as u64
+    (*c).env.nbuffers = SLOTS as u32
+    (*c).m.dispatched = ((1 as u32) << lanes) - 1
+    pushes.load(&(*c).m, &(*c).shader, (*c).env.buffers)
+    return cases.run(c)
+}
+
+fn long_runs(which: u32, lanes: u32) -> bool {
+    let all: [Run; 4] = runs()
+    var p: prog.Prog = prog.prog_new()
+    var k: usize = 0
+    while k < RUNS {
+        prog.stout(&p, k as u32, sum_of(&p, all[k]))
+        k = k + 1
+    }
+    var c: cases.Case = cases.empty()
+    var b: Buffers = Buffers { words: [[0.0f; 128]; 3], table: [0 as u64; 6] }
+    if !start(&p, which, lanes, &b, &c) { return false }
+    var fine: bool = which != enc.GEN9 || (c.shader.npushes == gen.PUSHES && c.shader.pushed == 9)
+    k = 0
+    while k < RUNS {
+        fine = same_everywhere("run", lanes, want_of(&b, all[k]), &c, k as u32) && fine
+        k = k + 1
+    }
+    return fine
+}
+
+// powers of two become factors before the compiler sees them
+fn known_divisor(which: u32, lanes: u32) -> bool {
+    let word: u32 = 24
+    var p: prog.Prog = prog.prog_new()
+    let v: u32 = prog.ldbuf(&p, op.T_F, 0, prog.iconst(&p, word * 4))
+    prog.stout(&p, 0, prog.bin(&p, op.OP_FDIV, v, prog.fconst(&p, 3.0f)))
+    prog.stout(&p, 1, prog.bin(&p, op.OP_FDIV, v, prog.fconst(&p, -0.7f)))
+    var c: cases.Case = cases.empty()
+    var b: Buffers = Buffers { words: [[0.0f; 128]; 3], table: [0 as u64; 6] }
+    if !start(&p, which, lanes, &b, &c) { return false }
+    return same_everywhere("third", lanes, 24.0f * (1.0f / 3.0f), &c, 0) && same_everywhere("negative", lanes, 24.0f * (1.0f / -0.7f), &c, 1)
+}
+
+fn main(start_: u64) -> i32 {
+    let both: [u32; 2] = [enc.GEN9, enc.GEN12]
+    var rc: i32 = 0
+    var i: usize = 0
+    while i < 4 {
+        let g: u32 = both[i % 2]
+        let lanes: u32 = ((i / 2 + 1) as u32) * 8
+        rc = rc | cases.verdict("long runs of buffer words", g, lanes, long_runs(g, lanes))
+        rc = rc | cases.verdict("division by a known number", g, lanes, known_divisor(g, lanes))
+        i = i + 1
+    }
+    return rc
+}

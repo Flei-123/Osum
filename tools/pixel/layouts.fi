@@ -9,6 +9,7 @@ import gpu.i915.device
 import gpu.pixel.format
 import gpu.pixel.sheet
 import gpu.gfx.stream
+import gpu.gfx.side
 import gpu.gfx.surface
 import gpu.gfx.tile
 import gpu.gfx.draw.tests
@@ -19,9 +20,11 @@ const FORMAT: u32 = 0
 const PLACE: u32 = 1
 const SURFACE: u32 = 2
 const DEPTH: u32 = 3
+const NOTES: u32 = 4
 const OUT: usize = 32
 const COLOR_AT: u64 = 0x1234560000
 const STENCIL_AT: u64 = 0x2345670000
+const NOTES_AT: u64 = 0x3456780000
 const IMAGES: u32 = 2000 // per chip
 // VkFormatFeatureFlagBits
 const READ: u32 = 0x1
@@ -29,6 +32,8 @@ const COLOR: u32 = 0x80
 const LAST_FORMAT: u32 = 130
 const STATE_WORDS: usize = 16
 const DEPTH_WORDS: usize = 16 // both commands
+const NOTED_DEPTH_WORDS: usize = 21 // and those for the notes
+const LARGEST: u32 = 5000 // image with notes
 const NO_CHANNEL: u32 = 4
 
 struct Random { x: u32 }
@@ -216,6 +221,42 @@ fn depths(out: *mut rt.Buf, s: *mut stream.Stream, r: *mut Random, gen12: bool) 
     places(out, &e, w[1], true)
 }
 
+// size of the notes beside an image, and the image together with them. A depth buffer has one word of value, a color four
+fn notes(out: *mut rt.Buf, s: *mut stream.Stream, r: *mut Random) {
+    let numbers: [u32; 4] = [format.RGBA8_UNORM, format.BGRA8_UNORM, format.RGBA16_SFLOAT, format.D32_SFLOAT]
+    let number: u32 = numbers[below(r, 4) as usize]
+    var x: sheet.Sheet = sheet.sheet_new(number, 1 + below(r, LARGEST), 1 + below(r, LARGEST), 1, 1, false, false)
+    var l: tile.Layout = tile.layout(tile.Y, sheet.row_bytes(&x), sheet.rows(&x))
+    var c: Case = Case { s: x, i: surface.of_sheet(COLOR_AT, &x, &l, number), volume: false }
+    var kind: side.Kind = side.depths()
+    if number != format.D32_SFLOAT { kind = side.colors(format.of(number).bytes) }
+    c.i.side = side.beside(&kind, x.width, x.height, NOTES_AT, [0x3E800000, 0x3F000000, 0x3F400000, 0x3F800000])
+    var w: [u32; 64] = [0 as u32; 64]
+    w[0] = NOTES
+    w[1] = (*(*s).d).chip.id
+    describe(&w, 2, &c)
+    w[15] = (number == format.D32_SFLOAT) as u32
+    w[16] = (*(*s).d).chip.cached
+    var k: usize = 0
+    while k < 4 {
+        w[17 + k] = c.i.side.value[k]
+        k = k + 1
+    }
+    w[OUT] = c.i.side.pitch
+    w[OUT + 1] = side.bytes_of(&kind, x.width, x.height) as u32
+    if w[15] == 0 {
+        let at: u32 = surface.image(s, &c.i, surface.TARGET)
+        rt.mem_copy((&w[OUT + 2]) as u64, (*s).buffer[(*s).block].map + at as u64, STATE_WORDS * 4)
+    } else {
+        let from: u64 = (*s).buffer[(*s).commands].map + (*s).words as u64 * 4
+        var now: tests.Bound = tests.none_bound()
+        var none: surface.Image = surface.none()
+        tests.bind(s, &now, &c.i, &none)
+        rt.mem_copy((&w[OUT + 2]) as u64, from, NOTED_DEPTH_WORDS * 4)
+    }
+    save(out, &w)
+}
+
 fn for_chip(out: *mut rt.Buf, id: u32) -> bool {
     var d: device.Device = device.offline(id)
     var s: stream.Stream = stream.stream_new(&d)
@@ -224,6 +265,7 @@ fn for_chip(out: *mut rt.Buf, id: u32) -> bool {
     while n < IMAGES && stream.rewind(&s) {
         surfaces(out, &s, &r, d.chip.gen == 12)
         depths(out, &s, &r, d.chip.gen == 12)
+        if d.chip.gen == 9 { notes(out, &s, &r) } // Gen12 gets none yet
         n = n + 1
     }
     stream.stream_free(&s)

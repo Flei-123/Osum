@@ -27,6 +27,7 @@ import divisions
 import numbers
 import ports
 import sim
+import pushes
 
 const PIXEL_OUTPUTS: u32 = 4
 
@@ -76,7 +77,7 @@ fn load_pixel(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.Stat
     while n < (*shader).ninputs {
         var c: usize = 0
         while c < 4 {
-            let to: usize = ((*shader).payload as usize) * 8 + n * 16 + c * 4
+            let to: usize = (((*shader).payload + (*shader).pushed) as usize) * 8 + n * 16 + c * 4
             let from: usize = ((*shader).input[n] as usize) * 32 + c * 8
             (*m).grf[to] = (*s).inputs[from + 1]
             (*m).grf[to + 1] = (*s).inputs[from + 2]
@@ -97,7 +98,7 @@ fn load_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.Sta
     while n < (*shader).ninputs {
         var k: usize = 0
         while k < 32 {
-            (*m).grf[(2 + n * 4) * 8 + k] = (*s).inputs[((*shader).input[n] as usize) * 32 + k]
+            (*m).grf[((*shader).payload as usize + (*shader).pushed as usize + n * 4) * 8 + k] = (*s).inputs[((*shader).input[n] as usize) * 32 + k]
             k = k + 1
         }
         n = n + 1
@@ -162,6 +163,7 @@ fn simulate(l: *mut inst.List, shader: *mut gen.Shader, r: *mut Run, b: *mut Gro
     var m: ports.Machine = ports.machine_new((*r).gen, shader, &low, dispatched(r))
     m.env_high = &high
     if (*r).stage == gen.PIXEL { load_pixel(&m, shader, first, r) } else { load_vertex(&m, shader, first) }
+    pushes.load(&m, shader, low.buffers)
     let rc: u32 = sim.run(&m, l)
     if rc != 0 { io.fmt_print(f"      fault {rc} at instruction {m.place} of {(*l).n}\n") }
     if (*r).stage == gen.VERTEX { store_vertex(&m, shader, first) } else {
@@ -185,7 +187,7 @@ fn matches(want: *mut Groups, got: *mut Groups, r: *mut Run) -> bool {
 
 fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> bool {
     var l: inst.List = inst.list_new()
-    let options: gen.Options = gen.Options { gen: (*r).gen, stage: (*r).stage, modes: (*r).modes, local: [1, 1, 1], lanes: (*r).lanes }
+    let options: gen.Options = gen.Options { gen: (*r).gen, stage: (*r).stage, modes: (*r).modes, local: [1, 1, 1], lanes: (*r).lanes, pushes: (*r).gen == enc.GEN9 }
     var shader: gen.Shader = compile.compile_to_list(p, options, &l)
     if shader.fault == 0 && (*r).gen == enc.GEN12 {
         var waits: inst.List = inst.list_new()

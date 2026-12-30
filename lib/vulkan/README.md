@@ -39,6 +39,9 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `intel/shaders.fi` `intel/draws.fi` | pipeline and draw for the GPU |
 | `intel/kernels.fi` `intel/tables.fi` | dispatch for the GPU, buffers and constants as the GPU sees them |
 | `intel/clears.fi` | clears for the GPU |
+| `intel/sides.fi` | the notes beside an image, and whether they or the pixels count |
+| `intel/copies.fi` | copies of buffers and images by the GPU |
+| `intel/pushes.fi` | constants the hardware puts into registers |
 | `intel/pieces.fi` | small device memory: pieces of shared GPU buffers |
 | `intel/targets.fi` `intel/textures.fi` | images and samplers as the GPU sees them |
 | `intel/blending.fi` `intel/testing.fi` | blend, depth and stencil state in numbers of the hardware |
@@ -57,6 +60,12 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 - With a GPU images lie in tiles, unless the application asked for rows or exports them. The CPU never touches them directly:
   `rows_for_cpu()` for a whole image, `transfer()` for a part. The GPU side asks with `memory_for_gpu()`; both say whether they write.
 
+- An image that was cleared as a whole may only have notes about it (`intel/sides.fi`). Whoever cannot read them calls `sides.resolve()` first:
+  `vkimage.fi` does it for the CPU, `textures.make_readable()` for shaders, `intel/copies.fi` for copies.
+- `intel/copies.fi` answers false for what the GPU cannot copy; then the CPU does it. What writes to a buffer on the GPU calls
+  `engine.note_write()`, and `engine.see_writes()` waits for it.
+- A descriptor of a buffer holds the address, looked up when it is written (`vkdesc.put`). Descriptors, records and objects are read by several
+  threads for every draw: a look that also writes something shared costs more than the look.
 - Four samples per pixel only exist without a GPU: `intel/` draws to one, and says so in `vksamples.counts()`.
 - The table of a pipeline layout (`vklayout.fi`) decides about slots. Nothing else may compute one from a binding number.
 

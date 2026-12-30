@@ -22,7 +22,7 @@ import vulkan.vkvertex
 import vulkan.intel.draws
 import vulkan.intel.engine
 
-export { rs_new, rs_free, rs_exec }
+export { rs_new, rs_free, rs_exec, close }
 
 // VkIndexType
 const INDEX_UINT32: u64 = 1
@@ -60,8 +60,29 @@ struct State {
     number: u32, // of the draw inside of an indirect one
 }
 
+// The record is large. New memory for every command buffer would cost more than many draws, so one stays for the next.
+static mut SPARE: u64 = 0
+
+// 0 = there is none
+fn spare() -> u64 {
+    let at: u64 = SPARE
+    if at == 0 || __atomic_swap(&SPARE, at, 0 as u64) != at { return 0 }
+    return at
+}
+
+fn room() -> u64 {
+    let at: u64 = spare()
+    if at != 0 { return at }
+    return rt.heap_alloc(size_of[State]())
+}
+
+fn close() {
+    let at: u64 = spare()
+    if at != 0 { rt.heap_free(at, size_of[State]()) }
+}
+
 fn rs_new() -> u64 {
-    let at: u64 = rt.heap_alloc(size_of[State]())
+    let at: u64 = room()
     if at == 0 { return 0 }
     rt.mem_set(at, 0 as u8, size_of[State]())
     let s: *mut State = at as *mut State
@@ -80,7 +101,7 @@ fn rs_free(at: u64) {
     let s: *mut State = at as *mut State
     vkbind.bindings_free(&(*s).bindings)
     vkbind.bindings_free(&(*s).kernel_bindings)
-    rt.heap_free(at, size_of[State]())
+    if __atomic_swap(&SPARE, 0 as u64, at) != 0 as u64 { rt.heap_free(at, size_of[State]()) }
 }
 
 // ---- state commands
@@ -228,7 +249,7 @@ fn draw(s: *mut State, rec: u64, indexed: bool) {
     indices.start.instance = instance as u32
     indices.start.draw = (*s).number
     var r: draws.Request = draws.Request {
-        look: (*s).look, input: (*s).input, kept: &(*s).kept, pipe: (*s).pipe, fixed: &(*s).fixed, attachments: &(*s).attachments, bindings: &(*s).bindings, source: &(*s).source, indices: &indices, view: (*s).view, rect: (*s).rect,
+        look: (*s).look, input: (*s).input, kept: &(*s).kept, pipe: (*s).pipe, fixed: &(*s).fixed, attachments: &(*s).attachments, bindings: &(*s).bindings, source: &(*s).source, indices: &indices, view: &(*s).view, rect: (*s).rect,
         count: rt.ld64(rec, 1), instance: instance, instances: rt.ld64(rec, 2),
     }
     vkcapture.capture(&(*s).feedback, &r, (*s).running.primitives)
@@ -288,9 +309,22 @@ fn is_draw(op: u64) -> bool { return op == vkcmd.OP_DRAW || op == vkcmd.OP_DRAW_
 // can the draws that wait go on waiting while this command is carried out
 fn may_wait(op: u64, rec: u64) -> bool { return is_choice(op) || is_draw(op) || (op == vkcmd.OP_QUERY && vkquery.only_counts(rec)) }
 
+// Almost every command of a frame is one of these, so they come before the long list.
+fn draw_or_bind(s: *mut State, op: u64, rec: u64) -> bool {
+    if op == vkcmd.OP_DRAW { draw(s, rec, false) }
+    else if op == vkcmd.OP_DRAW_INDEXED { draw(s, rec, true) }
+    else if op == vkcmd.OP_BIND_SET {
+        vkcpudraw.forget(&(*s).last)
+        bind_set(s, rec)
+    }
+    else { return false }
+    return true
+}
+
 fn rs_exec(at: u64, op: u64, rec: u64) {
     if at == 0 { return }
     let s: *mut State = at as *mut State
+    if draw_or_bind(s, op, rec) { return }
     if !may_wait(op, rec) { vkscene.finish() }
     if !is_draw(op) { vkcpudraw.forget(&(*s).last) }
     if !is_watched(op, rec) { (*s).settled = false }
@@ -303,7 +337,6 @@ fn rs_exec(at: u64, op: u64, rec: u64) {
     if op == vkcmd.OP_BIND_PIPELINE { bind_pipeline(s, rec) }
     if op == vkcmd.OP_BIND_VERTEX { bind_vertex(s, rec) }
     if op == vkcmd.OP_BIND_INDEX { bind_index(s, rec) }
-    if op == vkcmd.OP_BIND_SET { bind_set(s, rec) }
     if op == vkcmd.OP_PUSH { push(s, rec) }
     if op == vkcmd.OP_VIEWPORT { set_viewport(s, rec) }
     if op == vkcmd.OP_SCISSOR { set_scissor(s, rec) }
@@ -312,8 +345,6 @@ fn rs_exec(at: u64, op: u64, rec: u64) {
     if op == vkcmd.OP_DRAW_INDIRECT { draw_indirect(s, rec) }
     if op == vkcmd.OP_FEEDBACK { vkcapture.exec_feedback(&(*s).feedback, rec) }
     if op == vkcmd.OP_DRAW_WRITTEN { draw_written(s, rec) }
-    if op == vkcmd.OP_DRAW { draw(s, rec, false) }
-    if op == vkcmd.OP_DRAW_INDEXED { draw(s, rec, true) }
     if op == vkcmd.OP_DISPATCH { vkdispatch.run((*s).kernel, &(*s).kernel_bindings, rec) }
     if op == vkcmd.OP_BARRIER { engine.barrier() }
 }

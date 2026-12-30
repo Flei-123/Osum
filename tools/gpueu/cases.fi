@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/cases.fi -- one small program on the simulated shader core: compile, fill the registers, run, compare.
+
+import std.rt
+import std.io
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.opt.optimize
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.swsb
+import gpu.eu.compile
+import ports
+import sim
+
+export { Case, prepare, empty, run, bits, expect, options, pixels, verdict }
+
+struct Case { l: inst.List, shader: gen.Shader, m: ports.Machine, env: eval.Env }
+
+fn prepare(p: *mut prog.Prog, o: gen.Options, c: *mut Case) -> bool {
+    optimize.optimize_math(p)
+    (*c).l = inst.list_new()
+    (*c).shader = compile.compile_to_list(p, o, &(*c).l)
+    if o.gen == enc.GEN12 {
+        var waits: inst.List = inst.list_new()
+        swsb.annotate(&(*c).l, &waits)
+        inst.list_free(&(*c).l)
+        (*c).l = waits
+    }
+    (*c).env = eval.env_new(0, 0)
+    (*c).m = ports.machine_new(o.gen, &(*c).shader, &(*c).env, 255)
+    return (*c).shader.fault == 0
+}
+
+fn empty() -> Case {
+    var l: inst.List = inst.List { base: 0, stride: 0, n: 0, cap: 0, labels: 0, nlabels: 0, full: false, lanes: 8 }
+    return Case { l: l, shader: gen.shader_new(), m: ports.machine_new(9, 0 as *mut gen.Shader, 0 as *mut eval.Env, 255), env: eval.env_new(0, 0) }
+}
+
+fn run(c: *mut Case) -> bool {
+    let rc: u32 = sim.run(&(*c).m, &(*c).l)
+    inst.list_free(&(*c).l)
+    if rc != 0 { io.fmt_print(f"      fault {rc} at {(*c).m.place}\n") }
+    return rc == 0
+}
+
+fn bits(v: f32) -> u32 {
+    var x: f32 = v
+    return rt.ld32((&x) as u64, 0)
+}
+
+fn expect(what: str, lane: u32, want: u32, got: u32) -> bool {
+    if want == got { return true }
+    io.fmt_print(f"      {what} lane {lane}: want {want:x} got {got:x}\n")
+    return false
+}
+
+fn options(gen_: u32, stage: u32, modes: u64) -> gen.Options { return gen.Options { gen: gen_, stage: stage, modes: modes, local: [4, 2, 1], lanes: 8, pushes: false } }
+
+fn pixels(gen_: u32, lanes: u32, modes: u64) -> gen.Options {
+    var o: gen.Options = options(gen_, gen.PIXEL, modes)
+    o.lanes = lanes
+    return o
+}
+
+fn verdict(what: str, which: u32, lanes: u32, fine: bool) -> i32 {
+    if fine {
+        io.fmt_print(f"OK    gen{which}, {lanes} lanes: {what}\n")
+        return 0
+    }
+    io.fmt_print(f"FAIL  gen{which}, {lanes} lanes: {what}\n")
+    return 1
+}

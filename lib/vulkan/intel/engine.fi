@@ -16,8 +16,11 @@ import gpu.gfx.ring
 import gpu.gfx.program
 import gpu.gfx.draw.pen
 import gpu.gfx.draw.clear
+import gpu.gfx.draw.copy
+import gpu.gfx.draw.fast
+import gpu.i915.chip
 
-export { present, node_number, chip_id, generation, device_of, code_of, compute_stream, pen_of, clear_images, count_pixels, barrier, finish, complete, last_job, job_at_hand, wait, cpu_may_draw }
+export { present, node_number, chip_id, generation, device_of, code_of, compute_stream, pen_of, clear_images, fast_passes, copy_shaders, count_pixels, barrier, note_write, see_writes, finish, complete, last_job, job_at_hand, wait, cpu_may_draw }
 
 const PATIENCE: i64 = 5000000000 // ns
 const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
@@ -35,12 +38,16 @@ struct Engine {
     p: pen.Pen,
     drawing: bool,
     clearing: program.Set,
+    fast: fast.Shaders,
+    copying: program.Set,
+    can_copy: bool, // the shaders are made for the first copy
 }
 
 static mut ASKED: bool = false
 static mut ENGINE: u64 = 0
 static mut WHO: u32 = 0
 static mut REPORTED: bool = false // a lost GPU stays lost, once is enough
+static mut WROTE: bool = false // jobs the CPU has not waited for write to buffers
 static mut REFUSED: bool = false // a draw of this submission was left out
 
 // Not env.get(): its string needs the garbage collector, which a C program that loads this library never starts.
@@ -75,6 +82,9 @@ fn open() -> u64 {
     ring.fill(&(*e).jobs, &(*e).d)
     (*e).drawing = false
     clear.shaders_build(&(*e).code, d.chip.gen, &(*e).clearing)
+    (*e).fast.ready = false
+    (*e).can_copy = false
+    if d.chip.gen == chip.GEN9 { fast.shaders_build(&(*e).code, d.chip.gen, &(*e).fast) }
     return at
 }
 
@@ -139,6 +149,20 @@ fn clear_images(c: *mut clear.Clear) -> bool {
     if p as u64 == 0 { return false }
     clear.clear(p, &(*get()).clearing, c)
     return true
+}
+
+// shaders of the passes over the notes beside an image; 0 = this GPU gets none
+fn fast_passes() -> *mut fast.Shaders {
+    if !present() || !(*get()).fast.ready { return 0 as *mut fast.Shaders }
+    return &(*get()).fast
+}
+
+// only behind present()
+fn copy_shaders() -> *mut program.Set {
+    let e: *mut Engine = get()
+    if !(*e).can_copy { copy.shaders_build(&(*e).code, (*e).d.chip.gen, &(*e).copying) }
+    (*e).can_copy = true
+    return &(*e).copying
 }
 
 // writes the pixel counter to address; without a GPU nothing counts
@@ -210,8 +234,15 @@ fn wait(job: u64, nanoseconds: i64) -> u32 {
     return ring.wait(&(*get()).jobs, job, nanoseconds)
 }
 
+// a draw, a dispatch or a copy of the job at hand writes to a buffer
+fn note_write() { WROTE = true }
+
+// what the GPU wrote to buffers is there afterwards
+fn see_writes() { if WROTE { finish() } }
+
 // false = a job was lost
 fn finish() -> bool {
+    WROTE = false
     if !send() { return false }
     if wait(last_job(), PATIENCE) == ring.DONE { return true }
     report_loss(get(), true)

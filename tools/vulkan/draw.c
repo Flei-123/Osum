@@ -24,7 +24,7 @@ typedef uint64_t (VKAPI_PTR *PFN_vkOsumGetPresentCountOSUM)(VkSurfaceKHR);
     X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) \
     X(vkCmdSetDepthCompareOp) X(vkCmdSetDepthBiasEnable) X(vkCmdSetDepthBias) X(vkCmdSetRasterizerDiscardEnable) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
     X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetBlendConstants) X(vkCmdBindVertexBuffers2) X(vkCmdExecuteCommands) \
-    X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirect) X(vkCmdUpdateBuffer) X(vkCmdCopyImage2) X(vkCreateDescriptorUpdateTemplate) X(vkUpdateDescriptorSetWithTemplate)
+    X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirect) X(vkCmdUpdateBuffer) X(vkCmdCopyImage) X(vkCmdCopyImage2) X(vkCreateDescriptorUpdateTemplate) X(vkUpdateDescriptorSetWithTemplate)
 #define DECL(n) static PFN_##n n;
 FNS(DECL)
 
@@ -825,6 +825,7 @@ static void case_wsi(void)
 #include "results.h"
 #include "samples.h"
 #include "legacy.h"
+#include "cleared.h"
 #endif
 
 int main(int argc, char **argv)
@@ -933,6 +934,7 @@ int main(int argc, char **argv)
     case_results();
     case_samples();
     case_legacy();
+    case_cleared();
 #endif
     printf("VK DONE bad=%d\n", bad);
     return bad ? 1 : 0;

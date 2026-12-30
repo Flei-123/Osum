@@ -11,7 +11,8 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 | `lower.fi` | rewrites only this hardware needs |
 | `arith.fi` `flow.fi` `memory.fi` `texture.fi` | instructions by topic |
 | `vertex.fi` `pixel.fi` `compute.fi` | how a thread starts and ends per stage |
-| `uniform.fi` | values that all lanes share: flat inputs and buffer words at constant addresses, read once per thread |
+| `uniform.fi` | values that all lanes share: flat inputs and buffer words at constant addresses, pushed by the hardware or read once per thread |
+| `fill.fi` | the one shader with a message for clears: the same color for sixteen pixels |
 | `slots.fi` | numbers of shader inputs and outputs |
 | `inst.fi` `enc.fi` | instruction list, 128 bit encoding of both generations |
 | `swsb.fi` | Gen12: what every instruction has to wait for |
@@ -20,6 +21,9 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 
 - Eight lanes per thread; pixel shaders also exist with sixteen (`Options.lanes`), where a value takes two registers. Registers: what the
   hardware fills, arrays, values up to g91, constants, scratch, results, messages from g114.
+- With `Options.pushes` the driver must set up every `Shader.push`; their registers lie between `Shader.payload` and the inputs.
+- The components of a texture read arrive in neighbouring registers where there are some (`alloc.group_of`). Reads are started early
+  (`gpu.ir.opt.ahead`); when that takes too many registers, `compile()` tries again without.
 - No spilling: a program that needs more registers is refused (`E_REGISTERS`). The caller then does without the sixteen
   lanes, or draws on the CPU.
 - One color target so far.

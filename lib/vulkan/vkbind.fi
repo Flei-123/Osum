@@ -5,7 +5,6 @@ import gpu.cpu.arena
 import gpu.cpu.state
 import gpu.cpu.texture.lower
 import gpu.cpu.texture.unit
-import vulkan.vkres
 import vulkan.vksampler
 import vulkan.vkunit
 import vulkan.vkview
@@ -30,6 +29,8 @@ struct Bindings {
     table: u64, // u64 pairs (address, bytes)
     set: [u64; 7],
     offset: [u64; 224], // dynamic offset per set and binding
+    dynamic: [u64; 7], // which of them the bound set has, one bit each; the others are 0
+    filled: [usize; 7], // places of the table that a set may have written
     pushed: [u64; 16],
     units: [u32; 8192], // records of texture.unit: of the pixel shader, then of the vertex shader
     pictures: [u32; 896], // see mem.SLOT_PICTURES
@@ -68,13 +69,11 @@ fn bind_set(b: *mut Bindings, rec: u64) {
     (*b).stale = (*b).stale | (1 as u32) << (number as u32)
     (*b).version = (*b).version + 1
     let mask: u64 = rt.ld64(rec, 3)
-    if mask == 0 {
-        rt.mem_set((&(*b).offset[number * PER_SET]) as u64, 0 as u8, PER_SET * 8)
-        return
-    }
+    let before: u64 = (*b).dynamic[number]
+    (*b).dynamic[number] = mask
     var used: usize = 0
     var k: usize = 0
-    while k < vklayout.SLOT_COUNT {
+    while (mask | before) >> (k as u64) != 0 {
         var offset: u64 = 0
         if (mask >> (k as u64)) & 1 != 0 && used < vklayout.MAX_DYNAMIC {
             offset = rt.ld32(rec + 32, used) as u64
@@ -96,9 +95,14 @@ fn push(b: *mut Bindings, rec: u64) {
 // tables of this driver, not memory of the application: a GPU needs a copy for every draw
 fn is_private(slot: u32) -> bool { return slot == SLOT_PUSH || slot == mem.SLOT_NUMBERS || slot == mem.SLOT_PICTURES }
 
-fn put_memory(b: *mut Bindings, slot: u32, buffer: u64, start: u64, bytes: u64) {
-    let part: vkres.Range = vkres.range(buffer, start, bytes)
-    if part.at != 0 { put_buffer(b, slot, part.at, part.bytes) }
+// d: descriptor of a buffer, see vkslots
+fn put_memory(b: *mut Bindings, slot: usize, d: u64) {
+    let offset: u64 = (*b).offset[slot]
+    let rest: u64 = rt.ld64(d, 3)
+    if offset >= rest { return }
+    var bytes: u64 = rt.ld64(d, 2)
+    if bytes > rest - offset { bytes = rest - offset }
+    put_buffer(b, slot as u32, rt.ld64(d, 1) + offset, bytes)
 }
 
 fn holds_view(kind: u64) -> bool { return kind == vkdesc.T_COMBINED || kind == vkdesc.T_SAMPLED || kind == vkdesc.T_PICTURE }
@@ -125,13 +129,14 @@ fn refresh_set(b: *mut Bindings, number: usize) {
     let first: u64 = vkdesc.set_slot((*b).set[number], 0)
     var n: usize = 0
     if first != 0 { n = vkdesc.slots((*b).set[number]) }
-    rt.mem_set((*b).table + (number * PER_SET * 16) as u64, 0 as u8, PER_SET * 16)
+    rt.mem_set((*b).table + (number * PER_SET * 16) as u64, 0 as u8, (*b).filled[number] * 16)
+    (*b).filled[number] = n
     var binding: usize = 0
     while binding < n {
         let slot: usize = number * PER_SET + binding
         let d: u64 = first + (binding * vkslots.SLOT_BYTES) as u64
         let t: u64 = rt.ld64(d, 0)
-        if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot as u32, rt.ld64(d, 1), rt.ld64(d, 2) + (*b).offset[slot], rt.ld64(d, 3)) }
+        if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot, d) }
         if t == vkdesc.T_STORAGE { (*b).numbers[slot] = rt.ld64((*b).table, slot * 2 + 1) as u32 }
         if t == vkdesc.T_TEXELS {
             var words: [u32; 4] = [vktexel.count(rt.ld64(d, 1)), 1, 1, 1]

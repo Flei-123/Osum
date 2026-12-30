@@ -12,10 +12,11 @@ import gpu.gfx.tile
 import vulkan.vkobj
 import vulkan.vkmemory
 import vulkan.intel.engine
+import vulkan.intel.sides
 
 export {
     Shape, Part, Rows, shape_flat, rows_plain, create, destroy, bind, start, new_with_memory, free_with_memory, has_memory, width, height, format_of, sheet_of, is_volume, slices, samples, plane, bytes_per_unit,
-    layout_of, row_bytes, rows_for_cpu, memory_for_gpu, transfer, required_bytes, alignment, COLOR, DEPTH, STENCIL,
+    layout_of, side_of, row_bytes, rows_for_cpu, memory_for_gpu, transfer, required_bytes, alignment, COLOR, DEPTH, STENCIL,
 }
 
 // VkImageAspectFlagBits
@@ -39,6 +40,7 @@ const SAMPLES: usize = 11 // per pixel, each in a slice of its own: layer * samp
 
 const ACROSS: usize = 12 // see Rows
 const START: usize = 13
+const SIDE: usize = 14 // see intel/sides.fi, 0 = no notes
 
 const MODE: u64 = 0xFF
 const ROWS_OLD: u64 = 0x100
@@ -88,6 +90,9 @@ fn layout_of(h: u64) -> tile.Layout {
     return tile.layout((get(h, STATE) & MODE) as u32, sheet.row_bytes(&s), sheet.rows(&s))
 }
 
+// The notes lie behind the pixels.
+fn side_of(h: u64) -> *mut sides.Side { return get(h, SIDE) as *mut sides.Side }
+
 fn is_plain(h: u64) -> bool { return get(h, STATE) & MODE == tile.LINEAR as u64 }
 
 fn memory_bytes(h: u64) -> u64 {
@@ -130,6 +135,7 @@ fn create_one(s: *mut Shape, f: u32) -> u64 {
     set(image, ACROSS, (*s).rows.across as u64)
     set(image, START, (*s).rows.start)
     set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD)
+    if get(image, STATE) & MODE == tile.Y as u64 && (*s).levels == 1 && get(image, SLICES) == 1 { set(image, SIDE, sides.side_new(f, (*s).width, (*s).height)) }
     return image
 }
 
@@ -155,6 +161,7 @@ fn destroy(h: u64) {
     if h == 0 { return }
     destroy(get(h, SECOND))
     if get(h, ROWS) != 0 { rt.heap_free(get(h, ROWS), rows_bytes(h)) }
+    sides.side_free(side_of(h))
     vkobj.obj_free(h, vkobj.K_IMAGE)
 }
 
@@ -166,7 +173,7 @@ fn alignment(h: u64) -> u64 {
 fn up(n: u64, step: u64) -> u64 { return (n + step - 1) / step * step }
 
 fn required_bytes(h: u64) -> u64 {
-    let own: u64 = up(get(h, START) + memory_bytes(h), alignment(h))
+    let own: u64 = up(get(h, START) + memory_bytes(h), alignment(h)) + sides.bytes_of(side_of(h))
     if get(h, SECOND) == 0 { return own }
     return own + required_bytes(get(h, SECOND))
 }
@@ -174,7 +181,7 @@ fn required_bytes(h: u64) -> u64 {
 fn bind(h: u64, mem: u64, offset: u64) {
     set(h, MEMORY, mem)
     set(h, OFFSET, offset + get(h, START))
-    if get(h, SECOND) != 0 { bind(get(h, SECOND), mem, offset + up(memory_bytes(h), alignment(h))) }
+    if get(h, SECOND) != 0 { bind(get(h, SECOND), mem, offset + up(memory_bytes(h), alignment(h)) + sides.bytes_of(side_of(h))) }
 }
 
 // 0 = no memory
@@ -210,6 +217,7 @@ fn everything(h: u64) -> tile.Part {
 fn rows_for_cpu(h: u64, writes: bool) -> u64 {
     let at: u64 = memory_at(h)
     if at == 0 { return 0 }
+    sides.resolve(side_of(h))
     engine.finish()
     if is_plain(h) { return at }
     var rows: u64 = get(h, ROWS)
@@ -249,6 +257,7 @@ fn transfer(h: u64, p: *mut Part, plain: u64, pitch: u64, store: bool) -> bool {
     if (*p).x > at.width || (*p).w > at.width - (*p).x || (*p).y > at.height || (*p).h > at.height - (*p).y { return false }
     let bytes: u64 = bytes_per_unit(h)
     let part: tile.Part = tile.Part { x: (at.x + (*p).x) as u64 * bytes, y: (at.y + (*p).y) as u64, w: (*p).w as u64 * bytes, h: (*p).h as u64 }
+    sides.resolve(side_of(h))
     engine.finish()
     if get(h, STATE) & TILES_OLD != 0 {
         var in_rows: tile.Layout = tile.layout(tile.LINEAR, sheet.row_bytes(&s), sheet.rows(&s))

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/ahead.fi -- starts texture reads earlier, so that several are on their way at once. For back ends whose texture unit
+// answers late and works on many reads side by side.
+//
+// Before the program uses the result of a read, up to WINDOW - 1 reads behind it are started, together with what computes their places. Only
+// reads of the same straight piece move, and only over instructions they do not depend on.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { run }
+
+const WINDOW: u32 = 4 // results that are waited for; each takes four registers for every eight lanes
+const REACH: u32 = 512 // instructions to look ahead
+const PATIENCE: u32 = 64 // instructions that may be looked at for one read
+const COMPONENTS: u32 = 4
+
+// state of an instruction
+const WAITS: u32 = 0
+const PLACED: u32 = 1
+const ON_ITS_WAY: u32 = 2 // placed, and a read nobody has used yet
+
+struct Ahead { dst: *mut prog.Prog, src: *mut prog.Prog, map: u64, state: u64, running: u32, patience: u32 }
+
+fn state_of(a: *mut Ahead, n: u32) -> u32 { return rt.ld32((*a).state, n as usize) }
+fn set_state(a: *mut Ahead, n: u32, s: u32) { rt.st32((*a).state, n as usize, s) }
+
+fn copy(a: *mut Ahead, n: u32) {
+    rt.st32((*a).map, n as usize, prog.copy_ins((*a).dst, (*a).src, n, (*a).map))
+    set_state(a, n, PLACED)
+}
+
+fn ends_piece(code: u32) -> bool { return (code >= op.OP_IF && code <= op.OP_BLOCK) || code == op.OP_BARRIER }
+
+// computes from its arguments alone
+fn may_move(code: u32) -> bool { return code <= op.OP_LDIN }
+
+fn is_read(a: *mut Ahead, n: u32) -> bool { return prog.ins_op((*a).src, n) == op.OP_TEX && prog.tex_mode(prog.ins_imm((*a).src, n)) != prog.TEX_READ }
+
+fn is_ready(a: *mut Ahead, n: u32) -> bool {
+    if (*a).patience == 0 { return false }
+    (*a).patience = (*a).patience - 1
+    var k: u32 = 0
+    while k < 4 {
+        let x: u32 = prog.ins_arg((*a).src, n, k)
+        if x != op.NONE && state_of(a, x) == ON_ITS_WAY { return false }
+        if x != op.NONE && state_of(a, x) == WAITS && (!may_move(prog.ins_op((*a).src, x)) || !is_ready(a, x)) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn place(a: *mut Ahead, n: u32) {
+    var k: u32 = 0
+    while k < 4 {
+        let x: u32 = prog.ins_arg((*a).src, n, k)
+        if x != op.NONE && state_of(a, x) == WAITS { place(a, x) }
+        k = k + 1
+    }
+    copy(a, n)
+}
+
+// the read with its other components, which bring two more arguments
+fn start(a: *mut Ahead, n: u32) {
+    var k: u32 = 0
+    while k < COMPONENTS {
+        var x: u32 = 0
+        while x < 2 {
+            let v: u32 = prog.ins_arg((*a).src, n + 1, x)
+            if v != op.NONE && state_of(a, v) == WAITS { place(a, v) }
+            x = x + 1
+        }
+        if k == 0 { place(a, n) } else { copy(a, n + k) }
+        k = k + 1
+    }
+    k = 0
+    while k < COMPONENTS {
+        set_state(a, n + k, ON_ITS_WAY)
+        k = k + 1
+    }
+    (*a).running = (*a).running + 1
+}
+
+// -> true = something moved
+fn look_ahead(a: *mut Ahead, from: u32) -> bool {
+    var moved: bool = false
+    var n: u32 = from
+    while n < (*(*a).src).n && n - from < REACH && (*a).running < WINDOW && !ends_piece(prog.ins_op((*a).src, n)) {
+        (*a).patience = PATIENCE
+        if state_of(a, n) == WAITS && is_read(a, n) && is_ready(a, n) && is_ready(a, n + 1) {
+            start(a, n)
+            moved = true
+        }
+        n = n + 1
+    }
+    return moved
+}
+
+// the read a value belongs to is done from here on
+fn arrive(a: *mut Ahead, n: u32) {
+    var first: u32 = n
+    if prog.ins_op((*a).src, n) == op.OP_TEXC { first = n - prog.ins_imm((*a).src, n) }
+    var k: u32 = 0
+    while k < COMPONENTS {
+        set_state(a, first + k, PLACED)
+        k = k + 1
+    }
+    if (*a).running != 0 { (*a).running = (*a).running - 1 }
+}
+
+fn uses_new(a: *mut Ahead, n: u32) -> bool {
+    var new: bool = false
+    var k: u32 = 0
+    while k < 4 {
+        let x: u32 = prog.ins_arg((*a).src, n, k)
+        if x != op.NONE && state_of(a, x) == ON_ITS_WAY {
+            arrive(a, x)
+            new = true
+        }
+        k = k + 1
+    }
+    return new
+}
+
+// true = some read starts earlier than before
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
+    let bytes: usize = ((*src).n as usize) * 4
+    var a: Ahead = Ahead { dst: dst, src: src, map: map, state: rt.heap_alloc(bytes), running: 0, patience: 0 }
+    if a.state == 0 {
+        (*dst).full = true
+        return false
+    }
+    rt.mem_set(a.state, 0 as u8, bytes)
+    var moved: bool = false
+    var n: u32 = 0
+    while n < (*src).n {
+        if state_of(&a, n) == WAITS {
+            if ends_piece(prog.ins_op(src, n)) { a.running = 0 } // what is left may never be used
+            if uses_new(&a, n) && look_ahead(&a, n) { moved = true }
+            if is_read(&a, n) { start(&a, n) } else { copy(&a, n) }
+        }
+        n = n + 1
+    }
+    rt.heap_free(a.state, bytes)
+    return moved
+}

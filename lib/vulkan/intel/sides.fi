@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/sides.fi -- the notes beside the pixels of an image (lib/gpu/gfx/side.fi) and whether they count.
+//
+//   pixels alone count  --clear of the whole image-->  notes count  --resolve-->  pixels alone count
+//
+// While the notes count, everybody who does not know them needs a resolve first: the CPU, shaders that read depth, and views in another
+// format. So images that nobody clears as a whole never have any, and whatever the memory held before does no harm.
+import std.rt
+import gpu.gfx.draw.fast
+import gpu.gfx.draw.pen
+import gpu.gfx.side
+import gpu.gfx.surface
+import gpu.pixel.format
+import vulkan.intel.engine
+
+export { Side, side_new, side_free, bytes_of, current, fits, can_clear, clear, resolve }
+
+const ONE: u32 = 0x3F800000 // 1.0
+const LEAST_PIXELS: u32 = 256 * 64 // smaller ones are cleared before the passes have waited for each other
+
+struct Side {
+    format: u32,
+    kind: side.Kind,
+    width: u32,
+    height: u32,
+    counts: bool,
+    image: surface.Image, // as of the last clear, with the notes
+}
+
+fn kind_of(f: u32) -> side.Kind {
+    if f == format.D32_SFLOAT { return side.depths() }
+    if f == format.RGBA8_UNORM || f == format.BGRA8_UNORM { return side.colors(4) }
+    if f == format.RGBA16_SFLOAT { return side.colors(8) }
+    return side.Kind { across: 0, down: 0, step: 0 }
+}
+
+// 0 = such an image gets no notes
+fn side_new(f: u32, width: u32, height: u32) -> u64 {
+    let k: side.Kind = kind_of(f)
+    if k.across == 0 || width * height < LEAST_PIXELS || engine.fast_passes() as u64 == 0 { return 0 }
+    let at: u64 = rt.heap_alloc(size_of[Side]())
+    if at == 0 { return 0 }
+    unsafe { *(at as *mut Side) = Side { format: f, kind: k, width: width, height: height, counts: false, image: surface.none() } }
+    return at
+}
+
+fn side_free(x: *mut Side) { if x as u64 != 0 { rt.heap_free(x as u64, size_of[Side]()) } }
+
+fn bytes_of(x: *mut Side) -> u64 {
+    if x as u64 == 0 { return 0 }
+    return side.bytes_of(&(*x).kind, (*x).width, (*x).height)
+}
+
+fn counts(x: *mut Side) -> bool { return x as u64 != 0 && (*x).counts }
+
+// for a target or a texture of that format
+fn current(x: *mut Side, f: u32) -> side.Side {
+    if !counts(x) || f != (*x).format { return side.none() }
+    return (*x).image.side
+}
+
+fn fits(x: *mut Side, f: u32, as_target: bool) -> bool { return !counts(x) || (f == (*x).format && (as_target || f != format.D32_SFLOAT)) }
+
+fn can_clear(x: *mut Side, f: u32, value: *mut [u32; 4]) -> bool {
+    if x as u64 == 0 || f != (*x).format { return false }
+    return f != format.RGBA16_SFLOAT || (is_half((*value)[0]) && is_half((*value)[1]) && is_half((*value)[2]) && is_half((*value)[3]))
+}
+
+// Blocks without pixels get the value itself, so it must be one that a pixel can hold: is a float also one of 16 bits?
+fn is_half(bits: u32) -> bool {
+    let exponent: u32 = (bits >> 23) & 0xFF
+    return bits << 1 == 0 || (bits & 0x1FFF == 0 && exponent >= 113 && exponent <= 142)
+}
+
+fn as_byte(bits: u32) -> u32 {
+    var b: u32 = bits
+    let x: f32 = *((&b) as u64 as *mut f32)
+    if !(x > 0.0f) { return 0 }
+    if x >= 1.0f { return ONE }
+    // what lies exactly between two numbers goes down, like in the blend unit
+    var whole: f32 = ((x * 255.0f) as u32) as f32
+    if x * 255.0f - whole > 0.5f { whole = whole + 1.0f }
+    var y: f32 = whole / 255.0f
+    return *((&y) as u64 as *mut u32)
+}
+
+fn as_stored(f: u32, value: *mut [u32; 4]) -> [u32; 4] {
+    if f != format.RGBA8_UNORM && f != format.BGRA8_UNORM { return *value }
+    return [as_byte((*value)[0]), as_byte((*value)[1]), as_byte((*value)[2]), as_byte((*value)[3])]
+}
+
+// i: the image without its notes, which start at `notes`; false = the GPU is lost
+fn clear(x: *mut Side, i: *mut surface.Image, notes: u64, value: *mut [u32; 4]) -> bool {
+    let p: *mut pen.Pen = engine.pen_of()
+    if p as u64 == 0 { return false }
+    (*x).image = *i
+    (*x).image.side = side.beside(&(*x).kind, (*x).width, (*x).height, notes, as_stored((*x).format, value))
+    if (*x).format == format.D32_SFLOAT { fast.clear_depth(p, &(*x).image) } else { fast.clear_color(p, engine.fast_passes(), &(*x).image) }
+    (*x).counts = true
+    return true
+}
+
+fn resolve(x: *mut Side) {
+    if !counts(x) { return }
+    (*x).counts = false
+    let p: *mut pen.Pen = engine.pen_of()
+    if p as u64 == 0 { return }
+    if (*x).format == format.D32_SFLOAT { fast.resolve_depth(p, &(*x).image) } else { fast.resolve_color(p, engine.fast_passes(), &(*x).image) }
+}

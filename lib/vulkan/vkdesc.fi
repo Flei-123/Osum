@@ -3,15 +3,17 @@
 import std.rt
 import vulkan.vklayout
 import vulkan.vkobj
+import vulkan.vkres
 import vulkan.vkslots
 
 export {
-    vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, Write,
-    Set, open, write_descriptor, set_slot, slots, dynamic, T_SAMPLER, T_COMBINED, T_SAMPLED, T_UNIFORM, T_STORAGE, T_TEXELS, T_PICTURE,
+    vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, slot_type, put,
+    set_slot, slots, dynamic, T_SAMPLER, T_COMBINED, T_SAMPLED, T_UNIFORM, T_STORAGE, T_TEXELS, T_PICTURE,
 }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const VK_STORAGE_DYNAMIC: u32 = 9
+const WHOLE: u64 = 0xFFFFFFFFFFFFFFFF
 // fields of the objects
 const SET_BLOCK: usize = 0
 const SET_DYNAMIC: usize = 1
@@ -45,9 +47,9 @@ fn slots(set: u64) -> usize { return vkobj.obj_get(set, vkobj.K_DSET, SET_SLOTS)
 fn dynamic(set: u64) -> u64 { return vkobj.obj_get(set, vkobj.K_DSET, SET_DYNAMIC) }
 
 fn set_slot(set: u64, binding: usize) -> u64 {
-    let block: u64 = vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK)
-    if block == 0 || binding >= slots(set) { return 0 }
-    return block + (binding * vkslots.SLOT_BYTES) as u64
+    let own: u64 = vkobj.fields(set, vkobj.K_DSET)
+    if own == 0 || rt.ld64(own, SET_BLOCK) == 0 || binding >= rt.ld64(own, SET_SLOTS) as usize { return 0 }
+    return rt.ld64(own, SET_BLOCK) + (binding * vkslots.SLOT_BYTES) as u64
 }
 
 #[export_c]
@@ -172,20 +174,34 @@ fn slot_type(vk_type: u32) -> u64 {
 // where the data of one descriptor stands, in the structures of vkUpdateDescriptorSets; only the one of its kind is read
 struct Write { binding: u32, element: u32, kind: u32, image: u64, buffer: u64, view: u64 }
 
+// A buffer has its memory by now and keeps it, so its address is looked up here and not for every draw.
 fn write_buffer(s: u64, info: u64) {
-    rt.st64(s, 1, rt.ld64(info, 0))
-    rt.st64(s, 2, rt.ld64(info, 1))
-    rt.st64(s, 3, rt.ld64(info, 2))
+    let rest: vkres.Range = vkres.range(rt.ld64(info, 0), rt.ld64(info, 1), WHOLE)
+    rt.st64(s, 1, rest.at)
+    rt.st64(s, 2, rt.ld64(info, 2))
+    rt.st64(s, 3, rest.bytes)
+}
+
+// Fills a slot. takes_sampler: the layout has none of its own for it
+fn put(s: u64, t: u64, takes_sampler: bool, image: u64, buffer: u64, view: u64) {
+    rt.st64(s, 0, t)
+    if t == T_UNIFORM || t == T_STORAGE { write_buffer(s, buffer) }
+    else if t == T_TEXELS { rt.st64(s, 1, rt.ld64(view, 0)) }
+    else {
+        if t != T_SAMPLER { rt.st64(s, 1, rt.ld64(image, 1)) }
+        if takes_sampler && t != T_SAMPLED && t != T_PICTURE { rt.st64(s, 2, rt.ld64(image, 0)) }
+    }
 }
 
 // a set that several writes go to
 struct Set { block: u64, slots: usize, layout: *mut vklayout.Layout }
 
 fn open(set: u64) -> Set {
-    let l: *mut vklayout.Layout = vklayout.layout_of(vkobj.obj_get(set, vkobj.K_DSET, SET_LAYOUT))
-    let block: u64 = vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK)
-    if l as u64 == 0 || block == 0 { return Set { block: 0, slots: 0, layout: l } }
-    return Set { block: block, slots: slots(set), layout: l }
+    let own: u64 = vkobj.fields(set, vkobj.K_DSET)
+    if own == 0 { return Set { block: 0, slots: 0, layout: 0 as *mut vklayout.Layout } }
+    let l: *mut vklayout.Layout = vklayout.layout_of(rt.ld64(own, SET_LAYOUT))
+    if l as u64 == 0 { return Set { block: 0, slots: 0, layout: l } }
+    return Set { block: rt.ld64(own, SET_BLOCK), slots: rt.ld64(own, SET_SLOTS) as usize, layout: l }
 }
 
 // SLOT_COUNT = there is none
@@ -200,12 +216,7 @@ fn write_descriptor(set: *mut Set, w: Write) {
     let slot: usize = find(set, w.binding, w.element)
     if slot == vklayout.SLOT_COUNT { return }
     let s: u64 = (*set).block + (slot * vkslots.SLOT_BYTES) as u64
-    let t: u64 = slot_type(w.kind)
-    rt.st64(s, 0, t)
-    if t == T_TEXELS { rt.st64(s, 1, rt.ld64(w.view, 0)) }
-    if t == T_UNIFORM || t == T_STORAGE { write_buffer(s, w.buffer) }
-    if t == T_SAMPLED || t == T_COMBINED || t == T_PICTURE { rt.st64(s, 1, rt.ld64(w.image, 1)) }
-    if (t == T_SAMPLER || t == T_COMBINED) && (*(*set).layout).sampler[slot] == 0 { rt.st64(s, 2, rt.ld64(w.image, 0)) }
+    put(s, slot_type(w.kind), (*(*set).layout).sampler[slot] == 0, w.image, w.buffer, w.view)
 }
 
 fn write_list(w: u64) {

@@ -24,7 +24,7 @@ import gpu.eu.pixel
 import gpu.eu.compute
 import gpu.eu.swsb
 
-export { compile, compile_to_list, release }
+export { compile, compile_to_list, to_machine_code, release }
 
 // ---- stages
 
@@ -126,6 +126,7 @@ fn state(l: *mut inst.List, p: *mut prog.Prog, s: *mut shape.Shape, r: *mut allo
 
 // what the hardware and uniform.fi fill decides where the values start, so the layout comes before the registers
 fn place(g: *mut gen.Gen, o: gen.Options) {
+    uniform.gather(g)
     (*g).arrays = uniform.plan(g, layout(g))
     (*g).values = (*g).arrays + (*(*g).p).scratch * (*g).wide
     if o.lanes != 8 && (o.lanes != 16 || o.stage != gen.PIXEL) { gen.refuse(g, gen.E_UNSUPPORTED) }
@@ -148,7 +149,7 @@ fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape
     rt.mem_set(fixed, 0 as u8, bytes)
     g.fixed = fixed
     place(&g, o)
-    var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: registers(&g), keep_inputs: true, fixed: fixed }, p, s)
+    var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: registers(&g), keep_inputs: true, fixed: fixed, reads_in_place: true }, p, s)
     g.r = &r
     if r.mem == 0 { gen.refuse(&g, gen.E_MEMORY) }
     if (*out).fault == 0 {
@@ -172,10 +173,10 @@ fn compile_to_list(p: *mut prog.Prog, o: gen.Options, l: *mut inst.List) -> gen.
     return out
 }
 
-fn assemble(l: *mut inst.List, o: gen.Options, out: *mut gen.Shader) {
+fn assemble(l: *mut inst.List, generation: u32, out: *mut gen.Shader) {
     let bytes: u32 = (*l).n * enc.BYTES
     (*out).code = rt.heap_alloc(bytes as usize)
-    if (*out).code != 0 { (*out).bytes = enc.encode(l, o.gen, (*out).code) }
+    if (*out).code != 0 { (*out).bytes = enc.encode(l, generation, (*out).code) }
     if (*out).bytes == 0 {
         (*out).fault = gen.E_MEMORY
         if (*out).code != 0 { rt.heap_free((*out).code, bytes as usize) }
@@ -183,19 +184,34 @@ fn assemble(l: *mut inst.List, o: gen.Options, out: *mut gen.Shader) {
     }
 }
 
-fn compile(p: *mut prog.Prog, o: gen.Options) -> gen.Shader {
-    optimize.optimize_math(p)
+// instructions -> machine code. The list may be exchanged for another one, the caller frees what is in it then
+fn to_machine_code(l: *mut inst.List, generation: u32, out: *mut gen.Shader) {
+    if generation == enc.GEN12 {
+        var with_waits: inst.List = inst.list_new()
+        swsb.annotate(l, &with_waits)
+        inst.list_free(l)
+        unsafe { *l = with_waits }
+    }
+    assemble(l, generation, out)
+}
+
+fn attempt(p: *mut prog.Prog, o: gen.Options) -> gen.Shader {
     var l: inst.List = inst.list_new()
     var out: gen.Shader = compile_to_list(p, o, &l)
-    if out.fault == 0 && o.gen == enc.GEN12 {
-        var with_waits: inst.List = inst.list_new()
-        swsb.annotate(&l, &with_waits)
-        inst.list_free(&l)
-        l = with_waits
-    }
-    if out.fault == 0 { assemble(&l, o, &out) }
+    if out.fault == 0 { to_machine_code(&l, o.gen, &out) }
     inst.list_free(&l)
     return out
+}
+
+fn compile(p: *mut prog.Prog, o: gen.Options) -> gen.Shader {
+    optimize.optimize_math(p)
+    var early: prog.Prog = prog.prog_copy(p)
+    var out: gen.Shader = gen.shader_new()
+    let changed: bool = optimize.read_ahead(&early)
+    if changed { out = attempt(&early, o) }
+    prog.prog_free(&early)
+    if changed && out.fault == 0 { return out }
+    return attempt(p, o)
 }
 
 fn release(s: *mut gen.Shader) {

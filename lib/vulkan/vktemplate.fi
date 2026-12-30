@@ -1,58 +1,93 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vktemplate.fi -- descriptor update templates: a remembered list of writes whose data the application lays out itself.
+// lib/vulkan/vktemplate.fi -- descriptor update templates: a remembered list of writes whose data the application lays out itself. Programs
+// update a set for almost every draw, so the list has one entry per descriptor with everything looked up in the layout beforehand.
 import std.rt
 import vulkan.vkdesc
+import vulkan.vklayout
 import vulkan.vkobj
+import vulkan.vkslots
 
 export { vkCreateDescriptorUpdateTemplate, vkDestroyDescriptorUpdateTemplate, vkUpdateDescriptorSetWithTemplate }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
-const ENTRY_BYTES: u64 = 32 // binding, element, count, type, offset, stride
+const SOURCE_BYTES: u64 = 32 // VkDescriptorUpdateTemplateEntry: binding, element, count, type, offset, stride
+// fields of the object
 const LIST: usize = 0
 const COUNT: usize = 1
 
+struct Entry { at: u64, kind: u64, slot: usize, takes_sampler: bool } // at: place in the data of the application
+
+fn list_bytes(n: u64) -> usize { return (n as usize) * size_of[Entry]() }
+
+fn count(entries: u64, n: u32) -> u64 {
+    var sum: u64 = 0
+    var i: u32 = 0
+    while i < n {
+        sum = sum + (rt.ld32(entries + (i as u64) * SOURCE_BYTES, 2) as u64)
+        i = i + 1
+    }
+    return sum
+}
+
+// one entry of the application -> as many of ours; returns the place behind them
+fn expand(e: u64, l: *mut vklayout.Layout, to: u64) -> u64 {
+    let slot: usize = vklayout.slot_of(l, rt.ld32(e, 0), rt.ld32(e, 1))
+    let n: usize = rt.ld32(e, 2) as usize
+    var i: usize = 0
+    while i < n {
+        let own: *mut Entry = (to + ((i * size_of[Entry]()) as u64)) as *mut Entry
+        *own = Entry { at: rt.ld64(e, 2) + (i as u64) * rt.ld64(e, 3), kind: vkdesc.slot_type(rt.ld32(e, 3)), slot: slot + i, takes_sampler: false }
+        if slot + i < vklayout.SLOT_COUNT { (*own).takes_sampler = (*l).sampler[slot + i] == 0 }
+        i = i + 1
+    }
+    return to + ((n * size_of[Entry]()) as u64)
+}
+
 #[export_c]
 fn vkCreateDescriptorUpdateTemplate(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let n: u64 = rt.ld32(info, 5) as u64
-    let bytes: usize = (n * ENTRY_BYTES) as usize
-    let list: u64 = rt.heap_alloc(bytes)
-    if list == 0 { return VK_OUT_OF_HOST_MEMORY }
+    let entries: u64 = rt.ld64(info, 3)
+    let l: *mut vklayout.Layout = vklayout.layout_of(rt.ld64(info, 5))
+    let given: u32 = rt.ld32(info, 5)
+    let n: u64 = count(entries, given)
     let h: u64 = vkobj.obj_new(vkobj.K_TEMPLATE)
-    if h == 0 {
-        rt.heap_free(list, bytes)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    rt.st64(out, 0, h)
+    if l as u64 == 0 || n == 0 { return 0 }
+    let list: u64 = rt.heap_alloc(list_bytes(n))
+    if list == 0 {
+        vkobj.obj_free(h, vkobj.K_TEMPLATE)
         return VK_OUT_OF_HOST_MEMORY
     }
-    rt.mem_copy(list, rt.ld64(info, 3), bytes)
+    var to: u64 = list
+    var i: u32 = 0
+    while i < given {
+        to = expand(entries + (i as u64) * SOURCE_BYTES, l, to)
+        i = i + 1
+    }
     vkobj.obj_set(h, vkobj.K_TEMPLATE, LIST, list)
     vkobj.obj_set(h, vkobj.K_TEMPLATE, COUNT, n)
-    rt.st64(out, 0, h)
     return 0
 }
 
 #[export_c]
 fn vkDestroyDescriptorUpdateTemplate(dev: u64, template: u64, alloc: u64) {
     let list: u64 = vkobj.obj_get(template, vkobj.K_TEMPLATE, LIST)
-    if list != 0 { rt.heap_free(list, (vkobj.obj_get(template, vkobj.K_TEMPLATE, COUNT) * ENTRY_BYTES) as usize) }
+    if list != 0 { rt.heap_free(list, list_bytes(vkobj.obj_get(template, vkobj.K_TEMPLATE, COUNT))) }
     vkobj.obj_free(template, vkobj.K_TEMPLATE)
-}
-
-fn write_entry(set: *mut vkdesc.Set, e: u64, data: u64) {
-    var i: u32 = 0
-    while i < rt.ld32(e, 2) {
-        let at: u64 = data + rt.ld64(e, 2) + (i as u64) * rt.ld64(e, 3)
-        vkdesc.write_descriptor(set, vkdesc.Write { binding: rt.ld32(e, 0), element: rt.ld32(e, 1) + i, kind: rt.ld32(e, 3), image: at, buffer: at, view: at })
-        i = i + 1
-    }
 }
 
 #[export_c]
 fn vkUpdateDescriptorSetWithTemplate(dev: u64, set: u64, template: u64, data: u64) {
-    let list: u64 = vkobj.obj_get(template, vkobj.K_TEMPLATE, LIST)
-    let n: u64 = vkobj.obj_get(template, vkobj.K_TEMPLATE, COUNT)
-    var open: vkdesc.Set = vkdesc.open(set)
-    var i: u64 = 0
-    while i < n {
-        write_entry(&open, list + i * ENTRY_BYTES, data)
-        i = i + 1
+    let own: u64 = vkobj.fields(template, vkobj.K_TEMPLATE)
+    let block: u64 = vkdesc.set_slot(set, 0)
+    if own == 0 || block == 0 { return }
+    let slots: usize = vkdesc.slots(set)
+    var e: u64 = rt.ld64(own, LIST)
+    let end: u64 = e + (list_bytes(rt.ld64(own, COUNT)) as u64)
+    while e < end {
+        let x: *mut Entry = e as *mut Entry
+        let at: u64 = data + (*x).at
+        if (*x).slot < slots { vkdesc.put(block + (((*x).slot * vkslots.SLOT_BYTES) as u64), (*x).kind, (*x).takes_sampler, at, at, at) }
+        e = e + (size_of[Entry]() as u64)
     }
 }

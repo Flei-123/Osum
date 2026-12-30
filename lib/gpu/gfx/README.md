@@ -9,12 +9,16 @@ and the device tests in `tools/gpueu`.
 | `ring.fi` | buffers that serve one job after the other, as soon as the GPU is through with them |
 | `base.fi` | registers, caches, base addresses, switch between draws and compute |
 | `surface.fi` | buffers and images (levels, layers, cubes, volumes) as a shader or a target sees them |
+| `side.fi` | the notes beside an image (CCS for colors, HiZ for depth): their size, and which blocks are clear or compressed |
 | `tile.fi` | how images lie in memory, copies between tiles and rows |
 | `sampler.fi` | how a texture is read: filters, wrap modes, levels, comparison |
 | `program.fi` | compiled shaders in GPU memory; `Set` = the shaders of a draw |
 | `compute.fi` | runs a compute shader |
 | `draw/pen.fi` | entry for draws; `draw/types.fi` describes one |
 | `draw/clear.fi` | fills a part of color, depth and stencil with one value |
+| `draw/fast.fi` | clears a whole image by its notes alone, and writes the notes back into the pixels (resolve); Gen9 |
+| `draw/copy.fi` | copies a rectangle from one image to another; rows of a buffer are a linear image |
+| `draw/cover.fi` | what the draws of the driver itself share: one large triangle, cut to an area |
 | `draw/start.fi` | what is the same for all draws of a job |
 | `draw/tests.fi` | depth and stencil |
 | `draw/colors.fi` | color cache when a target moves to another image |
@@ -27,6 +31,9 @@ and the device tests in `tools/gpueu`.
   the draw itself say. 0 = compare nothing. A new state block or a barrier ends the comparison (`pen.stands`). Besides that nothing is remembered except the address ranges in `fetch.Seen`, the depth and
   stencil buffers in `tests.Bound` and the images of the targets in `colors.Painted`. A target without `mark` is not watched.
 - Depth must lie in `tile.Y`, stencil in `tile.stencil_mode()`. Colors and textures may be linear, but filling them is up to three times slower.
+- Constants reach the shaders by push on Gen9 (`gen.Push`, `Draw.vertex_push`): the hardware reads whole blocks and knows no end of a buffer, so
+  the caller hands over a copy when the buffer ends too early. Gen12 reads them from the binding table.
+- An image with `Image.side` may only be used by those that know the notes. Everybody else needs a resolve before.
 - Draws of one job do not see what the others wrote, except their color in the same target. `pen.barrier()` changes that.
 
 ## Checking a change

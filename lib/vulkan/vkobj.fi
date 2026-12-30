@@ -5,7 +5,7 @@ import std.rt
 export {
     K_INSTANCE, K_PHYS, K_DEVICE, K_QUEUE, K_MEMORY, K_BUFFER, K_IMAGE, K_POOL, K_CMDBUF, K_FENCE, K_SEMAPHORE, K_SHADER, K_PIPELINE, K_VIEW,
     K_SAMPLER, K_DSLAYOUT, K_DPOOL, K_DSET, K_PLAYOUT, K_SURFACE, K_SWAPCHAIN, K_RENDERPASS, K_FRAMEBUFFER, K_PCACHE, K_BVIEW, K_EVENT, K_TEMPLATE,
-    K_PRIVATE, K_QUERIES, K_MESSENGER, obj_new, obj_free, obj_addr, obj_get, obj_set,
+    K_PRIVATE, K_QUERIES, K_MESSENGER, obj_new, obj_free, obj_addr, obj_get, obj_set, fields,
 }
 
 const OBJ_BYTES: usize = 128 // the loader's word and fifteen fields
@@ -55,7 +55,6 @@ static mut KNOWN: usize = 0
 static mut FIRST_FREE: u64 = 0
 static mut LAST_FREE: u64 = 0
 static mut BUSY: u64 = 0
-static mut SEEN: u64 = 0 // the chunk that was found last; chunks stay forever
 
 // applications create objects from several threads
 fn lock() { while __atomic_swap(&BUSY, 0 as u64, 1 as u64) != 0 as u64 {} }
@@ -113,12 +112,8 @@ fn obj_new(kind: u64) -> u64 {
     return r
 }
 
-fn is_chunk(chunk: u64) -> bool {
-    if chunk == SEEN { return chunk != 0 }
-    if chunk == 0 || CHUNKS[place_of(chunk)] == 0 { return false }
-    SEEN = chunk
-    return true
-}
+// Several threads ask this for every draw, so it only reads: a remembered answer would travel between their caches all the time.
+fn is_chunk(chunk: u64) -> bool { return chunk != 0 && CHUNKS[place_of(chunk)] == chunk }
 
 // 0 = not an object of this kind
 fn obj_addr(h: u64, kind: u64) -> u64 {
@@ -135,6 +130,12 @@ fn obj_free(h: u64, kind: u64) {
         append_free(h)
     }
     unlock()
+}
+
+// where the fields start, for those that need several of them; 0 = not an object of this kind
+fn fields(h: u64, kind: u64) -> u64 {
+    if obj_addr(h, kind) == 0 { return 0 }
+    return h + 8
 }
 
 fn obj_get(h: u64, kind: u64, field: usize) -> u64 {

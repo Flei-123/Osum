@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/fast.fi -- passes over a whole image that work on the notes beside its pixels (gfx/side.fi).
+//
+//   clear     the notes say "holds the value of the clear" for every block, no pixel is written
+//   resolve   the pixels get what the notes say about them; for everybody who does not know the notes
+//
+// The image must be one level and one slice of Gen9 with Image.side set. All passes wait for the draws before them and hold back those behind.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.fill
+import gpu.eu.gen
+import gpu.eu.slots
+import gpu.gfx.base
+import gpu.gfx.program
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.draw.pen
+import gpu.gfx.draw.shade
+import gpu.gfx.draw.start
+import gpu.gfx.draw.tests
+import gpu.gfx.draw.types
+import gpu.i915.pool
+
+export { Shaders, shaders_build, clear_color, resolve_color, clear_depth, resolve_depth }
+
+struct Shaders { ready: bool, corners: program.Program, fill: program.Program }
+
+// The rectangle counts blocks of the notes, not pixels: so many bytes of a row, and rows. Its size must be even.
+const BLOCK_BYTES: u32 = 256
+const BLOCK_ROWS: u32 = 32
+
+const VIEWPORT_DEPTH: u32 = 0x78230000
+const CLEAR_DEPTH: u32 = (1 << 30) | (1 << 25) // the whole image
+const RESOLVE_DEPTH: u32 = 1 << 28
+const ALL_SAMPLES: u32 = 0xFFFF
+
+// ---- color
+
+fn minus_or_one(p: *mut prog.Prog, bit: u32) -> u32 {
+    let far: u32 = prog.un(p, op.OP_I2F, prog.bin(p, op.OP_SHL, bit, prog.iconst(p, 1)))
+    return prog.bin(p, op.OP_FSUB, prog.fconst(p, 1.0f), far)
+}
+
+// (1, 1), (-1, 1), (-1, -1)
+fn corners() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let index: u32 = prog.ldin(&p, op.T_I, slots.VERTEX_INDEX)
+    let last: u32 = prog.bin(&p, op.OP_SHR, index, prog.iconst(&p, 1))
+    let left: u32 = prog.bin(&p, op.OP_AND, prog.bin(&p, op.OP_OR, index, last), prog.iconst(&p, 1))
+    prog.stout(&p, slots.POSITION, minus_or_one(&p, left))
+    prog.stout(&p, slots.POSITION + 1, minus_or_one(&p, last))
+    prog.stout(&p, slots.POSITION + 2, prog.fconst(&p, 0.0f))
+    prog.stout(&p, slots.POSITION + 3, prog.fconst(&p, 1.0f))
+    return p
+}
+
+fn shaders_build(code: *mut pool.Pool, generation: u32, out: *mut Shaders) {
+    (*out).ready = false
+    var p: prog.Prog = corners()
+    let has_corners: bool = program.vertex_build(code, generation, &p, &(*out).corners)
+    prog.prog_free(&p)
+    var s: gen.Shader = fill.build(generation)
+    if !has_corners || s.fault != 0 { return }
+    (*out).fill = program.load(code, &s)
+    (*out).ready = (*out).fill.piece.map != 0
+}
+
+fn blocks(n: u32, each: u32) -> u32 { return (n + 2 * each - 1) / (2 * each) * 2 }
+
+fn over_all(p: *mut pen.Pen, shaders: *mut Shaders, i: *mut surface.Image, pass: u32) {
+    let s: *mut stream.Stream = (*p).s
+    base.flush(s)
+    var f: types.Fetch = types.fetch_new()
+    var d: types.Draw = types.draw_new(&f, blocks((*i).pitch, BLOCK_BYTES), blocks((*i).height, BLOCK_ROWS))
+    let table: stream.State = stream.table(s, 1)
+    rt.st32(table.map, 0, surface.image(s, i, surface.TARGET))
+    d.vertex = &(*shaders).corners
+    d.pixel = &(*shaders).fill
+    d.pass = pass
+    d.pixel_table = table.offset
+    d.topology = types.RECTANGLE
+    d.target[0].write_mask = 15
+    d.target[0].mark = surface.mark(i)
+    pen.draw(p, &d)
+    pen.barrier(p)
+}
+
+fn clear_color(p: *mut pen.Pen, shaders: *mut Shaders, i: *mut surface.Image) { over_all(p, shaders, i, types.FAST_CLEAR) }
+fn resolve_color(p: *mut pen.Pen, shaders: *mut Shaders, i: *mut surface.Image) { over_all(p, shaders, i, types.RESOLVE) }
+
+// ---- depth
+
+// the value of a clear must lie between them
+fn whole_range(s: *mut stream.Stream) {
+    let range: stream.State = stream.state(s, 8, 32)
+    rt.st32(range.map, 1, 0x3F800000) // 1.0
+    rt.st32(stream.command(s, VIEWPORT_DEPTH), 1, range.offset)
+}
+
+fn depth_pass(p: *mut pen.Pen, i: *mut surface.Image, what: u32) {
+    let s: *mut stream.Stream = (*p).s
+    base.flush(s)
+    whole_range(s)
+    shade.no_pixels(s) // one that is still set may start all the same and then hangs the GPU
+    var stencil: surface.Image = surface.none()
+    tests.bind(s, &(*p).bound, i, &stencil)
+    let c: u64 = stream.command(s, start.WM_HZ_OP)
+    rt.st32(c, 1, what)
+    rt.st32(c, 3, (*i).width | ((*i).height << 16))
+    rt.st32(c, 4, ALL_SAMPLES)
+    let place: stream.State = stream.state(s, 8, 8)
+    base.write_nothing(s, stream.base_of(s) + (place.offset as u64))
+    stream.command(s, start.WM_HZ_OP)
+    base.drain_depth(s)
+    pen.barrier(p)
+}
+
+fn clear_depth(p: *mut pen.Pen, i: *mut surface.Image) { depth_pass(p, i, CLEAR_DEPTH) }
+fn resolve_depth(p: *mut pen.Pen, i: *mut surface.Image) { depth_pass(p, i, RESOLVE_DEPTH) }

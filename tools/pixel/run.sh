@@ -41,6 +41,9 @@ mutant() { # <name> <file below lib> <sed expression>
     mutant cube gpu/gfx/surface.fi 's/return (\*i).slices \/ 6/return (*i).slices/' &
     mutant distance gpu/gfx/surface.fi 's/(\*i).slice_rows \/ 4/(*i).slice_rows/' &
     mutant volumestep gpu/pixel/sheet.fi 's/^const VOLUME_STEP: u32 = 32/const VOLUME_STEP: u32 = 4/' &
+    mutant notesize gpu/gfx/side.fi 's/down: 512/down: 1024/' &
+    mutant notevalue gpu/gfx/surface.fi 's/(\*r).map + 48/(*r).map + 52/' &
+    mutant noteddepth gpu/gfx/draw/tests.fi 's/rt.st32(c, 1, (\*x).value\[0\])/rt.st32(c, 1, 0)/' &
     mutant depthlevel gpu/gfx/draw/tests.fi 's/rt.st32(c, 7, (\*i).level << 16)/rt.st32(c, 7, 0)/' &
     wait
 } > "$T/mutants"

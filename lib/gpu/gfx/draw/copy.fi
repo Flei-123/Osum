@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/copy.fi -- copies a rectangle of pixels from one image to another; rows of a buffer are an image without tiles. The formats
+// of both sides must keep every bit: the same normalized one, or whole numbers.
+
+import std.rt
+import gpu.ir.prog
+import gpu.ir.op
+import gpu.eu.slots
+import gpu.i915.pool
+import gpu.gfx.program
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.draw.cover
+import gpu.gfx.draw.pen
+import gpu.gfx.draw.types
+
+export { Work, shaders_build, copy }
+
+const SOURCE: u32 = 0 // image slot
+
+struct Work {
+    from: surface.Image,
+    x: u32, // corner in the source
+    y: u32,
+    to: surface.Image,
+    to_width: u32, // of the level
+    to_height: u32,
+    area: types.Area,
+}
+
+// pixels from the corner of the area plus the corner in the source
+fn place(p: *mut prog.Prog, axis: u32) -> u32 { return prog.bin(p, op.OP_FSUB, prog.ldin(p, op.T_F, slots.FRAG_COORD + axis), cover.word(p, axis)) }
+
+fn pixel() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    var t: prog.Texture = prog.texture_new(SOURCE, 0, prog.TEX_FETCH)
+    t.at[0] = place(&p, 0)
+    t.at[1] = place(&p, 1)
+    let first: u32 = prog.texture(&p, &t)
+    var c: u32 = 0
+    while c < 4 {
+        prog.stout(&p, c, first + c)
+        c = c + 1
+    }
+    return p
+}
+
+fn shaders_build(code: *mut pool.Pool, generation: u32, out: *mut program.Set) {
+    var v: prog.Prog = cover.vertex()
+    var p: prog.Prog = pixel()
+    program.set_build(code, generation, &v, &p, 0, out)
+    prog.prog_free(&v)
+    prog.prog_free(&p)
+}
+
+// false = there is no shader for it
+fn copy(p: *mut pen.Pen, shaders: *mut program.Set, w: *mut Work) -> bool {
+    if !(*shaders).ready { return false }
+    pen.barrier(p)
+    pen.prepare(p)
+    let s: *mut stream.Stream = (*p).s
+    // the middle of a pixel lies half a pixel behind its corner
+    var words: [f32; 4] = [(*w).area.x0 as f32 - (*w).x as f32 + 0.5f, (*w).area.y0 as f32 - (*w).y as f32 + 0.5f, 0.0f, 0.0f]
+    var f: types.Fetch = types.fetch_new()
+    var d: types.Draw = cover.start(s, &f, shaders, (*w).to_width, (*w).to_height, &words)
+    d.pixel_table = cover.table(s, surface.image(s, &(*w).to, surface.TARGET), surface.image(s, &(*w).from, surface.SAMPLED))
+    d.target[0].write_mask = 15
+    d.target[0].mark = surface.mark(&(*w).to)
+    d.area = (*w).area
+    pen.draw(p, &d)
+    pen.barrier(p)
+    return true
+}

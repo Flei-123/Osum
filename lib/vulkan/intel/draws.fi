@@ -17,6 +17,7 @@ import vulkan.vkvertex
 import vulkan.vkview
 import vulkan.intel.blending
 import vulkan.intel.engine
+import vulkan.intel.pushes
 import vulkan.intel.tables
 import vulkan.intel.targets
 import vulkan.intel.testing
@@ -64,7 +65,7 @@ struct Request {
     bindings: *mut vkbind.Bindings,
     source: *mut vkvertex.Source,
     indices: *mut vkvertex.Indices,
-    view: setup.View,
+    view: *mut setup.View,
     rect: raster.Rect,
     count: u64, // vertices
     instance: u64,
@@ -158,12 +159,12 @@ fn targets_of(r: *mut Request) -> [types.Target; 8] {
 // everything that lasts for a look
 fn describe(r: *mut Request, f: *mut types.Fetch) -> types.Draw {
     let p: *mut vkpipe.Pipe = (*r).pipe
-    let v: setup.View = (*r).view
+    let v: setup.View = *(*r).view
     let fixed: *mut vkstate.Fixed = (*r).fixed
     let nothing: types.Source = types.Source { at: 0, bytes: 0, stride: 0, per_instance: false, divisor: 1 }
     return types.Draw {
-        look: (*r).look, input: 0, vertex: &(*p).programs.vertex, pixel: &(*p).programs.pixel, pixel_wide: program.wide_of(&(*p).programs), vertex_table: 0,
-        pixel_table: 0, vertex_samplers: 0, pixel_samplers: 0, fetch: f,
+        look: (*r).look, input: 0, vertex: &(*p).programs.vertex, pixel: &(*p).programs.pixel, pass: types.SHADE, pixel_wide: program.wide_of(&(*p).programs), vertex_table: 0,
+        pixel_table: 0, vertex_push: [0; 3], pixel_push: [0; 3], vertex_samplers: 0, pixel_samplers: 0, fetch: f,
         topology: (*fixed).topology + types.POINTS, cull: cull_of(&(*fixed).cull), clockwise: (*fixed).cull.clockwise,
         bias: types.Bias { on: v.bias.on, constant: v.bias.constant, clamp: v.bias.clamp, slope: v.bias.slope }, restart: (*fixed).restart, counted: true,
         last_provokes: (*fixed).last_provokes, unclipped: (*fixed).unclipped, depth_clamp: (*fixed).pixel.depth_clamp,
@@ -207,16 +208,28 @@ fn resources(r: *mut Request, p: *mut pen.Pen) {
         (*k).vertex_samplers = textures.list_new()
         (*k).pixel_samplers = textures.list_new()
     }
-    (*d).vertex_table = tables.table(s, b, &(*k).targets, (*d).vertex)
-    (*d).pixel_table = tables.table(s, b, &(*k).targets, (*d).pixel)
+    (*d).vertex_push = pushes.places(s, b, (*d).vertex)
+    (*d).pixel_push = pushes.places(s, b, (*d).pixel)
+    if !stands || tables.has_bindings((*d).vertex) { (*d).vertex_table = tables.table(s, b, &(*k).targets, (*d).vertex) }
+    if !stands || tables.has_bindings((*d).pixel) { (*d).pixel_table = tables.table(s, b, &(*k).targets, (*d).pixel) }
     (*d).vertex_samplers = textures.samplers(s, b, (*d).vertex, &(*k).vertex_samplers)
     (*d).pixel_samplers = textures.samplers(s, b, (*d).pixel, &(*k).pixel_samplers)
     (*k).version = (*b).version
 }
 
+// what a shader reads; may end the job at hand
+fn make_ready(r: *mut Request, p: *mut program.Program) {
+    textures.make_readable((*r).bindings, p)
+    pushes.settle((*r).bindings, p)
+}
+
 fn draw(r: *mut Request) -> bool {
     let k: *mut Kept = (*r).kept
     if !engine.present() || !renew(r) { return false }
+    if (*k).look != (*r).look || (*k).version != (*(*r).bindings).version || (*k).job != engine.job_at_hand() {
+        make_ready(r, &(*(*r).pipe).programs.vertex)
+        make_ready(r, &(*(*r).pipe).programs.pixel)
+    }
     let p: *mut pen.Pen = engine.pen_of()
     if p as u64 == 0 { return false }
     if (*k).look != (*r).look || (*k).job != engine.job_at_hand() {
@@ -226,6 +239,7 @@ fn draw(r: *mut Request) -> bool {
     }
     numbers(r, &(*k).draw)
     resources(r, p)
+    if (*(*k).draw.pixel).shader.writes_memory { engine.note_write() } // vertex shaders cannot
     pen.draw(p, &(*k).draw)
     return true
 }

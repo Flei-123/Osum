@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/copies.fi -- copies between images and buffers as draws of the GPU, so nobody waits for the work before them.
+//
+// All functions: false = the CPU has to do it (no GPU, an odd size, blocks of compressed pixels, the stencil of Gen9). Memory of a buffer is
+// taken for an image without tiles, and the GPU reads and writes it like one.
+import gpu.gfx.surface
+import gpu.gfx.tile
+import gpu.gfx.draw.copy
+import gpu.gfx.draw.pen
+import gpu.gfx.draw.types
+import gpu.pixel.format
+import gpu.pixel.sheet
+import vulkan.vkimage
+import vulkan.vkview
+import vulkan.intel.engine
+import vulkan.intel.targets
+
+export { rows, image, memory }
+
+const WIDEST: u32 = 8192 // pixels of a row, for memory without rows of its own
+const MOST_ROWS: u32 = 8192
+const WORD: u64 = 4
+const LARGEST: u32 = 16384 // side of an image
+const WIDEST_ROW: u64 = 262144 // bytes
+
+// Images that can have notes beside their pixels keep them only in their own format. Its numbers survive the way through floats.
+fn number_for(image_format: u32, other: u32) -> u32 {
+    if image_format == other && (other == format.RGBA8_UNORM || other == format.BGRA8_UNORM) { return other }
+    let f: format.Format = format.of(image_format)
+    return format.whole_numbers(f.bytes)
+}
+
+fn can_take(h: u64) -> bool {
+    var l: tile.Layout = vkimage.layout_of(h)
+    return engine.present() && vkimage.has_memory(h) && l.mode != tile.W && format.pixels_across(vkimage.format_of(h)) == 1
+}
+
+fn is_inside(h: u64, p: *mut vkimage.Part) -> bool {
+    var s: sheet.Sheet = vkimage.sheet_of(h)
+    if (*p).level >= s.levels || (*p).slice >= s.slices || (*p).w == 0 || (*p).h == 0 { return false }
+    let at: sheet.Place = sheet.place(&s, (*p).level, (*p).slice)
+    return (*p).x <= at.width && (*p).w <= at.width - (*p).x && (*p).y <= at.height && (*p).h <= at.height - (*p).y
+}
+
+fn view(h: u64, p: *mut vkimage.Part, number: u32) -> vkview.View {
+    var v: vkview.View = vkview.view_none()
+    v.image = h
+    v.format = number
+    v.level = (*p).level
+    v.levels = 1
+    v.slice = (*p).slice
+    v.slices = 1
+    targets.make_readable(&v, true)
+    return v
+}
+
+fn area(x: u32, y: u32, w: u32, h: u32) -> types.Area { return types.Area { x0: x as i64, y0: y as i64, x1: x as i64 + w as i64 - 1, y1: y as i64 + h as i64 - 1 } }
+
+fn run(w: *mut copy.Work) -> bool {
+    let p: *mut pen.Pen = engine.pen_of()
+    if p as u64 == 0 { return false }
+    return copy.copy(p, engine.copy_shaders(), w)
+}
+
+fn fits(at: u64, pitch: u64, bytes: u64, w: u32, h: u32) -> bool {
+    return at % bytes == 0 && pitch % bytes == 0 && pitch <= WIDEST_ROW && w <= LARGEST && h <= LARGEST
+}
+
+fn rows_as_image(at: u64, w: u32, h: u32, pitch: u32, number: u32) -> surface.Image {
+    let f: format.Format = format.of(number)
+    return surface.flat(at, w, h, pitch, tile.LINEAR, f.hardware)
+}
+
+// pixels from memory into the image, or the other way round; pitch: bytes from one row to the next
+fn rows(h: u64, p: *mut vkimage.Part, at: u64, pitch: u64, store: bool) -> bool {
+    if !can_take(h) || !is_inside(h, p) || !fits(at, pitch, vkimage.bytes_per_unit(h), (*p).w, (*p).h) { return false }
+    let own: u32 = vkimage.format_of(h)
+    let number: u32 = number_for(own, own)
+    var v: vkview.View = view(h, p, number)
+    let plain: surface.Image = rows_as_image(at, (*p).w, (*p).h, pitch as u32, number)
+    var w: copy.Work = copy.Work { from: plain, x: 0, y: 0, to: plain, to_width: (*p).w, to_height: (*p).h, area: area(0, 0, (*p).w, (*p).h) }
+    if store {
+        w.to = targets.target(&v, 0, true)
+        w.to_width = vkview.width(&v)
+        w.to_height = vkview.height(&v)
+        w.area = area((*p).x, (*p).y, (*p).w, (*p).h)
+    } else {
+        w.from = targets.texture(&v)
+        w.x = (*p).x
+        w.y = (*p).y
+        engine.note_write()
+    }
+    return run(&w)
+}
+
+// both parts have the same size, and the pixels as many bytes
+fn image(src: u64, from: *mut vkimage.Part, dst: u64, to: *mut vkimage.Part) -> bool {
+    if !can_take(src) || !can_take(dst) || !is_inside(src, from) || !is_inside(dst, to) { return false }
+    let number: u32 = number_for(vkimage.format_of(src), vkimage.format_of(dst))
+    var a: vkview.View = view(src, from, number)
+    var b: vkview.View = view(dst, to, number)
+    var w: copy.Work = copy.Work {
+        from: targets.texture(&a), x: (*from).x, y: (*from).y, to: targets.target(&b, 0, true), to_width: vkview.width(&b),
+        to_height: vkview.height(&b), area: area((*to).x, (*to).y, (*to).w, (*to).h),
+    }
+    return run(&w)
+}
+
+fn block(dst: u64, src: u64, w: u32, h: u32) -> bool {
+    let pitch: u32 = w * WORD as u32
+    let number: u32 = format.whole_numbers(WORD as u32)
+    var k: copy.Work = copy.Work {
+        from: rows_as_image(src, w, h, pitch, number), x: 0, y: 0, to: rows_as_image(dst, w, h, pitch, number), to_width: w, to_height: h, area: area(0, 0, w, h),
+    }
+    return run(&k)
+}
+
+// The two ranges do not overlap. Goes on in blocks of full rows; the last one is what is left of a row.
+fn memory(dst: u64, src: u64, bytes: u64) -> bool {
+    if !engine.present() || (dst | src | bytes) % WORD != 0 { return false }
+    var words: u64 = bytes / WORD
+    var done: u64 = 0
+    while words != 0 {
+        var w: u32 = WIDEST
+        if words < WIDEST as u64 { w = words as u32 }
+        var h: u32 = MOST_ROWS
+        if words / (w as u64) < MOST_ROWS as u64 { h = (words / (w as u64)) as u32 }
+        if !block(dst + done, src + done, w, h) { return false }
+        engine.note_write()
+        done = done + w as u64 * h as u64 * WORD
+        words = words - w as u64 * h as u64
+    }
+    return true
+}

@@ -5,6 +5,7 @@ import std.rt
 import gpu.i915.chip
 import gpu.gfx.stream
 import gpu.gfx.base
+import gpu.gfx.side
 import gpu.gfx.surface
 import gpu.gfx.tile
 import gpu.gfx.draw.types
@@ -21,6 +22,7 @@ const WM_DEPTH_STENCIL: u32 = 0x784E0002
 const TYPE_2D: u32 = 1 << 29
 const TYPE_NULL: u32 = 7 << 29
 const DEPTH_WRITE: u32 = 1 << 28
+const HIER_ON: u32 = 1 << 22
 const D32_FLOAT: u32 = 1
 const D16_UNORM: u32 = 5
 const R16_UNORM: u32 = 266 // what surface.Image calls it
@@ -30,9 +32,9 @@ const PACKED_SHIFT: u32 = 26 // see gfx.surface
 const STENCIL_WRITE_GEN12: u32 = 1 << 28
 
 // what the job uses now; the hardware wants its caches drained before that changes
-struct Bound { any: bool, depth: u64, stencil: u64, part: u32 }
+struct Bound { any: bool, depth: u64, stencil: u64, part: u32, notes: u64, value: u32 }
 
-fn none_bound() -> Bound { return Bound { any: false, depth: 0, stencil: 0, part: 0 } }
+fn none_bound() -> Bound { return Bound { any: false, depth: 0, stencil: 0, part: 0, notes: 0, value: 0 } }
 
 fn size(i: *mut surface.Image, gen12: bool) -> u32 {
     if gen12 { return (((*i).width - 1) << 1) | (((*i).height - 1) << 17) }
@@ -69,6 +71,7 @@ fn depth_buffer(s: *mut stream.Stream, depth: *mut surface.Image, stencil: *mut 
     rt.st32(c, 5, (*(*s).d).chip.cached)
     if (*depth).at != 0 {
         kind = kind | TYPE_2D | DEPTH_WRITE | ((*depth).pitch - 1)
+        if (*depth).side.at != 0 { kind = kind | HIER_ON }
         base.address(c, 2, (*depth).at)
         select(c, depth, gen12)
         describe(c, depth, gen12)
@@ -111,15 +114,35 @@ fn part_of(depth: *mut surface.Image, stencil: *mut surface.Image) -> u32 {
     return ((*i).slice << 4) | (*i).level
 }
 
+fn notes(s: *mut stream.Stream, x: *mut side.Side) {
+    let h: u64 = stream.command(s, HIER_DEPTH)
+    let c: u64 = stream.command(s, CLEAR_PARAMS)
+    rt.st32(h, 1, (*(*s).d).chip.cached << 25)
+    if (*x).at == 0 { return }
+    rt.st32(h, 1, rt.ld32(h, 1) | ((*x).pitch - 1))
+    base.address(h, 2, (*x).at)
+    rt.st32(h, 4, (*x).rows / 4)
+    rt.st32(c, 1, (*x).value[0])
+    rt.st32(c, 2, 1)
+}
+
+fn bound_to(depth: *mut surface.Image, stencil: *mut surface.Image) -> Bound {
+    return Bound { any: true, depth: (*depth).at, stencil: (*stencil).at, part: part_of(depth, stencil), notes: (*depth).side.at, value: (*depth).side.value[0] }
+}
+
+fn is_same(a: *mut Bound, b: *mut Bound) -> bool {
+    return (*a).any && (*a).depth == (*b).depth && (*a).stencil == (*b).stencil && (*a).part == (*b).part && (*a).notes == (*b).notes && (*a).value == (*b).value
+}
+
 fn bind(s: *mut stream.Stream, now: *mut Bound, depth: *mut surface.Image, stencil: *mut surface.Image) {
-    if (*now).any && (*now).depth == (*depth).at && (*now).stencil == (*stencil).at && (*now).part == part_of(depth, stencil) { return }
+    var next: Bound = bound_to(depth, stencil)
+    if is_same(now, &next) { return }
     if (*now).any { base.drain_depth(s) }
     let gen12: bool = (*(*s).d).chip.gen == chip.GEN12
     depth_buffer(s, depth, stencil, gen12)
     stencil_buffer(s, stencil, gen12)
-    rt.st32(stream.command(s, HIER_DEPTH), 1, (*(*s).d).chip.cached << 25)
-    stream.command(s, CLEAR_PARAMS)
-    *now = Bound { any: true, depth: (*depth).at, stencil: (*stencil).at, part: part_of(depth, stencil) }
+    notes(s, &(*depth).side)
+    *now = next
 }
 
 // ---- how a draw uses them
