@@ -4,6 +4,7 @@
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.ir.x86.enc
+import gpu.ir.x86.ins
 import gpu.ir.x86.gen
 import gpu.ir.regs.alloc
 
@@ -25,10 +26,10 @@ fn write_var(g: *mut gen.Gen, i: u32) {
         return
     }
     if enc.is_reg(home) {
-        enc.vex_imm((*g).a, enc.BLENDVPS, home.r, home.r, gen.opd(g, v), gen.EXEC << 4)
+        enc.vex_imm((*g).a, ins.BLENDVPS, home.r, home.r, gen.opd(g, v), gen.EXEC << 4)
         return
     }
-    enc.vex((*g).a, enc.MASKSTORE, gen.in_reg(g, v, gen.S1), gen.EXEC, home)
+    enc.vex((*g).a, ins.MASKSTORE, gen.in_reg(g, v, gen.S1), gen.EXEC, home)
 }
 
 fn read_var(g: *mut gen.Gen, i: u32) {
@@ -45,7 +46,7 @@ fn zero_vars(g: *mut gen.Gen, i: u32) {
     while u != 0 {
         if alloc.needs_zero((*g).r, u - 1) {
             let d: u32 = gen.dst(g, u - 1)
-            enc.vex((*g).a, enc.PXOR, d, d, enc.reg(d))
+            enc.vex((*g).a, ins.PXOR, d, d, enc.reg(d))
             gen.put(g, u - 1, d)
         }
         u = alloc.next_unit((*g).r, u - 1)
@@ -55,7 +56,7 @@ fn zero_vars(g: *mut gen.Gen, i: u32) {
 fn write_output(g: *mut gen.Gen, i: u32) {
     let at: enc.Opd = enc.mem(enc.R13, prog.ins_imm((*g).p, i) * 32)
     let r: u32 = gen.in_reg(g, prog.ins_arg((*g).p, i, 0), gen.S1)
-    if (*g).depth == 0 && !(*g).partial { enc.store((*g).a, at, r) } else { enc.vex((*g).a, enc.MASKSTORE, r, gen.EXEC, at) }
+    if (*g).depth == 0 && !(*g).partial { enc.store((*g).a, at, r) } else { enc.vex((*g).a, ins.MASKSTORE, r, gen.EXEC, at) }
 }
 
 // ---- gather: S2 = lanes with a valid address, result in S0
@@ -67,16 +68,16 @@ fn gather(g: *mut gen.Gen, base: u32, index: u32, scale: u32) {
     let a: *mut enc.Asm = (*g).a
     let all: u32 = enc.label_new(a)
     let done: u32 = enc.label_new(a)
-    enc.vex(a, enc.TESTPS, gen.S2, 0, gen.word(g, ONES))
+    enc.vex(a, ins.TESTPS, gen.S2, 0, gen.word(g, ONES))
     enc.jump_if(a, enc.CC_B, all)
-    enc.vex(a, enc.PXOR, gen.S0, gen.S0, enc.reg(gen.S0))
+    enc.vex(a, ins.PXOR, gen.S0, gen.S0, enc.reg(gen.S0))
     enc.gather(a, gen.S0, base, index, scale, gen.S2)
     enc.jump(a, done)
     enc.label_here(a, all)
     enc.store(a, enc.mem(enc.RBP, gen.W_ARGS), index)
     load_half(a, gen.S0, gen.W_ARGS, base, scale)
     load_half(a, gen.S2, gen.W_ARGS + 16, base, scale)
-    enc.vex_imm(a, enc.INSERT_HALF, gen.S0, gen.S0, enc.reg(gen.S2), 1)
+    enc.vex_imm(a, ins.INSERT_HALF, gen.S0, gen.S0, enc.reg(gen.S2), 1)
     enc.label_here(a, done)
 }
 
@@ -84,11 +85,11 @@ fn gather(g: *mut gen.Gen, base: u32, index: u32, scale: u32) {
 fn load_half(a: *mut enc.Asm, d: u32, indices: u32, base: u32, scale: u32) {
     let word: enc.Opd = enc.indexed(base, enc.RCX, scale, 0)
     enc.mov_load32(a, enc.RCX, enc.mem(enc.RBP, indices))
-    enc.vex(a, enc.MOVD, d, 0, word)
+    enc.vex(a, ins.MOVD, d, 0, word)
     var k: u32 = 1
     while k < 4 {
         enc.mov_load32(a, enc.RCX, enc.mem(enc.RBP, indices + 4 * k))
-        enc.vex_imm(a, enc.INSERT_32, d, d, word, k)
+        enc.vex_imm(a, ins.INSERT_32, d, d, word, k)
         k = k + 1
     }
 }
@@ -99,17 +100,17 @@ fn load_same(g: *mut gen.Gen, i: u32, table: enc.Opd, length: enc.Opd, wide: boo
     let d: u32 = gen.dst(g, i)
     if !wide && (at & 3) == 0 && at + 4 <= (*(*g).p).shared { // compile.run() has compared the length
         enc.mov_load(a, enc.RAX, table)
-        enc.vex(a, enc.BROADCASTSS, d, 0, enc.mem(enc.RAX, at))
+        enc.vex(a, ins.BROADCASTSS, d, 0, enc.mem(enc.RAX, at))
         gen.put(g, i, d)
         return
     }
-    enc.vex(a, enc.PXOR, d, d, enc.reg(d))
+    enc.vex(a, ins.PXOR, d, d, enc.reg(d))
     if (at & 3) == 0 && at < MAX_DISP {
         let skip: u32 = enc.label_new(a)
         enc.compare_mem(a, length, wide, at + 4)
         enc.jump_if(a, enc.CC_B, skip)
         enc.mov_load(a, enc.RAX, table)
-        enc.vex(a, enc.BROADCASTSS, d, 0, enc.mem(enc.RAX, at))
+        enc.vex(a, ins.BROADCASTSS, d, 0, enc.mem(enc.RAX, at))
         enc.label_here(a, skip)
     }
     gen.put(g, i, d)
@@ -118,21 +119,21 @@ fn load_same(g: *mut gen.Gen, i: u32, table: enc.Opd, length: enc.Opd, wide: boo
 // 0 <= index < limit in S0, both as signed numbers -> S2
 fn in_range(g: *mut gen.Gen, index: u32) {
     let a: *mut enc.Asm = (*g).a
-    enc.vex(a, enc.PCMPGTD, gen.S2, gen.S0, enc.reg(index))
-    enc.vex(a, enc.PCMPGTD, gen.S0, index, gen.word(g, ONES))
-    enc.vex(a, enc.PAND, gen.S2, gen.S2, enc.reg(gen.S0))
+    enc.vex(a, ins.PCMPGTD, gen.S2, gen.S0, enc.reg(index))
+    enc.vex(a, ins.PCMPGTD, gen.S0, index, gen.word(g, ONES))
+    enc.vex(a, ins.PAND, gen.S2, gen.S2, enc.reg(gen.S0))
 }
 
 fn load_each(g: *mut gen.Gen, i: u32, table: enc.Opd, length: enc.Opd, wide: bool) {
     let a: *mut enc.Asm = (*g).a
     let at: u32 = gen.in_reg(g, prog.ins_arg((*g).p, i, 0), gen.S1)
     enc.last_address(a, enc.RAX, length, wide)
-    enc.vex(a, enc.MOVD, gen.S0, 0, enc.reg(enc.RAX))
-    enc.vex(a, enc.BROADCASTD, gen.S0, 0, enc.reg(gen.S0))
+    enc.vex(a, ins.MOVD, gen.S0, 0, enc.reg(enc.RAX))
+    enc.vex(a, ins.BROADCASTD, gen.S0, 0, enc.reg(gen.S0))
     in_range(g, at)
-    enc.vex(a, enc.PAND, gen.S0, at, gen.word(g, 3))
-    enc.vex(a, enc.PCMPEQD, gen.S0, gen.S0, gen.word(g, 0))
-    enc.vex(a, enc.PAND, gen.S2, gen.S2, enc.reg(gen.S0))
+    enc.vex(a, ins.PAND, gen.S0, at, gen.word(g, 3))
+    enc.vex(a, ins.PCMPEQD, gen.S0, gen.S0, gen.word(g, 0))
+    enc.vex(a, ins.PAND, gen.S2, gen.S2, enc.reg(gen.S0))
     enc.mov_load(a, enc.RAX, table)
     gather(g, enc.RAX, at, 1)
     gen.put(g, i, gen.S0)
@@ -220,9 +221,9 @@ fn read_array(g: *mut gen.Gen, i: u32) {
     let at: u32 = gen.in_reg(g, prog.ins_arg((*g).p, i, 0), gen.S1)
     enc.load(a, gen.S0, gen.word(g, prog.array_len((*g).p, prog.ins_imm((*g).p, i))))
     in_range(g, at)
-    enc.vex_imm(a, enc.SHIFT_IMM, 6, gen.S1, enc.reg(at), 3)
+    enc.vex_imm(a, ins.SHIFT_IMM, 6, gen.S1, enc.reg(at), 3)
     var lanes: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
-    enc.vex(a, enc.PADDD, gen.S1, gen.S1, enc.pool_words(a, &lanes[0]))
+    enc.vex(a, ins.PADDD, gen.S1, gen.S1, enc.pool_words(a, &lanes[0]))
     enc.lea(a, enc.RAX, enc.mem(enc.RBP, array_base(g, i)))
     gather(g, enc.RAX, gen.S1, 4)
     gen.put(g, i, gen.S0)
@@ -232,7 +233,7 @@ fn write_array(g: *mut gen.Gen, i: u32) {
     let a: *mut enc.Asm = (*g).a
     if known_element(g, i) {
         let r: u32 = gen.in_reg(g, prog.ins_arg((*g).p, i, 1), gen.S1)
-        enc.vex(a, enc.MASKSTORE, r, gen.EXEC, element(g, i))
+        enc.vex(a, ins.MASKSTORE, r, gen.EXEC, element(g, i))
         return
     }
     helper_args(g, i)
@@ -249,7 +250,7 @@ fn texture(g: *mut gen.Gen, i: u32) {
     while k < 4 {
         let v: u32 = prog.ins_arg((*g).p, i, k)
         var r: u32 = gen.S1
-        if v == op.NONE { enc.vex(a, enc.PXOR, r, r, enc.reg(r)) } else { r = gen.in_reg(g, v, gen.S1) }
+        if v == op.NONE { enc.vex(a, ins.PXOR, r, r, enc.reg(r)) } else { r = gen.in_reg(g, v, gen.S1) }
         enc.store(a, enc.mem(enc.RBP, gen.W_ARGS + k * 32), r)
         k = k + 1
     }

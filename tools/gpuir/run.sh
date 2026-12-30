@@ -43,13 +43,16 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant stores sameside opt/simplify.fi 's/(\*x).a, 2)/(*x).a, 1)/' &
     wait
     mutant native spanlife regs/alloc.fi 's/if v < (\*a).span \&\& i > (\*a).span .*//' &
-    mutant native hoistload opt/hoist.fi 's/ || !loads)/)/' &
+    mutant native hoistload opt/hoist.fi 's/ \&\& (\*l).buffers)/)/' &
     mutant native hoistvalue opt/hoist.fi 's/if a != op.NONE \&\& .*//' &
     mutant native tablescope opt/tables.fi 's/if written \&\& !is_open(f, .*$//' &
     mutant native tableelse opt/tables.fi 's/if code == op.OP_ELSE || code == op.OP_CONTINUING { enter(f) }//' &
     mutant native tableorder opt/tables.fi 's/if state \& READ != 0 || moved/if moved/' &
     mutant native tableend opt/tables.fi 's/return prog.sel(dst, inside, row\[0\].*/return row[0]/' &
-    mutant native pixelmask x86/span.fi 's/enc.vex_imm(a, enc.BLENDVPS, .*/enc.vex(a, enc.LOADUPS, gen.S1, 0, gen.opd(g, prog.ins_arg((*g).p, i, 0)))/' &
+    mutant native pixelmask x86/pixels.fi 's/if (\*g).depth == 0 \&\& !(\*g).partial { v = /if true { v = /' &
+    mutant native packorder x86/arith.fi 's/0x0C040800, 0x0D050901, 0x0E060A02, 0x0F070B03, 0x0C/0x0C080400, 0x0D050901, 0x0E060A02, 0x0F070B03, 0x0C/' &
+    mutant native allvalid x86/memory.fi 's/enc.vex(a, enc.TESTPS, gen.S2, 0, gen.word(g, ONES))/enc.vex(a, enc.TESTPS, gen.S2, 0, gen.word(g, 0))/' &
+    mutant native tworoundings scalar.fi 's/bits(fused(f_of(a), f_of(b), f_of(c)))/bits(f_of(a) * f_of(b) + f_of(c))/' &
     wait
 } > "$T/mutants"
 sort "$T/mutants"

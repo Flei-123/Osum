@@ -20,6 +20,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vktexel.fi` | buffer views |
 | `vklayout.fi` | slot of every binding, for sets and shaders alike |
 | `vkdesc.fi` `vktemplate.fi` `vkbind.fi` | descriptor sets, and what the shaders see of them |
+| `vkcpudraw.fi` `vkscene.fi` | a draw for the CPU: finds its programs, copies its state and lets it wait for the rest of the pass |
 | `vkunit.fi` `vktextured.fi` | textures as the programs of the CPU see them; vertex and compute shaders that read some |
 | `vkpass.fi` `vksubpass.fi` `vkrendering.fi` | render passes and their subpasses, drawing without a pass object |
 | `vkattach.fi` | the attachments that are drawn to now, and clearing them |
@@ -38,6 +39,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 
 ## Rules
 
+- Draws and clears for the CPU wait in `vkscene.fi` until `vkscene.finish()`, which runs before anything else reads or writes what they use.
 - `engine.finish()` runs before the CPU touches memory a draw may have written (`touches_memory` in `vkexec.fi`, and everything in `vkimage.fi` for the CPU).
 - A render pass starts with `engine.barrier()`, so the GPU sees what the pass before wrote without the CPU waiting.
 - With a GPU all device memory is GPU memory, so the CPU renderer can take over at any draw.
@@ -47,6 +49,6 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 - Four samples per pixel only exist without a GPU: `intel/` draws to one, and says so in `vksamples.counts()`.
 - The table of a pipeline layout (`vklayout.fi`) decides about slots. Nothing else may compute one from a binding number.
 
-Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vulkan/cts.sh` (gate `vulkancts`: cases of the Khronos test suite), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device. Speed: `tools/vulkan/bench.sh` on
+Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vulkan/cts.sh` (gate `vulkancts`: cases of the Khronos test suite), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device. Speed: `tools/vulkan/bench.sh [rounds] [threads]` on
 the CPU, `tools/vulkan/hwbench.sh DEVICE` against Mesa on a device. `tools/vulkan/hwdraw.sh DEVICE` compares every test picture drawn
 by the GPU of a device with lavapipe.

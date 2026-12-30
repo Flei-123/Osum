@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpucpu/board.fi -- a small picture with depth and stencil that lib/gpu/cpu draws on: attachments between guard words, one pixel
+// program in all its variants, and meshes that become the batches of a scene.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.pixel.format
+import gpu.cpu.bins
+import gpu.cpu.exec
+import gpu.cpu.link
+import gpu.cpu.primitives
+import gpu.cpu.raster
+import gpu.cpu.scene
+import gpu.cpu.seat
+import gpu.cpu.setup
+import gpu.cpu.state
+import gpu.cpu.surface
+import gpu.cpu.texture.lower
+
+export { Board, Mesh, CELLS, POINTS, board_new, random, pixels, clear, prepare, begin, draw, finish, count_red, guards, hash, put_point }
+
+const GUARD: usize = 256 // words around every attachment that must stay as they are
+const UNTOUCHED: u32 = 0xA5A5A5A5
+const CELLS: usize = 7
+const POINTS: usize = 64 // (CELLS + 1) squared
+const POINT_BYTES: usize = 20 // position x y z w and one varying
+const MOST_LAYERS: usize = 8
+const LAYER_WORK: u64 = 100000000 // more than enough for every thread
+
+struct Mesh { v: [f32; 320] }
+
+struct Layer { board: *mut Board, mesh: Mesh }
+
+struct Board {
+    w: usize,
+    h: usize,
+    color: u64, // each with GUARD words in front and behind
+    depth: u64,
+    stencil: u64,
+    pixel: state.Pixel,
+    linked: link.Linked,
+    shader: exec.Exec,
+    solid: [exec.Exec; 2],
+    missed: [u64; 2],
+    planes: surface.Planes,
+    raster: raster.Raster,
+    scene: scene.Scene,
+    layers: usize,
+    layer: [Layer; 8],
+    seed: u32,
+}
+
+fn random(b: *mut Board) -> f32 {
+    var x: u32 = (*b).seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    (*b).seed = x
+    return (x >> 8) as f32 / 16777216.0f
+}
+
+// ---- attachments
+
+fn bytes_of(b: *mut Board) -> usize { return ((*b).w * (*b).h + 2 * GUARD) * 4 }
+
+fn attachment(b: *mut Board) -> u64 {
+    let base: u64 = rt.heap_alloc(bytes_of(b))
+    var i: usize = 0
+    while i < bytes_of(b) / 4 {
+        rt.st32(base, i, UNTOUCHED)
+        i = i + 1
+    }
+    return base
+}
+
+fn pixels(base: u64) -> u64 { return base + (GUARD * 4) as u64 }
+
+fn clear(b: *mut Board) {
+    var i: usize = 0
+    while i < (*b).w * (*b).h {
+        rt.st32(pixels((*b).color), i, 0)
+        rt.st32(pixels((*b).depth), i, 0x3F800000)
+        rt.st8(pixels((*b).stencil), i, 0)
+        i = i + 1
+    }
+}
+
+fn target_of(b: *mut Board) -> surface.Target {
+    let row: u64 = ((*b).w as u64) * 4
+    var t: surface.Target = surface.target_new((*b).w as i64, (*b).h as i64)
+    t.color[0] = surface.Attachment { at: pixels((*b).color), pitch: row, format: format.RGBA8_UNORM }
+    let bytes: u64 = format.of((*b).pixel.depth_format).bytes as u64
+    t.depth = surface.Attachment { at: pixels((*b).depth), pitch: (*b).w as u64 * bytes, format: (*b).pixel.depth_format }
+    t.stencil = surface.Attachment { at: pixels((*b).stencil), pitch: (*b).w as u64, format: format.S8_UINT }
+    return t
+}
+
+// ---- the program
+
+// red += 1, green += the varying
+fn counting_shader() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    prog.stout(&p, 0, prog.fconst(&p, 1.0f / 255.0f))
+    prog.stout(&p, 1, prog.ldin(&p, op.T_F, 0))
+    prog.stout(&p, 2, prog.fconst(&p, 0.0f))
+    prog.stout(&p, 3, prog.fconst(&p, 0.0f))
+    return p
+}
+
+fn build(b: *mut Board, made_for: u32, x: *mut exec.Exec) -> bool {
+    var modes: [u8; 256] = [link.PERSPECTIVE; 256]
+    var units: lower.Units = lower.units_none()
+    var src: prog.Prog = counting_shader()
+    let ok: bool = link.link(&src, (&modes[0]) as u64, &(*b).pixel, &units, made_for, &(*b).linked)
+    prog.prog_free(&src)
+    return ok && exec.build(x, (*b).linked.p)
+}
+
+// solid: draw with the programs for covered blocks, too
+fn prepare(b: *mut Board, solid: bool) {
+    let w: i64 = (*b).w as i64
+    let h: i64 = (*b).h as i64
+    (*b).missed = [0 as u64; 2]
+    (*b).raster = raster.Raster {
+        target: target_of(b), planes: &(*b).planes,
+        rect: raster.Rect { x0: 0, y0: 0, x1: w - 1, y1: h - 1 },
+        view: setup.View { x: 0.0, y: 0.0, w: w as f64, h: h as f64, near: 0.0, far: 1.0, clamped: false, bias: setup.bias_none(), spots: setup.one_sample(0, 1) },
+        cull: setup.Cull { front: false, back: false, clockwise: false, only_front: false },
+        linked: &(*b).linked, shader: &(*b).shader, solid: [0 as *mut exec.Exec; 2], missed: &(*b).missed, env: eval.env_new(0, 0), seen: 0,
+    }
+    if solid { (*b).raster.solid = [&(*b).solid[0], &(*b).solid[1]] }
+    (*b).planes = surface.planes_of(&(*b).raster.target, &(*b).pixel)
+}
+
+// 0 = a program was not built
+fn board_new(w: usize, h: usize, pixel: state.Pixel) -> *mut Board {
+    let b: *mut Board = rt.heap_alloc(size_of[Board]()) as *mut Board
+    rt.mem_set(b as u64, 0 as u8, size_of[Board]())
+    (*b).w = w
+    (*b).h = h
+    (*b).seed = 12345
+    (*b).pixel = pixel
+    (*b).color = attachment(b)
+    (*b).depth = attachment(b)
+    (*b).stencil = attachment(b)
+    (*b).scene = scene.scene_new()
+    if !build(b, link.SOLID, &(*b).solid[0]) || !build(b, link.SOLID_EVEN, &(*b).solid[1]) || !build(b, link.ANYTHING, &(*b).shader) { return 0 as *mut Board }
+    prepare(b, true)
+    clear(b)
+    begin(b)
+    return b
+}
+
+// ---- meshes
+
+fn put_point(m: *mut Mesh, i: usize, x: f32, y: f32, z: f32, w: f32, varying: f32) {
+    let v: [f32; 5] = [x, y, z, w, varying]
+    var k: usize = 0
+    while k < 5 {
+        (*m).v[i * 5 + k] = v[k]
+        k = k + 1
+    }
+}
+
+// both diagonals and both windings appear
+fn shape(s: *mut seat.Seat, to: *mut bins.Sink, source: u64) {
+    let l: *mut Layer = source as *mut Layer
+    let r: *mut raster.Raster = &(*(*l).board).raster
+    let base: u64 = (&(*l).mesh.v[0]) as u64
+    var i: usize = 0
+    while i < CELLS * CELLS {
+        let a: u64 = base + (((i / CELLS) * (CELLS + 1) + i % CELLS) * POINT_BYTES) as u64
+        let below: u64 = a + ((CELLS + 1) * POINT_BYTES) as u64
+        let right: u64 = POINT_BYTES as u64
+        var one: [u64; 3] = [a, a + right, below]
+        var two: [u64; 3] = [below, a + right, below + right]
+        if i % 2 == 1 {
+            one = [a, below + right, a + right]
+            two = [a, below, below + right]
+        }
+        primitives.triangle(to, r, &one)
+        primitives.triangle(to, r, &two)
+        i = i + 1
+    }
+}
+
+fn begin(b: *mut Board) {
+    scene.begin(&(*b).scene, (*b).w as i64, (*b).h as i64, shape)
+    (*b).layers = 0
+}
+
+// no more than MOST_LAYERS before finish()
+fn draw(b: *mut Board, m: *mut Mesh) {
+    if (*b).layers == MOST_LAYERS { return }
+    let l: *mut Layer = &(*b).layer[(*b).layers]
+    (*b).layers = (*b).layers + 1
+    *l = Layer { board: b, mesh: *m }
+    scene.add(&(*b).scene, l as u64, LAYER_WORK)
+}
+
+fn finish(b: *mut Board, threads: usize) {
+    scene.finish(&(*b).scene, threads)
+    (*b).layers = 0
+}
+
+// ---- judging
+
+fn count_red(b: *mut Board, want: u32) -> usize {
+    var n: usize = 0
+    var i: usize = 0
+    while i < (*b).w * (*b).h {
+        if (rt.ld32(pixels((*b).color), i) & 255) == want { n = n + 1 }
+        i = i + 1
+    }
+    return n
+}
+
+fn guard_is_whole(b: *mut Board, base: u64) -> bool {
+    var i: usize = 0
+    while i < GUARD {
+        if rt.ld32(base, i) != UNTOUCHED || rt.ld32(base, bytes_of(b) / 4 - 1 - i) != UNTOUCHED { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn guards(b: *mut Board) -> bool { return guard_is_whole(b, (*b).color) && guard_is_whole(b, (*b).depth) && guard_is_whole(b, (*b).stencil) }
+
+fn hash(b: *mut Board) -> u64 {
+    var h: u64 = 1469598103934665603
+    let bases: [u64; 3] = [(*b).color, (*b).depth, (*b).stencil]
+    var i: usize = 0
+    while i < bytes_of(b) / 4 * 3 {
+        h = (h ^ (rt.ld32(bases[i % 3], i / 3) as u64)) *% 1099511628211
+        i = i + 1
+    }
+    return h
+}

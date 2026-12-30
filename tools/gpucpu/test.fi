@@ -1,337 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// tools/gpucpu/test.fi -- lib/gpu/cpu on the host: which pixels a triangle covers, clipping, picture edges, and the evaluator as a second
-// opinion on the machine code. What shaders and fixed-function state look like is compared with lavapipe in tools/vulkan.
+// tools/gpucpu/test.fi -- lib/gpu/cpu on the host: which pixels a triangle covers, clipping, picture edges, and the evaluator, the number of
+// threads and the programs for covered blocks, none of which may change a pixel. What shaders and fixed-function state look like is compared
+// with lavapipe in tools/vulkan.
 //
 // Every fragment adds 1 to the red byte. A mesh that covers the picture without gaps must therefore leave exactly 1 everywhere.
 
 import std.rt
 import std.io
-import gpu.ir.op
-import gpu.ir.prog
-import gpu.ir.eval
-import gpu.cpu.state
-import gpu.cpu.texture.lower
 import gpu.pixel.format
-import gpu.cpu.link
-import gpu.cpu.words
-import gpu.cpu.exec
-import gpu.cpu.setup
-import gpu.cpu.surface
+import gpu.cpu.fill
 import gpu.cpu.raster
+import gpu.cpu.scene
+import gpu.cpu.seat
+import gpu.cpu.state
+import gpu.cpu.team
+import board
 
-const GUARD: usize = 256 // words around every attachment that must stay as they are
-const UNTOUCHED: u32 = 0xA5A5A5A5
-const CELLS: usize = 7
-const POINTS: usize = 64 // (CELLS + 1) squared
 const TEST_LESS: u32 = 1
 const TEST_LESS_OR_EQUAL: u32 = 3
 const STENCIL_INCREMENT: u32 = 3
 const STENCIL_INVERT: u32 = 5
+const SYS_EXIT_GROUP: i64 = 231
+const BOTH_SEATS: u64 = 0x101
+const PATIENCE: u64 = 500000000 // rounds a thread waits for a second one
 
 static mut failed: i32 = 0
+static mut seats_seen: u64 = 0
+static mut pixels_seen: u64 = 0
+
+fn __thread_work(kind: u64, arg: u64) -> u64 { return team.thread_work(kind, arg) }
 
 fn check(name: str, ok: bool) {
     if ok { io.fmt_print(f"OK    {name}\n") }
     else { failed = failed + 1; io.fmt_print(f"FAIL  {name}\n") }
 }
 
-struct Scene {
-    w: usize,
-    h: usize,
-    color: u64, // each with GUARD words in front and behind
-    depth: u64,
-    stencil: u64,
-    linked: link.Linked,
-    units: lower.Units,
-    shader: exec.Exec,
-    memory: raster.Memory,
-    table: u64,
-    env: eval.Env,
-    pixel: state.Pixel,
-    seed: u32,
-}
-
-fn next(s: *mut Scene) -> f32 {
-    var x: u32 = (*s).seed
-    x = x ^ (x << 13)
-    x = x ^ (x >> 17)
-    x = x ^ (x << 5)
-    (*s).seed = x
-    return (x >> 8) as f32 / 16777216.0f
-}
-
-fn bytes_of(s: *mut Scene) -> usize { return ((*s).w * (*s).h + 2 * GUARD) * 4 }
-
-fn attachment(s: *mut Scene) -> u64 {
-    let base: u64 = rt.heap_alloc(bytes_of(s))
-    var i: usize = 0
-    while i < bytes_of(s) / 4 {
-        rt.st32(base, i, UNTOUCHED)
-        i = i + 1
-    }
-    return base
-}
-
-fn inside(base: u64) -> u64 { return base + (GUARD * 4) as u64 }
-
-fn clear(s: *mut Scene) {
-    var i: usize = 0
-    while i < (*s).w * (*s).h {
-        rt.st32(inside((*s).color), i, 0)
-        rt.st32(inside((*s).depth), i, 0x3F800000)
-        rt.st8(inside((*s).stencil), i, 0)
-        i = i + 1
-    }
-}
-
-// red += 1; varying 0 decides nothing but has to be interpolated
-fn counting_shader() -> prog.Prog {
-    var p: prog.Prog = prog.prog_new()
-    prog.stout(&p, 0, prog.fconst(&p, 1.0f / 255.0f))
-    prog.stout(&p, 1, prog.ldin(&p, op.T_F, 0))
-    prog.stout(&p, 2, prog.fconst(&p, 0.0f))
-    prog.stout(&p, 3, prog.fconst(&p, 0.0f))
-    return p
-}
-
 fn adding() -> state.Pixel {
     var s: state.Pixel = state.pixel_new()
     s.output[0].format = format.RGBA8_UNORM
     s.output[0].blend = state.Blend { on: true, src: 1, dst: 1, op: 0, src_alpha: 1, dst_alpha: 1, op_alpha: 0 }
+    s.depth_format = format.D32_SFLOAT
     return s
-}
-
-fn scene_new(w: usize, h: usize, pixel: state.Pixel) -> *mut Scene {
-    let s: *mut Scene = rt.heap_alloc(size_of[Scene]()) as *mut Scene
-    rt.mem_set(s as u64, 0 as u8, size_of[Scene]())
-    (*s).w = w
-    (*s).h = h
-    (*s).seed = 12345
-    (*s).pixel = pixel
-    (*s).color = attachment(s)
-    (*s).depth = attachment(s)
-    (*s).stencil = attachment(s)
-    var modes: [u8; 256] = [0 as u8; 256]
-    var src: prog.Prog = counting_shader()
-    let linked: bool = link.link(&src, (&modes[0]) as u64, &(*s).pixel, &(*s).units, &(*s).linked)
-    check("the pixel program is built", linked && exec.build(&(*s).shader, (*s).linked.p))
-    (*s).memory = raster.memory_new()
-    (*s).table = rt.heap_alloc(256 * 16)
-    rt.mem_set((*s).table, 0 as u8, 256 * 16)
-    rt.st64((*s).table, (words.TRI_BUFFER as usize) * 2, (*s).memory.tri)
-    rt.st64((*s).table, (words.TRI_BUFFER as usize) * 2 + 1, (words.TRI_WORDS * 4) as u64)
-    (*s).env = eval.env_new((*s).memory.inputs, 0)
-    (*s).env.buffers = (*s).table
-    (*s).env.nbuffers = 256
-    clear(s)
-    return s
-}
-
-fn raster_of(s: *mut Scene) -> raster.Raster {
-    let w: i64 = (*s).w as i64
-    let h: i64 = (*s).h as i64
-    let row: u64 = ((*s).w as u64) * 4
-    var target: surface.Target = surface.target_new(w, h)
-    target.color[0] = surface.Attachment { at: inside((*s).color), pitch: row, format: format.RGBA8_UNORM }
-    target.depth = surface.Attachment { at: inside((*s).depth), pitch: row, format: format.D32_SFLOAT }
-    target.stencil = surface.Attachment { at: inside((*s).stencil), pitch: row / 4, format: format.S8_UINT }
-    return raster.Raster {
-        target: target,
-        rect: raster.Rect { x0: 0, y0: 0, x1: w - 1, y1: h - 1 },
-        view: setup.View { x: 0.0, y: 0.0, w: w as f64, h: h as f64, near: 0.0, far: 1.0, clamped: false, bias: setup.bias_none(), spots: setup.one_sample(0, 1) },
-        cull: setup.Cull { front: false, back: false, clockwise: false, only_front: false },
-        linked: &(*s).linked, shader: &(*s).shader, env: &(*s).env, m: &(*s).memory,
-        planes: surface.planes_of(&target, &(*s).pixel),
-    }
-}
-
-// ---- meshes: position x y z w and one varying per point
-
-struct Mesh { v: [f32; 320] }
-
-fn draw_mesh(s: *mut Scene, m: *mut Mesh) {
-    var r: raster.Raster = raster_of(s)
-    let base: u64 = (&(*m).v[0]) as u64
-    var i: usize = 0
-    while i < CELLS * CELLS {
-        let a: usize = (i / CELLS) * (CELLS + 1) + i % CELLS
-        let c: [usize; 4] = [a, a + 1, a + CELLS + 1, a + CELLS + 2]
-        var p: [u64; 4] = [0 as u64; 4]
-        var k: usize = 0
-        while k < 4 {
-            p[k] = base + (c[k] * 20) as u64
-            k = k + 1
-        }
-        // both diagonals and both windings appear
-        var one: [u64; 3] = [p[0], p[1], p[2]]
-        var two: [u64; 3] = [p[2], p[1], p[3]]
-        if i % 2 == 1 {
-            one = [p[0], p[3], p[1]]
-            two = [p[0], p[2], p[3]]
-        }
-        raster.triangle(&r, &one)
-        raster.triangle(&r, &two)
-        i = i + 1
-    }
-}
-
-// inner points move freely inside their cell, the border lies outside of the picture; every point has its own w
-fn crooked_mesh(s: *mut Scene, reach: f32) -> Mesh {
-    var m: Mesh = Mesh { v: [0.0f; 320] }
-    var i: usize = 0
-    while i < POINTS {
-        let col: usize = i % (CELLS + 1)
-        let row: usize = i / (CELLS + 1)
-        var x: f32 = (col as f32 / CELLS as f32 * 2.0f - 1.0f) * reach
-        var y: f32 = (row as f32 / CELLS as f32 * 2.0f - 1.0f) * reach
-        if col != 0 && col != CELLS { x = x + (next(s) - 0.5f) * 0.4f * reach / CELLS as f32 }
-        if row != 0 && row != CELLS { y = y + (next(s) - 0.5f) * 0.4f * reach / CELLS as f32 }
-        let w: f32 = 0.5f + next(s) * 3.0f
-        put_point(&m, i, x * w, y * w, next(s) * w, w)
-        i = i + 1
-    }
-    return m
-}
-
-fn put_point(m: *mut Mesh, i: usize, x: f32, y: f32, z: f32, w: f32) {
-    (*m).v[i * 5] = x
-    (*m).v[i * 5 + 1] = y
-    (*m).v[i * 5 + 2] = z
-    (*m).v[i * 5 + 3] = w
-    (*m).v[i * 5 + 4] = 1.0f / 255.0f
-}
-
-// a floor that starts behind the eye: w runs from negative to positive, so most cells of the first rows are cut
-fn floor_mesh(s: *mut Scene) -> Mesh {
-    var m: Mesh = Mesh { v: [0.0f; 320] }
-    var i: usize = 0
-    while i < POINTS {
-        let across: f32 = (i % (CELLS + 1)) as f32 / CELLS as f32 * 2.0f - 1.0f
-        let along: f32 = (i / (CELLS + 1)) as f32 / CELLS as f32
-        let w: f32 = along * 6.0f - 1.3f
-        put_point(&m, i, across * 40.0f, 0.9f, w - 0.1f, w)
-        i = i + 1
-    }
-    return m
-}
-
-// ---- judging
-
-fn count_red(s: *mut Scene, want: u32) -> usize {
-    var n: usize = 0
-    var i: usize = 0
-    while i < (*s).w * (*s).h {
-        if (rt.ld32(inside((*s).color), i) & 255) == want { n = n + 1 }
-        i = i + 1
-    }
-    return n
-}
-
-fn guard_is_whole(s: *mut Scene, base: u64) -> bool {
-    var i: usize = 0
-    while i < GUARD {
-        if rt.ld32(base, i) != UNTOUCHED || rt.ld32(base, bytes_of(s) / 4 - 1 - i) != UNTOUCHED { return false }
-        i = i + 1
-    }
-    return true
-}
-
-fn guards(s: *mut Scene) -> bool { return guard_is_whole(s, (*s).color) && guard_is_whole(s, (*s).depth) && guard_is_whole(s, (*s).stencil) }
-
-fn hash(s: *mut Scene) -> u64 {
-    var h: u64 = 1469598103934665603
-    let bases: [u64; 3] = [(*s).color, (*s).depth, (*s).stencil]
-    var k: usize = 0
-    while k < 3 {
-        var i: usize = 0
-        while i < bytes_of(s) / 4 {
-            h = (h ^ (rt.ld32(bases[k], i) as u64)) *% 1099511628211
-            i = i + 1
-        }
-        k = k + 1
-    }
-    return h
-}
-
-// ---- tests
-
-fn test_cover(w: usize, h: usize, reach: f32) {
-    let s: *mut Scene = scene_new(w, h, adding())
-    var good: bool = true
-    var round: usize = 0
-    while round < 20 {
-        clear(s)
-        var m: Mesh = crooked_mesh(s, reach)
-        draw_mesh(s, &m)
-        if count_red(s, 1) != w * h { good = false }
-        round = round + 1
-    }
-    check("a mesh covers every pixel exactly once", good)
-    if !good { io.fmt_print(f"      size {w as u64} x {h as u64}: none {count_red(s, 0) as u64}, once {count_red(s, 1) as u64}, twice {count_red(s, 2) as u64}\n") }
-    check("nothing outside of the attachments changed", guards(s))
-}
-
-fn test_floor() {
-    let s: *mut Scene = scene_new(61, 47, adding())
-    var m: Mesh = floor_mesh(s)
-    draw_mesh(s, &m)
-    let once: usize = count_red(s, 1)
-    // y = 0.9 / w: the nearest visible point (w = 0.9) touches the lower edge, the far end (w = 4.7) lies at y = 0.19
-    let rows: usize = 47 - 28
-    check("a floor that passes the eye is cut without gaps or overlaps", once + count_red(s, 0) == 61 * 47 && once >= 61 * (rows - 1) && once <= 61 * (rows + 1))
-    if once % 61 != 0 { io.fmt_print(f"      {once as u64} pixels\n") }
-}
-
-fn test_scissor() {
-    let s: *mut Scene = scene_new(40, 30, adding())
-    var r: raster.Raster = raster_of(s)
-    r.rect = raster.Rect { x0: 7, y0: 5, x1: 22, y1: 17 }
-    var v: [f32; 15] = [-9.0f, -9.0f, 0.5f, 1.0f, 0.0f, 9.0f, -9.0f, 0.5f, 1.0f, 0.0f, 0.0f, 9.0f, 0.5f, 1.0f, 0.0f]
-    let base: u64 = (&v[0]) as u64
-    var t: [u64; 3] = [base, base + 20, base + 40]
-    raster.triangle(&r, &t)
-    var ok: bool = count_red(s, 1) == 16 * 13
-    if rt.ld32(inside((*s).color), 5 * 40 + 7) & 255 != 1 || rt.ld32(inside((*s).color), 17 * 40 + 22) & 255 != 1 { ok = false }
-    check("the rectangle limits drawing to its pixels", ok)
-}
-
-// a triangle over the whole picture whose depth grows by 1 per half picture: base is the depth in the middle
-fn slope(s: *mut Scene, base: f32) -> usize {
-    clear(s)
-    var r: raster.Raster = raster_of(s)
-    var v: [f32; 15] = [-9.0f, -9.0f, base - 9.0f, 1.0f, 0.0f, 9.0f, -9.0f, base + 9.0f, 1.0f, 0.0f, 0.0f, 9.0f, base, 1.0f, 0.0f]
-    let first: u64 = (&v[0]) as u64
-    var t: [u64; 3] = [first, first + 20, first + 40]
-    raster.triangle(&r, &t)
-    return count_red(s, 1)
-}
-
-fn test_depth_range() {
-    let s: *mut Scene = scene_new(40, 30, adding())
-    check("what lies in front of the near plane is cut off", slope(s, 0.0f) == 20 * 30)
-    check("what lies behind the far plane is cut off", slope(s, 1.0f) == 20 * 30)
-}
-
-// a triangle over the whole picture on the far plane, into a depth buffer of 16 bits that is as far away everywhere
-fn test_depth_16() {
-    var p: state.Pixel = adding()
-    p.depth = true
-    p.depth_write = true
-    p.depth_format = format.D16_UNORM
-    p.depth_compare = TEST_LESS_OR_EQUAL
-    p.counts = true
-    let s: *mut Scene = scene_new(40, 30, p)
-    clear(s)
-    rt.mem_set(inside((*s).depth), 255 as u8, 40 * 30 * 2)
-    var r: raster.Raster = raster_of(s)
-    r.target.depth = surface.Attachment { at: inside((*s).depth), pitch: 80, format: format.D16_UNORM }
-    r.planes = surface.planes_of(&r.target, &(*s).pixel)
-    var v: [f32; 15] = [-9.0f, -9.0f, 1.0f, 1.0f, 0.0f, 9.0f, -9.0f, 1.0f, 1.0f, 0.0f, 0.0f, 9.0f, 1.0f, 1.0f, 0.0f]
-    let first: u64 = (&v[0]) as u64
-    var t: [u64; 3] = [first, first + 20, first + 40]
-    raster.triangle(&r, &t)
-    check("a depth buffer of 16 bits knows that 1 is 1", count_red(s, 1) == 40 * 30)
-    check("a program that counts says that it drew", raster.take_seen(&(*s).memory) && !raster.take_seen(&(*s).memory))
 }
 
 fn everything() -> state.Pixel {
@@ -347,27 +56,234 @@ fn everything() -> state.Pixel {
     return s
 }
 
-fn draw_layers(s: *mut Scene) -> u64 {
-    clear(s)
-    (*s).seed = 777
+fn new_board(w: usize, h: usize, pixel: state.Pixel) -> *mut board.Board {
+    let b: *mut board.Board = board.board_new(w, h, pixel)
+    if b as u64 == 0 {
+        check("the pixel programs are built", false)
+        syscall(SYS_EXIT_GROUP, 1, 0, 0, 0, 0, 0)
+    }
+    return b
+}
+
+// ---- meshes
+
+// Inner points move freely inside their cell, the border lies outside of the picture. even: w is 1 everywhere, otherwise every point has its own.
+fn crooked_mesh(b: *mut board.Board, reach: f32, even: bool) -> board.Mesh {
+    let cells: f32 = board.CELLS as f32
+    var m: board.Mesh = board.Mesh { v: [0.0f; 320] }
+    var i: usize = 0
+    while i < board.POINTS {
+        let col: usize = i % (board.CELLS + 1)
+        let row: usize = i / (board.CELLS + 1)
+        var x: f32 = (col as f32 / cells * 2.0f - 1.0f) * reach
+        var y: f32 = (row as f32 / cells * 2.0f - 1.0f) * reach
+        if col != 0 && col != board.CELLS { x = x + (board.random(b) - 0.5f) * 0.4f * reach / cells }
+        if row != 0 && row != board.CELLS { y = y + (board.random(b) - 0.5f) * 0.4f * reach / cells }
+        var w: f32 = 1.0f
+        if !even { w = 0.5f + board.random(b) * 3.0f }
+        let z: f32 = board.random(b) * w
+        board.put_point(&m, i, x * w, y * w, z, w, board.random(b) * 0.25f)
+        i = i + 1
+    }
+    return m
+}
+
+// a floor that starts behind the eye: w runs from negative to positive, so most cells of the first rows are cut
+fn floor_mesh() -> board.Mesh {
+    var m: board.Mesh = board.Mesh { v: [0.0f; 320] }
+    var i: usize = 0
+    while i < board.POINTS {
+        let across: f32 = (i % (board.CELLS + 1)) as f32 / board.CELLS as f32 * 2.0f - 1.0f
+        let along: f32 = (i / (board.CELLS + 1)) as f32 / board.CELLS as f32
+        let w: f32 = along * 6.0f - 1.3f
+        board.put_point(&m, i, across * 40.0f, 0.9f, w - 0.1f, w, 0.0f)
+        i = i + 1
+    }
+    return m
+}
+
+// A flat mesh, reach times as wide as the picture. Its depth is base in the middle and grows by slope per half picture.
+fn sheet_mesh(reach: f32, base: f32, slope: f32) -> board.Mesh {
+    var m: board.Mesh = board.Mesh { v: [0.0f; 320] }
+    var i: usize = 0
+    while i < board.POINTS {
+        let x: f32 = ((i % (board.CELLS + 1)) as f32 / board.CELLS as f32 * 2.0f - 1.0f) * reach
+        let y: f32 = ((i / (board.CELLS + 1)) as f32 / board.CELLS as f32 * 2.0f - 1.0f) * reach
+        board.put_point(&m, i, x, y, base + slope * x, 1.0f, 0.0f)
+        i = i + 1
+    }
+    return m
+}
+
+fn draw_alone(b: *mut board.Board, m: *mut board.Mesh) {
+    board.clear(b)
+    board.draw(b, m)
+    board.finish(b, 1)
+}
+
+// ---- which pixels
+
+fn test_cover(w: usize, h: usize, reach: f32) {
+    let b: *mut board.Board = new_board(w, h, adding())
+    var good: bool = true
     var round: usize = 0
-    while round < 4 {
-        var m: Mesh = crooked_mesh(s, 1.3f)
-        draw_mesh(s, &m)
+    while round < 20 && good {
+        var m: board.Mesh = crooked_mesh(b, reach, round % 2 == 1)
+        draw_alone(b, &m)
+        good = board.count_red(b, 1) == w * h
         round = round + 1
     }
-    return hash(s)
+    check("a mesh covers every pixel exactly once", good)
+    if !good { io.fmt_print(f"      size {w as u64} x {h as u64}: none {board.count_red(b, 0) as u64}, once {board.count_red(b, 1) as u64}, twice {board.count_red(b, 2) as u64}\n") }
+    check("nothing outside of the attachments changed", board.guards(b))
+}
+
+fn test_large() {
+    let b: *mut board.Board = new_board(330, 200, adding())
+    var m: board.Mesh = sheet_mesh(20.0f, 0.5f, 0.0f) // an edge crosses the picture
+    draw_alone(b, &m)
+    check("large triangles cover every pixel exactly once", board.count_red(b, 1) == 330 * 200)
+}
+
+fn test_order() {
+    let b: *mut board.Board = new_board(40, 30, everything())
+    var far: board.Mesh = sheet_mesh(3.0f, 0.6f, 0.0f)
+    var near: board.Mesh = sheet_mesh(3.0f, 0.3f, 0.0f)
+    board.draw(b, &far)
+    board.draw(b, &near)
+    board.finish(b, 1)
+    check("what is drawn first is drawn first", board.count_red(b, 2) == 40 * 30)
+}
+
+fn test_floor() {
+    let b: *mut board.Board = new_board(61, 47, adding())
+    var m: board.Mesh = floor_mesh()
+    draw_alone(b, &m)
+    let once: usize = board.count_red(b, 1)
+    // y = 0.9 / w: the nearest visible point (w = 0.9) touches the lower edge, the far end (w = 4.7) lies at y = 0.19
+    let rows: usize = 47 - 28
+    check("a floor that passes the eye is cut without gaps or overlaps", once + board.count_red(b, 0) == 61 * 47 && once >= 61 * (rows - 1) && once <= 61 * (rows + 1))
+}
+
+fn test_scissor() {
+    let b: *mut board.Board = new_board(40, 30, adding())
+    (*b).raster.rect = raster.Rect { x0: 7, y0: 5, x1: 22, y1: 17 }
+    var m: board.Mesh = sheet_mesh(3.0f, 0.5f, 0.0f)
+    draw_alone(b, &m)
+    let color: u64 = board.pixels((*b).color)
+    let corners: bool = rt.ld32(color, 5 * 40 + 7) & 255 == 1 && rt.ld32(color, 17 * 40 + 22) & 255 == 1
+    check("the rectangle limits drawing to its pixels", corners && board.count_red(b, 1) == 16 * 13)
+}
+
+fn test_depth_range() {
+    let b: *mut board.Board = new_board(40, 30, adding())
+    var near: board.Mesh = sheet_mesh(3.0f, 0.0f, 1.0f)
+    draw_alone(b, &near)
+    check("what lies in front of the near plane is cut off", board.count_red(b, 1) == 20 * 30)
+    var far: board.Mesh = sheet_mesh(3.0f, 1.0f, 1.0f)
+    draw_alone(b, &far)
+    check("what lies behind the far plane is cut off", board.count_red(b, 1) == 20 * 30)
+}
+
+// a mesh on the far plane, into a depth buffer of 16 bits that is as far away everywhere
+fn test_depth_16() {
+    var p: state.Pixel = adding()
+    p.depth = true
+    p.depth_write = true
+    p.depth_format = format.D16_UNORM
+    p.depth_compare = TEST_LESS_OR_EQUAL
+    p.counts = true
+    let b: *mut board.Board = new_board(40, 30, p)
+    rt.mem_set(board.pixels((*b).depth), 255 as u8, 40 * 30 * 2)
+    (*b).raster.seen = (&pixels_seen) as u64
+    var m: board.Mesh = sheet_mesh(3.0f, 1.0f, 0.0f)
+    board.draw(b, &m)
+    board.finish(b, 1)
+    check("a depth buffer of 16 bits knows that 1 is 1", board.count_red(b, 1) == 40 * 30)
+    check("a program that counts says that it drew", pixels_seen == 1)
+    pixels_seen = 0
+    (*b).raster.rect.x1 = -1
+    board.draw(b, &m)
+    board.finish(b, 1)
+    check("a program that counts says when it did not", pixels_seen == 0)
+}
+
+fn test_fill() {
+    let b: *mut board.Board = new_board(300, 90, adding())
+    var one: u32 = 0x00000001
+    let pattern: u64 = rt.heap_alloc(fill.PATTERN_BYTES)
+    var rect: raster.Rect = raster.Rect { x0: 3, y0: 5, x1: 298, y1: 88 }
+    scene.cover(&(*b).scene, fill.make(board.pixels((*b).color), 1200, 4, &rect, (&one) as u64, pattern))
+    var m: board.Mesh = sheet_mesh(3.0f, 0.5f, 0.0f)
+    board.draw(b, &m)
+    board.finish(b, 1)
+    check("a rectangle is filled before the triangles come", board.count_red(b, 2) == 296 * 84 && board.count_red(b, 1) == 300 * 90 - 296 * 84)
+    check("nothing outside of the attachments changed", board.guards(b))
+    rt.heap_free(pattern, fill.PATTERN_BYTES)
+}
+
+// ---- ways to draw that must not differ
+
+// every second layer is even, the last two have large triangles
+fn draw_layers(b: *mut board.Board, threads: usize) -> u64 {
+    board.clear(b)
+    (*b).seed = 777
+    var round: usize = 0
+    while round < 8 {
+        var m: board.Mesh = crooked_mesh(b, 1.3f, round % 2 == 1)
+        if round >= 6 { m = sheet_mesh(20.0f, 0.4f + 0.05f * round as f32, 0.001f) }
+        board.draw(b, &m)
+        round = round + 1
+    }
+    board.finish(b, threads)
+    return board.hash(b)
 }
 
 fn test_evaluator(w: usize, h: usize) {
-    let s: *mut Scene = scene_new(w, h, everything())
-    let native: u64 = draw_layers(s)
-    let compiled: bool = (*s).shader.code.entry != 0
-    let mixed: bool = count_red(s, 1) != w * h && count_red(s, 1) != 0
-    (*s).shader.code.entry = 0
-    let reference: u64 = draw_layers(s)
-    check("layers with depth, stencil and blending: machine code and evaluator draw the same", compiled && mixed && native == reference)
-    check("nothing outside of the attachments changed", guards(s))
+    let b: *mut board.Board = new_board(w, h, everything())
+    let native: u64 = draw_layers(b, 1)
+    let compiled: bool = (*b).shader.code.entry != 0 && (*b).solid[0].code.entry != 0 && (*b).solid[1].code.entry != 0
+    let mixed: bool = board.count_red(b, 1) != w * h && board.count_red(b, 1) != 0
+    (*b).shader.code.entry = 0
+    (*b).solid[0].code.entry = 0
+    (*b).solid[1].code.entry = 0
+    check("layers with depth, stencil and blending: machine code and evaluator draw the same", compiled && mixed && native == draw_layers(b, 1))
+    check("nothing outside of the attachments changed", board.guards(b))
+}
+
+fn test_solid() {
+    let b: *mut board.Board = new_board(330, 200, everything())
+    let solid: u64 = draw_layers(b, 1)
+    check("programs for covered blocks are used where there are any", (*b).missed[0] == 0 && (*b).missed[1] == 0)
+    board.prepare(b, false)
+    let plain: u64 = draw_layers(b, 1)
+    check("large triangles ask for programs for covered blocks", (*b).missed[0] != 0 && (*b).missed[1] != 0)
+    check("programs for covered blocks draw the same", solid == plain)
+}
+
+fn test_threads() {
+    let b: *mut board.Board = new_board(330, 200, everything())
+    let alone: u64 = draw_layers(b, 1)
+    var same: bool = true
+    var round: usize = 0
+    while round < 20 {
+        if draw_layers(b, 2 + round % 7) != alone { same = false }
+        round = round + 1
+    }
+    check("many threads draw the same as one", same)
+}
+
+// waits for a second seat, so that a pool that never starts is noticed however fast the first one is
+fn meet(ctx: u64, seat: usize, item: u64) {
+    __atomic_add(&seats_seen, (1 as u64) << ((seat * 8) as u64))
+    var rounds: u64 = 0
+    while rounds < PATIENCE && __atomic_add(&seats_seen, 0) != BOTH_SEATS { rounds = rounds + 1 }
+}
+
+fn test_team() {
+    if team.size() < 2 { return }
+    team.run(meet, 0, 2, 2)
+    check("a second thread takes part", seats_seen == BOTH_SEATS)
 }
 
 fn main() -> i32 {
@@ -376,12 +292,21 @@ fn main() -> i32 {
     test_cover(3, 5, 1.3f)
     test_cover(1, 1, 2.0f)
     test_cover(330, 3, 300.0f)
+    test_cover(300, 200, 1.4f)
+    test_large()
+    test_order()
     test_floor()
     test_scissor()
     test_depth_range()
     test_depth_16()
+    test_fill()
     test_evaluator(64, 48)
     test_evaluator(293, 7)
+    test_solid()
+    test_threads()
+    test_team()
+    team.close()
+    seat.free_all()
     if failed == 0 { return 0 }
     return 1
 }
