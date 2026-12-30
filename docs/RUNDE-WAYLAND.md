@@ -555,4 +555,5 @@ themestore, comp) cannot move and were not run for this change.
 * a fault-killed client (see 11.7, 5);
 * the keymap files must be in the image (`/usr/share/wayd/`); the package recipe lists them;
 * the key tables are `us` and `de` (the layouts of the kernel); characters outside them (`é` on `us`) are dropped;
+* **Enter** with Shift/Ctrl reaches Linux clients as `ESC [ 27 ; m ~` (`enter_seq` in `kbd.fi`); native programs get the plain 13.
 * **Alt** works only as the xterm `ESC [ 27 ; 3 ~` form the kernel sends for Alt+Enter; Alt+letter does not exist in the window server.
