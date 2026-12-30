@@ -590,4 +590,16 @@ Proposal: move composition into one user process
   framebuffer would keep the screen on a hang, and the kernel's repaint would stay invisible. Rendering into the lit
   scan-out buffer (17.1) avoids that; a page flip needs the kernel to take the CRTC back first.
 - Screenshots read the kernel's back buffer, which is stale in this mode.
-- `gpu.vk_dmabuf` exists on the Firn branch `staff/firn-vk-dmabuf`, not in the pinned toolchain.
+- `gpu.vk_dmabuf` is on Firn main (266f931dd); the pinned toolchain (0.1.6161) has neither it nor Vulkan compute.
+
+### 17.5 The compositor program (30.12., `tools/gpudesk`)
+
+- One compute shader over linear buffers: backdrop, window pictures (opaque or premultiplied, window opacity),
+  rounded corners and shadow. Composed off screen, then the damaged rows are copied into the lit scan-out.
+- Gate `gpudesk` (lavapipe, three counter-proofs) proves scene, damage and shader. It needs a Firn with Vulkan compute.
+- A window picture that cannot be imported, or a frame not done in 1 s, ends the process; the kernel takes over.
+- **Not run on silicon.** Order on a device: a kernel and an `lkpi-i915` package from one build, a Firn release with
+  `gpu.vk_dmabuf` and compute, `coherency` (expect "stale words 0"), then `gpudesk`.
+- **Missing:** title bars and frames of decorated windows, glass, theme radius, re-attach after the lock screen or
+  the magnifier, start at boot. **Firefox is still copied once by `wayd`:** its dma-buf is scattered memory and
+  `WM_SETBUF` takes contiguous shared memory only, so the wm needs a window kind whose picture it never reads.
