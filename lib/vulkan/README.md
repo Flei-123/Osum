@@ -14,9 +14,12 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkpipe.fi` `vkshader.fi` `vkvariant.fi` | pipelines and shaders |
 | `vkdesc.fi` `vkbind.fi` | descriptor sets, and what the shaders see of them |
 | `vkattach.fi` `vkvertex.fi` | render targets, vertex input |
-| `vkblit.fi` `vkwsi.fi` `vkmisc.fi` | copies, swapchain, the rest |
+| `vkblit.fi` `vkwsi.fi` `vkcache.fi` `vkmisc.fi` | copies, swapchain, pipeline caches, the rest |
+| `vklimits.fi` `vkfeatures.fi` `vkformats.fi` | what the driver says it can do; only what really works may stand there |
+| `vkkernel.fi` `vkdispatch.fi` | compute pipelines and dispatches |
 | `intel/engine.fi` | the open GPU and the job in progress |
 | `intel/shaders.fi` `intel/draws.fi` | pipeline and draw for the GPU |
+| `intel/kernels.fi` `intel/tables.fi` | dispatch for the GPU, buffers and constants as the GPU sees them |
 | `intel/targets.fi` `intel/textures.fi` | images and samplers as the GPU sees them |
 | `intel/blending.fi` `intel/testing.fi` | blend, depth and stencil state in numbers of the hardware |
 

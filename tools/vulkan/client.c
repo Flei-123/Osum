@@ -107,6 +107,25 @@ static int submit_wait(VkFence f)
     return vkWaitForFences(dev, 1, &f, VK_TRUE, 5000000000ull) == VK_SUCCESS;
 }
 
+// Applications compare the header of a saved cache with the device before they use it again.
+static void check_pipeline_cache(const VkPhysicalDeviceProperties *props)
+{
+    PFN_vkCreatePipelineCache create = (PFN_vkCreatePipelineCache)vkGetDeviceProcAddr(dev, "vkCreatePipelineCache");
+    PFN_vkGetPipelineCacheData get = (PFN_vkGetPipelineCacheData)vkGetDeviceProcAddr(dev, "vkGetPipelineCacheData");
+    VkPipelineCacheCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+    VkPipelineCache cache;
+    check("vkCreatePipelineCache", create && get && create(dev, &ci, 0, &cache) == VK_SUCCESS);
+    if (bad) return;
+    size_t size = 0, small = 8;
+    check("pipeline cache has a header", get(dev, cache, &size, 0) == VK_SUCCESS && size >= sizeof(VkPipelineCacheHeaderVersionOne));
+    char *data = calloc(1, size + 1);
+    VkPipelineCacheHeaderVersionOne *h = (void *)data;
+    check("pipeline cache does not fit", get(dev, cache, &small, data) == VK_INCOMPLETE && small <= 8);
+    check("pipeline cache data", get(dev, cache, &size, data) == VK_SUCCESS && h->headerSize == 32 && h->headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE);
+    check("pipeline cache names the device", h->vendorID == props->vendorID && h->deviceID == props->deviceID && !memcmp(h->pipelineCacheUUID, props->pipelineCacheUUID, VK_UUID_SIZE));
+    free(data);
+}
+
 #define LOAD(name) name = (PFN_##name)gipa(inst, #name)
 
 int main(int argc, char **argv)
@@ -163,6 +182,7 @@ int main(int argc, char **argv)
     int all = vkDestroyDevice && vkGetDeviceQueue && vkAllocateMemory && vkMapMemory && vkCreateBuffer && vkCreateImage && vkCmdClearColorImage && vkCmdCopyBuffer && vkCmdCopyImageToBuffer &&
         vkCmdCopyBufferToImage && vkCmdFillBuffer && vkCmdPipelineBarrier && vkQueueSubmit && vkWaitForFences && vkCreateFence && vkAllocateCommandBuffers;
     check("all device entry points resolve", all);
+    check_pipeline_cache(&props);
     if (!all || bad) { printf("VK DONE bad=%d\n", bad); return 1; }
     vkGetDeviceQueue(dev, qf, 0, &queue);
     VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qf };

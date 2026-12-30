@@ -11,7 +11,7 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
 | `scalar.fi` | exact result bits of every arithmetic instruction (shared by evaluator and constant folding) |
 | `eval.fi` | reference evaluator, 8 lanes; back ends are compared with it |
 | `opt/` | passes that simplify a program; `opt/optimize.fi` runs them |
-| `regs/` | register allocation |
+| `regs/` | from where to where a value or variable is needed, and the register it gets |
 | `fuzz/` | random programs for the tests |
 
 ## Rules

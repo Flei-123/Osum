@@ -8,11 +8,12 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpuir/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in test accuracy native; do
+for t in test accuracy native stores; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -v '^warning' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/test" || rc=1
 "$T/accuracy" || rc=1
+"$T/stores" || rc=1
 "$T/native" "${RANDOM_PROGRAMS:-4000}" || rc=1
 mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     local d="$T/$2"
@@ -34,6 +35,13 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant native lifetime regs/alloc.fi 's/stretch(a, v, shape.end((\*a).s, l - 1))//' &
     mutant native saved x86/gen.fi 's/transfer(g, set, false)/transfer(g, 0x8000, false)/' &
     mutant native retired x86/flow.fi 's/enc.vex(a, enc.ANDNPS, gen.EXEC, gen.S1, enc.reg(gen.EXEC))//' &
+    mutant stores loopleft regs/live.fi 's/^    cover(l, behind(d), i, end)$//' &
+    mutant native loopround regs/live.fi 's/^    cover(l, NOW, i, end)$//' &
+    mutant native startzero regs/live.fi 's/^            put(l, 2, v, 1)$//' &
+    mutant stores loststore opt/dead.fi 's/^        rt.st32((\*m).lost, prog.ins_imm.*$//' &
+    mutant native lostblock opt/dead.fi 's/^    if code >= op.OP_IF .*$//' &
+    mutant stores sameside opt/simplify.fi 's/(\*x).a, 2)/(*x).a, 1)/' &
+    wait
     mutant native spanlife regs/alloc.fi 's/if v < (\*a).span \&\& i > (\*a).span .*//' &
     mutant native hoistload opt/hoist.fi 's/ || !loads)/)/' &
     mutant native hoistvalue opt/hoist.fi 's/if a != op.NONE \&\& .*//' &

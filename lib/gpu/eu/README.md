@@ -11,6 +11,7 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 | `lower.fi` | rewrites only this hardware needs |
 | `arith.fi` `flow.fi` `memory.fi` `texture.fi` | instructions by topic |
 | `vertex.fi` `pixel.fi` `compute.fi` | how a thread starts and ends per stage |
+| `uniform.fi` | values that all lanes share: flat inputs and buffer words at constant addresses, read once per thread |
 | `slots.fi` | numbers of shader inputs and outputs |
 | `inst.fi` `enc.fi` | instruction list, 128 bit encoding of both generations |
 | `swsb.fi` | Gen12: what every instruction has to wait for |

@@ -3,6 +3,9 @@
 //
 // The backends run all lanes side by side and some of them write values without a mask. A lane that has left a loop waits while the others go
 // round again, so a variable that is read behind a loop keeps its place for the whole loop, not only from its last write on.
+//
+// One pass is enough although loops go back: what is still read at the end of a loop because of its next round is also read at its start, and
+// all of that keeps its place for the whole loop anyway.
 
 import std.rt
 import gpu.ir.op
@@ -18,7 +21,7 @@ const MAX_DEPTH: u32 = 64
 const NOW: u32 = 0
 const AT_EXIT: u32 = 1 // what is still read where RET leads to
 const BLOCKS: u32 = 2
-const LOOPS: u32 = 130 // at the start of the loop, in the order of their ends, last one first
+const SETS: usize = 130
 
 struct Live {
     p: *mut prog.Prog,
@@ -28,10 +31,8 @@ struct Live {
     bytes: usize,
     sets: u64,
     words: usize, // per set
-    loops: u32, // seen in this pass
     depth: u32,
-    number: [u32; 64], // loop of an open block, 0 = IF
-    changed: bool,
+    is_loop: [bool; 64], // per open block
 }
 
 // ---- results: first, last, needs_zero per variable
@@ -63,18 +64,12 @@ fn assign(l: *mut Live, to: u32, from: u32) {
     }
 }
 
-// returns whether `to` has grown
-fn unite(l: *mut Live, to: u32, from: u32) -> bool {
-    var grown: bool = false
+fn unite(l: *mut Live, to: u32, from: u32) {
     var k: usize = 0
     while k < (*l).words {
-        let old: u32 = word(l, to, k)
-        let new: u32 = old | word(l, from, k)
-        if new != old { grown = true }
-        set_word(l, to, k, new)
+        set_word(l, to, k, word(l, to, k) | word(l, from, k))
         k = k + 1
     }
-    return grown
 }
 
 fn clear(l: *mut Live, set: u32) {
@@ -94,7 +89,7 @@ fn mark(l: *mut Live, v: u32, on: bool) {
     if on { set_word(l, NOW, k, old | bit) } else { set_word(l, NOW, k, old) }
 }
 
-// ---- one pass from the end to the start
+// ---- from the end to the start
 
 fn behind(d: u32) -> u32 { return BLOCKS + d * 2 }
 fn middle(d: u32) -> u32 { return BLOCKS + d * 2 + 1 }
@@ -103,12 +98,8 @@ fn enter(l: *mut Live, code: u32) {
     let d: u32 = (*l).depth
     assign(l, behind(d), NOW)
     assign(l, middle(d), NOW) // an IF without ELSE
-    (*l).number[d as usize] = 0
-    if code == op.OP_ENDLOOP {
-        (*l).loops = (*l).loops + 1
-        (*l).number[d as usize] = (*l).loops
-        assign(l, NOW, LOOPS + (*l).loops)
-    }
+    (*l).is_loop[d as usize] = code == op.OP_ENDLOOP
+    if code == op.OP_ENDLOOP { clear(l, NOW) }
     (*l).depth = d + 1
 }
 
@@ -127,12 +118,10 @@ fn cover(l: *mut Live, set: u32, from: u32, to: u32) {
 fn leave(l: *mut Live, i: u32) {
     (*l).depth = (*l).depth - 1
     let d: u32 = (*l).depth
-    let loop: u32 = (*l).number[d as usize]
-    if loop == 0 {
+    if !(*l).is_loop[d as usize] {
         unite(l, NOW, middle(d))
         return
     }
-    if unite(l, LOOPS + loop, NOW) { (*l).changed = true }
     let end: u32 = shape.end((*l).s, i)
     cover(l, NOW, i, end)
     cover(l, behind(d), i, end)
@@ -141,7 +130,7 @@ fn leave(l: *mut Live, i: u32) {
 
 fn innermost_loop(l: *mut Live) -> u32 {
     var d: u32 = (*l).depth - 1
-    while (*l).number[d as usize] == 0 { d = d - 1 }
+    while !(*l).is_loop[d as usize] { d = d - 1 }
     return d
 }
 
@@ -149,12 +138,7 @@ fn jump(l: *mut Live, code: u32) {
     if code == op.OP_KILL { clear(l, NOW) }
     else if code == op.OP_RET { assign(l, NOW, AT_EXIT) }
     else if code == op.OP_BREAK { assign(l, NOW, behind(innermost_loop(l))) }
-    else {
-        // a backend may run CONTINUING in front of CONT and go straight to the start
-        let d: u32 = innermost_loop(l)
-        assign(l, NOW, middle(d))
-        unite(l, NOW, LOOPS + (*l).number[d as usize])
-    }
+    else { assign(l, NOW, middle(innermost_loop(l))) }
 }
 
 fn visit(l: *mut Live, i: u32) {
@@ -175,18 +159,6 @@ fn visit(l: *mut Live, i: u32) {
     if i == (*l).exit { assign(l, AT_EXIT, NOW) }
 }
 
-fn pass(l: *mut Live) {
-    (*l).changed = false
-    (*l).loops = 0
-    (*l).depth = 0
-    clear(l, NOW)
-    var i: u32 = (*(*l).p).n
-    while i > 0 {
-        i = i - 1
-        visit(l, i)
-    }
-}
-
 // ---- the whole way
 
 fn note_zeros(l: *mut Live) {
@@ -201,24 +173,14 @@ fn note_zeros(l: *mut Live) {
     }
 }
 
-fn count_loops(p: *mut prog.Prog) -> usize {
-    var c: usize = 0
-    var i: u32 = 0
-    while i < (*p).n {
-        if prog.ins_op(p, i) == op.OP_LOOP { c = c + 1 }
-        i = i + 1
-    }
-    return c
-}
-
 // p must be verified. mem 0 = out of memory
 fn live_new(p: *mut prog.Prog, s: *mut shape.Shape, exit: u32) -> Live {
     let rows: usize = ((*p).nvars as usize) * 12
     let words: usize = ((*p).nvars as usize) / 32 + 1
-    let bytes: usize = rows + ((LOOPS as usize) + 1 + count_loops(p)) * words * 4
+    let bytes: usize = rows + SETS * words * 4
     let mem: u64 = rt.heap_alloc(bytes)
     var l: Live = Live {
-        p: p, s: s, exit: exit, mem: mem, bytes: bytes, sets: mem + (rows as u64), words: words, loops: 0, depth: 0, number: [0 as u32; 64], changed: true,
+        p: p, s: s, exit: exit, mem: mem, bytes: bytes, sets: mem + (rows as u64), words: words, depth: 0, is_loop: [false; 64],
     }
     if mem == 0 { return l }
     rt.mem_set(mem, 0 as u8, bytes)
@@ -227,7 +189,11 @@ fn live_new(p: *mut prog.Prog, s: *mut shape.Shape, exit: u32) -> Live {
         put(&l, 0, v, UNTOUCHED)
         v = v + 1
     }
-    while l.changed { pass(&l) }
+    var i: u32 = (*p).n
+    while i > 0 {
+        i = i - 1
+        visit(&l, i)
+    }
     note_zeros(&l)
     return l
 }

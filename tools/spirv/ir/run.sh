@@ -37,5 +37,6 @@ mutant leak nest.fi 's/if ((done.leak_cont .*$//'
 mutant rowmajor types.fi 's/if l.row_major { l.step = l.matrix_stride }//'
 mutant fallthrough flow.fi 's/if target != otherwise && !switch.seen_before(m, p, k)/if target != otherwise/'
 mutant dynamic dynamic.fi 's/if mark(f, arg) { changed = true }//'
+mutant specialized specialize.fi 's/if o == 135 { return op.OP_SDIV }/if o == 135 { return op.OP_UDIV }/'
 mutant half pack.fi 's/prog.iconst(p, 0xFFF)/prog.iconst(p, 0x1000)/'
 exit $rc

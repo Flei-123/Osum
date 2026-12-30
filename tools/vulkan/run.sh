@@ -43,7 +43,7 @@ mutate "fill skipped" vkexec.fi 's/if op == vkcmd.OP_FILL { exec_fill(rec) }//'
 gcc -O1 -Wall -o "$D/draw" tools/vulkan/draw.c -ldl && ck "draw client builds" ok || { ck "draw client builds" no; exit 1; }
 mkdir -p "$D/lvpd" "$D/oursd"
 bash tools/vulkan/shaders.sh "$D/spv" && ck "shaders compile" ok || { ck "shaders compile" no; exit 1; }
-CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit blends stencil_ops"
+CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit blends stencil_ops grid blur verts"
 for s in tools/spirv/shaders/*.frag; do CASES="$CASES $(basename "$s" .frag)"; done
 for k in $(seq 0 17); do CASES="$CASES fuikind$k"; done
 WSI_CASES="wsi wsi1 wsi2"
@@ -106,6 +106,8 @@ mutate_draw() { # <name> <file below lib> <sed expression>
     { mutant_verdict "$1" "$d" "$2" "$3" > "$D/verdict$mutants"; rm -rf "$d"; } &
 }
 mutate_draw "render pass load op dropped" vulkan/vkpass.fi 's/rt.st64(r, 4, (rt.ld64(ptab, cidx as usize) >> 32 as u64) \& 0xFF as u64)/rt.st64(r, 4, 0 as u64)/'
+mutate_draw "first workgroup ignored" vulkan/vkdispatch.fi 's/ +% (\*first)\[1\]//'
+mutate_draw "specialization constants ignored" spirv/ir/specialize.fi 's/if number == 0 || .*/if true { return usual }/'
 mutate_draw "clear attachments ignored" vulkan/vkrender.fi 's/if op == vkcmd.OP_CLEAR_ATT .*//'
 mutate_draw "blit flip ignored" vulkan/vkblit.fi 's/if dx1 < dx0 { tx = dx0 - 1 as i64 - x }//'
 mutate_draw "viewport y flipped" gpu/cpu/setup.fi 's/((\*p).y \* back + 1.0)/(1.0 - (*p).y * back)/'
