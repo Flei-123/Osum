@@ -56,7 +56,7 @@ shim_mutant() {
     grep -qF -- "$good" "$m/r.txt" && bad "shim mutant $name still passes the harness" || ok "shim mutant $name caught by the harness"
     rm -rf "$m"
 }
-shim_mutant broken-paint drmrt/kms_client.c 's/return x < kms->width \/ 2 ? COLOR_TL : COLOR_TR;/return x < kms->width \/ 2 ? COLOR_TR : COLOR_TL;/' ok "pixbad=0 guard=0 found=1 modeset=1"
+shim_mutant broken-paint drmrt/kms_card.c 's/return x < width \/ 2 ? COLOR_TL : COLOR_TR;/return x < width \/ 2 ? COLOR_TR : COLOR_TL;/' ok "pixbad=0 guard=0 found=1 modeset=1"
 shim_mutant wrong-panel-pitch drmrt/kms_client.c 's/kms->width, kms->height, kms->pitch)/kms->width, kms->height, kms->pitch + 64)/' ok "paintbad=0"
 shim_mutant panel-not-attached drmrt/kms_client.c 's/kms->attached = k_panel_attach(.*) != 0;/kms->attached = false;/' ok "harness: panel ok attached=1"
 shim_mutant panel-left-attached drmrt/kms_client.c 's/^\tif (kms->attached)/\tif (0)/' ok "harness: panel-exit ok attached=0"

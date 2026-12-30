@@ -1,0 +1,33 @@
+# External monitor on i915: what works and how to test it on the device
+
+State 30.12.2026. Host and QEMU tested only; **not yet run on real hardware**.
+
+## What the code does
+
+- i915 gets the VBT (copy of the firmware's OpRegion), so it creates the Type-C outputs.
+- A connected monitor **mirrors** the built-in panel: same buffer, scaled by the CRTC's plane scaler, aspect ratio kept.
+  While mirroring the pointer is painted into the picture (no hardware cursor).
+- Where the hardware refuses the scaled plane, the monitor shows a four-colour test card instead.
+- Plugging and unplugging at run time sets the outputs up again.
+- Not there yet: extending the desktop, per-output scaling, `/sys/class/drm` connectors and uevents.
+
+## Test (HP first, then Surface)
+
+The change needs a new kernel **and** a new `lkpi-i915` package from the same build (new kernel symbol).
+
+1. Boot with the monitor unplugged. The panel must look as before (size, brightness keys/slider, lid).
+2. Plug the monitor. Read the log: `/bin/grep lkpi: /proc/klog`.
+3. Expected:
+   - `gpu firmware table copied` and no `Failed to find VBIOS tables`
+   - `lkpi: connector DP-1 connected, edid "...", mode WxH` (the port name may differ)
+   - `lkpi: connector DP-1 mirrors the screen, ...`
+4. Unplug, plug again; then boot once with the monitor already plugged.
+
+| Log line | Meaning |
+|---|---|
+| only `eDP-1`, no `DP-`/`HDMI-` line at all | the VBT names no external port, or it was not read |
+| `connector DP-1 disconnected` with a monitor plugged | no hot-plug signal: cable/adapter, or the Type-C firmware did not switch to DP alt mode |
+| `no picture: no usable mode` | EDID could not be read |
+| `mirroring refused (N)` | scaler or bandwidth limit; the test card should be visible |
+
+Abort and reboot to the previous system if the panel stays dark, flickers, or the brightness no longer changes.

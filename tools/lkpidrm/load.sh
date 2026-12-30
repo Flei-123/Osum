@@ -35,6 +35,8 @@ GGTT_FAIL="Failed to map the ggtt page table"
 STOLEN="Intel graphics stolen memory: 32 MiB at 0x7c000000"
 NO_BRIDGE="bridge device not found"
 NO_PICTURE="lkpi: no picture after the display takeover"
+NO_VBT="Failed to find VBIOS tables (VBT)"
+TC_PORT="Port D/TC#1"
 FORMATTED="pa=0x000000004c000000 pad=0x000000004c000000 res=[mem 0x0000006000000000-0x0000006000ffffff] err=-2 hex=14 14 c2 41 plain=1414 end"
 ENOMEM=-12
 # What QEMU's q35 board has at 00:00.0 and 00:1f.0.
@@ -101,6 +103,20 @@ hasnot "$D/r-tgl.txt" "tgl_guc" "tgl: no GuC firmware is asked for"
 hasnot "$D/r-tgl.txt" "tgl_huc" "tgl: no HuC firmware is asked for"
 has "$D/r-tgl.txt" "$FORMATTED" "the shim prints the address, resource, error and hex dump extensions"
 rm -rf "$D/drv"
+
+# The connector list follows the VBT: without one i915 skips the Type-C ports (intel_bios.c init_vbt_missing_defaults),
+# so a monitor on USB-C gets no output at all. The fake PHY never gets ready, which names the port in the log. Counter-proofs: no OpRegion and a broken VBT.
+for kind in vbt rvda badvbt; do
+    timeout 60 "$D/noid" ok tgl "opregion=$kind" "fw=$D/fwdir" > "$D/r-tgl-$kind.txt" 2>&1
+done
+for kind in vbt rvda; do
+    has "$D/r-tgl-$kind.txt" "$TC_PORT" "tgl $kind: i915 creates the Type-C port"
+    hasnot "$D/r-tgl-$kind.txt" "$NO_VBT" "tgl $kind: the VBT is found"
+done
+for r in r-tgl.txt r-tgl-badvbt.txt; do
+    has "$D/$r" "$NO_VBT" "${r%.txt}: counter-proof, no VBT"
+    hasnot "$D/$r" "$TC_PORT" "${r%.txt}: counter-proof, no Type-C port"
+done
 
 python3 -I tools/drvstore/mkpkg.py build "$D/pkg" --name lkpi-i915 --module "$D/m/i915_drv.omod" --requires "$D/m/linuxkpi.omod" \
     --tier compat --rank 5 --rights pci-cfg,mmio,irq,dma,fw --match "pci 1234:11e8" > "$D/pack.txt" 2>&1 && ok "store package built" || { bad "package"; tail -3 "$D/pack.txt"; fin; }

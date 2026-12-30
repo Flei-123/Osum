@@ -15,17 +15,10 @@
 #include <linux/slab.h>
 #include <osum/drmrt.h>
 #include <osum/kmsbuffer.h>
+#include <osum/kmsheads.h>
 #include <osum/osum_if.h>
 
 #define MINORS_SCANNED 64U
-
-/* Test card shown until the kernel's first frame, and what stays when nothing paints: a wrong channel order, pitch or offset is visible at once. */
-#define BORDER 8U
-#define COLOR_TL 0x00FF0000U
-#define COLOR_TR 0x0000FF00U
-#define COLOR_BL 0x000000FFU
-#define COLOR_BR 0x00FFFFFFU
-#define COLOR_BORDER 0x00FFFF00U
 
 struct kms_client {
 	struct drm_client_dev client;
@@ -35,49 +28,43 @@ struct kms_client {
 	u32 height;
 	u32 pitch;
 	bool attached;
+	struct lkpi_kms_heads heads;
+	unsigned long connected;
 };
 
-static u32 card_color(const struct kms_client *kms, u32 x, u32 y)
+/* Puts the kernel's screen on the primary output and commits; an output the hardware refuses must not take the screen down. */
+static int show(struct kms_client *kms, struct drm_mode_set *modeset)
 {
-	if (x < BORDER || y < BORDER || x >= kms->width - BORDER || y >= kms->height - BORDER)
-		return COLOR_BORDER;
-	if (y < kms->height / 2)
-		return x < kms->width / 2 ? COLOR_TL : COLOR_TR;
-	return x < kms->width / 2 ? COLOR_BL : COLOR_BR;
+	int ret;
+
+	modeset->fb = kms->screen.client_buffer->fb;
+	lkpi_kms_heads_fill(&kms->client, &kms->heads, modeset);
+	ret = drm_client_modeset_commit(&kms->client);
+	if (ret) {
+		_printk("lkpi: mode set with all outputs refused (%d), keeping the screen only\n", ret);
+		lkpi_kms_heads_darken(&kms->client, &kms->heads, modeset);
+		ret = drm_client_modeset_commit(&kms->client);
+	}
+	return ret;
 }
 
-static void paint_card(const struct kms_client *kms)
+static int probe_outputs(struct kms_client *kms)
 {
-	u32 x, y;
+	struct drm_mode_config *config = &kms->client.dev->mode_config;
+	int ret = drm_client_modeset_probe(&kms->client, config->max_width, config->max_height);
 
-	for (y = 0; y < kms->height; y++) {
-		volatile u32 *row = (volatile u32 *)(kms->screen.base + y * kms->pitch);
-
-		for (x = 0; x < kms->width; x++)
-			row[x] = card_color(kms, x, y);
-	}
-}
-
-static struct drm_mode_set *first_lit_modeset(struct drm_client_dev *client)
-{
-	struct drm_mode_set *modeset;
-
-	for (modeset = client->modesets; modeset->crtc; modeset++) {
-		if (modeset->mode && modeset->num_connectors)
-			return modeset;
-	}
-	return NULL;
+	kms->connected = lkpi_kms_connected(kms->client.dev);
+	return ret;
 }
 
 static int light_up(struct kms_client *kms)
 {
-	struct drm_mode_config *config = &kms->client.dev->mode_config;
 	struct drm_mode_set *modeset;
-	int ret = drm_client_modeset_probe(&kms->client, config->max_width, config->max_height);
+	int ret = probe_outputs(kms);
 
 	if (ret)
 		return ret;
-	modeset = first_lit_modeset(&kms->client);
+	modeset = lkpi_kms_primary(&kms->client);
 	if (!modeset)
 		return -ENODEV;
 	kms->width = modeset->mode->hdisplay;
@@ -87,16 +74,51 @@ static int light_up(struct kms_client *kms)
 	if (ret)
 		return ret;
 	kms->pitch = kms->screen.client_buffer->fb->pitches[0];
-	modeset->fb = kms->screen.client_buffer->fb;
-	ret = drm_client_modeset_commit(&kms->client);
+	ret = show(kms, modeset);
 	if (ret)
 		return ret;
 	ret = lkpi_kms_buffer_map(&kms->client, &kms->screen);
 	if (!ret)
 		ret = lkpi_intel_front_writes(&kms->client, kms->screen.client_buffer->gem);
-	if (!ret)
-		paint_card(kms);
+	if (!ret) {
+		lkpi_kms_paint_card(kms->screen.base, kms->pitch, kms->width, kms->height);
+		lkpi_kms_heads_paint(&kms->client, &kms->heads);
+	}
 	return ret;
+}
+
+/* The cursor plane exists on the screen's CRTC only, a mirror would miss the pointer: then the kernel paints it instead. */
+static void mirror_and_point(struct kms_client *kms, const struct drm_mode_set *modeset)
+{
+	if (!lkpi_kms_mirror(&kms->client, modeset, kms->screen.client_buffer->fb))
+		lkpi_kms_cursor_attach(&kms->client, kms->crtc);
+}
+
+/* Plug and unplug: the screen keeps its buffer and mode, only the other outputs are set up anew. */
+static int kms_client_hotplug(struct drm_client_dev *client)
+{
+	struct kms_client *kms = container_of(client, struct kms_client, client);
+	struct drm_mode_set *modeset;
+	int ret;
+
+	if (lkpi_kms_connected(client->dev) == kms->connected)
+		return 0;
+	lkpi_kms_heads_destroy(&kms->heads);
+	ret = probe_outputs(kms);
+	modeset = ret ? NULL : lkpi_kms_primary(client);
+	if (!modeset || modeset->mode->hdisplay != kms->width || modeset->mode->vdisplay != kms->height) {
+		_printk("lkpi: hotplug ignored, the screen's output is gone or changed its mode\n");
+		return 0;
+	}
+	lkpi_kms_cursor_detach();
+	kms->crtc = modeset->crtc;
+	ret = show(kms, modeset);
+	if (!ret) {
+		lkpi_kms_heads_paint(client, &kms->heads);
+		mirror_and_point(kms, modeset);
+	}
+	lkpi_kms_report(client);
+	return 0;
 }
 
 static void kms_client_free(struct kms_client *kms)
@@ -104,6 +126,7 @@ static void kms_client_free(struct kms_client *kms)
 	lkpi_kms_cursor_detach();
 	if (kms->attached)
 		(void)k_panel_detach();
+	lkpi_kms_heads_destroy(&kms->heads);
 	lkpi_kms_buffer_destroy(&kms->screen);
 	drm_client_release(&kms->client);
 	kfree(kms);
@@ -116,6 +139,7 @@ static void kms_client_unregister(struct drm_client_dev *client)
 
 static const struct drm_client_funcs kms_client_funcs = {
 	.unregister = kms_client_unregister,
+	.hotplug = kms_client_hotplug,
 };
 
 static int kms_client_setup(struct drm_device *dev)
@@ -131,6 +155,7 @@ static int kms_client_setup(struct drm_device *dev)
 		return ret;
 	}
 	ret = light_up(kms);
+	lkpi_kms_report(&kms->client);
 	if (ret) {
 		_printk("lkpi: modeset failed %d\n", ret);
 		kms_client_free(kms);
@@ -143,7 +168,7 @@ static int kms_client_setup(struct drm_device *dev)
 		kms_client_free(kms);
 		return -EBUSY;
 	}
-	lkpi_kms_cursor_attach(&kms->client, kms->crtc);
+	mirror_and_point(kms, lkpi_kms_primary(&kms->client));
 	drm_client_register(&kms->client);
 	return 0;
 }

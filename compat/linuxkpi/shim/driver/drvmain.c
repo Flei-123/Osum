@@ -22,6 +22,11 @@ static unsigned long long read_chipset(unsigned long long devfn, unsigned long l
 	return k_platcfg_read(devfn, offset);
 }
 
+static unsigned long long copy_firmware_table(unsigned long long phys, unsigned long long size, void *dst)
+{
+	return k_gpu_opregion(phys, size, dst);
+}
+
 static int claim_display(const char *driver)
 {
 	int rc = k_display_claim(lkpi_kernel_state(), driver) ? 0 : -EBUSY;
@@ -71,6 +76,7 @@ int lkpi_module_init(u64 state)
 	lkpi_pci_test_id(LKPI_TEST_PCI_ID);
 #endif
 	lkpi_pci_chipset_window(read_chipset);
+	lkpi_table_copy_window(copy_firmware_table);
 	lkpi_pci_display_hooks(&display_hooks);
 	report_chipset();
 	lkpi_intel_stolen_reserve();

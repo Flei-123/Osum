@@ -1,4 +1,5 @@
 #include "lkpi.h"
+#include "lkpi_common.h"
 
 #define CLAIM_MAX 16
 #define MAPPING_MAX 8
@@ -144,8 +145,58 @@ struct resource *devm_request_mem_region(struct device *dev, resource_size_t sta
 	return __request_region(&iomem_resource, start, n, name, 0);
 }
 
+/* Firmware tables lie outside every BAR, so ioremap refuses them; the kernel hands a graphics driver a copy instead. */
+#define TABLE_COPY_MAX 4
+#define TABLE_SIZE_MAX (64 * 1024)
+
+static lkpi_table_copy_fn table_copy_hook;
+static void *table_copies[TABLE_COPY_MAX];
+
+void lkpi_table_copy_window(lkpi_table_copy_fn copy)
+{
+	table_copy_hook = copy;
+}
+
+static void *firmware_table_copy(resource_size_t offset, size_t size)
+{
+	unsigned int i;
+	void *copy;
+
+	if (!table_copy_hook || !size || size > TABLE_SIZE_MAX)
+		return NULL;
+	for (i = 0; i < TABLE_COPY_MAX && table_copies[i]; i++)
+		;
+	if (i == TABLE_COPY_MAX)
+		return NULL;
+	copy = kzalloc(size, GFP_KERNEL);
+	if (copy && !table_copy_hook(offset, size, copy)) {
+		kfree(copy);
+		return NULL;
+	}
+	table_copies[i] = copy;
+	return copy;
+}
+
+static bool release_table_copy(const void *addr)
+{
+	unsigned int i;
+
+	for (i = 0; i < TABLE_COPY_MAX; i++) {
+		if (addr && table_copies[i] == addr) {
+			kfree(table_copies[i]);
+			table_copies[i] = NULL;
+			return true;
+		}
+	}
+	return false;
+}
+
 void *memremap(resource_size_t offset, size_t size, unsigned long flags)
 {
+	void *copy = firmware_table_copy(offset, size);
+
+	if (copy)
+		return copy;
 	if (flags & MEMREMAP_WC)
 		return (void *)ioremap_wc(offset, size);
 	if (flags & MEMREMAP_WB)
@@ -155,5 +206,6 @@ void *memremap(resource_size_t offset, size_t size, unsigned long flags)
 
 void memunmap(void *addr)
 {
-	iounmap((volatile void __iomem *)addr);
+	if (!release_table_copy(addr))
+		iounmap((volatile void __iomem *)addr);
 }

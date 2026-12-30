@@ -14,6 +14,9 @@ struct pci_dev;
 typedef unsigned long long (*lkpi_chipset_read_t)(unsigned long long devfn, unsigned long long offset);
 void lkpi_pci_platform_attach(struct pci_dev *bound);
 void lkpi_pci_chipset_window(lkpi_chipset_read_t read);
+typedef unsigned long long (*lkpi_table_copy_fn)(unsigned long long phys, unsigned long long size, void *dst);
+/* Same reason as the chipset window: only the DRM entry names k_gpu_opregion. */
+void lkpi_table_copy_window(lkpi_table_copy_fn copy);
 bool lkpi_pci_is_platform(const struct pci_dev *dev);
 u32 lkpi_pci_platform_dword(unsigned int devfn, unsigned int offset);
 

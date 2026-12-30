@@ -94,7 +94,7 @@ lkpi_link_harness() {
 	objcopy --redefine-sym module_init=driver_module_init --redefine-sym module_exit=driver_module_exit "$2" "$3.drv.o"
 	"$LKPI_CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror "-I$inc" \
 		compat/linuxkpi/hosttest/harness.c compat/linuxkpi/hosttest/fake_gc.c compat/linuxkpi/hosttest/fake_frames.c \
-		compat/linuxkpi/hosttest/fake_ports.c compat/linuxkpi/hosttest/fake_intel.c compat/linuxkpi/hosttest/fake_fwstore.c \
+		compat/linuxkpi/hosttest/fake_ports.c compat/linuxkpi/hosttest/fake_intel.c compat/linuxkpi/hosttest/fake_opregion.c compat/linuxkpi/hosttest/fake_fwstore.c \
 		compat/linuxkpi/hosttest/format_report.c compat/linuxkpi/hosttest/fake_files.c compat/linuxkpi/hosttest/gem_paths.c compat/linuxkpi/hosttest/gem_leak.c \
 		"$3.kpi.o" "$3.drv.o" -o "$3"
 }
