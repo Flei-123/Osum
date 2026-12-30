@@ -14,7 +14,7 @@ One row per feature: name, mode bit (= the old boot word, still the manual "on")
 | `dc` | `intelgpudc` | auto | ran clean on the Surface (dc5 counts) |
 | `vbl` | `intelgpuvbl` | auto | QEMU gate `intelgpukernel` clean; not measured on a device yet |
 | `xhcirpm` | `xhcirpm` | auto | QEMU gate `xhcipm` clean; not measured on a device yet |
-| `s2idle` | `s2idleon` | experimental | the TCO watchdog is paused while the machine sleeps, a sleep hang is not caught yet |
+| `s2idle` | `s2idleon` | experimental | watchdog armed during sleep, confirmed by a lid or power button wake; not proven on a device yet |
 | `pkgnodemote` | `pkgnodemote` | experimental | never measured |
 | `pmcltrign` | `pmcltrign` | experimental | never measured |
 | `probe` | - | experimental | test feature of the gate, crashes on purpose (`featbomb=`) |
@@ -58,4 +58,4 @@ Limits: a power cut right after arming looks like a hang and costs a strike (two
 - Settings page "Hardware features" with a button (needs the settings ids gate; `/proc/features` and `/tmp/feat.retry` are the interface for now).
 - Run-time hooks exist for the GPU only (flip/vblank timeouts, vbl fallback). xhcirpm, standby and the package C-state words have none; they rely on the boot-level ladder.
 - Device test: nothing here was run on the Surface (offline). The first boots after the OTA arm `psr`, then `dc`, `vbl`, `xhcirpm` one per boot.
-- Standby: milestone is `MS_EVENT` (one complete sleep cycle calls `feat.ok_event`); stays experimental until a sleep hang is caught.
+- Standby: milestone is `MS_EVENT` (one complete sleep cycle calls `feat.ok_event`); stays experimental until a wake is proven on a real device.
