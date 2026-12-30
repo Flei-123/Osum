@@ -1,4 +1,4 @@
-#include "lkpi.h"
+#include "heap_blocks.h"
 
 #define ARENA_MAX 64
 #define ARENA_FRAMES 64ULL
@@ -7,14 +7,8 @@
 #define BIG_ARENA_FRAMES 512ULL
 #define FRAME_BYTES 4096ULL
 #define RUN_FRAMES_MAX 1024ULL
-#define BLOCK_ALIGN 16ULL
-#define SPLIT_MIN 32ULL
 
-struct block {
-	u64 size;
-	u64 used;
-};
-
+/* Runs of the kernel. A slot keeps its number, blocks know it; base 0 = nothing there. */
 struct arena {
 	u64 base;
 	u64 frames;
@@ -22,120 +16,89 @@ struct arena {
 
 static struct arena arenas[ARENA_MAX];
 static unsigned int arena_count;
+/* An arena that is empty stays until a second one is: the next job wants it back. Slot + 1, 0 = none. */
+static unsigned int spare;
 
-static u64 arena_end(const struct arena *a)
+static unsigned int free_slot(void)
 {
-	return a->base + a->frames * FRAME_BYTES;
+	unsigned int i;
+
+	for (i = 0; i < ARENA_MAX && arenas[i].base; i++)
+		;
+	return i;
 }
 
-static struct block *block_next(const struct block *b)
+static u64 run_from_kernel(u64 *frames)
 {
-	return (struct block *)((u64)b + b->size);
-}
+	u64 base = 0;
 
-static struct block *find_free(const struct arena *a, u64 need)
-{
-	struct block *b = (struct block *)a->base;
-
-	while ((u64)b < arena_end(a)) {
-		if (b->size < sizeof(*b))
-			return NULL;
-		if (!b->used && b->size >= need)
-			return b;
-		b = block_next(b);
+	if (arena_count >= SMALL_ARENAS && *frames < BIG_ARENA_FRAMES && (base = k_frames(BIG_ARENA_FRAMES))) {
+		*frames = BIG_ARENA_FRAMES;
+		return base;
 	}
-	return NULL;
+	if (*frames < ARENA_FRAMES)
+		*frames = ARENA_FRAMES;
+	return k_frames(*frames);
 }
 
-static void *take(struct block *b, u64 need)
-{
-	if (b->size - need >= SPLIT_MIN) {
-		struct block *rest = (struct block *)((u64)b + need);
-
-		rest->size = b->size - need;
-		rest->used = 0;
-		b->size = need;
-	}
-	b->used = 1;
-	return b + 1;
-}
-
-static void coalesce(const struct arena *a)
-{
-	struct block *b = (struct block *)a->base;
-
-	while ((u64)b < arena_end(a)) {
-		struct block *next;
-
-		if (b->size < sizeof(*b))
-			return;
-		next = block_next(b);
-		if (!b->used && (u64)next < arena_end(a) && !next->used)
-			b->size += next->size;
-		else
-			b = next;
-	}
-}
-
-static bool arena_is_empty(const struct arena *a)
-{
-	const struct block *b = (const struct block *)a->base;
-
-	return !b->used && b->size == a->frames * FRAME_BYTES;
-}
-
-static struct block *grow_arena(u64 need)
+static bool grow(u64 need)
 {
 	u64 frames = (need + FRAME_BYTES - 1) / FRAME_BYTES;
+	unsigned int slot = free_slot();
 	u64 base;
-	struct block *b;
 
-	if (arena_count == ARENA_MAX) {
+	if (slot == ARENA_MAX) {
 		_printk("lkpi: kmalloc %lu: arenas exhausted\n", (unsigned long)need);
-		return NULL;
+		return false;
 	}
-	base = 0;
-	if (arena_count >= SMALL_ARENAS && frames < BIG_ARENA_FRAMES && (base = k_frames(BIG_ARENA_FRAMES)))
-		frames = BIG_ARENA_FRAMES;
-	if (!base) {
-		if (frames < ARENA_FRAMES)
-			frames = ARENA_FRAMES;
-		base = k_frames(frames);
-	}
+	base = run_from_kernel(&frames);
 	if (!base) {
 		_printk("lkpi: kmalloc %lu: no frames\n", (unsigned long)need);
-		return NULL;
+		return false;
 	}
-	arenas[arena_count].base = base;
-	arenas[arena_count].frames = frames;
+	arenas[slot] = (struct arena){ base, frames };
 	arena_count++;
-	b = (struct block *)base;
-	b->size = frames * FRAME_BYTES;
-	b->used = 0;
-	return b;
+	heap_blocks_add_run((void *)base, frames * FRAME_BYTES, slot);
+	return true;
+}
+
+static void drop(unsigned int slot)
+{
+	heap_blocks_drop_run((void *)arenas[slot].base);
+	k_frames_free(arenas[slot].base, arenas[slot].frames);
+	arenas[slot].base = 0;
+	arena_count--;
+}
+
+static void note_empty(unsigned int slot)
+{
+	if (spare && spare != slot + 1)
+		drop(slot);
+	else
+		spare = slot + 1;
 }
 
 void *kmalloc(size_t size, gfp_t flags)
 {
-	u64 need;
-	unsigned int i;
-	struct block *b;
+	struct heap_block *b;
+	u32 need;
 
 	(void)flags;
 	if (size == 0)
 		size = 1;
-	if (size > RUN_FRAMES_MAX * FRAME_BYTES - sizeof(struct block)) {
+	if (size > RUN_FRAMES_MAX * FRAME_BYTES - sizeof(*b)) {
 		_printk("lkpi: kmalloc %lu too large\n", (unsigned long)size);
 		return NULL;
 	}
-	need = ALIGN((u64)size + sizeof(struct block), BLOCK_ALIGN);
-	for (i = 0; i < arena_count; i++) {
-		b = find_free(&arenas[i], need);
-		if (b)
-			return take(b, need);
-	}
-	b = grow_arena(need);
-	return b ? take(b, need) : NULL;
+	need = ALIGN((u64)size + sizeof(*b), HEAP_BLOCK_ALIGN);
+	b = heap_blocks_take(need);
+	if (!b && grow(need))
+		b = heap_blocks_take(need);
+	if (!b)
+		return NULL;
+	if (spare == b->run + 1U)
+		spare = 0;
+	return b + 1;
 }
 
 void *kzalloc(size_t size, gfp_t flags)
@@ -154,10 +117,10 @@ void *kcalloc(size_t count, size_t size, gfp_t flags)
 	return kzalloc(count * size, flags);
 }
 
-/* Usable bytes of an allocation: the block rounds the request up to BLOCK_ALIGN, drivers may use all of it. */
+/* Usable bytes of an allocation: the block rounds the request up to HEAP_BLOCK_ALIGN, drivers may use all of it. */
 size_t ksize(const void *ptr)
 {
-	return ptr ? ((const struct block *)ptr - 1)->size - sizeof(struct block) : 0;
+	return ptr ? ((const struct heap_block *)ptr - 1)->size - sizeof(struct heap_block) : 0;
 }
 
 void *krealloc(void *ptr, size_t size, gfp_t flags)
@@ -184,43 +147,29 @@ void *krealloc(void *ptr, size_t size, gfp_t flags)
 
 void kfree(const void *ptr)
 {
-	struct block *b;
-	unsigned int i;
+	struct heap_block *b = (struct heap_block *)ptr - 1;
+	bool whole = false;
 
-	if (!ptr || lkpi_pages_free(ptr))
+	if (!ptr || (!((u64)ptr % FRAME_BYTES) && lkpi_pages_free(ptr)))
 		return;
-	b = (struct block *)ptr - 1;
-	for (i = 0; i < arena_count; i++) {
-		if ((u64)b < arenas[i].base || (u64)b >= arena_end(&arenas[i]))
-			continue;
-		if (!b->used) {
-			_printk("lkpi: double free %p\n", ptr);
-			return;
-		}
-		b->used = 0;
-		coalesce(&arenas[i]);
-		if (i != 0 && arena_is_empty(&arenas[i])) {
-			k_frames_free(arenas[i].base, arenas[i].frames);
-			arenas[i] = arenas[arena_count - 1];
-			arena_count--;
-		}
-		return;
-	}
-	_printk("lkpi: free of unknown pointer %p\n", ptr);
+	if (!heap_block_is_known(b))
+		_printk("lkpi: free of unknown pointer %p\n", ptr);
+	else if (!heap_blocks_give(b, &whole))
+		_printk("lkpi: double free %p\n", ptr);
+	else if (whole)
+		note_empty(b->run);
 }
 
 size_t lkpi_heap_used(void)
 {
 	size_t total = lkpi_pages_used();
+	const struct heap_block *b;
 	unsigned int i;
 
-	for (i = 0; i < arena_count; i++) {
-		const struct block *b = (const struct block *)arenas[i].base;
-
-		while ((u64)b < arena_end(&arenas[i]) && b->size >= sizeof(*b)) {
-			if (b->used)
+	for (i = 0; i < ARENA_MAX; i++) {
+		for (b = (const struct heap_block *)arenas[i].base; b; b = heap_block_behind(b)) {
+			if (heap_block_is_used(b))
 				total += b->size;
-			b = block_next(b);
 		}
 	}
 	return total;
@@ -230,8 +179,13 @@ void lkpi_heap_release(void)
 {
 	unsigned int i;
 
-	for (i = 0; i < arena_count; i++)
-		k_frames_free(arenas[i].base, arenas[i].frames);
-	arena_count = 0;
 	lkpi_pages_release();
+	heap_blocks_forget();
+	for (i = 0; i < ARENA_MAX; i++) {
+		if (arenas[i].base)
+			k_frames_free(arenas[i].base, arenas[i].frames);
+		arenas[i].base = 0;
+	}
+	arena_count = 0;
+	spare = 0;
 }

@@ -254,12 +254,140 @@ static void oversized_refused(void)
 	check(lkpi_alloc_aligned(64, 64) == NULL, "an unsupported alignment is refused");
 }
 
+#define MIXED 4000
+#define ROUNDS 60000
+#define PAIRS 2000
+
+static u8 *mixed[MIXED];
+static u32 mixed_bytes[MIXED];
+static u32 seed = 1;
+
+static u32 next_random(void)
+{
+	seed = seed * 1664525u + 1013904223u;
+	return seed >> 8;
+}
+
+/* Mostly the small objects of a driver, now and then something large. */
+static u32 random_size(void)
+{
+	u32 r = next_random();
+
+	return r % 50 ? 1 + r % 700 : 1 + r % 90000;
+}
+
+static bool holds(const u8 *p, u32 bytes, u8 value)
+{
+	return p[0] == value && p[bytes / 2] == value && p[bytes - 1] == value;
+}
+
+/* Every object keeps what was written into it, whatever comes and goes beside it, and in the end the heap is in one piece. */
+static void objects_come_and_go(void)
+{
+	size_t before = lkpi_heap_used();
+	bool kept = true;
+	u32 i, k;
+
+	for (i = 0; i < ROUNDS; i++) {
+		k = next_random() % MIXED;
+		if (mixed[k]) {
+			kept = kept && holds(mixed[k], mixed_bytes[k], (u8)k);
+			kfree(mixed[k]);
+			mixed[k] = NULL;
+			continue;
+		}
+		mixed_bytes[k] = random_size();
+		mixed[k] = kmalloc(mixed_bytes[k], 0);
+		kept = kept && mixed[k] && ksize(mixed[k]) >= mixed_bytes[k];
+		if (mixed[k])
+			memset(mixed[k], (u8)k, mixed_bytes[k]);
+	}
+	for (k = 0; k < MIXED; k++) {
+		kept = kept && (!mixed[k] || holds(mixed[k], mixed_bytes[k], (u8)k));
+		kfree(mixed[k]);
+		mixed[k] = NULL;
+	}
+	check(kept, "objects of all sizes keep their content while others come and go");
+	check(lkpi_heap_used() == before, "all of them are given back");
+}
+
+static void neighbours_grow_together(void)
+{
+	u32 frames = 0;
+	void *part[4], *whole;
+	u32 i;
+
+	lkpi_heap_release();
+	for (i = 0; i < 4; i++)
+		part[i] = kmalloc(60000, 0);
+	frames = frames_open;
+	kfree(part[0]);
+	kfree(part[2]);
+	kfree(part[1]);
+	whole = kmalloc(180000, 0);
+	check(whole && frames_open == frames, "three free blocks side by side serve a request of their total size");
+	kfree(whole);
+	kfree(whole);
+	check(double_free_reports == 2, "a second free of an object is reported once");
+	kfree(part[3]);
+}
+
+static u64 cycles(void)
+{
+	u32 low, high;
+
+	__asm__ volatile("lfence; rdtsc" : "=a"(low), "=d"(high));
+	return (u64)high << 32 | low;
+}
+
+/* The best of a few rounds: the machine does other things, too. */
+static u64 cost_of_pairs(void)
+{
+	u64 best = ~0ULL;
+	u32 round, i;
+
+	for (round = 0; round < 20; round++) {
+		u64 from = cycles();
+
+		for (i = 0; i < PAIRS; i++)
+			kfree(kmalloc(64 + i % 256, 0));
+		from = cycles() - from;
+		best = from < best ? from : best;
+	}
+	return best;
+}
+
+/* A GPU driver keeps ten thousand objects and makes dozens per job. */
+static void cost_does_not_grow(void)
+{
+	u64 alone, crowded;
+	u32 i;
+
+	lkpi_heap_release();
+	alone = cost_of_pairs();
+	for (i = 0; i < MIXED; i++)
+		mixed[i] = kmalloc(200, 0);
+	for (i = 0; i < MIXED; i += 2) {
+		kfree(mixed[i]);
+		mixed[i] = NULL;
+	}
+	crowded = cost_of_pairs();
+	check(crowded < alone * 8, "an object costs the same beside thousands of others");
+	for (i = 0; i < MIXED; i++) {
+		kfree(mixed[i]);
+		mixed[i] = NULL;
+	}
+}
+
 int main_entry(void)
 {
 	settle();
 	rx_ring_footprint();
 	ax201_mix();
 	reuse_and_double_free();
+	neighbours_grow_together();
+	objects_come_and_go();
+	cost_does_not_grow();
 	blocks_naturally_aligned();
 	oversized_refused();
 	exhaustion_unwinds();

@@ -66,7 +66,7 @@ shim_mutant removed-abi-check-probe src/pci.c 's/k_abi() != OSUM_ABI/0/' abi2 "d
 shim_mutant ioremap-attr-dropped src/resource.c 's/return ioremap_attr(phys, size, OSUM_IOREMAP_WC);/return ioremap_attr(phys, size, OSUM_IOREMAP_UC);/' ok "harness: memtype ok wc=1 wcmap=1"
 shim_mutant ioremap-cache-ignores-attr src/resource.c 's/if (m->attr == attr \&\& phys/if (phys/' ok "harness: memtype ok wc=1 wcmap=1"
 shim_mutant pgprot-wc-uncached src/memtype.c 's/with_cache_bits(prot, LKPI_PGPROT_WC)/with_cache_bits(prot, LKPI_PGPROT_UC)/' ok "protwc=111"
-shim_mutant heap-release-leak src/heap.c 's/^\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0 windows=0"
+shim_mutant heap-release-leak src/heap.c 's/^\t\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0 windows=0"
 # Header inlines (list splice/rotate, atomic64, vma/mm helpers): the check passes on the real headers, every mutant must fail it.
 inline_check() { # include-dir out -> exit code of the check binary
     "$CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror \
