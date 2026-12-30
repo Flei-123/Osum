@@ -2,8 +2,8 @@
 profile kernel
 
 export {
-    bind, task_reset, task_files, task_release, task_zombie, process_dead, shm_demand, read_at, read_at_wide, write_at, swap_file,
-    H_TASK_RESET, H_TASK_FILES, H_TASK_RELEASE, H_TASK_ZOMBIE, H_PROCESS_DEAD, H_SHM_DEMAND, H_READ_AT, H_READ_AT_WIDE, H_WRITE_AT, H_SWAP_FILE
+    bind, task_reset, task_files, task_release, task_zombie, process_dead, shm_demand, file_fault, read_at, read_at_wide, write_at, swap_file, prefetch,
+    H_TASK_RESET, H_TASK_FILES, H_TASK_RELEASE, H_TASK_ZOMBIE, H_PROCESS_DEAD, H_SHM_DEMAND, H_READ_AT, H_READ_AT_WIDE, H_WRITE_AT, H_SWAP_FILE, H_PREFETCH, H_FILE_FAULT
 }
 
 const H_TASK_RESET: u64 = 0
@@ -16,9 +16,11 @@ const H_WRITE_AT: u64 = 6
 const H_SWAP_FILE: u64 = 7
 const H_TASK_ZOMBIE: u64 = 8
 const H_PROCESS_DEAD: u64 = 9
-const H_COUNT: u64 = 10
+const H_PREFETCH: u64 = 10
+const H_FILE_FAULT: u64 = 11
+const H_COUNT: u64 = 12
 
-static mut table: [u64; 10] = [0 as u64; 10]
+static mut table: [u64; 12] = [0 as u64; 12]
 
 fn bind(slot: u64, handler: u64) {
     if slot < H_COUNT {
@@ -72,12 +74,30 @@ fn shm_demand(state: u64, cur: u64, page: u64, err: u64) -> u64 {
     return call(state, cur, page, err)
 }
 
+// The handler of fs/mapfault: 0 = not a file marker, 1 = resolved, 2 = beyond the end of the file (SIGBUS).
+fn file_fault(state: u64, cur: u64, addr: u64, err: u64) -> u64 {
+    let handler: u64 = table[H_FILE_FAULT as usize]
+    if handler == 0 {
+        return 0
+    }
+    let call: fn(u64, u64, u64, u64) -> u64 = handler as fn(u64, u64, u64, u64) -> u64
+    return call(state, cur, addr, err)
+}
+
 fn read_at(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
     return fire_io(H_READ_AT, state, ino, off, dst, len)
 }
 
 fn read_at_wide(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
     return fire_io(H_READ_AT_WIDE, state, ino, off, dst, len)
+}
+
+fn prefetch(state: u64, ino: u64, off: u64, len: u64) {
+    let handler: u64 = table[H_PREFETCH as usize]
+    if handler != 0 {
+        let call: fn(u64, u64, u64, u64) = handler as fn(u64, u64, u64, u64)
+        call(state, ino, off, len)
+    }
 }
 
 fn write_at(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {

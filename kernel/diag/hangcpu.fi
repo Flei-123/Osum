@@ -17,6 +17,7 @@ import pwr.pmon
 import diag.cmdopt
 import diag.crash
 import lib.ksymtab
+import libc.cpuid
 import libc.regio
 
 export {
@@ -45,6 +46,7 @@ const MSR_EVTSEL0: u64 = 0x186
 const MSR_AMD_EVTSEL0: u64 = 0xC0010000
 const MSR_AMD_CTR0: u64 = 0xC0010004
 const AMD_EBX: u64 = 0x68747541
+const PMU_LEAF: u64 = 0xA
 const AMD_WIDTH: u64 = 48
 const AMD_VERSION: u64 = 1
 const EVT_AMD_CYCLES: u64 = 0x530076
@@ -146,6 +148,8 @@ fn snap(state: u64, c: u64, frame: u64) {
     __atomic_swap((&s_taken[c as usize]) as u64 as *mut u64, 0, 1)
 }
 
+// Never embedded: tools/kstack/README.md.
+#[no_inline]
 fn snap_here(state: u64, c: u64) {
     if c >= NCPU {
         return
@@ -324,38 +328,12 @@ fn say_serial(state: u64) {
     }
 }
 
-fn cpuid_a(reg: u64) -> u64 {
-    var v: u64 = 0
-    if reg == 0 {
-        asm("push rbx\nxor ecx, ecx\ncpuid\npop rbx", in("rax") 0xA, out("rax") & v,
-            clobber("rcx"), clobber("rdx"))
-    } else {
-        asm("push rbx\nxor ecx, ecx\ncpuid\nmov rax, rbx\npop rbx", in("rax") 0xA,
-            out("rax") & v, clobber("rcx"), clobber("rdx"))
-    }
-    return v & 0xFFFFFFFF
-}
-
-fn cpuid_max() -> u64 {
-    var v: u64 = 0
-    asm("push rbx\nxor ecx, ecx\ncpuid\npop rbx", in("rax") 0, out("rax") & v,
-        clobber("rcx"), clobber("rdx"))
-    return v & 0xFFFFFFFF
-}
-
-fn cpuid_vendor_ebx() -> u64 {
-    var v: u64 = 0
-    asm("push rbx\nxor ecx, ecx\ncpuid\nmov rax, rbx\npop rbx", in("rax") 0, out("rax") & v,
-        clobber("rcx"), clobber("rdx"))
-    return v & 0xFFFFFFFF
-}
-
 fn probe_intel() -> bool {
-    if cpuid_max() < 0xA {
+    if cpuid.max_leaf() < PMU_LEAF {
         return false
     }
-    let a: u64 = cpuid_a(0)
-    let b: u64 = cpuid_a(1)
+    let a: u64 = cpuid.eax(PMU_LEAF, 0)
+    let b: u64 = cpuid.ebx(PMU_LEAF, 0)
     let ver: u64 = a & 0xFF
     let ncnt: u64 = (a >> 8) & 0xFF
     let width: u64 = (a >> 16) & 0xFF
@@ -369,7 +347,7 @@ fn probe_intel() -> bool {
 }
 
 fn probe_amd(state: u64) -> bool {
-    if cpuid_vendor_ebx() != AMD_EBX {
+    if cpuid.ebx(0, 0) != AMD_EBX {
         return false
     }
     if !msr.wr(state, MSR_AMD_EVTSEL0, 0) || !msr.wr(state, MSR_AMD_CTR0, 0) {

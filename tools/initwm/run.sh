@@ -51,13 +51,23 @@ bash tools/mkfsfi/mkfs.sh build "$T/a.img" $BLOCKS /bin/ /etc/ /run/ /var/ /var/
     $spec "/etc/inittab=$T/inittab@644:0:0" "/etc/ziel=$T/ziel@644:0:0" "/run/autostart.done=$T/stale@644:0:0" \
     "/apps/wm.osp/bin/hello=$T/hello.elf@644:0:0" "/apps/wm.osp/INITTAB=$T/bundle-inittab@644:0:0" > "$T/mkfs.txt" 2>&1 && ok "image" || { bad "mkfs"; tail -3 "$T/mkfs.txt"; }
 
+KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
+
+# The screen keeps the kernel running: without it the boot ends by itself, in a race with init. Runs until init's last
+# marker, a kernel that never starts init runs for BOOT_LIMIT seconds.
+BOOT_LIMIT=60
 run_case() {
     cp "$T/a.img" "$T/live-$1.img"
-    timeout 120 qemu-system-x86_64 -kernel "$T/$2.img" -m 256 \
-        -append "osum wmshell nokbd nosched noproc nofs noring3" \
+    qemu-system-x86_64 "${KVM[@]}" -kernel "$T/$2.img" -m 512 \
+        -append "osum wmshell gfx nokbd nosched noproc nofs noring3" \
         -serial "file:$T/$1.txt" -display none -no-reboot \
-        -drive "file=$T/live-$1.img,format=raw,if=ide,index=0" \
-        -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
+        -drive "file=$T/live-$1.img,format=raw,if=ide,index=0" >/dev/null 2>&1 &
+    local qemu=$! deadline=$((SECONDS + BOOT_LIMIT))
+    while kill -0 "$qemu" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ] && ! grep -aq 'BUNDLE-ALIVE' "$T/$1.txt" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill "$qemu" 2>/dev/null
+    wait "$qemu" 2>/dev/null
     rm -f "$T/live-$1.img"
 }
 
@@ -69,6 +79,7 @@ has "INITTAB service ran" "WMINIT-ALIVE" "$T/new.txt"
 has "bundle INITTAB drop-in ran, 0644 binary made executable by init" "BUNDLE-ALIVE" "$T/new.txt"
 hasnt "stale /run marker was cleared at boot" "STALEMARK" "$T/new.txt"
 run_case old old
+has "old kernel booted to the end" "kernel: done" "$T/old.txt"
 hasnt "COUNTER-PROOF old kernel: init never starts under wmshell" "WMINIT-ALIVE" "$T/old.txt"
 
 echo

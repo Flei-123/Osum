@@ -254,7 +254,7 @@ if [ -s "$SHOTS/40-von-der-platte.png" ]; then
 else
     bad "no frame of the desktop on the disk"
 fi
-if grep -qaE '(osum|wm): rootpart=|rootsel: (ahci|ide|nvme)[a-z]* -- WURZEL' "$OUT/start.txt"; then
+if grep -qaE '(osum|wm): rootpart=|rootsel: (ahci|ide|nvme)[a-z]* -- ROOT' "$OUT/start.txt"; then
     ok "the kernel finds its root on the disk: $(grep -aoE 'rootpart=[0-9]+ +first=[0-9]+ +blocks=[0-9]+|rootsel: [a-z]+ -- ROOT, blocks=[0-9]+ +first=[0-9]+' "$OUT/start.txt" | head -1)"
 else
     bad "the kernel finds no root partition"

@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What the last start of an Intel card went through: phases, register snapshots and firmware error tables for
+// /proc/wlan, /proc/wlanpoll and /proc/wlanirq.
+profile kernel
+
+import bus.pci
+import drv.net.wlan.iwl.iwl_xport
+import lib.kstate
+import lib.kstate.ksproc
+import wlan.iwl_diag
+import wlan.iwl_diag_fe
+import wlan.iwl_fwerr
+import wlan.iwl_probe
+import wlan.iwl_pwr
+
+export {
+    record, reset, active, now_ms, text, more_text, irq_text, step, mark, bad, watch, watched_bdf, unwatch, pci_window,
+    take_snaps, alive_result, alive_snap, fw_tables, pm_capture, bed_gp_store, bed_gp_known, bed_gp
+}
+
+const CFG_COMMAND: u64 = 0x04
+
+static mut diag_d: iwl_diag.Diag = iwl_diag.Diag {
+    phase: 0, failed_at: 0, armed: 0, init_alive: 0, rt_alive: 0, err: 0, hw_rev: 0, rf_id: 0, fw_ver: 0, fw_size: 0,
+    nvm_state: 0, nvm_bytes: 0, nvm_secs: 0, calib_n: 0, pg_n: 0, pg_last: 0, pg_rc: 0, calib_bytes: 0, replayed: 0, cp_seen: 0, cp_bytes: 0, cp_max: 0, cp_drops: 0, cp_bad: 0, cp_rc: 0, cp_plen: 0, cp_type: 0, cp_dlen: 0, cp_skip: 0, cp_skip_type: 0, cp_skip_len: 0, cp_hex: [0 as u8; 32], last_cmd: 0, last_notif: 0, send_rc: 0, send_cmd: 0, lm: iwl_diag_fe.FeCopy { state: 0, ptr: 0, w: [0; 7] }, um: iwl_diag_fe.FeCopy { state: 0, ptr: 0, w: [0; 7] },
+    cmds: 0, notifs: 0, rx_head: 0, tx_head: 0, seen: 0, t: [0; 10], fw_name: [0 as u8; 64], fw_sha: [0 as u8; 32],
+    step: 0, fail_step: 0, snapped: 0, regs: [0; 8], fh_sec: 0, fh_chunks: 0, fh_bytes: 0, fh_valid: 0, fh_dst: 0, fh_phys: 0, fh_cnt: 0, snapped2: 0, regs2: [0; 8], pci_valid: 0, pci_cmd: 0, pci_bar: 0, pci_size: 0, own_valid: 0, own_hwif: 0, own_mbox: 0, own_rc: 0, alive_valid: 0, alive: [0; 16], pm_valid: 0, pm: [0; 16], tr_valid: 0, tr: [0; 192], rx_valid: 0, rx: [0; 26], x2_valid: 0, x2: [0; 136], poll_valid: 0, poll: [0; 360], irq_valid: 0, irq: [0; 48], ipoll_valid: 0, ipoll: [0; 320], miss: [0 as u8; 64]
+}
+
+// The card whose registers a snapshot reads; only valid while it is being started.
+static mut snap_p: u64 = 0
+static mut snap_bdf: u64 = 0
+static mut snap_bar: u64 = 0
+static mut snap_bar_size: u64 = 0
+static mut alive_seen: u64 = 0
+static mut bed_gp_val: u64 = 0
+static mut bed_gp_set: u64 = 0
+
+fn record() -> *mut iwl_diag.Diag { return &diag_d }
+
+fn reset() {
+    diag_d = iwl_diag.diag_new()
+    alive_seen = 0
+    unwatch()
+}
+
+fn now_ms(state: u64) -> u64 {
+    return kstate.get(state, ksproc.TICKS) * 10
+}
+
+#[allow_escape]
+fn watch(p: *mut iwl_probe.Probe) { snap_p = p as u64 }
+
+fn watched_bdf() -> u64 { return snap_bdf }
+
+fn unwatch() {
+    snap_p = 0
+    snap_bdf = 0
+}
+
+fn pci_window(bdf: u64, bar: u64, size: u64) {
+    snap_bdf = bdf
+    snap_bar = bar
+    snap_bar_size = size
+    iwl_diag.diag_pci(&diag_d, pci.cfg_read16(bdf, CFG_COMMAND), bar, size)
+}
+
+fn alive_result(seen: u64) { alive_seen = seen }
+
+fn alive_snap(p: *mut iwl_probe.Probe, img_code: u64, secs1: u64, secs2: u64) {
+    var ra: [u64; 16] = [0 as u64; 16]
+    iwl_pwr.snap_alive(p, (&ra[0]) as u64)
+    ra[7] = alive_seen
+    ra[12] = img_code
+    ra[13] = secs1
+    ra[14] = secs2
+    iwl_diag.diag_alive(&diag_d, (&ra[0]) as u64)
+}
+
+fn text(buf: u64, cap: u64) -> u64 {
+    return iwl_diag.diag_render(&diag_d, buf, cap)
+}
+
+fn more_text(buf: u64, cap: u64) -> u64 {
+    return iwl_diag.diag_more(&diag_d, buf, cap)
+}
+
+fn irq_text(buf: u64, cap: u64) -> u64 {
+    return iwl_diag.diag_irq_text(&diag_d, buf, cap)
+}
+
+fn bed_gp_store(v: u64) {
+    bed_gp_val = v
+    bed_gp_set = 1
+}
+
+fn bed_gp_known() -> bool {
+    return bed_gp_set != 0
+}
+
+fn bed_gp() -> u64 {
+    return bed_gp_val
+}
+
+fn pm_capture(buf: u64) {
+    iwl_diag.diag_pm(&diag_d, buf)
+}
+
+fn active() -> bool {
+    return diag_d.phase != iwl_diag.PH_IDLE
+}
+
+fn step(state: u64, ph: u64) {
+    iwl_diag.diag_phase(&diag_d, ph, now_ms(state))
+}
+
+fn mark(st: u64) {
+    iwl_diag.diag_mark(&diag_d, st)
+}
+
+fn bad(state: u64, code: i64) {
+    if diag_d.phase == iwl_diag.PH_FAILED { return }
+    if diag_d.snapped == 0 { take_snaps() }
+    iwl_diag.diag_fail(&diag_d, code, now_ms(state))
+}
+
+fn take_snaps() {
+    if snap_p != 0 { snap_registers(snap_p as *mut iwl_probe.Probe) }
+    if snap_bdf != 0 { iwl_diag.diag_pci(&diag_d, pci.cfg_read16(snap_bdf, CFG_COMMAND), snap_bar, snap_bar_size) }
+}
+
+fn snap_registers(p: *mut iwl_probe.Probe) {
+    var rg: [u64; 8] = [0 as u64; 8]
+    iwl_pwr.snap_regs(p, (&rg[0]) as u64)
+    iwl_diag.diag_snap(&diag_d, (&rg[0]) as u64)
+    var rf: [u64; 8] = [0 as u64; 8]
+    iwl_pwr.snap_fh(p, (&rf[0]) as u64)
+    iwl_diag.diag_snap2(&diag_d, (&rf[0]) as u64)
+    iwl_diag.diag_own(&diag_d, (*p).own_hwif, (*p).own_mbox, (*p).own_rc)
+}
+
+fn fw_tables(x: *mut iwl_xport.XCtx) {
+    var buf: [u64; 8] = [0 as u64; 8]
+    if snap_p != 0 {
+        iwl_xport.xp_capture(x)
+        let lm: *mut iwl_fwerr.FwErr = iwl_xport.xp_fwerr(x)
+        iwl_xport.xp_words(lm, (&buf[0]) as u64)
+        iwl_diag.diag_tables(&diag_d, 0, iwl_fwerr.fwerr_ptr(lm), iwl_fwerr.fwerr_count(lm) != 0, (&buf[0]) as u64)
+        let um: *mut iwl_fwerr.FwErr = iwl_xport.xp_umac(x)
+        iwl_xport.xp_words(um, (&buf[0]) as u64)
+        iwl_diag.diag_tables(&diag_d, 1, iwl_fwerr.fwerr_ptr(um), iwl_fwerr.fwerr_count(um) != 0, (&buf[0]) as u64)
+    }
+    take_snaps()
+}

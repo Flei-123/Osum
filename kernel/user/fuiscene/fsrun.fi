@@ -16,6 +16,7 @@ import fuiscene.fsdraw
 import fuiscene.fsedit
 import fuiscene.fsedpix
 import fuiscene.fsfocus
+import fuiscene.fshold
 import fuiscene.fslang
 import fuiscene.fspop
 import fuiscene.fsshape
@@ -52,6 +53,7 @@ import fui.widget
 import fui.textbuf
 import fuiscene.fsrunbase
 import fuiscene.page.pageframe
+import fuiscene.page.panetone
 import fuiscene.page.pagesheet
 import fuiscene.fsmode
 
@@ -234,22 +236,6 @@ fn start(build: fn()) -> bool {
     return true
 }
 
-static mut repress_k: u64 = 0
-
-fn repress_apply() {
-    fsdraw.hover_reapply(fscore.wirt())
-    if repress_k == 0 {
-        return
-    }
-    let pn: usize = scene.scene_find_id(fscore.sc(), repress_k as u32)
-    repress_k = 0
-    if pn != scene.SCENE_NONE && fsbase.S.s_mx >= fscore.node_x(pn) && fsbase.S.s_mx < fscore.node_x(pn) + fscore.node_w(pn)
-        && fsbase.S.s_my >= fscore.node_y(pn) && fsbase.S.s_my < fscore.node_y(pn) + fscore.node_h(pn) {
-
-        let _rp: u32 = fuiwirt.host_pointer_down(fscore.wirt(), fsbase.S.s_mx as f64, fsbase.S.s_my as f64, fuiwirt.BTN_LEFT)
-    }
-}
-
 static mut tiny_key: u64 = 0
 
 fn open_root_scroll(r: usize) {
@@ -310,12 +296,7 @@ fn rebuild() {
         return
     }
     let fk: u64 = fscore.focus_key()
-
-    var pk: u64 = 0
-    let pr: usize = control.panel_pressed(fuiwirt.host_panel(fscore.wirt()))
-    if pr != control.NOBODY && pr < scene.scene_count(fscore.sc()) {
-        pk = scene.node_id(fscore.sc(), pr) as u64
-    }
+    let held: fshold.Held = fshold.keep()
     scene.scene_reset(fscore.sc())
     fsdefault.clear()
     uimotion.enter_reset(fsbase.S.s_builds + 1)
@@ -379,9 +360,7 @@ fn rebuild() {
             control.panel_set_focus(fuiwirt.host_panel(fscore.wirt()), n)
         }
     }
-    if pk != 0 {
-        repress_k = pk
-    }
+    fshold.give_back(held)
     fsrulecap.report_build(refused_before)
     fsbase.S.s_builds = fsbase.S.s_builds + 1
     fsbase.S.s_stale = false
@@ -414,7 +393,6 @@ fn repaint_now() {
     }
     paint()
     let _c: u32 = fuiwirt.host_after_layout(fscore.wirt())
-    repress_apply()
 }
 
 fn tab(parent: usize, text: u64, key: u64, on: bool) -> usize {
@@ -622,15 +600,25 @@ fn text_drag(x: u64, y: u64) {
 
 // A busy system merges the last moves of a drag into the release: without this step the drag ends short of the pointer.
 // A pressed table row is left out, its move would start drag and drop after the button is already up.
-fn drag_to_release(w: *mut fuiwirt.Host, x: u64, y: u64) {
-    fsbase.S.s_mx = x
-    fsbase.S.s_my = y
-    let _c: u32 = fuiwirt.host_pointer_move(w, x as f64, y as f64)
-    fsctl.im_move(x, y)
-    text_drag(x, y)
+fn drag_to_release(w: *mut fuiwirt.Host, ev: *mut fuiapp.Ev) {
+    fsbase.S.s_mx = (*ev).x
+    fsbase.S.s_my = (*ev).y
+    let _c: u32 = fuiwirt.host_pointer_move(w, (*ev).at_x as f64, (*ev).at_y as f64)
+    fsctl.im_move((*ev).x, (*ev).y)
+    text_drag((*ev).x, (*ev).y)
     if fsbase.rs_k != fsbase.NO_SLOT || fsbase.S.s_ct_sbk != fsbase.NO_SLOT {
-        let _k: u64 = fsdraw.ct_move(x, y, 1)
+        let _k: u64 = fsdraw.ct_move((*ev).x, (*ev).y, 1)
     }
+}
+
+// fUi mixes a running transition as an opaque colour (render.anim_bg_of), which turns the translucent colours of a toned
+// pane into solid boxes. Page elements keep their opacity in the style and may animate.
+fn bind_transitions() {
+    if panetone.worn() && !pagesheet.on() {
+        anim.transreg_unbind(fscore.transreg(), fuiapp.ctx())
+        return
+    }
+    anim.transreg_bind(fscore.transreg(), fuiapp.ctx())
 }
 
 fn paint() {
@@ -653,7 +641,7 @@ fn paint() {
     if pagesheet.on() && pageframe.outdated() {
         rebuild()
     }
-    anim.transreg_bind(fscore.transreg(), fuiapp.ctx())
+    bind_transitions()
     anim.transreg_new_frame(fscore.transreg())
     fuiapp.frame_begin()
     fsfocus.sync_ring()
@@ -680,7 +668,6 @@ fn paint() {
         fsctl.dlg_paint()
     }
     tip_paint()
-    fscore.plates()
     fuiapp.frame_end()
     fuiwirt.host_painted(fscore.wirt())
     if entering {
@@ -927,8 +914,7 @@ fn pump() -> u64 {
         } else if ev.kind == fuiapp.EV_MOVE {
             fsctl.im_move(ev.x, ev.y)
             fsbase.hov_in = true
-            let _c: u32 = fuiwirt.host_pointer_move(w, ev.x as f64,
-                ev.y as f64)
+            let _c: u32 = fuiwirt.host_pointer_move(w, ev.at_x as f64, ev.at_y as f64)
             fsbase.S.s_mx = ev.x
             fsbase.S.s_my = ev.y
             if fsbase.S.s_dlg_open {
@@ -1031,7 +1017,7 @@ fn pump() -> u64 {
             hit = KEY_DROP
         } else if ev.kind == fuiapp.EV_UP {
             if ev.x != fsbase.S.s_mx || ev.y != fsbase.S.s_my {
-                drag_to_release(w, ev.x, ev.y)
+                drag_to_release(w, &ev)
             }
             fsbase.S.s_mdown = false
             fsedit.release()
@@ -1050,8 +1036,7 @@ fn pump() -> u64 {
                 fsbase.S.s_hov_row = fsbase.HEAD_ROW
                 fscore.touch()
             }
-            let _c: u32 = fuiwirt.host_pointer_up(w, ev.x as f64,
-                ev.y as f64, fuiwirt.BTN_LEFT)
+            let _c: u32 = fuiwirt.host_pointer_up(w, ev.at_x as f64, ev.at_y as f64, fuiwirt.BTN_LEFT)
         } else if ev.kind == fuiapp.EV_KEY {
 
             fsbase.S.s_kseq = fsbase.S.s_kseq + 1
@@ -1211,7 +1196,6 @@ fn pump() -> u64 {
     if fuiwirt.host_dirty(w) {
         paint()
         let _c: u32 = fuiwirt.host_after_layout(w)
-        repress_apply()
     }
     return hit
 }
@@ -1493,6 +1477,7 @@ fn segmented(parent: usize, key0: u64, names: u64, stride: u64, n: u64, sel: u64
                 fsctl.set_grow(b, 1)
             }
             scene.node_set_draw(fscore.sc(), b, i + sel * 256 + n * 65536, fsdraw.draw_segment)
+            fscore.own_label(b)
         }
         i = i + 1
     }
@@ -1513,11 +1498,11 @@ fn canvas2(parent: usize, key: u64, w: u64, h: u64,
     return i
 }
 
-// A canvas2 whose custom painter draws a panel-radius plate (cards): the node adopts the panel radius so the generic
-// hover fill follows the plate's arc (see fsshape.fi), and its focus ring is drawn above the plate.
+// A canvas2 whose custom painter draws a panel-radius plate (cards): the focus ring is drawn above the plate.
 fn canvas2_panel(parent: usize, key: u64, w: u64, h: u64,
     draw: fn(u64, u64, u64, u64, u64)) -> usize {
-    let i: usize = canvas2(parent, key, w, h, draw)
+    // flat: a button plate under a translucent card adds up to a second, lighter layer of glass
+    let i: usize = canvas2_flat(parent, key, w, h, draw)
     if i != fsbase.NONE {
         scene.node_set_draw(fscore.sc(), i, key, fsdraw.draw_c2_panel)
         fsshape.adopt_panel(i)

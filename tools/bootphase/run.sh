@@ -9,7 +9,10 @@ trap 'for f in "$D"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; don
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-export STICK_IMG=${BOOTPHASE_STICK:?BOOTPHASE_STICK=<osum-usb.img>}
+. tools/lib/stick-img.sh
+STICK_IMG=${BOOTPHASE_STICK:-}
+need_stick_img "$D" || exit 1
+export STICK_IMG
 export KERNEL=${BOOTPHASE_KERNEL:?BOOTPHASE_KERNEL=<osum.mb>}
 osb_prepare "$D" || { echo "bootphase: prepare failed"; exit 1; }
 

@@ -293,20 +293,76 @@ fn mem_operand(a: u64, b: u64, nr: u64, size: u64) {
         fasemit.oops_word((&t[0]) as u64, i, w)
         return
     }
-    var j2: u64 = gap_gone(w, b)
+    let base: u64 = rg & 255
+    var at: u64 = gap_gone(w, b)
+    var sib: u64 = 0
+    if at < b && fasemit.at(at) == 43 {
+        let first: u64 = gap_gone(at + 1, b)
+        let end: u64 = word_end(first, b)
+        if reg_of(first, end) != 0xFFFF {
+            at = gap_gone(end, b)
+            sib = index_byte(base, first, end, at, b)
+            if at < b && fasemit.at(at) == 42 {
+                at = gap_gone(word_end(gap_gone(at + 1, b), b), b)
+            }
+        }
+    }
     var d: u64 = 0
-    if j2 < b && fasemit.at(j2) != 93 {
-        let vz: u64 = fasemit.at(j2)
-        j2 = gap_gone(j2 + 1, b)
-        let ze: u64 = word_end(j2, b)
-        let v: u64 = imm_von(j2, ze)
-        if vz == 45 {
+    if at < b && (fasemit.at(at) == 43 || fasemit.at(at) == 45) {
+        let minus: bool = fasemit.at(at) == 45
+        at = gap_gone(at + 1, b)
+        let end: u64 = word_end(at, b)
+        let v: u64 = imm_von(at, end)
+        if minus {
             d = 0 -% v
         } else {
             d = v
         }
+        at = gap_gone(end, b)
     }
-    set(nr, fasbase.K_MEM, rg & 255, size, rg & 255, d, 0, 0, 0)
+    // Anything left over used to be dropped and the wrong address got encoded without a word.
+    if at >= b || fasemit.at(at) != 93 {
+        var t: [u8; 28] = "cannot encode this address\0\0"
+        fasemit.oops_word((&t[0]) as u64, a, b)
+        return
+    }
+    set(nr, fasbase.K_MEM, base, size, base, d, 0, 0, 0)
+    if nr == 0 {
+        fasbase.sib0 = sib
+    } else {
+        fasbase.sib1 = sib
+    }
+}
+
+// The SIB byte for `[base + index*scale]`; `star` is where `*scale` may follow. Index r8..r15 would need
+// REX.X, which no caller emits, so it is refused like rsp (not encodable as an index).
+fn index_byte(base: u64, a: u64, e: u64, star: u64, b: u64) -> u64 {
+    let rg: u64 = reg_of(a, e)
+    let index: u64 = rg & 255
+    var scale: u64 = 1
+    if star < b && fasemit.at(star) == 42 {
+        let n: u64 = gap_gone(star + 1, b)
+        scale = imm_von(n, word_end(n, b))
+    }
+    var shift: u64 = 4
+    if scale == 1 {
+        shift = 0
+    }
+    if scale == 2 {
+        shift = 1
+    }
+    if scale == 4 {
+        shift = 2
+    }
+    if scale == 8 {
+        shift = 3
+    }
+    if (rg >> 8) != 8 || index >= 8 || index == 4 || shift == 4 {
+        var t: [u8; 28] = "cannot encode this index\0\0\0\0"
+        fasemit.oops_word((&t[0]) as u64, a, e)
+        return 0
+    }
+    return fasbase.HAS_SIB | (shift << 6) | (index << 3) | (base & 7)
 }
 
 fn set(nr: u64, k: u64, r: u64, s: u64, bb: u64, d: u64, p: u64,
@@ -318,6 +374,7 @@ fn set(nr: u64, k: u64, r: u64, s: u64, bb: u64, d: u64, p: u64,
         fasbase.b0 = bb
         fasbase.d0 = d
         fasbase.p0 = p
+        fasbase.sib0 = 0
         fasbase.n0 = na
         fasbase.e0 = ne
         return
@@ -328,6 +385,7 @@ fn set(nr: u64, k: u64, r: u64, s: u64, bb: u64, d: u64, p: u64,
     fasbase.b1 = bb
     fasbase.d1 = d
     fasbase.p1 = p
+    fasbase.sib1 = 0
     fasbase.n1 = na
     fasbase.e1 = ne
 }
@@ -390,9 +448,18 @@ fn modrm_mem(reg: u64, wo: u64) {
         fasemit.emit32((target -% (fasemit.hier() + 4 + fasbase.after_disp)) & 0xFFFFFFFF)
         return
     }
-    fasemit.emit(0x80 | ((reg & 7) << 3) | (basisreg & 7))
-    if (basisreg & 7) == 4 {
-        fasemit.emit(0x24)
+    var sib: u64 = fasbase.sib0
+    if wo == 1 {
+        sib = fasbase.sib1
+    }
+    if sib != 0 {
+        fasemit.emit(0x80 | ((reg & 7) << 3) | 4)
+        fasemit.emit(sib & 255)
+    } else {
+        fasemit.emit(0x80 | ((reg & 7) << 3) | (basisreg & 7))
+        if (basisreg & 7) == 4 {
+            fasemit.emit(0x24)
+        }
     }
     fasemit.emit32(disp & 0xFFFFFFFF)
 }

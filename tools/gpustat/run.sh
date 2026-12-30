@@ -16,6 +16,8 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
+. tools/lib/kernellink.sh
 PROGS="sh ls cat echo id whoami sleep wc true false seq svc init ps kill reboot shutdown cp rm mkdir mount odbd"
 BLOCKS=16384
 ODBC="python3 -I $ROOT/tools/odbc/odbc.py"
@@ -49,10 +51,7 @@ build_kernel() { # srcroot out.mb
       for f in boot isr switch smp hv; do as --64 -o "$w/$f.o" "kernel/arch/x86_64/$f.s" 2>/dev/null || exit 1; done
       FIRNLIB="$src/lib" "$FIRNC" kernel/kmain.fi -o "$w/k.o" >"$w/e" 2>&1 \
           && FIRNLIB="$src/lib" "$FIRNC" kernel/uprog.fi -o "$w/u.o" >>"$w/e" 2>&1 || { head -8 "$w/e"; exit 1; }
-      ld -n -T kernel/kernel.ld --defsym=KERNEL_MAIN="_F0.kernel_main" --defsym=KERNEL_TRAP="_F0.trap__entry" \
-          --defsym=KERNEL_SYSCALL="_F0.sys__entry" --defsym=KERNEL_TASK_MAIN="_F0.tasks__main" \
-          --defsym=KERNEL_USER_START="_F0.proccopy__user_start" --defsym=KERNEL_AP_MAIN="_F0.smp__ap_main" \
-          --defsym=USER_MAIN="_F0.u_enter" -o "$w/k.elf" "$w/boot.o" "$w/isr.o" "$w/switch.o" "$w/smp.o" "$w/hv.o" \
+      kernel_link kernel/kernel.ld "_F0." "$w/k.elf" "$w" \
           "$w/k.o" "$w/u.o" 2>"$w/ld.err" || { head -5 "$w/ld.err"; exit 1; }
       objcopy -O elf32-i386 "$w/k.elf" "$out" 2>/dev/null )
 }
@@ -73,7 +72,7 @@ done
 # kernel of origin/main without /proc/gpu (counter-proof)
 if [ ! -f "$B/kold.mb" ]; then
     mkdir -p "$TMPD/old"
-    git archive "${GPUSTAT_OLD_REF:-386703691}" kernel lib 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
+    old_tree "${GPUSTAT_OLD_REF:-386703691}" "$TMPD/old" kernel lib 2>/dev/null
     build_kernel "$TMPD/old" "$B/kold.mb" >"$TMPD/old.err" 2>&1 || { bad "old kernel does not compile"; head -5 "$TMPD/old.err"; }
 fi
 ok "built (kernel $(stat -c%s "$B/k0.mb") octets)"

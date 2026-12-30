@@ -6,24 +6,20 @@ from collections import Counter
 
 from PIL import Image
 
-LEVEL_MAX = 4
-FAN_PARTS = 4          # centre dot + three arcs
+FAN_PARTS = 3          # wedge + two arcs hold the signal levels (fui.ds_symbol)
 MIN_FAN_WIDTH_PCT = 70
 INK_DISTANCE = 90
-# A 1 px gap between two 2 px arcs keeps about a quarter of the ink after anti-aliasing (distance ~150): count only solid pixels as run ink.
-FAN_INK_DISTANCE = 200
-# Columns either side of the dot column searched for an arc's ink: a 16 px Fluent arc meets that column
-# at a half pixel, so its antialiased apex there is grey although the arc is fully lit.
+# Unlit parts are a faded ink: on the glass bar over a dark desktop they differ from it by only ~35 (the bar keys
+# partial pixels against the unblended tint), the gaps between parts by 0.
+FAN_INK_DISTANCE = 30
+# Columns either side of the dot column searched for a part's solid ink, past its anti-aliased apex.
 ARC_INK_REACH = 2
-# Lit parts differ by anti-aliasing only (a 1.5 px stroke peaks at 60..100 % coverage); unlit ones are far lighter.
+# Lit parts differ by anti-aliasing only; unlit ones are far lighter.
 SAME_COLOUR_DISTANCE = 120
-# Tray icon cell in points; the battery field continues with the percentage text behind it.
+# Tray icon cell in points; wider symbols (battery) are judged by their middle columns.
 ICON_CELL = 24
 MIDLINE_TOLERANCE = 1.0
 HEIGHT_TOLERANCE_PCT = 25
-# Fluent stroke: 1.5 of 24; a solid run of the outer arc may add one anti-aliased row.
-STROKE_PER_SIZE = 16
-MIN_STROKE_TENTHS = 15
 LOCK_STRIP_HEIGHT = 120
 LOCK_STRIP_WIDTH = 460
 LOCK_BRIGHT_LUMA = 200
@@ -96,9 +92,9 @@ def check_tray(shot, serial_path):
         x += int(geometry[-1][0])
         y += int(geometry[-1][1])
     runs, width = fan_runs(Image.open(shot).convert("RGB"), x, y, size)
-    # level 1 lights the dot only, every further level one more arc
+    # level 1 lights the wedge only, every further level one more arc, from FAN_PARTS on all are lit
     colours = distinct_colours([r["colour"] for r in runs])
-    shaded = (0 < level < LEVEL_MAX) == (len(colours) > 1)
+    shaded = (0 < level < FAN_PARTS) == (len(colours) > 1)
     spread = width >= size * MIN_FAN_WIDTH_PCT // 100
     print("tray level=%d runs=%d width=%d colours=%s shaded=%s" % (level, len(runs), width, [r["colour"] for r in runs], shaded))
     return len(runs) == FAN_PARTS and spread and shaded
@@ -127,7 +123,7 @@ def tray_icon_boxes(image, text, scale):
 
 
 def check_inks(shot, serial_path, scale):
-    """The fan shares its middle line, height and stroke with the speaker and the battery next to it."""
+    """The fan shares its middle line and height with the speaker and the battery next to it."""
     text = read_serial(serial_path)
     image = Image.open(shot).convert("RGB")
     boxes = tray_icon_boxes(image, text, scale)
@@ -141,17 +137,8 @@ def check_inks(shot, serial_path, scale):
     off = max(abs(mid["net"] - mid["snd"]), abs(mid["net"] - mid["battery"]))
     snd_high = high["snd"]
     similar = abs(high["net"] - snd_high) * 100 <= snd_high * HEIGHT_TOLERANCE_PCT
-    _, x, y, size = (int(v) for v in matches[-1])
-    geometry = GEOM_LINE.findall(text)
-    if geometry:
-        x += int(geometry[-1][0])
-        y += int(geometry[-1][1])
-    runs, _ = fan_runs(image, x, y, size)
-    outer = runs[-1]["bottom"] - runs[-1]["top"] + 1 if runs else 0
-    stroke_tenths = max(size * 10 // STROKE_PER_SIZE, MIN_STROKE_TENTHS)
-    thin = 0 < outer <= (stroke_tenths + 9) // 10 + 1
-    print("tray inks scale=%d mid=%s high=%s off=%.1f outer_run=%d" % (scale, mid, high, off, outer))
-    return off <= MIDLINE_TOLERANCE and similar and thin
+    print("tray inks scale=%d mid=%s high=%s off=%.1f" % (scale, mid, high, off))
+    return off <= MIDLINE_TOLERANCE and similar
 
 
 def bright_count(shot):

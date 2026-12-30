@@ -16,9 +16,12 @@ import wlan.iwl_txresp
 import libc.octets
 import libc.regio
 
-export { XCtx, xp_last_cmd, xp_last_len, xp_last_w0, xp_bad_cmd, xp_bad_status, xp_last_err, xp_sent, xp_rx_drops, xp_phy_drops, xp_dq_on, xp_dq_sent, xp_dq_reclaimed, xp_dq_blocked, xp_dq_scanned, xp_dq_peak, xp_dq_wr, xp_dq_rd, xp_fw_dead, xp_uerr_ptr, xp_fwerr, xp_txresp, xp_umac, xp_capture, xp_words, xctx_new, xctx_fast, xport_make, tr_submit, tr_poll, E_XP_NOCQ }
+export { XCtx, xp_last_cmd, xp_last_len, xp_last_w0, xp_bad_cmd, xp_bad_status, xp_last_err, xp_sent, xp_rx_drops, xp_phy_drops, xp_dq_on, xp_dq_sent, xp_dq_reclaimed, xp_dq_blocked, xp_dq_scanned, xp_dq_peak, xp_dq_wr, xp_dq_rd, xp_fw_dead, xp_uerr_ptr, xp_fwerr, xp_txresp, xp_umac, xp_capture, xp_words, xctx_new, xctx_fast, xport_make, tr_submit, tr_poll, xp_now, E_XP_NOCQ, E_XP_FLUSH }
 
 const E_XP_NOCQ: i64 = -80
+const E_XP_FLUSH: i64 = -81
+// IWL_FLUSH_WAIT_MS of Linux.
+const FLUSH_WAIT_MS: u64 = 2000
 const CMD_ADD_STA_KEY: u64 = 0x17
 const STA_SUCCESS: u64 = 1
 const PEND_CAP: u64 = 4096
@@ -95,6 +98,23 @@ fn xp_send(ctx: u64, a: u64, n: u64) -> i64 {
     if r >= 8 { (*x).last_w0 = regio.read32_at((*x).pend, 4) }
     note_sta_status(x, r)
     if octets.ld8(a, 0) == iwl_fwcaps.CMD_SCD_QUEUE_CFG { scd_track(cq, a, n) }
+    if octets.ld8(a, 0) == iwl_mvm_txq.CMD_TXPATH_FLUSH { return wait_flushed(x, cq) }
+    return 0
+}
+
+// The firmware answers the flush command first and hands the flushed frames back afterwards, as TX responses. The
+// queue may close only when all of them are back.
+fn wait_flushed(x: *mut XCtx, cq: *mut iwl_cmdq.Cq) -> i64 {
+    let t0: u64 = xp_now(x as u64)
+    var spins: u64 = 0
+    while iwl_cmdq.cq_dq_inflight(cq) != 0 {
+        let expired: bool = spins >= iwl_cmdq.CQ_WAIT_CMD || xp_now(x as u64) - t0 >= FLUSH_WAIT_MS
+        if expired || !iwl_cmdq.cq_pump(cq, (*x).p as *mut iwl_probe.Probe) {
+            (*x).last_err = E_XP_FLUSH
+            return E_XP_FLUSH
+        }
+        spins = spins + 1
+    }
     return 0
 }
 

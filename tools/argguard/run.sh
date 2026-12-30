@@ -59,6 +59,25 @@ else
     bad "counter-proof: a monitor command that does not wait was not caught"
 fi
 
+# Two needs of many gates have one shared way each (tools/lib); a private copy fails only in a full run.
+# bootreg/stick.sh is exempt: it works on the files of a real stick, which no build can stand in for.
+private_copy() {
+    grep -rnE --include='*.sh' --exclude-dir=argguard --exclude-dir=lib --exclude=stick.sh \
+        'STICK_IMG:\?|^[^#]*git archive [^|]*\| *tar ' "$1"
+}
+if private_copy tools > "$work/private.log"; then
+    bad "use need_stick_img (lib/stick-img.sh) and old_tree (lib/oldtree.sh)"
+    head -20 "$work/private.log"
+else
+    ok "stick images and old trees come from tools/lib"
+fi
+printf 'git archive HEAD | tar -x -C "$D"\n' > "$work/copy.sh"
+if private_copy "$work/copy.sh" > /dev/null; then
+    ok "counter-proof: a private old-tree unpack is caught"
+else
+    bad "counter-proof: a private old-tree unpack was not caught"
+fi
+
 # The shell behaviour the rule rests on, without touching any file.
 if [ "$(bash -c 'x=$(echo "${1:?}"); echo went-on' 2>/dev/null)" = went-on ]; then
     ok "inside \$( ) the check does not stop the script"

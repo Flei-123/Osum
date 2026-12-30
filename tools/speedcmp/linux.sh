@@ -11,6 +11,9 @@ mkdir -p "$OUT"
 LIBC=$(resolve_musl_libc) || { echo "linux: no musl libc.so" >&2; exit 1; }
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 
+# rounds.sh boots many times: a prepared directory saves unpacking Debian for every boot. Boots use snapshot=on, so it stays clean.
+P=${SPEED_LINUX_PREP:-$W}
+prepare() {
 qemu-img convert -O raw "$IMG" "$W/d.raw" || exit 1
 read -r START SIZE < <(sfdisk -d "$W/d.raw" | awk '/type=4F68BCE3/ {gsub(",","",$4); gsub(",","",$6); print $4, $6}')
 [ -n "${START:-}" ] || { echo "linux: root partition not found" >&2; exit 1; }
@@ -51,12 +54,16 @@ if [ -s "$W/speedonly" ]; then
     printf 'rm /etc/speedonly\nwrite %s /etc/speedonly\n' "$W/speedonly" | debugfs -w -f - "$W/root.ext4" > /dev/null 2>&1
 fi
 [ -s "$W/vmlinuz" ] && [ -s "$W/initrd" ] || { echo "linux: kernel/initrd dump failed" >&2; exit 1; }
-echo "linux kernel: $KERNEL_FILE" > "$OUT/linux-kernel.txt"
+echo "linux kernel: $KERNEL_FILE" > "$W/linux-kernel.txt"
+[ "$P" = "$W" ] || mv "$W/root.ext4" "$W/vmlinuz" "$W/initrd" "$W/linux-kernel.txt" "$P/" || exit 1
+}
+[ -s "$P/linux-kernel.txt" ] || { mkdir -p "$P"; prepare; }
+cp "$P/linux-kernel.txt" "$OUT/linux-kernel.txt"
 
-drive_args "$LINUX_DRIVE" "$W/root.ext4" ,snapshot=on || exit 1
+drive_args "$LINUX_DRIVE" "$P/root.ext4" ,snapshot=on || exit 1
 CPU_FAIL=0
 for i in $(seq 1 "$SPEED_RUNS"); do
-    timeout "$SPEED_BOOT_TIMEOUT" qemu-system-x86_64 "${SPEED_KVM[@]}" -smp "$SPEED_SMP" -m "$SPEED_MEM" -kernel "$W/vmlinuz" -initrd "$W/initrd" \
+    timeout "$SPEED_BOOT_TIMEOUT" qemu-system-x86_64 "${SPEED_KVM[@]}" -smp "$SPEED_SMP" -m "$SPEED_MEM" -kernel "$P/vmlinuz" -initrd "$P/initrd" \
         -append "root=$DRIVE_ROOT rw rootfstype=ext4 console=ttyS0 quiet panic=1 init=/usr/bin/speedinit${LINUX_WORDS:+ $LINUX_WORDS}" \
         "${DRIVE_ARGS[@]}" -display none -no-reboot -nographic -serial "file:$OUT/linux-$i.raw" -monitor none -net none > /dev/null 2>&1
     echo "linux run $i rc=$?" >&2

@@ -30,6 +30,9 @@ SELFUPDATE stage 2 (docs/SELFUPDATE.md):
                 checks the hash, and swaps them into /bin together with the kernel trial.
                 Files in subdirectories are absolute-path entries: DIR/apps/x.osp/start -> /apps/x.osp/start
                 (allowed roots: apps etc usr/share lib; at most 60 characters).
+--drivers DIR   driver packages built from the same checkout (tools/ota/driver_packages.py); a device
+                renews the ones it already has, together with the kernel:
+                  sysfile <TAB> driver <TAB> sha256 <TAB> octets <TAB> f<count>-d<n>-<file> <TAB> <path> <TAB> <package>
 --links FILE    one `syslink <TAB> <dest> <TAB> /bin/<name>` line per line "<dest> /bin/<name>" of FILE: after
                 the swap <dest> is a second name (hard link) of the new /bin file.
 --gz            gzip transport (r1246): also publish <file>.gz of the kernel and of every overlay file
@@ -55,6 +58,7 @@ import gzip, hashlib, io, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import driver_packages  # noqa: E402
 import sysapp_rows  # noqa: E402
 import listdoc  # noqa: E402
 import publish as vf  # noqa: E402
@@ -130,7 +134,8 @@ def main():
         raise SystemExit(__doc__)
     img, feed, chan = a[0], a[1], a[2]
     opt = {"--bund": None, "--key": None, "--count": None, "--min-from": "0", "--notes": None,
-           "--name": "", "--overlay": None, "--roots": None, "--links": None, "--split-gz": None}
+           "--name": "", "--overlay": None, "--roots": None, "--links": None, "--split-gz": None,
+           "--drivers": None}
     flags = set()
     i = 3
     while i < len(a):
@@ -190,6 +195,8 @@ def main():
             if fn.startswith("/"):
                 if not PATH_OK.fullmatch(fn) or len(fn) > 60 or ".." in fn or "//" in fn:
                     raise SystemExit("overlay path not allowed: %r" % fn)
+                if fn.startswith("/lib/drivers/"):
+                    raise SystemExit("driver packages go in --drivers, not --overlay: %r" % fn)
             elif not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,59}", fn):
                 raise SystemExit("overlay name not allowed: %r" % fn)
             raw = open(fp, "rb").read()
@@ -235,6 +242,14 @@ def main():
         lines.append("sysfile\tfile\t%s\t%d\t%s\t%s" % (oh, len(raw), srv, fn))
         if want_gz:
             gz_make(fn, srv, raw, bad_gz)
+    if opt["--drivers"]:
+        for i, (dest, package, raw) in enumerate(driver_packages.collect(opt["--drivers"])):
+            srv = "f%d-d%d-%s" % (count, i, os.path.basename(dest))
+            open(os.path.join(out, srv), "wb").write(raw)
+            lines.append("sysfile\tdriver\t%s\t%d\t%s\t%s\t%s" % (
+                hashlib.sha256(raw).hexdigest(), len(raw), srv, dest, package))
+            if want_gz:
+                gz_make(dest, srv, raw)
     lines.extend(link_lines)
     if roots_raw is not None:
         srv = "f%d-roots.pem" % count

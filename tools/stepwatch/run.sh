@@ -9,7 +9,6 @@
 # Run through heavy; STEPWATCH_KEEP=<dir> keeps the serial logs.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 SKIP_WAIT=${SKIP_WAIT:-150}
 LOGIN_WAIT=${LOGIN_WAIT:-90}
 STUCK_WAIT=${STUCK_WAIT:-110}
@@ -20,6 +19,8 @@ ok()  { echo "  OK    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 OUT=$(mktemp -d); QP=
 trap '[ -n "$QP" ] && kill "$QP" 2>/dev/null; [ -n "${STEPWATCH_KEEP:-}" ] && cp "$OUT"/*.ser "$STEPWATCH_KEEP"/ 2>/dev/null; rm -rf "$OUT"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$OUT" || exit 1
 
 boot_stick() {
     local name=$1 words=$2

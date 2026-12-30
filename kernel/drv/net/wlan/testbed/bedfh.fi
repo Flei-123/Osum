@@ -2,8 +2,13 @@
 profile kernel
 
 import serial
-import drv.net.wlan.iwl.iwl
+import drv.net.wlan.iwl.iwl_boot8000
+import drv.net.wlan.iwl.iwl_bootdiag
+import drv.net.wlan.iwl.iwl_dma
+import drv.net.wlan.iwl.iwl_held
 import drv.net.wlan.iwl.iwl_heldcaps
+import drv.net.wlan.iwl.iwl_image
+import drv.net.wlan.iwl.iwl_quirks
 import drv.net.wlan.testbed.bedcq
 import drv.net.wlan.testbed.iwl_fake
 import drv.net.wlan.testbed.iwl_fakeap
@@ -39,7 +44,7 @@ fn fh_report(r: i64, st: *mut iwl_fh8000.FhStat) {
     var s_c1: [u8; 7] = " cpu1=\0"
     var s_c2: [u8; 7] = " cpu2=\0"
     serial.puts((&s_rc[0]) as u64)
-    iwl.put_i(r)
+    serial.sdec(r)
     serial.puts((&s_fs[0]) as u64)
     serial.dec((*st).fail_sec)
     serial.nl()
@@ -66,15 +71,15 @@ fn fh8000_fake(state: u64, blob: u64, f: *mut iwl_fw.FwInfo) {
     var s_lo: [u8; 7] = " LOST \0"
     var s_nz: [u8; 10] = " NONZERO \0"
     var s_dg: [u8; 9] = " DIGEST \0"
-    let region: u64 = iwl.dma_pages(state, iwl_fake.FAKE_PAGES)
-    let sram: u64 = iwl.dma_pages(state, FH_SRAM_FRAMES)
-    let bounce: u64 = iwl.dma_pages(state, iwl.FH_BOUNCE_FRAMES)
+    let region: u64 = iwl_dma.take(state, iwl_dma.BED_REGS, iwl_fake.FAKE_PAGES)
+    let sram: u64 = iwl_dma.take(state, iwl_dma.BED_SRAM, FH_SRAM_FRAMES)
+    let bounce: u64 = iwl_boot8000.bounce(state)
     if region == 0 || sram == 0 || bounce == 0 {
         serial.puts((&s_bad[0]) as u64)
         serial.nl()
         return
     }
-    let bsize: u64 = iwl.FH_BOUNCE_FRAMES * 4096
+    let bsize: u64 = iwl_image.BOUNCE_BYTES
     var mode: u64 = iwl_fake.FAKE_NORMAL
     var win: u64 = bounce
     if kstate.mode_on(state, words_iwl.M_IWLFHLOST) {
@@ -88,11 +93,11 @@ fn fh8000_fake(state: u64, blob: u64, f: *mut iwl_fw.FwInfo) {
     var p: iwl_probe.Probe = iwl_probe.probe_new()
     iwl_probe.mmio_set(&p, region, iwl_fake.fake_rd, iwl_fake.fake_wr)
     wltrace.sync(state)
-    p.no_own = iwl.mode_flag(state, words_iwl.M_IWLNOOWN)
+    p.no_own = iwl_quirks.flag(state, words_iwl.M_IWLNOOWN)
     let pw: i64 = iwl_pwr.power_up(&p)
     if pw != 0 {
         serial.puts((&s_pw[0]) as u64)
-        iwl.put_i(pw)
+        serial.sdec(pw)
         serial.nl()
         return
     }
@@ -128,62 +133,51 @@ fn fh8000_fake2(state: u64, blob: u64, f: *mut iwl_fw.FwInfo, mode: u64, win: u6
     var s_b1: [u8; 5] = " rt \0"
     var s_vi: [u8; 6] = " viol\0"
     var s_sp: [u8; 7] = " stops\0"
-    let region: u64 = iwl.dma_pages(state, iwl_fake.FAKE_PAGES)
-    let sram: u64 = iwl.dma_pages(state, FH_SRAM_FRAMES)
-    let bnc: u64 = iwl.dma_pages(state, iwl.FH_BOUNCE_FRAMES)
-    if region == 0 || sram == 0 || bnc == 0 {
+    let region: u64 = iwl_dma.take(state, iwl_dma.BED_REGS, iwl_fake.FAKE_PAGES)
+    let sram: u64 = iwl_dma.take(state, iwl_dma.BED_SRAM, FH_SRAM_FRAMES)
+    let bnc: u64 = iwl_boot8000.bounce(state)
+    let cqp: *mut iwl_cmdq.Cq = iwl_held.queues(state)
+    if region == 0 || sram == 0 || bnc == 0 || (cqp as u64) == 0 {
         return
     }
     var w2: u64 = bnc
     if mode == iwl_fake.FAKE_BADWIN {
         w2 = bnc + 4096
     }
-    iwl_heldcaps.store(f, iwl.quirk_bits(state))
-    iwl_fake.fake_init(region, sram, mode, w2, iwl.FH_BOUNCE_FRAMES * 4096)
-    iwl_fake.fake_set_knobs(region, iwl.mode_flag(state, words_iwl.M_IWLFHNONVM), iwl.mode_flag(state, words_iwl.M_IWLFHNOINITC), iwl.mode_flag(state, words_iwl.M_IWLFHNOALIVE), iwl.mode_flag(state, words_iwl.M_IWLFHBADNVM))
-    iwl_fakeap.set_drop(iwl.mode_flag(state, words_iwl.M_IWLFHDROP))
-    iwl_fakeap.set_gateway_silent(iwl.mode_flag(state, words_fakeap.M_FAKENOGW))
-    iwl_fakeap.set_scan_miss(iwl.mode_flag(state, words_fakeap.M_FAKESCANMISS))
-    iwl_fakeap.set_rekey(iwl.mode_flag(state, words_net.M_FAKEREKEY))
-    iwl_fakeap.set_knobs(iwl.mode_flag(state, words_fakeap.M_FAKEBULK), iwl.mode_flag(state, words_fakeap.M_FAKELOSS), iwl.mode_flag(state, words_fakeap.M_FAKEDUP), iwl.mode_flag(state, words_fakeap.M_FAKEREORD), iwl.mode_flag(state, words_fakeap.M_FAKEAMSDU), iwl.mode_flag(state, words_fakeap.M_FAKENORETX), iwl.mode_flag(state, words_fakeap.M_FAKEADDBA))
-    iwl_fake.fake_set_txlag(region, iwl.mode_flag(state, words_fakeap.M_FAKETXLAG))
-    iwl_fake.fake_set_slow(region, iwl.mode_flag(state, words_iwl.M_IWLFHSLOW))
-    iwl_fake.fake_set_rxonly(region, iwl.mode_flag(state, words_iwl.M_IWLFHRXONLY) | iwl.mode_flag(state, words_iwl.M_IWLFHRXSILENT))
-    iwl_fake.fake_set_silent(region, iwl.mode_flag(state, words_iwl.M_IWLFHRXSILENT))
-    iwl_fake.fake_set_wake(region, iwl.mode_flag(state, words_iwl.M_IWLFHWAKE))
-    iwl_fake.fake_set_dead(region, iwl.mode_flag(state, words_iwl.M_IWLFHDEAD))
-    iwl_fakeerr.set_scan_assert(region, iwl.mode_flag(state, words_iwl.M_IWLSCANASSERT))
-    iwl_fake.fake_set_expwake(region, iwl.mode_flag(state, words_iwl.M_IWLFHEXPWAKE))
-    iwl_fake.fake_set_rfkill(region, iwl.mode_flag(state, words_iwl.M_IWLFHRFKILL))
-    iwl_fake.fake_set_bigcal(region, iwl.mode_flag(state, words_iwl.M_IWLFHBIGCAL))
+    iwl_heldcaps.store(f, iwl_quirks.bits(state))
+    iwl_fake.fake_init(region, sram, mode, w2, iwl_image.BOUNCE_BYTES)
+    iwl_fake.fake_set_knobs(region, iwl_quirks.flag(state, words_iwl.M_IWLFHNONVM), iwl_quirks.flag(state, words_iwl.M_IWLFHNOINITC), iwl_quirks.flag(state, words_iwl.M_IWLFHNOALIVE), iwl_quirks.flag(state, words_iwl.M_IWLFHBADNVM))
+    iwl_fakeap.set_drop(iwl_quirks.flag(state, words_iwl.M_IWLFHDROP))
+    iwl_fakeap.set_gateway_silent(iwl_quirks.flag(state, words_fakeap.M_FAKENOGW))
+    iwl_fakeap.set_scan_miss(iwl_quirks.flag(state, words_fakeap.M_FAKESCANMISS))
+    iwl_fakeap.set_no_auth(iwl_quirks.flag(state, words_fakeap.M_FAKENOAUTH))
+    iwl_fakeap.set_no_dhcp(iwl_quirks.flag(state, words_fakeap.M_FAKENODHCP))
+    iwl_fakeap.set_rekey(iwl_quirks.flag(state, words_net.M_FAKEREKEY))
+    iwl_fakeap.set_knobs(iwl_quirks.flag(state, words_fakeap.M_FAKEBULK), iwl_quirks.flag(state, words_fakeap.M_FAKELOSS), iwl_quirks.flag(state, words_fakeap.M_FAKEDUP), iwl_quirks.flag(state, words_fakeap.M_FAKEREORD), iwl_quirks.flag(state, words_fakeap.M_FAKEAMSDU), iwl_quirks.flag(state, words_fakeap.M_FAKENORETX), iwl_quirks.flag(state, words_fakeap.M_FAKEADDBA))
+    iwl_fake.fake_set_txlag(region, iwl_quirks.flag(state, words_fakeap.M_FAKETXLAG))
+    iwl_fake.fake_set_slow(region, iwl_quirks.flag(state, words_iwl.M_IWLFHSLOW))
+    iwl_fake.fake_set_rxonly(region, iwl_quirks.flag(state, words_iwl.M_IWLFHRXONLY) | iwl_quirks.flag(state, words_iwl.M_IWLFHRXSILENT))
+    iwl_fake.fake_set_silent(region, iwl_quirks.flag(state, words_iwl.M_IWLFHRXSILENT))
+    iwl_fake.fake_set_wake(region, iwl_quirks.flag(state, words_iwl.M_IWLFHWAKE))
+    iwl_fake.fake_set_dead(region, iwl_quirks.flag(state, words_iwl.M_IWLFHDEAD))
+    iwl_fakeerr.set_scan_assert(region, iwl_quirks.flag(state, words_iwl.M_IWLSCANASSERT))
+    iwl_fake.fake_set_expwake(region, iwl_quirks.flag(state, words_iwl.M_IWLFHEXPWAKE))
+    iwl_fake.fake_set_rfkill(region, iwl_quirks.flag(state, words_iwl.M_IWLFHRFKILL))
+    iwl_fake.fake_set_bigcal(region, iwl_quirks.flag(state, words_iwl.M_IWLFHBIGCAL))
     var p: iwl_probe.Probe = iwl_probe.probe_new()
     iwl_probe.mmio_set(&p, region, iwl_fake.fake_rd, iwl_fake.fake_wr)
     wltrace.sync(state)
-    p.no_own = iwl.mode_flag(state, words_iwl.M_IWLNOOWN)
-    iwl.bed_gp_store(iwl_pwr.rd(&p, iwl_probe.CSR_GP_CNTRL))
-    var cq: iwl_cmdq.Cq = iwl_cmdq.cq_new()
-    var cqp: *mut iwl_cmdq.Cq = &cq
-    let bind: bool = kstate.mode_on(state, words_iwl.M_IWLFHBIND)
-    var hold: u64 = 0
-    if bind {
-        hold = iwl.dma_pages(state, 1)
-        if hold != 0 {
-            cqp = (hold + iwl.HELD_CQ_OFF) as *mut iwl_cmdq.Cq
-            *cqp = iwl_cmdq.cq_new()
-        }
-    }
+    p.no_own = iwl_quirks.flag(state, words_iwl.M_IWLNOOWN)
+    iwl_bootdiag.bed_gp_store(iwl_pwr.rd(&p, iwl_probe.CSR_GP_CNTRL))
     var pmf: [u64; 16] = [0 as u64; 16]
     iwl_pwr.snap_warm(&p, (&pmf[9]) as u64)
-    iwl.diag_pm_capture((&pmf[0]) as u64)
-    let r: i64 = iwl.fh8000_phases(state, &p, f, blob, bnc, cqp)
-    if r == 0 && (*cqp).tx_on != 0 && hold == 0 {
-        bedcq.cq_selftest(state, cqp, &p, region)
-    }
-    if r == 0 && hold != 0 {
+    iwl_bootdiag.pm_capture((&pmf[0]) as u64)
+    let r: i64 = iwl_boot8000.start(state, &p, f, blob, bnc, cqp)
+    if r == 0 && kstate.mode_on(state, words_iwl.M_IWLFHBIND) {
         iwl_fake.fake_set_ap(region, 1)
-        let hp: *mut iwl_probe.Probe = hold as *mut iwl_probe.Probe
-        *hp = p
-        iwl.hold_set(hold)
+        iwl_held.keep(&p)
+    } else if r == 0 && (*cqp).tx_on != 0 {
+        bedcq.cq_selftest(state, cqp, &p, region)
     }
     var s_fw: [u8; 19] = "iwl: boot2 FAKEFW \0"
     var s_nv: [u8; 5] = "nvm=\0"

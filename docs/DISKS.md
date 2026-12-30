@@ -27,10 +27,11 @@ sectors) and approved by a person through the trusted dialog (AB-004) -- one cod
 ## 2. What exists today (evidence)
 
 * **Read:** `kernel/block/part.fi` scans MBR and GPT (both header CRCs are checked) for the kernel's own
-  mounts; Ring 3 has no syscall for the table. Ring 3 CAN read the raw devices: `/dev/hda`, `/dev/hdb`,
+  mounts; Ring 3 has no syscall for the table. Root can read the raw devices (nodes are 0660 root): `/dev/hda`, `/dev/hdb`,
   `/dev/nvme0`, `/dev/sda`, `/dev/ram0` are block files (`kernel/fs/devfs.fi`), and the mount table is
   readable through `SYS_MNTSTAT` (`ulib.MS_*`: path, device, first block, blocks, flags) and removable media
-  through `SYS_WECHSEL` (`ulib.WX_*`). So a read-only Disks view needs no kernel change.
+  through `SYS_WECHSEL` (`ulib.WX_*`). So a read-only Disks view needs no kernel change; from a session `/bin/disks` and
+  `/bin/diskctl` are started through `/bin/elevate` (`ulib.needs_root`).
 * **Write:** only the installer writes a GPT (`kernel/user/instkern.fi` `gpt_schreiben`), plus a FAT32 ESP
   (`fat32_create`) and the offline file-system growth `instkern.wachsen` (new block count in the OFS
   superblock, bitmap bits freed; only when the bitmap is already large enough). Dual boot adds a third

@@ -157,7 +157,7 @@ sec "$B" W-AFTER | grep -aq 'reload pending=0 finished=0' && ok "wlanctl status:
 sec "$B" W-START | grep -aq 'driver=bound' && ok "wlanctl status: shows /proc/wlan with the bound driver" || bad "bound: status lacks driver=bound"
 sec "$F" W-RELOAD | grep -aq 'reload requested' && ok "wlanctl reload: accepted without a bound driver" || bad "free: reload not accepted"
 sec "$F" W-AFTER | grep -aq 'reload pending=0 finished=1' && ok "wlanctl status: the reload ran once in the WLAN task (finished=1)" || bad "free: reload did not finish"
-has "$F" "wlan: reload done" "serial: reload done line"
+has "$F" "wlan: card does not start" "serial: the reload ran and says that there is no card"
 has "$F" "wrote /tmp/wlan-dump.txt" "wlanctl dump: file written"
 has "$F" "== /proc/wlan ==" "dump file: /proc/wlan section"
 has "$F" "== secure boot ==" "dump file: secure boot section"

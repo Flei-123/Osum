@@ -65,11 +65,11 @@ def main():
     # MENUE AUF -- UND WARTEN, BIS DER SERVER ES GEMELDET HAT.
     #
     # Der erste Versuch nahm die Lage 2,5 s nach dem Klick. Die Leiste
-    # sagte da schon `startmenue auf`, das FENSTER stand aber noch nicht
+    # sagte da schon `startmenu open`, das FENSTER stand aber noch nicht
     # in der Fensterliste: die Liste schreibt der Server nur, wenn er
     # ohnehin malt, und zwischen Klick und naechstem Anstrich liegt
     # mehr als eine Sekunde. Gemessen: `taskbar: click x=18 y=20
-    # hits=start` und `taskbar: startmenue auf` waren da, `wm: fen ...
+    # hits=start` und `taskbar: startmenu open` waren da, `wm: fen ...
     # w=440 h=300` nicht -- und das Skript brach ab, obwohl das Menue
     # offen war. Also wird auf die MELDUNG gewartet und nicht auf eine
     # Frist.

@@ -56,3 +56,8 @@ xfx start                  # wait 40 s
 cat /tmp/fxlm.txt          # FXHARDWARE yes|no, FXLM, FXDESC (GPU name), FXFEATURES
 rm /usr/lib/firefox/defaults/pref/autoconfig.js /usr/lib/firefox/fxgpu.cfg
 ```
+
+Proof that Firefox really draws on the GPU (its own report alone is not enough): while a page animates, take
+`cat /proc/gpu` twice, about 30 s apart, and judge the two copies together with `fxlm.txt` on the build host:
+`python3 -I tools/mesa/fxproof.py gpu1.txt gpu2.txt fxlm.txt`. It also prints the composing time per frame and the
+driver's kernel memory, so the same three files compare before and after an update.

@@ -10,7 +10,7 @@ import wlan.regtrace
 import libc.octets
 
 export {
-    Cq, cq_new, cq_attach, cq_attach_data, cq_dq_enable, cq_dq_disable, cq_dq_prepare, cq_dq_on, cq_dq_send, cq_dq_sent, cq_dq_reclaimed, cq_txresp, cq_dq_inflight, cq_dq_blocked, cq_dq_scanned, cq_dq_peak, cq_dq_wr, cq_dq_rd, cq_bc_bytes, cq_nic_init, cq_fw_alive, cq_send, cq_poll, cq_wait, cq_alive, rx_pending, cq_resp_status, cq_reset, rx_closed, rx_raw_valid, rb_addr, cq_set_raw,
+    Cq, cq_new, cq_attach, cq_attach_data, cq_dq_enable, cq_dq_disable, cq_dq_prepare, cq_dq_on, cq_dq_send, cq_dq_sent, cq_dq_reclaimed, cq_txresp, cq_dq_inflight, cq_dq_blocked, cq_dq_scanned, cq_dq_peak, cq_dq_wr, cq_dq_rd, cq_bc_bytes, cq_nic_init, cq_fw_alive, cq_send, cq_poll, cq_pump, cq_wait, cq_alive, rx_pending, cq_resp_status, cq_reset, rx_closed, rx_raw_valid, rb_addr, cq_set_raw,
     CMD_ALIVE, FRAME_INVALID, FRAME_SIZE_MSK, RX_MASK,
     CQ_RB_SIZE, CQ_RB_COUNT, CQ_TFD_SIZE, CQ_TFD_COUNT, CQ_SLOT_SIZE, CQ_CMD_SLOT_SIZE, CQ_SLOTS, CQ_DATA_SLOTS, CQ_NOTIF_SLOT, CQ_NOTIF_SLOTS, CQ_OLD_NOTIF_SLOT, cq_set_slot_cap, cq_drops,
     cq_phy_dropped, cq_err_ptr, cq_uerr_ptr, cq_fw_dead, E_CQ_FWDEAD, CQ_WAIT_CMD, CQ_WAIT_NOTIF, ALIVE_SCD_OFF, ALIVE_PKT_MIN, CMD_QUEUE,
@@ -597,14 +597,20 @@ fn rx_pending(c: *mut Cq) -> bool {
     return rx_closed(c) != (*c).rxr
 }
 
+// Takes in what the card has delivered so far; false once the firmware is dead.
+fn cq_pump(c: *mut Cq, p: *mut iwl_probe.Probe) -> bool {
+    let _h: bool = drain(c, p, false, 0xFFFF, 0xFFFF, 0, 0)
+    return (*c).fw_dead == 0 && !sw_err_seen(c, p, iwl_pwr.rd(p, iwl_probe.CSR_INT))
+}
+
 fn cq_wait(c: *mut Cq, p: *mut iwl_probe.Probe, cmd: u64, out: u64, cap: u64, budget: u64) -> i64 {
     if (*c).rx_on == 0 { return E_CQ_NORX }
     var i: u64 = 0
     while i < budget {
-        let _h: bool = drain(c, p, false, 0xFFFF, 0xFFFF, 0, 0)
+        let alive: bool = cq_pump(c, p)
         let j: i64 = find_cmd(c, cmd)
         if j >= 0 { return pop_to(c, j as u64, out, cap) }
-        if sw_err_seen(c, p, iwl_pwr.rd(p, iwl_probe.CSR_INT)) { return E_CQ_FWDEAD }
+        if !alive { return E_CQ_FWDEAD }
         i = i + 1
     }
     return E_CQ_TIMEOUT

@@ -92,13 +92,13 @@ else
 fi
 
 for f in ext4 ntfs; do
-    zahl() { grep -aE "^const $1: u64 = " "kernel/$f.fi" | head -1 \
+    zahl() { grep -aE "^const $1: u64 = " "kernel/fs/$f.fi" | head -1 \
         | sed -E 's/.*= *//; s/ *\/\/.*//'; }
     no=$(( $(zahl NODE_OFF) )); nb=$(( $(zahl NODE_BYTES) ))
     mn=$(( $(zahl MAX_NODES) ))
     if [ "$f" = ext4 ]; then pb=$(( $(zahl BLKBUF) )); else pb=$(( $(zahl MFTBUF) )); fi
     ende=$(( no + nb * mn ))
-    if [ "$ende" -le "$pb" ]; then
+    if [ "$ende" -gt 0 ] && [ "$ende" -le "$pb" ]; then
         ok "$f.fi: the node table ends at $(printf '0x%X' $ende), der Puffer beginnt bei $(printf '0x%X' $pb)"
     else
         bad "$f.fi: the node table reaches into the buffer ($(printf '0x%X' $ende) > $(printf '0x%X' $pb))"
@@ -163,7 +163,7 @@ else
     echo "FREMDFS: $pass bestanden, $fail gescheitert"
     exit 1
 fi
-hat "$TMPD/bild.log" "ntfsfix -n sagt: in Ordnung" \
+hat "$TMPD/bild.log" "ntfsfix -n says: fine" \
     "ntfs-3g haelt das NTFS-Abbild fuer gesund"
 abw=$(grep -a 'NTFS cross-read' "$TMPD/bild.log" | grep -oE '[0-9]+ deviations' | grep -oE '^[0-9]+')
 num "ntfscat liest das NTFS-Abbild ohne Abweichung" "${abw:-99}" eq 0

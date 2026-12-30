@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The colours a comment-free stylesheet value names, and what text on them measures.
+profile app
+
+import fuiscene.lookfile.lookscan
+import uitheme.thcolor
+
+export { NONE, next_color, over_grey, readable }
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const OPAQUE: u64 = 255
+// The glass stands over anything; mid grey is the backdrop the text pairs are measured against.
+const BACKDROP: u64 = 128
+const MIN_RATIO: u64 = 450 // contrast * 100
+
+fn hex(c: u8) -> u64 {
+    if c >= '0' as u8 && c <= '9' as u8 {
+        return (c - '0' as u8) as u64
+    }
+    if c >= 'a' as u8 && c <= 'f' as u8 {
+        return (c - 'a' as u8) as u64 + 10
+    }
+    if c >= 'A' as u8 && c <= 'F' as u8 {
+        return (c - 'A' as u8) as u64 + 10
+    }
+    return 16
+}
+
+fn hex_color(p: u64, n: u64, i: u64) -> u64 {
+    if i + 7 > n {
+        return NONE
+    }
+    var v: u64 = 0
+    var k: u64 = 1
+    while k < 7 {
+        let d: u64 = hex(lookscan.at(p, i + k))
+        if d > 15 {
+            return NONE
+        }
+        v = v * 16 + d
+        k = k + 1
+    }
+    return (OPAQUE << 24) | v
+}
+
+fn skip_blank(p: u64, n: u64, i: u64) -> u64 {
+    var k: u64 = i
+    while k < n && (lookscan.at(p, k) == ' ' as u8 || lookscan.at(p, k) == ',' as u8) {
+        k = k + 1
+    }
+    return k
+}
+
+// A number with an optional fraction, in thousandths, packed as next index << 32 | value.
+fn number(p: u64, n: u64, i: u64) -> u64 {
+    var k: u64 = skip_blank(p, n, i)
+    var v: u64 = 0
+    var scale: u64 = 0
+    while k < n {
+        let c: u8 = lookscan.at(p, k)
+        if c >= '0' as u8 && c <= '9' as u8 {
+            if scale < 1000 && v < 1000000 {
+                v = v * 10 + (c - '0' as u8) as u64
+                scale = scale * 10
+            }
+        } else if c == '.' as u8 && scale == 0 {
+            scale = 1
+        } else {
+            break
+        }
+        k = k + 1
+    }
+    if scale == 0 {
+        scale = 1
+    }
+    return (k << 32) | (v * 1000 / scale)
+}
+
+fn rgba_color(p: u64, n: u64, i: u64) -> u64 {
+    var k: u64 = i
+    while k < n && lookscan.at(p, k) != '(' as u8 {
+        k = k + 1
+    }
+    k = k + 1
+    var rgb: u64 = 0
+    var c: u64 = 0
+    while c < 3 {
+        let v: u64 = number(p, n, k)
+        k = v >> 32
+        var part: u64 = (v & 0xFFFFFFFF) / 1000
+        if part > OPAQUE {
+            part = OPAQUE
+        }
+        rgb = rgb * 256 + part
+        c = c + 1
+    }
+    var alpha: u64 = OPAQUE
+    let next: u64 = skip_blank(p, n, k)
+    if next < n && lookscan.at(p, next) != ')' as u8 {
+        alpha = (number(p, n, next) & 0xFFFFFFFF) * OPAQUE / 1000
+        if alpha > OPAQUE {
+            alpha = OPAQUE
+        }
+    }
+    return (alpha << 24) | rgb
+}
+
+// The next colour in p[from..n] as 0xAARRGGBB; `after` receives the index to go on from.
+fn next_color(p: u64, n: u64, from: u64, after: *mut u64) -> u64 {
+    var head: [u8; 3] = "rgb"
+    var i: u64 = from
+    while i < n {
+        if lookscan.at(p, i) == '#' as u8 {
+            *after = i + 1
+            return hex_color(p, n, i)
+        }
+        if lookscan.find(p, n, i, (&head[0 as usize]) as u64, 3) == i {
+            *after = i + 3
+            return rgba_color(p, n, i)
+        }
+        i = i + 1
+    }
+    *after = n
+    return NONE
+}
+
+fn over_grey(argb: u64) -> u64 {
+    let a: u64 = argb >> 24
+    var out: u64 = 0
+    var shift: u64 = 0
+    while shift < 24 {
+        let c: u64 = (argb >> shift) & 255
+        out = out | (((c * a + BACKDROP * (OPAQUE - a)) / OPAQUE) << shift)
+        shift = shift + 8
+    }
+    return out
+}
+
+fn readable(text: u64, ground: u64) -> bool {
+    return thcolor.contrast(text & 0xFFFFFF, ground & 0xFFFFFF) >= MIN_RATIO
+}

@@ -64,6 +64,7 @@ import sched.signal
 import gfx.drm.drmtick
 import sched.ktimer
 import sched.proc.procfault
+import sched.proc.prochooks
 import sched.proc.procmap
 import arch.msr
 import arch.safemem
@@ -103,6 +104,7 @@ const F_RBP: u64 = 80
 const F_RAX: u64 = 112
 const F_SS: u64 = 168
 
+const VEC_ALIGNMENT: u64 = 17
 const VEC_TIMER: u64 = 32
 const VEC_KEYBOARD: u64 = 33
 const VEC_SERIAL: u64 = 36
@@ -219,6 +221,18 @@ fn entry(frame: u64, state: u64) {
                 return
             }
         }
+        var bus_error: bool = false
+        // A page of a shared file mapping that is not there yet. Beyond the end of the file the access is a bus error,
+        // which is reported like the alignment fault (17) so that it becomes SIGBUS.
+        if vector == 14 && user_fault(frame, state) {
+            let r: u64 = prochooks.file_fault(state, sched.current(state), cr2(), regio.read64_at(frame, F_ERROR))
+            if r == 1 {
+                return
+            }
+            if r == 2 {
+                bus_error = true
+            }
+        }
         // WP-DEMAND: a page of a sparse shared object (memfd/SHM) that nobody has touched yet is made now, zeroed, and the instruction
         // repeats. Gegenprobe: `nodemand` on the kernel command line.
         if vector == 14 && user_fault(frame, state) {
@@ -241,15 +255,19 @@ fn entry(frame: u64, state: u64) {
         }
         if user_fault(frame, state) {
             let cur: u64 = sched.current(state)
-            let sig: u64 = signal.signal_of(vector)
-            report_user(frame, state, vector, cur,
+            var cause: u64 = vector
+            if bus_error {
+                cause = VEC_ALIGNMENT
+            }
+            let sig: u64 = signal.signal_of(cause)
+            report_user(frame, state, cause, cur,
                 signal.lethal(state, cur, sig))
             // RUNDE UNTERBAU: the page-fault address rides in the error regio.read64_at (above its low 16 bits) into the signal frame, where it
             // becomes `si_addr`; the hardware does not look at this word again (`iretq` pops it off beforehand).
             if vector == 14 {
                 __mmio_write64((frame + F_ERROR) as *mut u64, (regio.read64_at(frame, F_ERROR) & 0xFFFF) | (cr2() << 16))
             }
-            signal.fault(state, cur, vector)
+            signal.fault(state, cur, cause)
             signal.check_trap(state, cur, frame)
             return
         }

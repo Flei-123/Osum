@@ -3,7 +3,6 @@
 #   STICK_IMG=<stick image> [BOOT_SECS=90] bash tools/i18n/rawkeys.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-STICK_IMG=${STICK_IMG:?STICK_IMG = stick image (raw)}
 BOOT_SECS=${BOOT_SECS:-90}
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
@@ -16,6 +15,8 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 D=$(mktemp -d)
 QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$D" || exit 1
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 
 mon() { printf '%s\n' "$1" | timeout 10 socat -t10 - "UNIX-CONNECT:$D/mon" >/dev/null 2>&1; sleep "${2:-1}"; }

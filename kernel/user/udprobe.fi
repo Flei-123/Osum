@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Test program of tools/userdata, one mode per call:
+//   udprobe          becomes the signed-in person (uid 1000) and saves once through every store
+//   udprobe migrate  as root: old data in system folders, the sign-in move, then the person reads it back
+//   udprobe pin      the person attacks /etc/pin directly and through vaultd
+//   udprobe old      counter-proof: the person writes the old system path and must be refused (and logged)
+
+profile kernel
+
+import ulib
+import userenv
+import contactdb
+import calev
+import recentfiles
+import vplay.vpresume
+import trash
+import confstore
+import pw
+import pin
+import pinreq
+import libc.io
+import actcli
+import userdata.udmigrate
+
+export { u_start }
+
+const SYS_SETUID: u64 = 105
+const SYS_SETGID: u64 = 106
+const SYS_LOCK: u64 = 1870
+const OP_SESSION: u64 = 7
+const UID: u64 = 1000
+
+static mut s_ok: [u8; 13] = "udprobe: ok \0"
+static mut s_bad: [u8; 15] = "udprobe: FAIL \0"
+static mut s_done: [u8; 14] = "udprobe: done\0"
+
+fn report(name: u64, good: bool) {
+    if good {
+        let _a: u64 = ulib.say((&s_ok[0 as usize]) as u64)
+    } else {
+        let _b: u64 = ulib.say((&s_bad[0 as usize]) as u64)
+    }
+    let _c: u64 = ulib.say(name)
+    ulib.nl()
+}
+
+fn become_person() -> bool {
+    var name: [u8; 8] = "tester\0\0"
+    var home: [u8; 120] = [0 as u8; 120]
+    let n: u64 = (&name[0 as usize]) as u64
+    let _s: u64 = ulib.sys(SYS_LOCK, OP_SESSION, UID, 0)
+    let _g: u64 = ulib.sys(SYS_SETGID, UID, 0, 0)
+    if ulib.bad(ulib.sys(SYS_SETUID, UID, 0, 0)) {
+        return false
+    }
+    return pw.home_of_name(n, (&home[0 as usize]) as u64, 120) && userenv.become(n, (&home[0 as usize]) as u64)
+}
+
+fn probe_contacts() -> bool {
+    var who: [u8; 4] = "Ada\0"
+    var phone: [u8; 4] = "123\0"
+    var mail: [u8; 4] = "a@b\0"
+    contactdb.load()
+    let _d: bool = contactdb.add((&who[0 as usize]) as u64, (&phone[0 as usize]) as u64, (&mail[0 as usize]) as u64)
+    contactdb.load()
+    return contactdb.count() > 0
+}
+
+fn probe_calendar() -> bool {
+    var text: [u8; 6] = "probe\0"
+    let day: u64 = calev.key_of(2026, 12, 28)
+    calev.load()
+    let _a: bool = calev.add(day, (&text[0 as usize]) as u64)
+    calev.load()
+    return calev.count_on(day) > 0
+}
+
+fn probe_recent() -> bool {
+    var app: [u8; 6] = "probe\0"
+    var path: [u8; 27] = "/users/tester/notizen.txt\0\0"
+    recentfiles.note((&app[0 as usize]) as u64, (&path[0 as usize]) as u64)
+    return recentfiles.count_of((&app[0 as usize]) as u64) > 0
+}
+
+fn probe_resume() -> bool {
+    var path: [u8; 21] = "/users/tester/a.mp4\0\0"
+    vpresume.remember((&path[0 as usize]) as u64, 60000, 600000)
+    return vpresume.lookup((&path[0 as usize]) as u64) > 0
+}
+
+fn write_text(path: u64, text: u64) -> bool {
+    var n: u64 = 0
+    while *((text + n) as *mut u8) != 0 as u8 {
+        n = n + 1
+    }
+    return pw.write_all(path, text, n)
+}
+
+fn probe_trash() -> bool {
+    var path: [u8; 24] = "/users/tester/probe.csv\0"
+    var text: [u8; 3] = "1\n\0"
+    let p: u64 = (&path[0 as usize]) as u64
+    return write_text(p, (&text[0 as usize]) as u64) && trash.hinein(p) != 0
+}
+
+// The settings daemon is the one writer of these two system files; the login screen reads them.
+fn probe_setting(key: u64, value: u64) -> bool {
+    return confstore.set_key(key, value) == actcli.R_OK
+}
+
+fn run() {
+    var n_contacts: [u8; 9] = "contacts\0"
+    var n_calendar: [u8; 9] = "calendar\0"
+    var n_recent: [u8; 7] = "recent\0"
+    var n_resume: [u8; 7] = "resume\0"
+    var n_trash: [u8; 6] = "trash\0"
+    var n_keyboard: [u8; 9] = "keyboard\0"
+    var n_osk: [u8; 4] = "osk\0"
+    report((&n_contacts[0 as usize]) as u64, probe_contacts())
+    report((&n_calendar[0 as usize]) as u64, probe_calendar())
+    report((&n_recent[0 as usize]) as u64, probe_recent())
+    report((&n_resume[0 as usize]) as u64, probe_resume())
+    report((&n_trash[0 as usize]) as u64, probe_trash())
+    var k_layout: [u8; 16] = "keyboard.layout\0"
+    var v_de: [u8; 3] = "de\0"
+    var k_tray: [u8; 9] = "osk.tray\0"
+    var v_on: [u8; 2] = "1\0"
+    report((&n_keyboard[0 as usize]) as u64, probe_setting((&k_layout[0 as usize]) as u64, (&v_de[0 as usize]) as u64))
+    report((&n_osk[0 as usize]) as u64, probe_setting((&k_tray[0 as usize]) as u64, (&v_on[0 as usize]) as u64))
+}
+
+fn exists(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn migrate() -> bool {
+    var home: [u8; 14] = "/users/tester\0"
+    var old: [u8; 14] = "/etc/contacts\0"
+    var bin: [u8; 13] = "/.papierkorb\0"
+    var kept: [u8; 15] = "/.papierkorb/9\0"
+    var moved: [u8; 29] = "/users/tester/.papierkorb/9\0\0"
+    var row: [u8; 13] = "Grace\t1\tg@h\n\0"
+    var name: [u8; 6] = "Grace\0"
+    let o: u64 = (&old[0 as usize]) as u64
+    let _d: u64 = ulib.sys(ulib.SYS_MKDIR, (&bin[0 as usize]) as u64, 493, 0)
+    if !write_text(o, (&row[0 as usize]) as u64) || !write_text((&kept[0 as usize]) as u64, (&row[0 as usize]) as u64) {
+        return false
+    }
+    udmigrate.run((&home[0 as usize]) as u64, UID, UID)
+    if exists(o) || !become_person() {
+        return false
+    }
+    contactdb.load()
+    return exists((&moved[0 as usize]) as u64) && contactdb.find((&name[0 as usize]) as u64) != contactdb.NONE
+}
+
+fn attack() {
+    var user: [u8; 7] = "tester\0"
+    var secret: [u8; 8] = "secret1\0"
+    var wrong: [u8; 8] = "secret2\0"
+    var first: [u8; 7] = "482915\0"
+    var second: [u8; 7] = "739156\0"
+    var file: [u8; 9] = "/etc/pin\0"
+    var side: [u8; 13] = "/etc/pin.new\0"
+    var record: [u8; 180] = [0 as u8; 180]
+    var n_setup: [u8; 9] = "pinsetup\0"
+    var n_direct: [u8; 10] = "pindirect\0"
+    var n_wrong: [u8; 9] = "pinwrong\0"
+    var n_password: [u8; 12] = "pinpassword\0"
+    var n_old: [u8; 7] = "pinold\0"
+    var n_remove: [u8; 10] = "pinremove\0"
+    let s: u64 = (&secret[0 as usize]) as u64
+    let w: u64 = (&wrong[0 as usize]) as u64
+    let p1: u64 = (&first[0 as usize]) as u64
+    let p2: u64 = (&second[0 as usize]) as u64
+    let r: u64 = (&record[0 as usize]) as u64
+    let ready: bool = pw.make_hash(s, r) && pw.set_shadow((&user[0 as usize]) as u64, r) && become_person()
+    report((&n_setup[0 as usize]) as u64, ready)
+    if !ready {
+        return
+    }
+    let opened: u64 = ulib.sys(ulib.SYS_OPEN, (&side[0 as usize]) as u64, 577, 384)
+    let removed: u64 = ulib.sys(ulib.SYS_UNLINK, (&file[0 as usize]) as u64, 0, 0)
+    report((&n_direct[0 as usize]) as u64, ulib.bad(opened) && ulib.bad(removed))
+    report((&n_password[0 as usize]) as u64, pinreq.set_checked(s, p1) == pin.R_OK)
+    report((&n_wrong[0 as usize]) as u64, pinreq.set_checked(w, p2) == pin.R_WRONG && pinreq.remove_checked(w) == pin.R_WRONG)
+    report((&n_old[0 as usize]) as u64, pinreq.set_checked(p1, p2) == pin.R_OK)
+    report((&n_remove[0 as usize]) as u64, pinreq.remove_checked(p2) == pin.R_OK)
+    attack_password((&user[0 as usize]) as u64, s, w, p1)
+}
+
+// The account password goes the same way: /etc/shadow stays closed to the person, a wrong password changes nothing.
+fn attack_password(user: u64, current: u64, wrong: u64, fresh: u64) {
+    var n_direct: [u8; 9] = "pwdirect\0"
+    var n_wrong: [u8; 8] = "pwwrong\0"
+    var n_change: [u8; 9] = "pwchange\0"
+    var n_stale: [u8; 8] = "pwstale\0"
+    var record: [u8; 180] = [0 as u8; 180]
+    let r: u64 = (&record[0 as usize]) as u64
+    report((&n_direct[0 as usize]) as u64, !(pw.make_hash(wrong, r) && pw.set_shadow(user, r)))
+    report((&n_wrong[0 as usize]) as u64, pinreq.change_password(wrong, wrong) == pin.R_WRONG)
+    report((&n_change[0 as usize]) as u64, pinreq.change_password(current, fresh) == pin.R_OK)
+    report((&n_stale[0 as usize]) as u64, pinreq.change_password(current, wrong) == pin.R_WRONG && pinreq.change_password(fresh, current) == pin.R_OK)
+}
+
+fn old_path_refused() -> bool {
+    var old: [u8; 14] = "/etc/contacts\0"
+    let p: u64 = (&old[0 as usize]) as u64
+    return become_person() && ulib.bad(ulib.sys(ulib.SYS_OPEN, p, 577, 384))
+}
+
+fn u_start(args: u64) -> u64 {
+    var w_migrate: [u8; 8] = "migrate\0"
+    var w_pin: [u8; 4] = "pin\0"
+    var n_migrate: [u8; 8] = "migrate\0"
+    var w_old: [u8; 4] = "old\0"
+    var n_old: [u8; 8] = "oldpath\0"
+    var mode: u64 = 0
+    if ulib.arg_count(args) > 1 {
+        mode = ulib.arg_at(args, 1)
+    }
+    if mode != 0 && ulib.streq(mode, (&w_migrate[0 as usize]) as u64) {
+        report((&n_migrate[0 as usize]) as u64, migrate())
+    } else if mode != 0 && ulib.streq(mode, (&w_pin[0 as usize]) as u64) {
+        attack()
+    } else if mode != 0 && ulib.streq(mode, (&w_old[0 as usize]) as u64) {
+        report((&n_old[0 as usize]) as u64, old_path_refused())
+    } else {
+        if !become_person() {
+            return 1
+        }
+        run()
+    }
+    let _e: u64 = ulib.say((&s_done[0 as usize]) as u64)
+    ulib.nl()
+    return 0
+}

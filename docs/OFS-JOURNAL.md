@@ -213,7 +213,11 @@ assumptions.
    guarded by `atomic.L_FS`; writers run one after the other.
 6. **Raw writes to `/dev/hda`.** They bypass the journal, as in any Unix.
 7. **A change larger than one transaction.** Above 512 journaled blocks it is
-   split: each piece is atomic, the sequence is not.
+   split: each piece is atomic, the sequence is not. Writes and releases commit
+   on the way (`ofsj.chunk`). A release (unlink, shrink, rename over a file)
+   works from the tail and takes the name away first, so a crash in between
+   leaves a shorter file or a nameless inode, never a block that is both free
+   and mapped.
 8. **`create` and `write` as TWO system calls.** A new, not yet written file
    survives a crash with zero bytes.
 9. **FAT.** `kernel/fat.fi` has none of this.

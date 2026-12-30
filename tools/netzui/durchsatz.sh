@@ -8,6 +8,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/firnenv.sh
+. tools/lib/kernellink.sh
 LDSCRIPT=kernel/kernel.ld
 ULD=kernel/user/user.ld
 PROGS="sh ls cat echo wget netmeter sleep"
@@ -64,17 +65,8 @@ as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s"
     || { bad "the kernel does not compile"; sed 's/^/        /' "$TMPD/e0" | head -10; \
          echo "NETZUI-DURCHSATZ: $pass passed, $((fail)) failed"; exit 1; }
 "$FIRNC" kernel/uprog.fi -o "$TMPD/u0.o" >>"$TMPD/e0" 2>&1 || bad "uprog.fi"
-ld -n -T "$LDSCRIPT" \
-    --defsym=KERNEL_MAIN="_F0.kernel_main" \
-    --defsym=KERNEL_TRAP="_F0.trap__entry" \
-    --defsym=KERNEL_SYSCALL="_F0.sys__entry" \
-    --defsym=KERNEL_TASK_MAIN="_F0.tasks__main" \
-    --defsym=KERNEL_USER_START="_F0.proccopy__user_start" \
-    --defsym=KERNEL_AP_MAIN="_F0.smp__ap_main" \
-    --defsym=USER_MAIN="_F0.u_enter" \
-    -o "$TMPD/k0.elf" "$TMPD/boot.o" "$TMPD/isr.o" "$TMPD/switch.o" \
-    "$TMPD/smp.o" "$TMPD/hv.o" "$TMPD/k0.o" "$TMPD/u0.o" 2>"$TMPD/ld.err" \
-    || { bad "ld scheitert am Kern"; sed 's/^/        /' "$TMPD/ld.err" | head -5; }
+kernel_link "$LDSCRIPT" "_F0." "$TMPD/k0.elf" "$TMPD" \
+    "$TMPD/k0.o" "$TMPD/u0.o" 2>"$TMPD/ld.err" || { bad "ld scheitert am Kern"; sed 's/^/        /' "$TMPD/ld.err" | head -5; }
 objcopy -O elf32-i386 "$TMPD/k0.elf" "$TMPD/k0.mb" 2>/dev/null
 [ -s "$TMPD/k0.mb" ] && ok "the kernel is built ($(stat -c%s "$TMPD/k0.mb") Oktette)" \
     || { bad "no kernel image"; echo "NETZUI-DURCHSATZ: $pass passed, $fail failed"; exit 1; }

@@ -6,10 +6,11 @@ import serial
 import mm.mmframe
 import arch.arch
 import arch.cpu
+import libc.cpuid
 import libc.numeric
 
 export {
-    parse, probe, cpuid_a, cpuid_b, cpuid_c, cpuid_d, max_leaf, apply, apply_here, report, report_aps,
+    parse, probe, apply, apply_here, report, report_aps,
     enabled, lazy, area_size, mode, xcr0,
     area_new, area_free, area_init, area_copy,
     save, restore, switch, on_nm, drop_owner, adopt_now, ts_set, ts_clear,
@@ -121,34 +122,6 @@ fn want(state: u64, bit: u64) -> bool {
     return (kstate.get(state, ksproc.FPU_WORDS) & bit) != 0
 }
 
-fn cpuid_a(leaf: u64, sub: u64) -> u64 {
-    return asm("push rbx\nmov eax, edi\nmov ecx, esi\ncpuid\npop rbx",
-        in("rdi") leaf, in("rsi") sub, out("rax"),
-        clobber("rcx"), clobber("rdx"))
-}
-
-fn cpuid_b(leaf: u64, sub: u64) -> u64 {
-    return asm("push rbx\nmov eax, edi\nmov ecx, esi\ncpuid\nmov eax, ebx\npop rbx",
-        in("rdi") leaf, in("rsi") sub, out("rax"),
-        clobber("rcx"), clobber("rdx"))
-}
-
-fn cpuid_c(leaf: u64, sub: u64) -> u64 {
-    return asm("push rbx\nmov eax, edi\nmov ecx, esi\ncpuid\nmov eax, ecx\npop rbx",
-        in("rdi") leaf, in("rsi") sub, out("rax"),
-        clobber("rcx"), clobber("rdx"))
-}
-
-fn cpuid_d(leaf: u64, sub: u64) -> u64 {
-    return asm("push rbx\nmov eax, edi\nmov ecx, esi\ncpuid\nmov eax, edx\npop rbx",
-        in("rdi") leaf, in("rsi") sub, out("rax"),
-        clobber("rcx"), clobber("rdx"))
-}
-
-fn max_leaf() -> u64 {
-    return cpuid_a(0, 0)
-}
-
 fn cr0() -> u64 {
     return asm("mov rax, cr0", out("rax"))
 }
@@ -215,13 +188,13 @@ fn probe(state: u64) {
         kstate.set(state, ksproc.FPU_MODE, MODE_OFF)
         return
     }
-    let mx: u64 = max_leaf()
+    let mx: u64 = cpuid.max_leaf()
     if mx < 1 {
         kstate.set(state, ksproc.FPU_MODE, MODE_OFF)
         return
     }
-    let f1d: u64 = cpuid_d(1, 0)
-    let f1c: u64 = cpuid_c(1, 0)
+    let f1d: u64 = cpuid.edx(1, 0)
+    let f1c: u64 = cpuid.ecx(1, 0)
     kstate.set(state, ksproc.FPU_FEAT, (f1c << 32) | (f1d & 0xFFFFFFFF))
     if (f1d & F1_FXSR) == 0 || (f1d & F1_SSE) == 0 {
         kstate.set(state, ksproc.FPU_MODE, MODE_OFF)
@@ -231,7 +204,7 @@ fn probe(state: u64) {
     var want_xcr0: u64 = 0
     var sz: u64 = 512
     if (f1c & F1_XSAVE) != 0 && !want(state, M_NOXSAVE) && mx >= 13 {
-        let sup_lo: u64 = cpuid_a(13, 0) & 0xFFFFFFFF
+        let sup_lo: u64 = cpuid.eax(13, 0)
         var mask: u64 = XCR0_X87
         if (sup_lo & XCR0_SSE) != 0 {
             mask = mask | XCR0_SSE
@@ -243,12 +216,12 @@ fn probe(state: u64) {
             }
             if (mask & XCR0_AVX) != 0 && (sup_lo & XCR0_AVX512) == XCR0_AVX512
             && mx >= 7 {
-                if (cpuid_b(7, 0) & F7_AVX512F) != 0 {
+                if (cpuid.ebx(7, 0) & F7_AVX512F) != 0 {
                     mask = mask | XCR0_AVX512
                 }
             }
         }
-        let need: u64 = cpuid_c(13, 0)
+        let need: u64 = cpuid.ecx(13, 0)
         if want(state, M_FPUFORCE) {
             mask = mask | XCR0_AVX | XCR0_AVX512
         }
@@ -256,7 +229,7 @@ fn probe(state: u64) {
             m = MODE_XSAVE
             want_xcr0 = mask
             sz = need
-            if (cpuid_a(13, 1) & FD1_XSAVEOPT) != 0 {
+            if (cpuid.eax(13, 1) & FD1_XSAVEOPT) != 0 {
                 m = MODE_XSAVEOPT
             }
         }
@@ -292,7 +265,7 @@ fn apply(state: u64) {
     }
     enable_here(state)
     if kstate.get(state, ksproc.FPU_MODE) >= MODE_XSAVE {
-        let exact: u64 = cpuid_b(13, 0)
+        let exact: u64 = cpuid.ebx(13, 0)
         if exact >= 576 && exact <= AREA_MAX {
             kstate.set(state, ksproc.FPU_SIZE, exact)
         }
@@ -487,24 +460,24 @@ fn report_cpu(state: u64) {
     var s_d: [u8; 9] = "  sup=\0\0\0"
     var s_e: [u8; 10] = "  need=\0\0\0"
     serial.puts((&s_a[0]) as u64)
-    serial.hex(cpuid_c(1, 0))
+    serial.hex(cpuid.ecx(1, 0))
     serial.puts((&s_b[0]) as u64)
-    serial.hex(cpuid_d(1, 0))
+    serial.hex(cpuid.edx(1, 0))
     serial.puts((&s_c[0]) as u64)
-    if max_leaf() >= 7 {
-        serial.hex(cpuid_b(7, 0))
+    if cpuid.max_leaf() >= 7 {
+        serial.hex(cpuid.ebx(7, 0))
     } else {
         serial.hex(0)
     }
     serial.puts((&s_d[0]) as u64)
-    if max_leaf() >= 13 {
-        serial.hex(cpuid_a(13, 0))
+    if cpuid.max_leaf() >= 13 {
+        serial.hex(cpuid.eax(13, 0))
     } else {
         serial.hex(0)
     }
     serial.puts((&s_e[0]) as u64)
-    if max_leaf() >= 13 {
-        serial.dec(cpuid_c(13, 0))
+    if cpuid.max_leaf() >= 13 {
+        serial.dec(cpuid.ecx(13, 0))
     } else {
         serial.dec(0)
     }

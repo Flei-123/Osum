@@ -11,7 +11,7 @@ import crypto.aes
 import drv.net.wlan.testbed.iwl_fakeap_frames
 import libc.octets
 
-export { reset, set_drop, set_knobs, set_gateway_silent, set_scan_miss, scan_hides_target, on_tx, resp_ptr, resp_len, stat, STAT_AUTH, STAT_ASSOC, STAT_M2, STAT_BADMIC, STAT_M4, STAT_DISCOVER, STAT_REQUEST, STAT_DATA, STAT_ARP, STAT_ICMP, STAT_DNS, STAT_TCP, STAT_LOST, STAT_DUPED, STAT_REORD, STAT_RETX, STAT_AMSDU, STAT_ADDBA, STAT_REKEY, set_rekey }
+export { reset, set_drop, set_knobs, set_gateway_silent, set_scan_miss, set_no_auth, set_no_dhcp, scan_hides_target, on_tx, resp_ptr, resp_len, stat, STAT_AUTH, STAT_ASSOC, STAT_M2, STAT_BADMIC, STAT_M4, STAT_DISCOVER, STAT_REQUEST, STAT_DATA, STAT_ARP, STAT_ICMP, STAT_DNS, STAT_TCP, STAT_LOST, STAT_DUPED, STAT_REORD, STAT_RETX, STAT_AMSDU, STAT_ADDBA, STAT_REKEY, set_rekey }
 
 const SLOT: u64 = 1536
 // Scans that do not hear the target AP with fakescanmiss: more than the first gate round, fewer than one join attempt's rescans.
@@ -95,6 +95,7 @@ static mut fa_out: [u8; 640] = [0 as u8; 640]
 static mut fa_kd: [u8; 48] = [0 as u8; 48]
 static mut fa_mic: [u8; 16] = [0 as u8; 16]
 static mut fa_msg_auth: [u8; 14] = "fakeap: auth\0\0"
+static mut fa_msg_noauth: [u8; 21] = "fakeap: auth ignored\0"
 static mut fa_msg_assoc: [u8; 14] = "fakeap: assoc\0"
 static mut fa_msg_m2ok: [u8; 14] = "fakeap: m2 ok\0"
 static mut fa_msg_bad: [u8; 18] = "fakeap: m2 badmic\0"
@@ -138,6 +139,8 @@ static mut fk_addba_token: u64 = 0
 static mut fk_addba_mark: u64 = 0
 static mut fk_gateway_silent: u64 = 0
 static mut fk_scan_miss: u64 = 0
+static mut fk_no_auth: u64 = 0
+static mut fk_no_dhcp: u64 = 0
 static mut fa_scans: u64 = 0
 static mut fk_rekey: u64 = 0
 static mut fa_rk_phase: u64 = 0
@@ -191,6 +194,14 @@ fn set_gateway_silent(on: u64) {
 
 fn set_scan_miss(on: u64) {
     fk_scan_miss = on
+}
+
+fn set_no_auth(on: u64) {
+    fk_no_auth = on
+}
+
+fn set_no_dhcp(on: u64) {
+    fk_no_dhcp = on
 }
 
 // Models a passive 5 GHz pass that misses the AP's beacon: true for the first SCAN_MISS_COUNT scans
@@ -746,7 +757,7 @@ fn on_ip(p: u64, n: u64) {
         if fa_drop_mode != 0 && (fa_discovers & 1) == 0 { fa_lease = iwl_fakeap_frames.LEASE_IP_ALT }
         bump(STAT_DISCOVER)
         say((&fa_msg_disc[0]) as u64)
-        send_dhcp(llc.D_OFFER, dh.xid)
+        if fk_no_dhcp == 0 { send_dhcp(llc.D_OFFER, dh.xid) }
     }
     if dh.art == llc.D_REQUEST {
         bump(STAT_REQUEST)
@@ -857,6 +868,10 @@ fn on_mgmt(p: u64, n: u64) {
     if sub == 11 {
         if n < 30 { return }
         if octets.ld16(p, 24) != 0 || octets.ld16(p, 26) != 1 { return }
+        if fk_no_auth != 0 {
+            say((&fa_msg_noauth[0]) as u64)
+            return
+        }
         iwl_fakeap_frames.copy6(sta_addr(), 0, p, 10)
         let f: u64 = queue_begin()
         if f == 0 { return }

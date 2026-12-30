@@ -10,7 +10,8 @@ there the core's own ioctls own the nodes. KMS-only drivers (bochs) never regist
 - `modio.fi`: the entry points the core uses (`drmclient`, `drmioctl`, `drmread`, `drmmap`).
 - `modmap.fi`: module pages in user mappings (a list of frames, cached or write-combined); the module frees them only after the last mapping is gone.
 - `moduser.fi`: user memory and descriptors of the calling process, as the module sees them.
-- `modload.fi`: engine busy times of the module's GPU for `/proc/gpu` (task manager).
+- `modshm.fi`: pins a caller's shared-memory object while a module's dma-buf names its pages (`OSUM_IOCTL_SHM_EXPORT`).
+- `modload.fi`: engine busy times of the module's GPU (task manager) and the module's heap bytes, both for `/proc/gpu`.
 - `modtick.fi`: the task that calls the module when nobody else does (1 ms after use, up to 1 s when idle), so its timers, work and
   polled interrupts run, the GPU can go to sleep and pollers hear of a finished frame.
 - `modwatch.fi`: the files somebody polls that are not ready yet; the tick asks them again.
@@ -21,4 +22,4 @@ Nobody waits for the GPU inside the module: the first wait of an ioctl ends like
 driver returns `-ERESTARTSYS`, and `modio.ioctl` sleeps without the fs lock and calls again. Waits the driver cannot give up
 (mode sets, eviction) still hold the lock.
 
-Module side: `compat/linuxkpi/shim/drmrt/{file_ops,user_call,map_capture}.c`. Gate: `drmfiles` (`tools/drm/drmfiles.sh`).
+Module side: `compat/linuxkpi/shim/drmrt/{file_ops,user_call,map_capture,shm_export}.c`. Gate: `drmfiles` (`tools/drm/drmfiles.sh`).

@@ -8,10 +8,11 @@
 # expects an alive machine plus a "hk: super+" line. COUNTER-PROOF: OLD_STICK_IMG must die with the u64 as u8 panic.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-: "${STICK_IMG:?set STICK_IMG}"
 RU_STEPS=5
 T=$(mktemp -d); QP=
 trap 'kill $QP 2>/dev/null; rm -rf "$T"' EXIT
+. tools/lib/stick-img.sh
+need_stick_img "$T" || exit 1
 
 boot_and_press() {
     local img=$1

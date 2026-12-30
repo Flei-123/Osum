@@ -13,6 +13,7 @@ import sched.time
 import fs.vfs
 import wlan.device
 import wlan.connect
+import wlan.iwl_card
 import wlan.iwl_ops
 import wlan.join
 import wlan.join_eap
@@ -29,7 +30,8 @@ import net.lkwifi
 import net.wlan_say
 import net.wlan_pump
 import net.wlan_eaprelay
-import drv.net.wlan.iwl.iwl
+import drv.net.wlan.iwl.iwl_held
+import drv.net.wlan.iwl.iwl_quirks
 import drv.net.wlan.iwl.iwl_xport
 import net.wlan_diag
 import net.wltrace
@@ -89,7 +91,7 @@ fn join_of() -> *mut join.Join { return (wa_obj + 2 * 4096) as *mut join.Join }
 fn session_of() -> *mut connect.Session { return (wa_obj + 6 * 4096) as *mut connect.Session }
 fn scan_session_of() -> *mut connect.Session { return (wa_obj + 7 * 4096) as *mut connect.Session }
 fn device_of() -> *mut device.Device { return (wa_obj + 8 * 4096) as *mut device.Device }
-fn mvm_of() -> *mut iwl_ops.Mvm { return (wa_obj + 9 * 4096) as *mut iwl_ops.Mvm }
+fn mvm_of() -> *mut iwl_card.Mvm { return (wa_obj + 9 * 4096) as *mut iwl_card.Mvm }
 fn xctx_of() -> *mut iwl_xport.XCtx { return (wa_obj + 12 * 4096) as *mut iwl_xport.XCtx }
 fn pend_addr() -> u64 { return wa_obj + 13 * 4096 }
 
@@ -141,20 +143,21 @@ fn read_mac(p: *mut iwl_probe.Probe) {
 
 fn attach_held(state: u64) -> bool {
     if wa_bound != 0 { return true }
-    if !iwl.held_ready() { return false }
+    if !iwl_held.ready() { return false }
     if !alloc_objects(state) { return false }
-    let p: *mut iwl_probe.Probe = iwl.held_probe()
+    let p: *mut iwl_probe.Probe = iwl_held.probe()
     read_mac(p)
     let x: *mut iwl_xport.XCtx = xctx_of()
-    *x = iwl_xport.xctx_new(state, (iwl.held_cq()) as u64, (p) as u64, pend_addr())
+    *x = iwl_xport.xctx_new(state, (iwl_held.cq()) as u64, (p) as u64, pend_addr())
     iwl_xport.xctx_fast(x)
-    let o: *mut iwl_ops.Mvm = mvm_of()
-    *o = iwl_ops.mvm_new()
-    iwl_ops.ops_set_address(o, (&wa_mac[0]) as u64)
-    if iwl_heldcaps.ready() { iwl_ops.ops_set_caps(o, iwl_heldcaps.words()) }
+    let o: *mut iwl_card.Mvm = mvm_of()
+    *o = iwl_card.mvm_new()
+    iwl_card.set_address(o, (&wa_mac[0]) as u64)
+    iwl_card.clock_set(o, iwl_xport.xp_now)
+    if iwl_heldcaps.ready() { iwl_card.set_caps(o, iwl_heldcaps.words()) }
     let g: *mut device.Device = device_of()
     *g = device.device_new()
-    if !iwl_ops.ops_attach(g, o, (x) as u64, iwl_xport.tr_submit, iwl_xport.tr_poll) { return false }
+    if !iwl_ops.attach(g, o, (x) as u64, iwl_xport.tr_submit, iwl_xport.tr_poll) { return false }
     bind((g) as u64, (o) as u64)
     return true
 }
@@ -164,8 +167,8 @@ fn attach_module(state: u64) -> bool {
     if !lkwifi.ready() { return false }
     if !alloc_objects(state) { return false }
     lkwifi.hw_mac(mac_ptr())
-    let o: *mut iwl_ops.Mvm = mvm_of()
-    *o = iwl_ops.mvm_new()
+    let o: *mut iwl_card.Mvm = mvm_of()
+    *o = iwl_card.mvm_new()
     let g: *mut device.Device = device_of()
     *g = device.device_new()
     if !lkwifi.attach(g) { return false }
@@ -200,16 +203,16 @@ fn fw_dead() -> bool {
 }
 
 fn recover_begin() {
-    iwl.hold_set(0)
+    iwl_held.drop()
     unbind()
     *auto_of() = autojoin.auto_new()
 }
 
 fn quirks_refresh(state: u64) {
-    let q: u64 = iwl.quirk_bits(state)
+    let q: u64 = iwl_quirks.bits(state)
     if iwl_heldcaps.ready() { iwl_heldcaps.set_quirks(q) }
-    if wa_mvm != 0 { iwl_fwcaps.caps_set_quirks(iwl_ops.ops_caps(mvm_of()), q) }
-    if wa_mvm != 0 && wa_dev != 0 { iwl_ops.ops_sync_board(device_of(), mvm_of()) }
+    if wa_mvm != 0 { iwl_fwcaps.caps_set_quirks(iwl_card.caps(mvm_of()), q) }
+    if wa_mvm != 0 && wa_dev != 0 { iwl_ops.sync_board(device_of(), mvm_of()) }
 }
 fn driver_ready() -> bool { return wa_bound != 0 && wa_dev != 0 && wa_mvm != 0 }
 
@@ -371,7 +374,7 @@ fn attempt(state: u64) {
     wa_resume_ok = 0
     autojoin.auto_pmk_chunk_set(auto_of(), pmk_chunk_for(state))
     let rc: i64 = autojoin.auto_attempt(auto_of(), (&wa_conf[0]) as u64, n as usize, join_of(), session_of(),
-        (wa_dev) as *mut device.Device, (wa_mvm) as *mut iwl_ops.Mvm, idle_yield, state,
+        (wa_dev) as *mut device.Device, (wa_mvm) as *mut iwl_card.Mvm, idle_yield, state,
         XID_BASE + wa_xid, now_sec(state))
     conf_wipe()
     log_pmk(state)
@@ -495,7 +498,7 @@ fn log_link(msg: u64) {
 
 fn link_watch(state: u64) {
     // Sampled here, on the Wi-Fi task: /proc readers must not call into the driver themselves.
-    autojoin.auto_rssi_note(auto_of(), macsel.rssi((wa_dev) as *mut device.Device, (wa_mvm) as *mut iwl_ops.Mvm))
+    autojoin.auto_rssi_note(auto_of(), macsel.rssi((wa_dev) as *mut device.Device, (wa_mvm) as *mut iwl_card.Mvm))
     if kstate.mode_on(state, words_wlan.M_WLANNOLOSS) || kstate.mode_on(state, words_iwl.M_IWLOLDLOSS) || lease_gateway() == 0 { return }
     let r: u64 = autojoin.auto_link_check(auto_of(), wa_now)
     if r == autojoin.LC_PROBE {

@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Scanning: the channel plan, the one-time configuration, a scan request and its completion.
+import wlan.iwl_buf
+import wlan.iwl_card
+import wlan.iwl_fwcaps
+import wlan.iwl_mvm_scan
+import libc.octets
+
+export { configure, start, state, on_complete, IDLE, RUNNING, DONE, ABORTED }
+
+const IDLE: u64 = 0
+const RUNNING: u64 = 1
+const DONE: u64 = 2
+const ABORTED: u64 = 3
+
+const BOTH_CHAINS: u64 = 3
+const CFG_RATES: u64 = 0x0FFF0FFF
+const CFG_CHAN_FLAGS: u64 = 0xF
+const DWELL_ACTIVE: u64 = 10
+const DWELL_ACTIVE_V1: u64 = 30
+const DWELL_PASSIVE: u64 = 110
+const DWELL_FRAGMENTED: u64 = 44
+const DWELL_EXTENDED: u64 = 90
+const VER_ADAPTIVE_DWELL: u64 = 7
+const CHAN_DIRECTED: u64 = 1
+const SSID_MAX: u64 = 32
+
+const PROBE_REQ_FC0: u64 = 0x40
+const PROBE_HEADER: u64 = 24
+const RATES_IE_LEN: u64 = 10
+const RATES_IE_HEAD: u64 = 0x0801
+// 6, 9, 12, 18, 24, 36, 48, 54 Mbit/s in 500 kbit/s units, lowest octet first; the top bit marks 6, 12 and 24 as basic.
+const RATES_OFDM: u64 = 0x6C6048B02498128C
+
+fn put_range(out: u64, at: u64, first: u64, last: u64, step: u64) -> u64 {
+    var n: u64 = at
+    var c: u64 = first
+    while c <= last {
+        octets.st8(out, n, c)
+        n = n + 1
+        c = c + step
+    }
+    return n
+}
+
+fn channel_plan(out: u64) -> u64 {
+    var n: u64 = put_range(out, 0, 1, 11, 1)
+    n = put_range(out, n, 36, 64, 4)
+    n = put_range(out, n, 100, 140, 4)
+    return put_range(out, n, 149, 165, 4)
+}
+
+fn slots_reported(o: *mut iwl_card.Mvm) -> u64 { return iwl_fwcaps.caps_get(iwl_card.caps(o), iwl_fwcaps.W_SCAN_SLOTS) }
+fn version(o: *mut iwl_card.Mvm) -> u64 { return iwl_fwcaps.caps_get(iwl_card.caps(o), iwl_fwcaps.W_SCAN_VER) }
+
+// The channel list of the configuration has as many entries as the firmware has scan slots.
+fn pad_to_slots(o: *mut iwl_card.Mvm, len: u64, nchan: u64) -> u64 {
+    let slots: u64 = slots_reported(o)
+    if slots <= nchan { return len }
+    octets.zero(iwl_card.cmd_addr(o) + len, slots - nchan)
+    return len + (slots - nchan)
+}
+
+fn configure(o: *mut iwl_card.Mvm) -> i64 {
+    var chans: [u8; 40] = [0; 40]
+    let plan: u64 = (&chans[0]) as u64
+    let n: u64 = channel_plan(plan)
+    let flags: u64 = iwl_mvm_scan.SCAN_CFG_ACTIVATE | iwl_mvm_scan.SCAN_CFG_ALLOW_CHUB_REQS
+        | iwl_mvm_scan.SCAN_CFG_SET_AUX_STA_ID | iwl_mvm_scan.SCAN_CFG_CLEAR_FRAGMENTED | iwl_mvm_scan.SCAN_CFG_SET_TX_CHAINS
+        | iwl_mvm_scan.SCAN_CFG_SET_RX_CHAINS | iwl_mvm_scan.SCAN_CFG_SET_ALL_TIMES
+        | iwl_mvm_scan.SCAN_CFG_SET_CHANNEL_FLAGS | iwl_mvm_scan.SCAN_CFG_SET_LEGACY_RATES
+        | iwl_mvm_scan.SCAN_CFG_SET_MAC_ADDR
+    let len: u64 = iwl_mvm_scan.mvm_scan_cfg(iwl_card.cmd_addr(o), (*o).cmd_queue, iwl_card.next_slot(o),
+        flags, BOTH_CHAINS, BOTH_CHAINS, CFG_RATES, 0, 0, DWELL_ACTIVE, DWELL_PASSIVE, DWELL_FRAGMENTED, DWELL_EXTENDED,
+        iwl_card.mac_addr(o), iwl_card.STA_AUX, CFG_CHAN_FLAGS, plan, n)
+    return iwl_card.submit_long(o, pad_to_slots(o, len, n))
+}
+
+fn put_probe(o: *mut iwl_card.Mvm, out: u64) {
+    octets.st8(out, 0, PROBE_REQ_FC0)
+    var i: u64 = 0
+    while i < 6 {
+        octets.st8(out, 4 + i, 0xFF)
+        octets.st8(out, 16 + i, 0xFF)
+        i = i + 1
+    }
+    octets.copy(out + 10, iwl_card.mac_addr(o), 6)
+    // One rates element per band, the firmware appends the one that fits the channel.
+    var band: u64 = 0
+    while band < 2 {
+        let at: u64 = PROBE_HEADER + band * RATES_IE_LEN
+        octets.st16(out, at, RATES_IE_HEAD)
+        octets.st64(out, at + 2, RATES_OFDM)
+        band = band + 1
+    }
+}
+
+fn put_request(o: *mut iwl_card.Mvm, nchan: u64, slots: u64, directed: bool) -> u64 {
+    let a: u64 = iwl_card.cmd_addr(o)
+    var general: u64 = iwl_mvm_scan.SCAN_GEN_PASS_ALL | iwl_mvm_scan.SCAN_GEN_ITER_COMPLETE
+    if directed { general = general | iwl_mvm_scan.SCAN_GEN_MULTIPLE_SSID }
+    if version(o) < VER_ADAPTIVE_DWELL {
+        return iwl_mvm_scan.mvm_scan_req(a, (*o).cmd_queue, iwl_card.next_slot(o), 0, (*o).scan_uid,
+            iwl_mvm_scan.SCAN_OOC_PRIORITY_EXT_6, general, iwl_card.MAC_ID, 0, DWELL_ACTIVE_V1, DWELL_PASSIVE,
+            DWELL_FRAGMENTED, 0, 0, 2, 1, nchan)
+    }
+    var budget: u64 = iwl_mvm_scan.SCAN_BUDGET_FULL
+    if directed { budget = iwl_mvm_scan.SCAN_BUDGET_DIRECTED }
+    return iwl_mvm_scan.mvm_scan_req7(a, (*o).cmd_queue, iwl_card.next_slot(o), 0, (*o).scan_uid, general, iwl_card.MAC_ID,
+        DWELL_ACTIVE, DWELL_PASSIVE, DWELL_FRAGMENTED, 2, 10, budget, 0, 0, 6, 0, nchan, slots)
+}
+
+fn put_channels(o: *mut iwl_card.Mvm, plan: u64, nchan: u64, directed: bool) {
+    var flags: u64 = 0
+    if directed && !iwl_card.quirk_on(o, iwl_fwcaps.Q_OLD_SSID) { flags = CHAN_DIRECTED }
+    let head: u64 = iwl_mvm_scan.scan_head_len(version(o))
+    var i: u64 = 0
+    while i < nchan {
+        iwl_mvm_scan.mvm_scan_chan_at(iwl_card.cmd_addr(o), head, i, flags, octets.ld8(plan, i), 1, 0)
+        i = i + 1
+    }
+}
+
+fn start(o: *mut iwl_card.Mvm, ssid: u64, ssid_len: u64) -> i64 {
+    if !(*o).ctx_ready { return iwl_card.E_STATE }
+    if ssid_len > SSID_MAX { return iwl_card.E_ARGS }
+    var chans: [u8; 40] = [0; 40]
+    let plan: u64 = (&chans[0]) as u64
+    let nchan: u64 = channel_plan(plan)
+    var slots: u64 = nchan
+    if version(o) >= VER_ADAPTIVE_DWELL && slots_reported(o) > nchan { slots = slots_reported(o) }
+    var probe: [u8; 48] = [0; 48]
+    put_probe(o, (&probe[0]) as u64)
+    (*o).scan_uid = (*o).scan_uid + 1
+    let len: u64 = put_request(o, nchan, slots, ssid_len != 0)
+    put_channels(o, plan, nchan, ssid_len != 0)
+    iwl_mvm_scan.mvm_scan_tail_at(iwl_card.cmd_addr(o), iwl_mvm_scan.scan_head_len(version(o)) + slots * iwl_mvm_scan.SCAN_CHAN_LEN,
+        0, 0, 1, (&probe[0]) as u64, PROBE_HEADER, RATES_IE_LEN, RATES_IE_LEN, 0, ssid, ssid_len)
+    (*o).scan_state = RUNNING
+    let r: i64 = iwl_card.step_result(o, iwl_card.STEP_SCAN_REQ, iwl_card.submit_long(o, len))
+    if r < 0 { (*o).scan_state = IDLE }
+    return r
+}
+
+fn state(o: *mut iwl_card.Mvm) -> u64 { return (*o).scan_state }
+
+// SCAN_COMPLETE_UMAC of `n` octets at rx_addr.
+fn on_complete(o: *mut iwl_card.Mvm, n: u64) {
+    if n < iwl_buf.HDR + 8 { return }
+    let a: u64 = iwl_card.rx_addr(o)
+    let fw_uid: u64 = iwl_mvm_scan.mvm_scan_complete_uid(a)
+    if fw_uid != (*o).scan_uid && fw_uid + 1 != (*o).scan_uid { return }
+    (*o).scan_state = ABORTED
+    if iwl_mvm_scan.mvm_scan_complete_status(a) == iwl_mvm_scan.SCAN_COMPLETED { (*o).scan_state = DONE }
+}

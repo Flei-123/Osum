@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Packets from the firmware: notifications go to the module they belong to, frames to the caller, decrypted.
+import wlan.ccmp
+import wlan.frame
+import wlan.iwl_buf
+import wlan.iwl_card
+import wlan.iwl_dtim
+import wlan.iwl_fwcaps
+import wlan.iwl_mvm
+import wlan.iwl_mvm_crypt
+import wlan.iwl_mvm_scan
+import wlan.iwl_mvm_te
+import wlan.iwl_mvm_tx
+import wlan.iwl_rs
+import wlan.iwl_scan
+import wlan.iwl_session
+import wlan.iwl_txresp
+import wlan.regtrace
+import libc.octets
+
+export { receive, stat, rssi, tx_response, RXS_COUNT, RXS_PHY, RXS_PHY_NO_ENERGY, RXS_NO_PHY }
+
+const RXS_COUNT: u64 = 19
+const RXS_MPDU: u64 = 0
+const RXS_DATA: u64 = 1
+const RXS_PROT: u64 = 2
+const RXS_DEC_OK: u64 = 3
+const RXS_DROP_MIC: u64 = 4
+const RXS_DROP_RAW: u64 = 5
+const RXS_GROUP: u64 = 6
+const RXS_DELIVERED: u64 = 7
+const RXS_DROP_SHORT: u64 = 8
+const RXS_BAD_CRC: u64 = 9
+const RXS_LAST_STATUS: u64 = 10
+const RXS_LAST_LEN: u64 = 11
+const RXS_LAST_FC: u64 = 12
+const RXS_MGMT: u64 = 13
+const RXS_SW_GROUP_OK: u64 = 14
+const RXS_SW_GROUP_FAIL: u64 = 15
+const RXS_PHY: u64 = 16
+const RXS_PHY_NO_ENERGY: u64 = 17
+const RXS_NO_PHY: u64 = 18
+
+// Reasons in the register trace.
+const RT_MGMT: u64 = 2
+const RT_DATA_CLEAR: u64 = 3
+const RT_PROT_RAW: u64 = 4
+const RT_SW_OK: u64 = 5
+const RT_SW_FAIL: u64 = 6
+const RT_DROP_MIC: u64 = 7
+const RT_DROP_RAW: u64 = 8
+const RT_DEC_OK: u64 = 9
+
+const CMD_RX_PHY: u64 = 0xC0
+const PHY_INFO_LEN: u64 = 60
+const FRAME_MIN: u64 = 10
+const FC0_BEACON: u64 = 0x80
+const FC0_PROBE_RESP: u64 = 0x50
+const STATUS_CRC_OK: u64 = 1
+const PACKETS_PER_CALL: u64 = 32
+// Nothing for the caller, look at the next packet.
+const SKIP: i64 = -2
+
+fn stat(o: *mut iwl_card.Mvm, i: u64) -> u64 {
+    if i >= RXS_COUNT { return 0 }
+    return (*o).rxs[i as usize]
+}
+
+// RSSI of the MPDU handed out last: a PHY notification is consumed by exactly one MPDU, so a frame
+// that arrives without its own one reports RSSI_UNKNOWN instead of the value of an older frame.
+fn rssi(o: *mut iwl_card.Mvm) -> i64 { return (*o).rssi_frame }
+
+fn tx_response(o: *mut iwl_card.Mvm) -> *mut iwl_txresp.TxResp { return &(*o).txr }
+
+fn count(o: *mut iwl_card.Mvm, i: u64) { (*o).rxs[i as usize] = (*o).rxs[i as usize] + 1 }
+
+fn receive(o: *mut iwl_card.Mvm, buf: u64, room: usize) -> i64 {
+    var k: u64 = 0
+    while k < PACKETS_PER_CALL {
+        let r: i64 = poll_one(o, buf, room)
+        if r != SKIP { return r }
+        k = k + 1
+    }
+    return 0
+}
+
+fn poll_one(o: *mut iwl_card.Mvm, out: u64, room: usize) -> i64 {
+    let r: i64 = iwl_card.poll(o)
+    if r <= 0 { return r }
+    let n: u64 = r as u64
+    let cmd: u64 = octets.ld8(iwl_card.rx_addr(o), 0)
+    if cmd == iwl_mvm.CMD_RX_MPDU { return on_mpdu(o, n, out, room) }
+    if cmd == CMD_RX_PHY { on_phy(o, n) }
+    if cmd == iwl_mvm_tx.CMD_TX { on_tx_response(o, n) }
+    if cmd == iwl_mvm_scan.CMD_SCAN_COMPLETE_UMAC { iwl_scan.on_complete(o, n) }
+    if cmd == iwl_mvm_te.CMD_TIME_EVENT_NOTIF { iwl_session.on_notif(o, n) }
+    return SKIP
+}
+
+fn on_tx_response(o: *mut iwl_card.Mvm, n: u64) {
+    if n <= iwl_buf.HDR { return }
+    let t: *mut iwl_txresp.TxResp = &(*o).txr
+    iwl_txresp.txresp_parse(t, iwl_card.rx_addr(o) + iwl_buf.HDR, n - iwl_buf.HDR)
+    if !(*o).lq_sent { return }
+    let _changed: bool = iwl_rs.rs_on_tx(&(*o).rs, iwl_txresp.txresp_status(t) & 0xFF == 1, iwl_txresp.txresp_fail_frame(t))
+}
+
+fn on_phy(o: *mut iwl_card.Mvm, n: u64) {
+    let a: u64 = iwl_card.rx_addr(o) + iwl_buf.HDR
+    if n < iwl_buf.HDR + PHY_INFO_LEN { return }
+    iwl_dtim.dtim_phy(&(*o).dtim, octets.ld32(a, 4))
+    let energy: u64 = octets.ld32(a, 28)
+    var best: u64 = 0
+    var k: u64 = 0
+    // Chains A and B only, like Linux iwl_mvm_get_signal_strength (the 8000 family has two). Byte 2 is no energy:
+    // counting it floored every frame weaker than its constant at the same value (all foreign networks at -83).
+    while k < 2 {
+        let v: u64 = (energy >> (k * 8)) & 0xFF
+        if v != 0 && (best == 0 || v < best) { best = v }
+        k = k + 1
+    }
+    count(o, RXS_PHY)
+    (*o).rssi_fresh = true
+    if best == 0 {
+        count(o, RXS_PHY_NO_ENERGY)
+        (*o).rssi = iwl_card.RSSI_UNKNOWN
+    } else {
+        (*o).rssi = 0 - (best as i64)
+    }
+}
+
+fn take_rssi(o: *mut iwl_card.Mvm) {
+    (*o).rssi_frame = iwl_card.RSSI_UNKNOWN
+    if (*o).rssi_fresh {
+        (*o).rssi_frame = (*o).rssi
+    } else {
+        count(o, RXS_NO_PHY)
+    }
+    (*o).rssi_fresh = false
+}
+
+// Records the frame control as it came in: `out` may hold the decrypted frame by now.
+fn trace(o: *mut iwl_card.Mvm, out: u64, status: u64, bytes: u64, reason: u64) {
+    if !regtrace.is_on() { return }
+    let b0: u64 = octets.ld8(out, 0)
+    if reason == RT_MGMT && (b0 == FC0_BEACON || b0 == FC0_PROBE_RESP) { return }
+    regtrace.rec_rxs(stat(o, RXS_LAST_FC), status, bytes, reason, (octets.ld8(out, 8) << 8) | octets.ld8(out, 9))
+}
+
+// RX_MPDU: length le16, reserved le16, the frame, status le32.
+fn on_mpdu(o: *mut iwl_card.Mvm, n: u64, out: u64, room: usize) -> i64 {
+    let a: u64 = iwl_card.rx_addr(o)
+    let at: u64 = iwl_buf.HDR + 4
+    if n < at { return SKIP }
+    let bytes: u64 = octets.ld16(a, iwl_buf.HDR)
+    if bytes == 0 || at + bytes > n || (bytes as usize) > room { return SKIP }
+    octets.copy(out, a + at, bytes)
+    var status: u64 = 0
+    if at + bytes + 4 <= n { status = octets.ld32(a, at + bytes) }
+    count(o, RXS_MPDU)
+    take_rssi(o)
+    (*o).rxs[RXS_LAST_STATUS as usize] = status
+    (*o).rxs[RXS_LAST_LEN as usize] = bytes
+    if bytes < FRAME_MIN {
+        count(o, RXS_DROP_SHORT)
+        return bytes as i64
+    }
+    (*o).rxs[RXS_LAST_FC as usize] = frame.fc(out, bytes as usize)
+    if (status & STATUS_CRC_OK) == 0 { count(o, RXS_BAD_CRC) }
+    if frame.art(frame.fc(out, bytes as usize)) == frame.KIND_DATA { return on_data(o, out, bytes, status) }
+    count(o, RXS_MGMT)
+    iwl_dtim.dtim_beacon(&(*o).dtim, out, bytes, iwl_card.bssid_addr(o))
+    trace(o, out, status, bytes, RT_MGMT)
+    return bytes as i64
+}
+
+fn on_data(o: *mut iwl_card.Mvm, out: u64, bytes: u64, status: u64) -> i64 {
+    count(o, RXS_DATA)
+    if (octets.ld8(out, 4) & 1) != 0 { count(o, RXS_GROUP) }
+    if !frame.geschuetzt(frame.fc(out, bytes as usize)) { return deliver(o, out, status, bytes, RT_DATA_CLEAR) }
+    count(o, RXS_PROT)
+    if !(iwl_card.quirk_on(o, iwl_fwcaps.Q_HWC) && (*o).ptk_set) { return deliver(o, out, status, bytes, RT_PROT_RAW) }
+    if iwl_card.quirk_on(o, iwl_fwcaps.Q_SWGRP) && !iwl_mvm_crypt.rx_hw_decrypted(status) {
+        let clear: i64 = soft_open(o, out, bytes)
+        if clear > 0 {
+            count(o, RXS_SW_GROUP_OK)
+            let _n: i64 = deliver(o, out, status, bytes, RT_SW_OK)
+            return clear
+        }
+        count(o, RXS_SW_GROUP_FAIL)
+        trace(o, out, status, bytes, RT_SW_FAIL)
+    }
+    let v: u64 = iwl_mvm_crypt.rx_verdict(out, bytes, status)
+    if v == iwl_mvm_crypt.RX_DROP_MIC { return drop(o, out, status, bytes, RXS_DROP_MIC, RT_DROP_MIC) }
+    if v == iwl_mvm_crypt.RX_DROP_RAW { return drop(o, out, status, bytes, RXS_DROP_RAW, RT_DROP_RAW) }
+    count(o, RXS_DEC_OK)
+    let _d: i64 = deliver(o, out, status, bytes, RT_DEC_OK)
+    return iwl_mvm_crypt.rx_unprotect(out, bytes) as i64
+}
+
+fn deliver(o: *mut iwl_card.Mvm, out: u64, status: u64, bytes: u64, reason: u64) -> i64 {
+    count(o, RXS_DELIVERED)
+    trace(o, out, status, bytes, reason)
+    return bytes as i64
+}
+
+fn drop(o: *mut iwl_card.Mvm, out: u64, status: u64, bytes: u64, counter: u64, reason: u64) -> i64 {
+    count(o, counter)
+    trace(o, out, status, bytes, reason)
+    return SKIP
+}
+
+// Software CCMP for what the card left sealed; the clear frame replaces the sealed one at `out`.
+fn soft_open(o: *mut iwl_card.Mvm, out: u64, bytes: u64) -> i64 {
+    let hl: i64 = frame.header_len(out, bytes as usize)
+    if hl <= 0 || bytes < (hl as u64) + 4 { return -1 }
+    let clear: u64 = iwl_card.rx_addr(o)
+    var n: i64 = -1
+    if (octets.ld8(out, 4) & 1) != 0 {
+        let id: u64 = (octets.ld8(out, hl as u64 + 3) >> 6) & 3
+        if ((*o).gtk_mask & (1 << id)) == 0 { return -1 }
+        n = ccmp.unprotect((&(*o).gtk[(id * 16) as usize]) as u64, out, bytes as usize, clear, iwl_card.RX_BUF)
+    } else if (*o).ptk_key.gesetzt {
+        n = ccmp.unprotect_key(&(*o).ptk_key, out, bytes as usize, clear, iwl_card.RX_BUF)
+    } else {
+        n = ccmp.unprotect((&(*o).ptk[0]) as u64, out, bytes as usize, clear, iwl_card.RX_BUF)
+    }
+    if n <= 0 || (n as usize) > iwl_card.RX_BUF { return -1 }
+    octets.copy(out, clear, n as u64)
+    return n
+}

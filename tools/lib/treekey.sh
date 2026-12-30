@@ -4,7 +4,7 @@
 osum_tree_key() {
     local root=${1:-.}
     {
-        (cd "$root" && bc_tree_hash kernel lib tools/build-kernel.sh)
+        (cd "$root" && bc_tree_hash kernel lib boot/unpack boot/common tools/kernel tools/build-kernel.sh tools/lib/kernellink.sh)
         cat "${FIRN_TOOLCHAIN:-/nonexistent}/COMMIT" 2>/dev/null
     } | sha256sum | cut -c1-12
 }

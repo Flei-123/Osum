@@ -13,4 +13,7 @@ File systems
 - Write-back: `wbscope` wraps a write in a scope, `wbdrain` writes dirty blocks back in slices, `jsync` serves fsync, `wbtask` is the task that writes changes back on its own, `syncall` serves sync and reboot.
 - Journal order: `docs/OFS-JOURNAL.md`.
 
+Shared file mappings
+- One page object per mapped file (`docs/MMAP-SHARED.md`): `mapview` keeps file I/O coherent with it, `mapfile` moves pages between object and file, `mapfault` serves missing pages (SIGBUS beyond the end), `mapcut` takes pages away when a file shrinks (callers: `sys/filemap`, fault hook, fsync, sync). Gate `tools/mapcoherent`.
+
 Tests: `tools/unterbau` (`t_linuxsurface`, `t_linuxdeep`), `tools/posix`; file systems: `tools/fsstall` (latency under write load), `fsrobust`, `jfault`, `groupcommit`, `wblazy`.

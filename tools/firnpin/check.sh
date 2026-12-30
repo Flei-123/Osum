@@ -21,6 +21,35 @@ done
 refs=$(git -C "$ROOT" grep -lI 'vendor/firn' -- . ':!*.md' ':!reports' ':!belege' ':!.mess' ':!tools/lib/firnenv.sh' ':!tools/firnpin/check.sh' || true)
 [ -z "$refs" ] && ok "no script refers to vendor/firn" || bad "vendor/firn referenced in: $(echo $refs | tr '\n' ' ')"
 
+# A font face has to fit the slot the text renderers reserve for it, or text goes missing without failing any build.
+slot=$(sed -n 's/^const FONT_WORDS: u64 = \([0-9]*\)$/\1/p' "$ROOT/lib/fontslot.fi")
+probe=$(mktemp -d)
+cat > "$probe/size.fi" <<'PROBE'
+import font.ttf
+import font.metrics
+fn main() -> i32 {
+    var f: [ttf.Font; 2] = [ttf.font_new(); 2]
+    var s: [metrics.FontSet; 2] = [metrics.fontset_new(); 2]
+    unsafe {
+        let face: u64 = (&f[1]) as u64 - (&f[0]) as u64
+        let set: u64 = (&s[1]) as u64 - (&s[0]) as u64
+        if set > face {
+            println(f"{set}")
+        } else {
+            println(f"{face}")
+        }
+    }
+    return 0
+}
+PROBE
+face=$(cd "$probe" && env -u FIRNLIB "$FIRN_TOOLCHAIN/bin/firnc" size.fi -o size > /dev/null 2>&1 && ./size)
+rm -rf "$probe"
+if [ -n "$face" ] && [ -n "$slot" ] && [ "$face" -le $((slot * 8)) ]; then
+    ok "largest font struct ($face bytes) fits the slot ($((slot * 8)) bytes)"
+else
+    bad "largest font struct (${face:-unmeasured} bytes) does not fit lib/fontslot.fi (${slot:-unreadable} words)"
+fi
+
 while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     [ -f "$ROOT/lib/$rel" ] || { bad "stale shadow entry: $rel"; continue; }

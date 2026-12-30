@@ -16,6 +16,7 @@ WMD=${WMD:-1}
 SCALE=${SCALE:-1}
 KSRC=$ROOT
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 echo "== 1. build =="
 bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1 && ok "programs build" \
     || { bad "programs do not build"; tail -8 "$TMPD/b.txt"; echo "ELEVATE: $pass passed, $fail failed"; exit 1; }
@@ -24,7 +25,7 @@ musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none 
     && ok "sessctl builds" || { bad "sessctl does not build"; head -5 "$TMPD/cc.txt"; echo "ELEVATE: $pass passed, $fail failed"; exit 1; }
 if [ -n "${KERNEL_REF:-}" ]; then
     KSRC="$TMPD/kref"; mkdir -p "$KSRC"
-    git archive "$KERNEL_REF" | tar -x -C "$KSRC"
+    old_tree "$KERNEL_REF" "$KSRC"
     firnenv_prepare_old_tree "$KSRC"
 fi
 (cd "$KSRC" && ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0) > "$TMPD/k.txt" 2>&1 && ok "kernel builds" \

@@ -8,7 +8,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 ok() { echo "  OK    $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail+1)); }
-python3 -I tools/svg/gen.py | cmp -s - lib/svg/svgnames.fi && ok "svgnames.fi equals generator output" || bad "svgnames.fi stale"
+python3 -I tools/svg/gen.py | cmp -s - lib/svg/svgatoms.fi && ok "svgatoms.fi equals generator output" || bad "svgatoms.fi stale"
 printf 'profile kernel\nimport svg.svgdoc\nfn main() -> i32 {\n    return svgdoc.render(0, 0, 0, 1, 1) as i32\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" > "$T/k.log" 2>&1 && ok "lib/svg compiles for profile kernel" || { bad "kernel compile"; head -5 "$T/k.log"; }
 "$FIRNC" --profile=app tools/svg/bake.fi -o "$T/bake" > "$T/b.log" 2>&1 || { bad "baker build"; head -5 "$T/b.log"; exit 1; }

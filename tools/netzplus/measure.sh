@@ -5,6 +5,7 @@
 #   Namensraum NS, 10.9.0.1/24; Osum ist 10.9.0.2/24
 #
 set -uo pipefail
+. tools/lib/kernellink.sh
 
 NS=nzp-$$
 V0=nz0-$$
@@ -104,16 +105,8 @@ nzp_build() {
         echo "--- firnc kmain.fi:" >&2; head -20 "$TMPD/e0" >&2; return 1; }
     "$FIRNC" kernel/uprog.fi -o "$TMPD/u0.o" >>"$TMPD/e0" 2>&1 || {
         echo "--- firnc uprog.fi:" >&2; head -20 "$TMPD/e0" >&2; return 1; }
-    ld -n -T "$LDSCRIPT" \
-        --defsym=KERNEL_MAIN="_F0.kernel_main" \
-        --defsym=KERNEL_TRAP="_F0.trap__entry" \
-        --defsym=KERNEL_SYSCALL="_F0.sys__entry" \
-        --defsym=KERNEL_TASK_MAIN="_F0.tasks__main" \
-        --defsym=KERNEL_USER_START="_F0.proccopy__user_start" \
-        --defsym=KERNEL_AP_MAIN="_F0.smp__ap_main" \
-        --defsym=USER_MAIN="_F0.u_enter" \
-        -o "$TMPD/k0.elf" "$TMPD/boot.o" "$TMPD/isr.o" "$TMPD/switch.o" \
-        "$TMPD/smp.o" "$TMPD/hv.o" "$TMPD/k0.o" "$TMPD/u0.o" 2>"$TMPD/ld0.err" || {
+    kernel_link "$LDSCRIPT" "_F0." "$TMPD/k0.elf" "$TMPD" \
+        "$TMPD/k0.o" "$TMPD/u0.o" 2>"$TMPD/ld0.err" || {
         echo "--- ld:" >&2; head -10 "$TMPD/ld0.err" >&2; return 1; }
     objcopy -O elf32-i386 "$TMPD/k0.elf" "$TMPD/k0.mb" 2>/dev/null || return 1
     gcc -O2 -o "$TMPD/bridge" tools/net/bridge.c 2>"$TMPD/gcc.err" || return 1

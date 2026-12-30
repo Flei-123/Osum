@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Giving a file's blocks back, from its tail down.
+//
+// One journal transaction holds 512 blocks, so about 1 GiB worth of bitmap; an overfull one is dropped whole. The
+// release therefore commits on the way (ofsj.chunk). Rule for every commit point: a pointer is cleared in the same
+// transaction as the bit of the block it named, and the size never exceeds what is still mapped. A crash in between
+// leaves a shorter, consistent file.
+
+profile kernel
+
+import libc.regio
+import fs.ofsj
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscgeom
+
+// Most one step can add before the next check: 64 data blocks in 64 bitmap blocks, their leaf, its ancestors and
+// the inode.
+const RELEASE_RESERVE: u64 = 80
+
+static mut node_1: [u64; 64] = [0 as u64; 64]
+static mut node_2: [u64; 64] = [0 as u64; 64]
+static mut node_3: [u64; 64] = [0 as u64; 64]
+static mut node_4: [u64; 64] = [0 as u64; 64]
+
+fn node_buf(level: u64) -> u64 {
+    if level == 1 {
+        return (&node_1[0 as usize]) as u64
+    }
+    if level == 2 {
+        return (&node_2[0 as usize]) as u64
+    }
+    if level == 3 {
+        return (&node_3[0 as usize]) as u64
+    }
+    return (&node_4[0 as usize]) as u64
+}
+
+// File blocks below one pointer block of this level.
+fn span_of(level: u64) -> u64 {
+    return 1 << (fscbase.PER_BLOCK_SHIFT * level)
+}
+
+// Commits the steps so far if the next one might not fit. Everything from `released_from` up is gone by now.
+fn checkpoint(state: u64, ino: u64, released_from: u64) -> bool {
+    if !ofsj.enabled(state) || ofsj.room(state) >= RELEASE_RESERVE {
+        return true
+    }
+    let kept: u64 = released_from * fscbase.BS
+    if fscattr.inode_size(state, ino) > kept && !fscattr.inode_set(state, ino, fscbase.I_SIZE, kept) {
+        return false
+    }
+    return fscalloc.free_flush(state) && ofsj.chunk(state)
+}
+
+// Frees what the pointer block holds from file block `keep` on; `base` is the first file block it maps.
+// True: nothing below `keep` is in it, the caller frees the block itself.
+fn release_node(state: u64, ino: u64, block: u64, level: u64, base: u64, keep: u64) -> bool {
+    let buf: u64 = node_buf(level)
+    if !ofsj.read(state, block, buf) {
+        return false
+    }
+    let span: u64 = span_of(level - 1)
+    var changed: bool = false
+    var k: u64 = fscbase.PER_BLOCK
+    while k > 0 && base + k * span > keep {
+        k = k - 1
+        let child: u64 = regio.read64(buf + k * 8)
+        if child == 0 {
+            continue
+        }
+        let first: u64 = base + k * span
+        if level > 1 {
+            if !checkpoint(state, ino, first + span) || !release_node(state, ino, child, level - 1, first, keep) {
+                continue
+            }
+        }
+        fscalloc.block_free(state, child)
+        regio.write64(buf + k * 8, 0)
+        changed = true
+        // An inner node stays in step with the bitmap: the next checkpoint may commit right after this child.
+        if level > 1 {
+            let _ok: bool = ofsj.write(state, block, buf)
+        }
+    }
+    if level == 1 && changed && base < keep {
+        let _ok: bool = ofsj.write(state, block, buf)
+    }
+    return base >= keep
+}
+
+fn release_tree(state: u64, ino: u64, field: u64, level: u64, base: u64, keep: u64) {
+    let end: u64 = base + span_of(level)
+    if end <= keep {
+        return
+    }
+    let root: u64 = fscattr.inode_get(state, ino, field)
+    if root == 0 || !checkpoint(state, ino, end) {
+        return
+    }
+    if release_node(state, ino, root, level, base, keep) {
+        fscalloc.block_free(state, root)
+        let _ok: bool = fscattr.inode_set(state, ino, field, 0)
+    }
+}
+
+// All direct slots leave in ONE inode write. A write per slot doubled the cost of unlinking a small file: an OFS block
+// is a sector, so 4 KiB are eight slots.
+fn release_directs(state: u64, ino: u64, keep: u64) {
+    let count: u64 = fscgeom.directs(state)
+    let lba: u64 = fscgeom.inode_block_of(state, ino)
+    if keep >= count || !fscgeom.inode_block_load(state, lba) {
+        return
+    }
+    let at: u64 = fscgeom.buf_in(state) + fscgeom.inode_off(state, ino) + fscbase.I_DIRECT
+    var blocks: [u64; 16] = [0 as u64; 16]
+    var used: bool = false
+    var i: u64 = keep
+    while i < count {
+        blocks[i as usize] = regio.read64(at + i * 8)
+        used = used || blocks[i as usize] != 0
+        i = i + 1
+    }
+    if !used {
+        return
+    }
+    i = keep
+    while i < count {
+        if blocks[i as usize] != 0 {
+            fscalloc.block_free(state, blocks[i as usize])
+        }
+        i = i + 1
+    }
+    // Freeing went through the shared buffers: read the inode block again before patching it.
+    if !fscgeom.inode_block_load(state, lba) {
+        return
+    }
+    i = keep
+    while i < count {
+        regio.write64(at + i * 8, 0)
+        i = i + 1
+    }
+    let _ok: bool = ofsj.write(state, lba, fscgeom.buf_in(state))
+}
+
+// Every block of `ino` from file block `keep` on goes back to the bitmap. The caller holds a transaction at a point
+// where the volume is consistent, inside fscalloc.free_batch_begin/end.
+fn release_tail(state: u64, ino: u64, keep: u64) {
+    let dn: u64 = fscgeom.directs(state)
+    let double_at: u64 = dn + span_of(1)
+    if fscgeom.version(state) >= fscbase.OFS_V3 {
+        let triple_at: u64 = double_at + span_of(2)
+        release_tree(state, ino, fscbase.I_QINDIRECT, 4, triple_at + span_of(3), keep)
+        release_tree(state, ino, fscbase.I_TINDIRECT, 3, triple_at, keep)
+    }
+    release_tree(state, ino, fscbase.I_DINDIRECT, 2, double_at, keep)
+    release_tree(state, ino, fscbase.I_INDIRECT, 1, dn, keep)
+    release_directs(state, ino, keep)
+}

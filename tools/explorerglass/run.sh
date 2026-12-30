@@ -40,9 +40,8 @@ hits=$(grep -nE 'wmbase\.damage\(' kernel/ui/wm/wmcursor.fi)
 hits=$(grep -rnE 'style_set_(bg|fg)\(style\.style_new\(\), 0\)' --include=*.fi kernel lib)
 [ -z "$hits" ] && ok "no style takes the literal colour 0 for 'nothing'" || bad "literal colour 0 in a style: $hits"
 
-count=$(sed -nE 's/^const M_COUNT: u64 = ([0-9]+)$/\1/p' kernel/user/uitheme/thtokens.fi)
-hits=$(grep -hE '^static mut (met|prb_met): ' kernel/user/uitheme/thtokens.fi kernel/user/uitheme/thprobe.fi | grep -vF "[u64; $count]")
-[ -n "$count" ] && [ -z "$hits" ] && ok "every copy of the theme metrics holds all $count" || bad "metric array not sized M_COUNT=$count: $hits"
+hits=$(grep -nE '^static mut (sem|sem_at|comp_role|ovr_val|ovr_on|comp_at|met|legacy_at|pair_fg|pair_bg|tok|prb_comp|prb_met|prb_pair): .*; [0-9]' kernel/user/uitheme/thtokens.fi kernel/user/uitheme/thprobe.fi)
+[ -z "$hits" ] && ok "every theme table takes its length from the one count" || bad "theme table with a length of its own: $hits"
 
 hits=$(grep -rnE '(fuib|hdraw|painter|render)\.' --include=*.fi kernel/user/explorer/page; grep -rnE '0x[0-9A-Fa-f]{6,8}\b' --include=*.fi kernel/user/explorer/page)
 [ -z "$hits" ] && ok "the page paints nothing itself, its look stands in the style sheets" || bad "paint code or colours beside the sheets: $hits"

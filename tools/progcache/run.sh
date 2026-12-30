@@ -51,8 +51,8 @@ COUNT
 chmod +x "$T/counting-firnc"
 export FIRNC_REAL="$T/counting-firnc"
 
-compile()  { (cd "$TREE" && "$FIRNC" -c --profile=app kernel/user/mini.fi -o "$T/$1.o" > "$T/$1.log" 2>&1); }
-plain()    { (cd "$TREE" && "$COMPILER" -c --profile=app kernel/user/mini.fi -o "$T/$1.o" > "$T/$1.log" 2>&1); }
+compile()  { (cd "$TREE" && "$FIRNC" -c --profile=app --unsafe=warn kernel/user/mini.fi -o "$T/$1.o" > "$T/$1.log" 2>&1); }
+plain()    { (cd "$TREE" && "$COMPILER" -c --profile=app --unsafe=warn kernel/user/mini.fi -o "$T/$1.o" > "$T/$1.log" 2>&1); }
 runs()     { grep -c run "$T/runs" 2>/dev/null; }
 runs_are() { [ "$(runs)" = "$1" ]; }
 same()     { cmp -s "$T/$1" "$T/$2"; }
@@ -67,7 +67,7 @@ check "first call: object of the compiler" same first.o direct.o
 check "second call: object of the compiler" same second.o direct.o
 check "second call prints the compiler's messages again" same second.log direct.log
 cp -a "$TREE" "$T/other"
-(cd "$T/other" && FIRNLIB="$T/other/lib" "$FIRNC" -c --profile=app kernel/user/mini.fi -o "$T/moved.o" 2>/dev/null)
+(cd "$T/other" && FIRNLIB="$T/other/lib" "$FIRNC" -c --profile=app --unsafe=warn kernel/user/mini.fi -o "$T/moved.o" 2>/dev/null)
 check "another worker dir with the same sources shares the object" runs_are 1
 
 echo "== every source counts =="
@@ -106,8 +106,8 @@ check "a compile error keeps its exit code" test "$rc" = "$direct_rc" -a "$rc" !
 check "... and its text" same broken.log broken-direct.log
 stored=$(ls "$T/cache/p" | wc -l)
 (cd "$TREE" && "$FIRNC" -c --profile=app "$T/other/kernel/user/mini.fi" -o "$T/copy.o" 2>/dev/null)
-(cd "$TREE" && FIRNLIB="$T/other/lib" "$FIRNC" -c --profile=app kernel/user/mini.fi -o "$T/lib.o" 2>/dev/null)
-(cd "$TREE" && OSUM_BUILD_CACHE=off "$FIRNC" -c --profile=app kernel/user/mini.fi -o "$T/off.o" 2>/dev/null)
+(cd "$TREE" && FIRNLIB="$T/other/lib" "$FIRNC" -c --profile=app --unsafe=warn kernel/user/mini.fi -o "$T/lib.o" 2>/dev/null)
+(cd "$TREE" && OSUM_BUILD_CACHE=off "$FIRNC" -c --profile=app --unsafe=warn kernel/user/mini.fi -o "$T/off.o" 2>/dev/null)
 check "copies outside the tree, a foreign FIRNLIB and OSUM_BUILD_CACHE=off store nothing" test "$(ls "$T/cache/p" | wc -l)" = "$stored"
 check "--version is the compiler's" test "$("$FIRNC" --version)" = "$("$COMPILER" --version)"
 

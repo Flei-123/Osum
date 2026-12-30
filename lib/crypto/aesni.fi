@@ -64,9 +64,7 @@
 // THE RULES FOR `asm` IN THIS LANGUAGE, learned the hard way
 // ==================================================================
 //
-//   * `rbx` IS NOT AVAILABLE. Firn keeps the frame in it. Every
-//     `cpuid` saves it itself (`push rbx` / `pop rbx`) -- `rand.has_rdseed` and
-//     `fpu.cpuid_*` do the same.
+//   * `rbx` IS NOT AVAILABLE. Firn keeps values in it; `libc.cpuid` saves it around the instruction.
 //   * THE LOOP BELONGS INSIDE THE BLOCK. `kernel/fb.fi` measured
 //     it: one `asm` per small block, with the loop in Firn
 //     around it, gave a factor of 1.9 instead of the expected 4 to 8 -- the
@@ -119,6 +117,7 @@
 //    needed). XTS needs the chaining through the tweak, and that depends
 //    on the previous block -- so interleaving happens in `xts_enc8`,
 //    where the eight tweaks are known BEFOREHAND.
+import libc.cpuid
 import libc.octets
 
 
@@ -148,23 +147,8 @@ struct Dec {
     ok: bool,
 }
 
-// ---------------------------------------------------------- `cpuid`
+// CPUID leaf 1, ECX: bit 25 is AES-NI, bit 1 is PCLMULQDQ.
 //
-// Leaf 1, ECX: bit 25 is AES-NI, bit 1 is PCLMULQDQ. `rbx` carries
-// the frame and is saved -- the same move as in
-// `kernel/rand.fi` and `kernel/arch/x86_64/fpu.fi`.
-
-fn cpuid_c(leaf: u64, sub: u64) -> u64 {
-    return asm("push rbx\nmov eax, edi\nmov ecx, esi\ncpuid\nmov eax, ecx\npop rbx",
-        in("rdi") leaf, in("rsi") sub, out("rax"),
-        clobber("rcx"), clobber("rdx"))
-}
-
-fn cpuid_max() -> u64 {
-    return asm("push rbx\nxor eax, eax\ncpuid\npop rbx",
-        out("rax"), clobber("rcx"), clobber("rdx"))
-}
-
 // WHETHER THE MACHINE HAS THE INSTRUCTIONS. This is the one question that must be
 // answered BEFORE any `aesenc`; an `aesenc` on a machine
 // without AES-NI is a #UD, and in ring 0 that is the death of the kernel.
@@ -183,8 +167,8 @@ fn usable() -> bool {
         return usable_memo == 1
     }
     var yes: bool = false
-    if cpuid_max() >= 1 {
-        yes = (cpuid_c(1, 0) & 0x2000000) != 0
+    if cpuid.max_leaf() >= 1 {
+        yes = (cpuid.ecx(1, 0) & 0x2000000) != 0
     }
     if yes {
         usable_memo = 1
@@ -219,8 +203,8 @@ fn pclmul_usable() -> bool {
         return pclmul_memo == 1
     }
     var yes: bool = false
-    if cpuid_max() >= 1 {
-        yes = (cpuid_c(1, 0) & 2) != 0
+    if cpuid.max_leaf() >= 1 {
+        yes = (cpuid.ecx(1, 0) & 2) != 0
     }
     if yes {
         pclmul_memo = 1

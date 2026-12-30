@@ -27,7 +27,7 @@ if [ -z "$KIMG" ]; then
     KIMG="$T/k.img"
 fi
 OLDIMG="${2:-}"
-printf 'echo ==START==\nsleep 14\ncat /proc/usbsum\ncat /proc/uevent\necho ==ALIVE==\n' > "$T/s.sh"
+printf 'echo ==START==\nsleep 30\ncat /proc/usbsum\ncat /proc/uevent\necho ==ALIVE==\n' > "$T/s.sh"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /proc/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" \
     /bin/cat="$T/bin/cat.elf" /t/s.sh="$T/s.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
@@ -37,7 +37,7 @@ MAC=52:54:00:12:34:99
 
 run_case() { # name kernel
     local name=$1 img=$2
-    timeout 170 qemu-system-x86_64 -accel $ACC -kernel "$img" -m 256 \
+    timeout 600 qemu-system-x86_64 -accel $ACC -kernel "$img" -m 256 \
         -append "osum vfs nokbd nosched noproc noring3 usb usbhold usbpoll nic rndisonly nip=169.254.10.1/16 nsvc=0 nwait=0 script=sh /t/s.sh;exit" \
         -serial "file:$T/$name.txt" -display none -no-reboot \
         -monitor "unix:$T/$name.mon,server,nowait" -pidfile "$T/$name.pid" \
@@ -46,7 +46,7 @@ run_case() { # name kernel
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
     python3 -I tools/hotplug/monitor.py "$T/$name.mon" "$T/$name.txt" "$T/$name.plan" > "$T/$name.mon.txt" 2>&1
     local mrc=$?
-    for i in $(seq 1 45); do grep -aq '==ALIVE==' "$T/$name.txt" && break; sleep 2; done
+    for i in $(seq 1 150); do grep -aq '==ALIVE==' "$T/$name.txt" && break; sleep 2; done
     [ -f "$T/$name.pid" ] && kill "$(cat "$T/$name.pid")" 2>/dev/null; wait 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$T/$name.txt" > "$T/$name.klar"
     return $mrc

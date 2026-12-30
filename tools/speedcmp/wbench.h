@@ -57,6 +57,7 @@ static void measure_timed(const char *name, timed_fn fn, long batch)
     long total = 0;
     long long spent = 0;
     long long pa[PROF_N], pb[PROF_N];
+    emit_begin(name);
     prof_read(pa);
     long long t0 = now_ns();
     do {

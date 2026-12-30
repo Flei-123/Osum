@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 
 . tools/lib/firnenv.sh
+. tools/lib/kernellink.sh
 LDSCRIPT=kernel/kernel.ld
 ULD=kernel/user/user.ld
 PROGS="sh ls cat echo sleep true false init shasum ssh scp sftp"
@@ -47,11 +48,8 @@ as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s"
 "$FIRNC" kernel/kmain.fi -o "$TMPD/k.o" >"$TMPD/ek" 2>&1 \
     && "$FIRNC" kernel/uprog.fi -o "$TMPD/u.o" >>"$TMPD/ek" 2>&1 \
     || { bad "kernel does not compile"; head -8 "$TMPD/ek" | sed 's/^/        /'; echo "SSHCLIENT: $pass passed, $fail failed"; exit 1; }
-ld -n -T "$LDSCRIPT" --defsym=KERNEL_MAIN=_F0.kernel_main --defsym=KERNEL_TRAP=_F0.trap__entry \
-    --defsym=KERNEL_SYSCALL=_F0.sys__entry --defsym=KERNEL_TASK_MAIN=_F0.tasks__main \
-    --defsym=KERNEL_USER_START=_F0.proccopy__user_start --defsym=KERNEL_AP_MAIN=_F0.smp__ap_main \
-    --defsym=USER_MAIN=_F0.u_enter -o "$TMPD/k.elf" "$TMPD/boot.o" "$TMPD/isr.o" "$TMPD/switch.o" \
-    "$TMPD/smp.o" "$TMPD/hv.o" "$TMPD/k.o" "$TMPD/u.o" 2>"$TMPD/ldk" || bad "kernel link failed"
+kernel_link "$LDSCRIPT" "_F0." "$TMPD/k.elf" "$TMPD" \
+    "$TMPD/k.o" "$TMPD/u.o" 2>"$TMPD/ldk" || bad "kernel link failed"
 objcopy -O elf32-i386 "$TMPD/k.elf" "$TMPD/k.mb" 2>/dev/null
 
 build_prog() { # srcdir name outelf

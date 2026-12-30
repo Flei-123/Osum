@@ -79,15 +79,21 @@ OHNE_TUNNEL=0
 [[ $TUNNEL == off ]] && OHNE_TUNNEL=1
 
 . "$ROOT/tools/lib/firnenv.sh"
+. "$ROOT/tools/lib/kernellink.sh"
 export FIRNLIB="${KERNEL_FIRNLIB:-$ROOT/lib}"
 firnenv_need_firnc1
 
 if [[ $STUFE == 0 ]]; then
-    FIRNC=$FIRN_TOOLCHAIN/bin/firnc
+    FIRNC=$FIRNC0
 else
     FIRNC=$FIRNC1
 fi
 [[ -x $FIRNC ]] || { echo "compiler missing: $FIRNC" >&2; exit 1; }
+# Firn's own default is dev-fast: no inlining, no load elimination. release-safe keeps every overflow and bounds check.
+# No vectorizer: the kernel does not save the xmm registers of the program it interrupts.
+# firnc1 (stage 1) has a single level.
+KERNEL_OPT=()
+[[ $STUFE == 0 ]] && read -ra KERNEL_OPT <<< "${OSUM_KERNEL_OPT:---opt-level=release-safe --no-pass=vectorize}"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -240,13 +246,13 @@ UPROG=$(find "$KDIR" -name uprog.fi -type f | head -1)
 # parallel (they are independent; before: 2 x serial).  Compile with cwd = the kernel copy and
 # relative root paths, so the objects do not contain the random mktemp name (reproducible).
 # Details, env switches (OSUM_BUILD_CACHE=off) and the proof: tools/kernel/buildcache.sh, docs/DEVLOOP.md.
-BC_KEY=$(bc_common_key "$FIRNC" "$TMP" "$STUFE")
+BC_KEY=$(bc_common_key "$FIRNC" "$TMP" "$STUFE" "${KERNEL_OPT[@]}")
 EXT4_STATE=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on)
 NTFS_STATE=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on)
 echo "build: key=${BC_KEY:0:12} ext4=$EXT4_STATE ntfs=$NTFS_STATE" >&2
-bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${KMAIN#$TMP/}" "$TMP/k.o" &
+bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${KMAIN#$TMP/}" "$TMP/k.o" "${KERNEL_OPT[@]}" &
 BC_P1=$!
-bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${UPROG#$TMP/}" "$TMP/uprog.o" &
+bc_compile "$FIRNC" "$TMP" "$BC_KEY" "${UPROG#$TMP/}" "$TMP/uprog.o" "${KERNEL_OPT[@]}" &
 BC_P2=$!
 BC_RC=0
 wait "$BC_P1" || BC_RC=1
@@ -271,16 +277,7 @@ binde() { # $1 = osym-Objekt, $2 = Ausgabe
         script="$TMP/kernel-base.ld"
         sed "s/^    \. = 1M;/    . = $KERNEL_BASE;/" kernel/kernel.ld > "$script"
     fi
-    ld -n -T "$script" \
-        --defsym=KERNEL_MAIN="${P}kernel_main" \
-        --defsym=KERNEL_TRAP="${P}trap__entry" \
-        --defsym=KERNEL_SYSCALL="${P}sys__entry" \
-        --defsym=KERNEL_TASK_MAIN="${P}tasks__main" \
-        --defsym=KERNEL_USER_START="${P}proccopy__user_start" \
-        --defsym=KERNEL_AP_MAIN="${P}smp__ap_main" \
-        --defsym=USER_MAIN="${P}u_enter" \
-        -o "$2" "$TMP/boot.o" "$TMP/isr.o" "$TMP/switch.o" \
-        "$TMP/smp.o" "$TMP/hv.o" "$TMP/k.o" "$TMP/uprog.o" $1 \
+    kernel_link "$script" "$P" "$2" "$TMP" "$TMP/k.o" "$TMP/uprog.o" $1 \
         2> >(grep -vE 'GNU-stack|deprecated|LOAD segment with RWX' >&2)
 }
 
@@ -302,7 +299,18 @@ if [[ $SYMBOLE == on ]]; then
     mv -f "$TMP/osum2.elf" "$TMP/osum.elf"
 fi
 
+# The boot loaders on installed devices put their buffers at 64 MiB and refuse a kernel that reaches into them: such an
+# update would not start. Only the product kernel has to fit; QEMU loads the others itself.
+if [[ $STUFE == 0 && $KERNEL_BASE == "$OSUM_PRODUCT_KERNEL_BASE" ]]; then
+    KERNEL_END=$((16#$(nm "$TMP/osum.elf" | awk '$3 == "kernel_end" {print $1}')))
+    ((KERNEL_END <= 0x4000000)) || { echo "kernel ends at $KERNEL_END, above 64 MiB: installed boot loaders cannot start it" >&2; exit 1; }
+fi
+
 mkdir -p "$(dirname "$AUS")"
 cp -f "$TMP/osum.elf" "$AUS.elf"
-objcopy -O elf32-i386 --strip-all "$TMP/osum.elf" "$AUS" || exit 1
+if [[ ${PRODUCT:-0} == 1 ]]; then
+    bash tools/kernel/pack.sh "$AUS.elf" "$AUS" || exit 1
+else
+    objcopy -O elf32-i386 --strip-all "$TMP/osum.elf" "$AUS" || exit 1
+fi
 echo "$AUS ($(stat -c%s "$AUS") bytes, level $STUFE, gui=$GUI, tunnel=$TUNNEL, ps2m=$([[ $OHNE_PS2M == 1 ]] && echo module || echo builtin), symbols=$SYMBOLE, ext4=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on), ntfs=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on), testbed=$TESTBED, boottests=$BOOTTESTS)"

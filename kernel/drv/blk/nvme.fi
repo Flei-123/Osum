@@ -7,6 +7,7 @@ import lib.modes.words_blk
 import lib.modes.words_idle
 import lib.modes.words_vfs
 import drv.blk.nvmeapst
+import drv.blk.nvmexfer
 import lib.tscwait
 import diag.devwait
 import block.wlock
@@ -25,7 +26,7 @@ export {
     msix_on, poll_mode, active_nsid, fail_step, last_status, irqs, waits,
     arm_polling, buffer, identify_ctrl,
     ns_count, ns_id, ns_blocks, ns_shift, ns_report, read_block_ns,
-    ns_verify, flush,
+    ns_verify, flush, base, admin, begin_close, end_close,
     MAX_NS, apst_state, apst_target,
     F_NONE, F_NO_DEV, F_BAR0, F_MAP, F_CAP, F_MQES,
     F_RESET_OFF, F_ENABLE_RDY, F_IDENTIFY, F_CREATE_CQ, F_CREATE_SQ
@@ -62,6 +63,8 @@ const S_FAIL_STEP: u64 = 0x1348
 const S_NSID: u64 = 0x1350
 const S_APST: u64 = 0x1358
 const S_APST_TARGET: u64 = 0x1360
+const S_PRPLIST: u64 = 0x1368
+const S_MAXXFER: u64 = 0x1370
 
 // S_APST values (/proc/nvme apst=)
 const APST_DISABLED: u64 = 0
@@ -262,14 +265,6 @@ fn command(sq: u64, slot: u64, opcode: u64, cid: u64, nsid: u64,
     sqe(sq, slot, 10, cdw10)
     sqe(sq, slot, 11, cdw11)
     sqe(sq, slot, 12, cdw12)
-}
-
-fn prp2_of(addr: u64, len: u64) -> u64 {
-    let off: u64 = addr & (PAGE - 1)
-    if off + len <= PAGE {
-        return 0
-    }
-    return (addr - off) + PAGE
 }
 
 fn admin(state: u64, opcode: u64, nsid: u64, prp1: u64,
@@ -499,6 +494,7 @@ fn init(state: u64, use_msix: bool, armed: bool) -> bool {
     }
     if admin(state, A_SET_FEATURES, 0, 0, 0x07, 0) > 1 {
     }
+    learn_transfer_limit(state)
     var cq_cdw11: u64 = 1
     if !poll_mode(state) {
         cq_cdw11 = cq_cdw11 | (1 << 1)
@@ -527,6 +523,18 @@ fn init(state: u64, use_msix: bool, armed: bool) -> bool {
     kstate.set(state, sc(S_FAIL_STEP), F_NONE)
     klog.say2(state, klog.L_INFO, lq(), (&l_ok[0]) as u64, blocks(state), qd)
     return true
+}
+
+// Without a list page or an identify answer the two pages of PRP1/PRP2 remain the limit.
+fn learn_transfer_limit(state: u64) {
+    kstate.set(state, sc(S_MAXXFER), nvmexfer.PAIR_BYTES)
+    if kstate.get(state, sc(S_PRPLIST)) == 0 {
+        kstate.set(state, sc(S_PRPLIST), mmframe.frame_run(state, 1))
+    }
+    let ctrl: u64 = buffer(state, 0)
+    if kstate.get(state, sc(S_PRPLIST)) != 0 && identify_ctrl(state, ctrl) {
+        kstate.set(state, sc(S_MAXXFER), nvmexfer.max_bytes(ctrl))
+    }
 }
 
 // Idle power: never fatal, the drive works without it. Controller state, so every (re)init redoes it.
@@ -925,8 +933,8 @@ fn submit(state: u64, opcode: u64, nsid: u64, lba: u64, count: u64,
     let cid: u64 = next_cid(state)
     kstate.set(state, sc(S_WANT_CID), cid)
     kstate.set(state, sc(S_GOT), 0)
-    let bus: u64 = mmframe.phys(addr)
-    command(sq, tail, opcode, cid, nsid, bus, prp2_of(bus, len),
+    let prp2: u64 = nvmexfer.pointer(kstate.get(state, sc(S_PRPLIST)), addr, len)
+    command(sq, tail, opcode, cid, nsid, mmframe.phys(addr), prp2,
         lba & 0xFFFFFFFF, lba >> 32, (count - 1) & 0xFFFF)
     tail = tail + 1
     if tail >= qdepth(state) {
@@ -940,6 +948,9 @@ fn submit(state: u64, opcode: u64, nsid: u64, lba: u64, count: u64,
 }
 
 fn lose_doorbell(state: u64, cid: u64) -> bool {
+    if close_deadline != 0 && kstate.mode_on(state, words_blk.M_NVMEOFFHANG) {
+        return true
+    }
     return kstate.mode_on(state, words_blk.M_NVMELOST) && cid == LOST_CID
         && kstate.get(state, sc(S_RESETS)) == 0
 }
@@ -957,7 +968,9 @@ fn say(msg: u64) {
 fn timed_out(state: u64) -> bool {
     kstate.add(state, sc(S_TIMEOUTS), 1)
     say((&s_timeout[0]) as u64)
-    reset_controller(state)
+    if close_deadline == 0 {
+        reset_controller(state)
+    }
     return false
 }
 
@@ -997,7 +1010,10 @@ fn waiting_over(state: u64, limit: u64, start: u64) -> bool {
 // filesystem lock is held with irqs off. Tell the hang detector this is a device wait, as ATA/AHCI/USB do:
 // without it the peers read the silent CPU as dead and reset the box (Surface promotion hang).
 fn await(state: u64) -> bool {
-    let limit: u64 = tscwait.deadline_ms(state, IO_TIMEOUT_MS)
+    var limit: u64 = tscwait.deadline_ms(state, IO_TIMEOUT_MS)
+    if close_deadline != 0 {
+        limit = close_deadline
+    }
     devwait.touch()
     if poll_mode(state) || !arch.irq_are_on() {
         var spin: u64 = 0
@@ -1125,8 +1141,6 @@ fn read_many(state: u64, lba: u64, count: u64, dst: u64) -> bool {
     return run_io(state, IO_READ, lba, count, dst, len)
 }
 
-const RUN_SECTORS: u64 = 8
-
 fn read_run(state: u64, lba: u64, count: u64, dst: u64) -> bool {
     let sh: u64 = block_shift(state)
     if sh > 9 && sh <= 12 {
@@ -1142,8 +1156,9 @@ fn read_run(state: u64, lba: u64, count: u64, dst: u64) -> bool {
     var done: u64 = 0
     while done < count {
         var n: u64 = count - done
-        if n > RUN_SECTORS {
-            n = RUN_SECTORS
+        let most: u64 = kstate.get(state, sc(S_MAXXFER)) / SECTOR
+        if n > most {
+            n = most
         }
         if !run_io(state, IO_READ, lba + done, n, dst + done * SECTOR, n * SECTOR) {
             return false
@@ -1155,6 +1170,18 @@ fn read_run(state: u64, lba: u64, count: u64, dst: u64) -> bool {
 
 fn flush(state: u64) -> bool {
     return run_io(state, IO_FLUSH, 0, 1, 0, 0)
+}
+
+// Set while drv/blk/nvmeoff.fi closes the controller: I/O then ends at this deadline and resets nothing.
+static mut close_deadline: u64 = 0
+
+fn begin_close(deadline: u64) {
+    close_deadline = deadline
+}
+
+fn end_close(state: u64) {
+    kstate.set(state, sc(S_READY), 0)
+    close_deadline = 0
 }
 
 fn kill(state: u64) {

@@ -18,6 +18,7 @@ want() { [ -z "${LU_SECS:-}" ] && return 0; case " $LU_SECS " in *" $1 "*) retur
 # LU_DIR=<dir> keeps and reuses a work directory (debugging single cases)
 if [ -n "${LU_DIR:-}" ]; then D=$LU_DIR; mkdir -p "$D"
 else D=$(mktemp -d "${TMPDIR:-/tmp}/loaderupdate.XXXXXX"); trap 'rm -rf "$D"' EXIT; fi
+. tools/lib/oldtree.sh
 . tools/loaderupdate/fixtures.sh
 . tools/loaderupdate/chain.sh
 . tools/loaderupdate/system.sh

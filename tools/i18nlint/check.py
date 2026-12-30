@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import os, re, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import allowlist
+
 root = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "..")
 root = os.path.abspath(root)
 
@@ -23,13 +26,7 @@ for ks in tables.values():
         if "." in k:
             prefixes.add(k.split(".", 1)[0])
 
-allow = set()
-for ln in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "allow.txt")):
-    if ln.strip() and not ln.startswith("#"):
-        allow.add(ln.strip())
-extra_prefixes = set(a[1:] for a in allow if a.startswith("@"))
-allow = set(a for a in allow if not a.startswith("@"))
-
+allow, extra_prefixes = allowlist.load()
 prefixes |= extra_prefixes
 lit = re.compile(r'"([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)\\0')
 used = {}

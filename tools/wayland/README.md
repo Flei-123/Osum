@@ -17,7 +17,7 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
   presentation time, primary selection (own and second client, wrong serial refused), xdg-activation (a minimised window
   returns only with a genuine token), text-input v3 (enter/leave) and idle-inhibit (kernel idle clock) (gate `wayproto`).
 - `popup.sh`, `damage.sh`, `foot.sh` -- popups, damage tracking, the real `foot` terminal.
-- `zerocopy.sh` + `wlzc.c` + `zcstat.py` + `zcmutant.sh` -- what one commit costs between wayd and the scan-out (copied pixels, composes, culled pixels per commit, frame callback pace, no callback while minimized); two counter-proof wayds (gate `wayzerocopy`, `docs/DISPLAY-PATH.md`).
+- `zerocopy.sh` + `wlzc.c` + `zcstat.py` + `zcmutant.sh` -- what one commit costs between wayd and the scan-out (copied pixels, composes, culled pixels per commit, frame callback pace, no callback while minimized); an ARGB layer with rounded corners; three counter-proof wayds (gate `wayzerocopy`; `ZC_LARGE=1` measures at 1920x1080, `docs/DISPLAY-PATH.md`).
 - `fence.sh` + `wlfence.c` -- a dma-buf the GPU is still rendering: shown after its fence, other clients go on, a hung fence holds the window for 100 ms; two
   counter-proof wayds (gate `wayfence`; the driver is the fake one of `compat/linuxkpi/gembridge/qemu`).
 - `gen.py` / `genkeys.py` -- generate `wlproto.fi` and `wl_keytab.fi`; the gates fail if the committed files differ.

@@ -1,49 +1,221 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// The one decision about a low battery: samples in, at most one action out. No I/O, so tools/power/host.fi drives it.
 export {
-    level, decide,
-    EVENT_NONE, EVENT_WARN, EVENT_SHUTDOWN,
-    LEVEL_OK, LEVEL_WARN, LEVEL_CRITICAL,
-    WARN_PERCENT, SHUTDOWN_PERCENT, RESET_PERCENT
+    Guard, Sample, Limits, guard_new, limits_clamped, step, seconds_left,
+    ACT_NONE, ACT_WARN, ACT_URGENT, ACT_COUNTDOWN, ACT_ABORT, ACT_SHUTDOWN,
+    WARN_DEFAULT, SHUTDOWN_DEFAULT, HOLD_MS, JUMP_HOLD_MS, COUNTDOWN_MS
 }
+
+const ACT_NONE: u64 = 0
+const ACT_WARN: u64 = 1
+const ACT_URGENT: u64 = 2
+const ACT_COUNTDOWN: u64 = 3
+const ACT_ABORT: u64 = 4
+const ACT_SHUTDOWN: u64 = 5
 
 const LEVEL_OK: u64 = 0
 const LEVEL_WARN: u64 = 1
-const LEVEL_CRITICAL: u64 = 2
+const LEVEL_URGENT: u64 = 2
+const LEVEL_CRITICAL: u64 = 3
 
-const EVENT_NONE: u64 = 0
-const EVENT_WARN: u64 = 1
-const EVENT_SHUTDOWN: u64 = 2
+const WARN_DEFAULT: u64 = 10
+const WARN_MAX: u64 = 95
+const SHUTDOWN_DEFAULT: u64 = 5
+const SHUTDOWN_MIN: u64 = 3
+const SHUTDOWN_MAX: u64 = 10
+// Charged this far above the warning threshold, the next discharge warns again.
+const REARM_MARGIN: u64 = 5
 
-const WARN_PERCENT: u64 = 10
-const SHUTDOWN_PERCENT: u64 = 5
-const RESET_PERCENT: u64 = 15
+// ACPI re-reads _BST every 10 s (acpiev BATT_POLL_MS): a level must outlast two readings.
+const HOLD_MS: u64 = 25000
+// A fall of more than JUMP_POINTS between two readings is not how a cell discharges; believe it only much later.
+const JUMP_POINTS: u64 = 10
+const JUMP_HOLD_MS: u64 = 120000
+const COUNTDOWN_MS: u64 = 60000
+// No sample for this long means the machine slept: what was seen before says nothing about now.
+const GAP_MS: u64 = 10000
 
-fn level(valid: bool, discharging: bool, percent: u64) -> u64 {
-    if !valid || !discharging {
+const NOT_SET: u64 = 0xFFFFFFFFFFFFFFFF
+
+struct Sample {
+    now_ms: u64,
+    present: bool,
+    valid: bool,
+    mains: bool,
+    percent: u64,
+}
+
+struct Limits {
+    warn: u64,
+    urgent: u64,
+    shutdown: u64,
+}
+
+struct Guard {
+    trusted: u64,        // last plausible percent
+    since_jump: u64,     // set while the reading is an implausible fall that is not believed yet
+    since_warn: u64,     // since when the reading has stayed at or below each threshold
+    since_urgent: u64,
+    since_critical: u64,
+    since_rearm: u64,
+    announced: u64,      // highest level already notified in this discharge
+    deadline: u64,       // end of the running countdown
+    last_ms: u64,
+}
+
+fn guard_new() -> Guard {
+    return Guard {
+        trusted: NOT_SET, since_jump: NOT_SET, since_warn: NOT_SET, since_urgent: NOT_SET, since_critical: NOT_SET,
+        since_rearm: NOT_SET, announced: LEVEL_OK, deadline: NOT_SET,
+        last_ms: NOT_SET,
+    }
+}
+
+fn clamp(v: u64, lo: u64, hi: u64) -> u64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn limits_clamped(warn: u64, shutdown: u64) -> Limits {
+    let off: u64 = clamp(shutdown, SHUTDOWN_MIN, SHUTDOWN_MAX)
+    let w: u64 = clamp(warn, off, WARN_MAX)
+    return Limits { warn: w, urgent: (w + off) / 2, shutdown: off }
+}
+
+fn seconds_left(g: *Guard, now_ms: u64) -> u64 {
+    if (*g).deadline == NOT_SET || (*g).deadline <= now_ms {
+        return 0
+    }
+    return ((*g).deadline - now_ms + 999) / 1000
+}
+
+fn forget_low(g: *mut Guard) {
+    (*g).since_warn = NOT_SET
+    (*g).since_urgent = NOT_SET
+    (*g).since_critical = NOT_SET
+    (*g).since_jump = NOT_SET
+}
+
+fn streak(since: u64, low: bool, now_ms: u64) -> u64 {
+    if !low {
+        return NOT_SET
+    }
+    if since == NOT_SET {
+        return now_ms
+    }
+    return since
+}
+
+fn held(since: u64, now_ms: u64, need_ms: u64) -> bool {
+    return since != NOT_SET && now_ms - since >= need_ms
+}
+
+fn check_jump(g: *mut Guard, pct: u64, now_ms: u64) {
+    let fell: bool = (*g).trusted != NOT_SET && pct + JUMP_POINTS < (*g).trusted
+    (*g).since_jump = streak((*g).since_jump, fell, now_ms)
+    if !fell || held((*g).since_jump, now_ms, JUMP_HOLD_MS) {
+        (*g).trusted = pct
+        (*g).since_jump = NOT_SET
+    }
+}
+
+fn track(g: *mut Guard, s: *Sample, lim: *Limits) {
+    let pct: u64 = (*s).percent
+    let now: u64 = (*s).now_ms
+    check_jump(g, pct, now)
+    (*g).since_warn = streak((*g).since_warn, pct <= (*lim).warn, now)
+    (*g).since_urgent = streak((*g).since_urgent, pct <= (*lim).urgent, now)
+    (*g).since_critical = streak((*g).since_critical, pct <= (*lim).shutdown, now)
+}
+
+// The highest level the readings have held long enough to be believed.
+fn confirmed(g: *Guard, now_ms: u64) -> u64 {
+    if (*g).since_jump != NOT_SET {
         return LEVEL_OK
     }
-    if percent <= SHUTDOWN_PERCENT {
+    if held((*g).since_critical, now_ms, HOLD_MS) {
         return LEVEL_CRITICAL
     }
-    if percent <= WARN_PERCENT {
+    if held((*g).since_urgent, now_ms, HOLD_MS) {
+        return LEVEL_URGENT
+    }
+    if held((*g).since_warn, now_ms, HOLD_MS) {
         return LEVEL_WARN
     }
     return LEVEL_OK
 }
 
-fn decide(current: u64, percent: u64, discharging: bool, seen: *mut u64) -> u64 {
-    if current == LEVEL_OK {
-        if !discharging || percent >= RESET_PERCENT {
-            *seen = LEVEL_OK
+fn rearm(g: *mut Guard, s: *Sample, lim: *Limits) {
+    let full_enough: bool = (*s).present && (*s).valid && (*s).percent >= (*lim).warn + REARM_MARGIN
+    (*g).since_rearm = streak((*g).since_rearm, full_enough, (*s).now_ms)
+    if held((*g).since_rearm, (*s).now_ms, HOLD_MS) {
+        (*g).announced = LEVEL_OK
+    }
+}
+
+// A running countdown ends early on power or a pulled battery, and fires only on a good, still critical reading.
+fn count_down(g: *mut Guard, s: *Sample, lim: *Limits) -> u64 {
+    let expired: bool = (*s).now_ms >= (*g).deadline
+    var keep: bool = (*s).present && !(*s).mains
+    if expired && (!(*s).valid || (*s).percent > (*lim).shutdown) {
+        keep = false
+    }
+    if keep && !expired {
+        return ACT_NONE
+    }
+    (*g).deadline = NOT_SET
+    forget_low(g)
+    if keep {
+        return ACT_SHUTDOWN
+    }
+    return ACT_ABORT
+}
+
+fn slept(g: *mut Guard, now_ms: u64) -> bool {
+    let gap: bool = (*g).last_ms != NOT_SET && now_ms - (*g).last_ms > GAP_MS
+    (*g).last_ms = now_ms
+    return gap
+}
+
+fn step(g: *mut Guard, s: *Sample, lim: *Limits) -> u64 {
+    if slept(g, (*s).now_ms) {
+        let was_counting: bool = (*g).deadline != NOT_SET
+        (*g).deadline = NOT_SET
+        (*g).since_rearm = NOT_SET
+        forget_low(g)
+        if was_counting {
+            return ACT_ABORT
         }
-        return EVENT_NONE
     }
-    if current <= *seen {
-        return EVENT_NONE
+    rearm(g, s, lim)
+    if (*g).deadline != NOT_SET {
+        return count_down(g, s, lim)
     }
-    *seen = current
-    if current == LEVEL_CRITICAL {
-        return EVENT_SHUTDOWN
+    if !(*s).present || !(*s).valid || (*s).mains {
+        if (*s).present && (*s).valid {
+            (*g).trusted = (*s).percent
+        }
+        forget_low(g)
+        return ACT_NONE
     }
-    return EVENT_WARN
+    track(g, s, lim)
+    let level: u64 = confirmed(g, (*s).now_ms)
+    if level == LEVEL_CRITICAL {
+        (*g).announced = LEVEL_CRITICAL
+        (*g).deadline = (*s).now_ms + COUNTDOWN_MS
+        return ACT_COUNTDOWN
+    }
+    if level <= (*g).announced {
+        return ACT_NONE
+    }
+    (*g).announced = level
+    if level == LEVEL_URGENT {
+        return ACT_URGENT
+    }
+    return ACT_WARN
 }

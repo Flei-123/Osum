@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The stylesheet that travels with a theme: `<id>.fss` beside `<id>.theme` becomes /etc/style.fss. Programs check the
+// whole file when they read it (fuiscene/lookfile), so here it is only carried.
+profile app
+
+import std.fs
+import std.rt
+import themebook.folders
+
+export { install, bring, follow, adopt, forget, keep, restore, stamp }
+
+const HASH_SEED: u64 = 2166136261
+const HASH_PRIME: u64 = 16777619
+const MASK32: u64 = 0xFFFFFFFF
+const KEPT: str = "/previous-style.fss"
+
+static mut P_STYLE: [u8; 15] = "/etc/style.fss\0"
+
+fn device() -> str {
+    return folders.cstr((&P_STYLE[0 as usize]) as u64)
+}
+
+// Writes `from` (or nothing, when there is no such file) to `to`.
+fn carry(from: str, to: str) -> bool {
+    var text: rt.Buf = rt.buf_new()
+    var n: usize = 0
+    if folders.read_small(from, &text) {
+        n = rt.buf_len(&text)
+    }
+    let ok: bool = folders.write_text(to, rt.buf_ptr(&text), n)
+    rt.buf_free(&text)
+    return ok
+}
+
+// The theme `id` in `folder` is applied: its stylesheet, or the built-in look when it brings none.
+fn install(folder: str, id: str) -> bool {
+    var path: rt.Buf = rt.buf_new()
+    folders.join(folder, id, ".fss", &path)
+    let ok: bool = carry(folders.view(&path), device())
+    rt.buf_free(&path)
+    return ok
+}
+
+// Copies a stylesheet that exists; a theme without one leaves `to` alone.
+fn copy(from: str, to: str) {
+    var text: rt.Buf = rt.buf_new()
+    if folders.read_small(from, &text) {
+        let _kept: bool = folders.write_text(to, rt.buf_ptr(&text), rt.buf_len(&text))
+    }
+    rt.buf_free(&text)
+}
+
+// The stylesheet path beside the theme file `theme`, false when that is no `.theme` name.
+fn beside(theme: str, out: *mut rt.Buf) -> bool {
+    let suffix: str = ".theme"
+    if !folders.ends_with(theme, suffix) {
+        return false
+    }
+    folders.join(str { p: theme.p, n: theme.n - suffix.n }, "", ".fss", out)
+    return true
+}
+
+// The theme file `source` was copied to the theme file `dest` (export, account copy): its stylesheet comes along.
+fn follow(source: str, dest: str) {
+    var from: rt.Buf = rt.buf_new()
+    var to: rt.Buf = rt.buf_new()
+    if beside(source, &from) && beside(dest, &to) {
+        copy(folders.view(&from), folders.view(&to))
+    }
+    rt.buf_free(&from)
+    rt.buf_free(&to)
+}
+
+// A theme file `source` is imported as `id` into `folder`.
+fn bring(source: str, folder: str, id: str) {
+    var dest: rt.Buf = rt.buf_new()
+    folders.join(folder, id, ".theme", &dest)
+    follow(source, folders.view(&dest))
+    rt.buf_free(&dest)
+}
+
+// The running look was saved as `id` in `folder`: so is the running stylesheet.
+fn adopt(folder: str, id: str) {
+    var path: rt.Buf = rt.buf_new()
+    folders.join(folder, id, ".fss", &path)
+    copy(device(), folders.view(&path))
+    rt.buf_free(&path)
+}
+
+// The theme `id` of `folder` was removed.
+fn forget(folder: str, id: str) {
+    var path: rt.Buf = rt.buf_new()
+    folders.join(folder, id, ".fss", &path)
+    // most themes bring no stylesheet, so a missing file is no failure
+    let _gone: bool = fs.remove(folders.view(&path)) catch false
+    rt.buf_free(&path)
+}
+
+fn keep(store: str) {
+    var path: rt.Buf = rt.buf_new()
+    folders.join(store, "", KEPT, &path)
+    let _kept: bool = carry(device(), folders.view(&path))
+    rt.buf_free(&path)
+}
+
+fn restore(store: str) -> bool {
+    var path: rt.Buf = rt.buf_new()
+    folders.join(store, "", KEPT, &path)
+    let ok: bool = carry(folders.view(&path), device())
+    rt.buf_free(&path)
+    return ok
+}
+
+// What theme.conf records of the installed file, so that a new one with unchanged colours is noticed.
+fn stamp() -> u64 {
+    var text: rt.Buf = rt.buf_new()
+    var h: u64 = HASH_SEED
+    if folders.read_small(device(), &text) {
+        var i: usize = 0
+        while i < rt.buf_len(&text) {
+            h = ((h ^ (*((rt.buf_ptr(&text) + i as u64) as *mut u8)) as u64) *% HASH_PRIME) & MASK32
+            i = i + 1
+        }
+    }
+    rt.buf_free(&text)
+    // parse_dec takes 0xFFFFFFFF as "no number"
+    return h % MASK32
+}

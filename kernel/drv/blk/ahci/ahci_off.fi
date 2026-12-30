@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Last words to a SATA drive before a reset or power-off: FLUSH CACHE EXT, then STANDBY IMMEDIATE, so that
+// a disk parks its heads and an SSD saves its tables while it still has power.
+profile kernel
+
+import serial
+import lib.kstate
+import drv.blk.ahci.ahci_defs
+import drv.blk.ahci.ahci_lock
+import drv.blk.ahci.ahci_run
+import drv.blk.ahci.ahci_state
+import drv.blk.ahci.ahci_xfer
+
+export { shutdown }
+
+const ATA_STANDBY_IMMEDIATE: u64 = 0xE0
+
+static mut s_done: [u8; 21] = "ahci: shutdown done\0\0"
+static mut s_failed: [u8; 23] = "ahci: shutdown failed\0\0"
+
+fn standby(state: u64) -> bool {
+    let token: u64 = ahci_lock.lock_in(state)
+    if token == ahci_defs.DL_REFUSE {
+        return false
+    }
+    let ok: bool = ahci_run.run(state, ATA_STANDBY_IMMEDIATE, 0, 0, 0, 0, false)
+    // The port takes no further command: the next one would spin the disk up again.
+    kstate.set(state, ahci_state.sc(ahci_defs.S_DEAD), 1)
+    ahci_lock.lock_out(token)
+    return ok
+}
+
+// False if the drive did not take both commands. No AHCI drive in use needs nothing.
+fn shutdown(state: u64) -> bool {
+    if ahci_state.mode(state) != ahci_defs.MODE_AHCI || kstate.get(state, ahci_state.sc(ahci_defs.S_DEAD)) != 0 {
+        return true
+    }
+    let flushed: bool = ahci_xfer.flush(state)
+    let parked: bool = standby(state)
+    var msg: u64 = (&s_done[0]) as u64
+    if !flushed || !parked {
+        msg = (&s_failed[0]) as u64
+    }
+    serial.puts(msg)
+    serial.nl()
+    return flushed && parked
+}

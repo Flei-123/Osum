@@ -7,6 +7,7 @@ import arch.pterun
 import mm.mmlock
 import mm.mmswap
 import sched.proc.procbase
+import sched.proc.procfmap
 import sched.proc.procmap
 import sched.proc.procpt
 import sched.proc.procrange
@@ -50,7 +51,26 @@ fn protect_entry(state: u64, i: u64, pt: u64, s: u64, readable: bool, writable: 
     return 0
 }
 
+// Same rules as for a present page of a shared mapping: what was mapped read-only stays read-only.
+fn protect_marker(state: u64, pt: u64, s: u64, e: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
+    if writable && (e & (procbase.PAGE_WRITE | procbase.PAGE_COWW)) == 0 {
+        return 2
+    }
+    var ne: u64 = e & ~(procbase.PAGE_USER | procbase.PAGE_NX)
+    if readable || writable || runnable {
+        ne = ne | procbase.PAGE_USER
+    }
+    if !runnable {
+        ne = ne | procpt.nx(state)
+    }
+    procpt.write_entry(pt, s, ne)
+    return 0
+}
+
 fn protect_absent(state: u64, pt: u64, s: u64, e: u64, readable: bool, writable: bool, runnable: bool) -> u64 {
+    if procfmap.is_marker(e) {
+        return protect_marker(state, pt, s, e, readable, writable, runnable)
+    }
     if (e & procbase.PAGE_LAZY) != 0 {
         procpt.write_entry(pt, s, procmap.lazy_bits(readable, writable, runnable) | (e & procspace.LAZYF_KEEP))
         return 0
@@ -84,8 +104,8 @@ fn protect_plain_run(state: u64, pt: u64, from: u64, to: u64, readable: bool, wr
         }
         return pterun.rewrite_run(at, mask, procbase.PAGE_PRESENT, ~rights_of_present(), present_bits(state, readable, writable, runnable), to - from)
     }
-    if (e & procbase.PAGE_LAZY) != 0 {
-        return pterun.rewrite_run(at, procbase.PAGE_PRESENT | procbase.PAGE_LAZY, procbase.PAGE_LAZY, procspace.LAZYF_KEEP, procmap.lazy_bits(readable, writable, runnable), to - from)
+    if (e & (procbase.PAGE_LAZY | procbase.PAGE_FMAP)) == procbase.PAGE_LAZY {
+        return pterun.rewrite_run(at, procbase.PAGE_PRESENT | procbase.PAGE_LAZY | procbase.PAGE_FMAP, procbase.PAGE_LAZY, procspace.LAZYF_KEEP, procmap.lazy_bits(readable, writable, runnable), to - from)
     }
     return 0
 }

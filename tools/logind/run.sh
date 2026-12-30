@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-#   bash tools/logind/run.sh [<build-dir>]
+#   bash tools/logind/run.sh [<build-dir>]   (without one: a fresh image from this tree)
 #
 set -uo pipefail
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
@@ -9,7 +9,13 @@ cd "$SELF_DIR/../.." || { echo "== the tree is not reachable from $SELF_DIR" >&2
 ROOT_DIR=$(pwd)
 mkdir -p "$ROOT_DIR/.logind-mess"
 
-BUILD=${1:-/root/lg-img}
+# A build directory is only reused when the caller names it: a leftover one would be judged instead of this tree.
+BUILD=${1:-}
+if [ -z "$BUILD" ]; then
+    BUILD=$(mktemp -d)
+    trap 'rm -rf "$BUILD"' EXIT
+    export UITRACE=1
+fi
 OK=0
 FAIL=0
 

@@ -4,7 +4,8 @@ import wlan.beacon
 import wlan.connect
 import wlan.mgmt
 import wlan.iwl_le
-import wlan.iwl_ops
+import wlan.iwl_card
+import wlan.iwl_scan
 import wlan.macsel
 
 export {
@@ -210,7 +211,7 @@ fn take_beacon(j: *mut Join, s: *mut connect.Session, p: u64, n: usize, rssi: i6
     }
 }
 
-fn scan_once(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_ops.Mvm) -> i64 {
+fn scan_once(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_card.Mvm) -> i64 {
     if !(*j).setup_done {
         if macsel.setup(g, o) < 0 { return J_SETUP }
         (*j).setup_done = true
@@ -225,7 +226,7 @@ fn scan_once(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *m
     return r
 }
 
-fn scan_collect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_ops.Mvm) -> i64 {
+fn scan_collect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_card.Mvm) -> i64 {
     var tries: u64 = 0
     let deadline: u64 = scan_deadline(j)
     while !scan_expired(j, deadline, tries) {
@@ -234,8 +235,8 @@ fn scan_collect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o:
             take_beacon(j, s, rx_addr(j), n as usize, macsel.rssi(g, o))
         } else {
             let st: u64 = macsel.scan_state(g, o)
-            if st == iwl_ops.SCAN_DONE { return 0 }
-            if st == iwl_ops.SCAN_ABORTED { return J_SCAN }
+            if st == iwl_scan.DONE { return 0 }
+            if st == iwl_scan.ABORTED { return J_SCAN }
             let f: fn(u64) -> u64 = (*j).idle
             f((*j).idle_ctx)
             tries = tries + 1
@@ -244,7 +245,7 @@ fn scan_collect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o:
     return SCAN_TIMEOUT
 }
 
-fn join_scan(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_ops.Mvm) -> i64 {
+fn join_scan(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_card.Mvm) -> i64 {
     var attempt: u64 = 0
     while attempt < SCAN_ATTEMPTS {
         let r: i64 = scan_once(j, s, g, o)
@@ -304,7 +305,7 @@ fn send_eapol(j: *mut Join, g: *mut device.Device, sa: u64, bssid: u64, eapol: u
 }
 
 fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
-    o: *mut iwl_ops.Mvm, k: usize) -> i64 {
+    o: *mut iwl_card.Mvm, k: usize) -> i64 {
     var mac: [u8; 6] = [0; 6]
     device.address_of(g, (&mac[0]) as u64)
     let bssid: u64 = join_net_bssid(j, k)
@@ -320,6 +321,7 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
     var attempt: u64 = 0
     var answered: bool = false
     while attempt < AUTH_TRIES && !answered {
+        if attempt > 0 && macsel.auth_again(g, o) < 0 { return J_PEER }
         let al: usize = mgmt.auth_build(tx_addr(j), (&mac[0]) as u64, bssid)
         if device.send(g, tx_addr(j), al) < 0 { return J_SEND }
         if wait_frame_for(j, g, KIND_AUTH, bssid, AUTH_WAIT, AUTH_WAIT_MS) >= 0 { answered = true }
@@ -331,7 +333,7 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
         return J_AUTH_DENIED
     }
     connect.auth_angenommen(s, true)
-    if macsel.auth_ok(g) < 0 { return J_PEER }
+    if macsel.auth_ok(g, o) < 0 { return J_PEER }
 
     let sel: usize = connect.net_ssid_len(s, k)
     var ssid: [u8; 32] = [0; 32]
@@ -410,7 +412,7 @@ fn target_index(j: *mut Join, s: *mut connect.Session) -> i64 {
 
 // A finished scan that lacks the SSID is not proof that the network is gone: 5 GHz channels are
 // scanned passively and one pass can miss a beacon, so scan again before reporting J_NO_NET.
-fn join_run(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_ops.Mvm) -> i64 {
+fn join_run(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_card.Mvm) -> i64 {
     var pick: i64 = -1
     var round: u64 = 0
     while pick < 0 && round < FIND_SCANS {

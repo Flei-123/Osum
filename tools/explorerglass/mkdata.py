@@ -88,7 +88,7 @@ def stick(path):
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    specs = ["/proc/", "/medien/", "/var/", "/var/recent/"] + [f"{HOME}/{name}/" for name in ["Documents", *COUNTS]]
+    specs = ["/proc/", "/medien/", "/var/", f"{HOME}/config/recent/"] + [f"{HOME}/{name}/" for name in ["Documents", *COUNTS]]
     specs += [f"{HOME}/Documents/{name}/@0755:::{seconds(when)}" for name, when in FOLDERS.items()]
     files = {f"Documents/{name}": facts for name, facts in DOCUMENTS.items()} | OTHERS
     for name, (size, when) in files.items():
@@ -100,7 +100,7 @@ def main():
         specs += [f"{HOME}/{folder}/{n:04d}/" for n in range(count - have)]
     recent = out / "recent.list"
     recent.write_text("".join(f"{HOME}/{name}\n" for name in RECENT))
-    specs.append(f"/var/recent/explorer-files.list={recent}@0644")
+    specs.append(f"{HOME}/config/recent/explorer-files.list={recent}@0644")
     (out / "specs").write_text("\n".join(specs) + "\n")
     stick(str(out / "stick.img"))
 

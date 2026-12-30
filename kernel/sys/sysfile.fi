@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+import sys.dirperm
 import sys.sysinput
 import sys.fdscope
 import gfx.gfx
@@ -58,7 +59,7 @@ import sys.sysdents
 import sys.sysfifo
 
 export {
-    at_enter1, do_access, do_chdir, do_chmod, do_chown, do_chown_at, do_chroot, do_lchown, do_diskup, do_fallocate, do_fchdir, do_fchmod, do_fchown, do_flist, do_fopen, do_freg, do_fstat, do_ftype, do_getcwd, do_getdents, do_jrnl, do_link, do_lstat, do_memfd, do_mkdir_mode, do_mntstat, do_mount, do_readlink, do_rename, do_rmdir, do_scan, do_stat, do_statfs, do_statfs_path, do_fstatfs, do_statx, do_symlink, do_sync, do_unlink, do_utimensat, do_vfs_mount, do_vfs_umount, ev_in_any, ev_in_path, ev_in_rename, ev_open_create, ev_path_exists, lc_at
+    at_enter1, do_access, do_chdir, do_chmod, do_chown, do_chown_at, do_chroot, do_lchown, do_diskup, do_fallocate, do_fchdir, do_fchmod, do_fchown, do_flist, do_fopen, do_freg, do_fstat, do_ftype, do_getcwd, do_getdents, do_jrnl, do_link, do_lstat, do_memfd, do_mkdir_mode, do_mntstat, do_mount, do_readlink, do_rename, do_rmdir, do_scan, do_stat, do_statx, do_symlink, do_sync, do_unlink, do_utimensat, do_vfs_mount, do_vfs_umount, ev_in_any, ev_in_path, ev_in_rename, ev_open_create, ev_path_exists, lc_at
 }
 
 const UTIME_NOW: u64 = 1073741823 // (1 << 30) - 1
@@ -124,6 +125,10 @@ fn do_unlink(state: u64, me: u64, name: u64) -> u64 {
     if !perm.walk_w(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
     }
+    let denied: u64 = dirperm.check_remove(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let m: u64 = vfs.mount_for(state, buf)
         if m < vfs.MAX_MNT {
@@ -154,12 +159,6 @@ fn do_unlink(state: u64, me: u64, name: u64) -> u64 {
     if fs.inode_type(state, ino) == fs.T_DIR {
         return sysuser.neg(errno.E_ISDIR)
     }
-    let dir: u64 = fs.parent_ino(state, buf)
-    if dir != 0 {
-        if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-            return sysuser.neg(errno.E_ACCES)
-        }
-    }
     if !fs.unlink_path(state, buf) {
         return sysuser.neg(errno.E_NOENT)
     }
@@ -175,6 +174,10 @@ fn do_rmdir(state: u64, me: u64, name: u64) -> u64 {
     }
     if !perm.walk_w(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
+    }
+    let denied: u64 = dirperm.check_remove(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
     }
     if vfs.ready(state) {
         let m: u64 = vfs.mount_for(state, buf)
@@ -206,12 +209,6 @@ fn do_rmdir(state: u64, me: u64, name: u64) -> u64 {
     if fs.inode_type(state, ino) != fs.T_DIR {
         return sysuser.neg(errno.E_NOTDIR)
     }
-    let dir: u64 = fs.parent_ino(state, buf)
-    if dir != 0 {
-        if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-            return sysuser.neg(errno.E_ACCES)
-        }
-    }
     if !fs.unlink_path(state, buf) {
         return sysuser.neg(errno.E_NOTEMPTY)
     }
@@ -234,13 +231,14 @@ fn do_mkdir_mode(state: u64, me: u64, name: u64, mode: u64) -> u64 {
     if !perm.walk_w(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
     }
+    let denied: u64 = dirperm.check_create(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let m: u64 = vfs.mount_for(state, buf)
         if m < vfs.MAX_MNT {
             if m != 0 || vfs.all_mode(state) {
-                if vfs.node_for_nofollow(state, m, buf) != 0 {
-                    return sysuser.neg(errno.E_EXIST)
-                }
                 if !vfs.can(state, m, vfsops.OP_CREATE) {
                     if vfs.rdonly(state, m) {
                         return sysuser.neg(errno.E_ROFS)
@@ -260,20 +258,8 @@ fn do_mkdir_mode(state: u64, me: u64, name: u64, mode: u64) -> u64 {
     if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
-    if fs.path_nofollow(state, buf) != 0 {
-        return sysuser.neg(errno.E_EXIST)
-    }
-    let dir: u64 = fs.parent_ino(state, buf)
-    if dir != 0 {
-        if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-            return sysuser.neg(errno.E_ACCES)
-        }
-    }
     let made: u64 = fs.create_path(state, buf, fs.T_DIR)
     if made == 0 {
-        if dir == 0 {
-            return sysuser.neg(errno.E_NOENT) // mkdir -p / git rely on ENOENT for a missing parent
-        }
         return sysuser.neg(errno.E_NOSPC)
     }
     perm.on_create(state, me, made, dir_create_mode(mode))
@@ -492,14 +478,16 @@ fn do_symlink(state: u64, me: u64, target: u64, wo: u64) -> u64 {
     if len == 0 {
         return sysuser.neg(errno.E_INVAL)
     }
-    if !sysfd.dir_allowed(state, me, buf, 0) {
-        return sysuser.neg(errno.E_ACCES)
-    }
     if !perm.walk(state, me, buf) {
         return sysuser.neg(errno.E_ACCES)
     }
-    if fs.path_nofollow(state, buf) != 0 {
-        return sysuser.neg(errno.E_EXIST)
+    let denied: u64 = dirperm.check_create(state, me, buf)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
+    // Links are made on the root disk only; under a mount point they would land hidden beneath it.
+    if sysfifo.off_root_mount(state, buf) {
+        return sysuser.neg(errno.E_PERM)
     }
     let ino: u64 = fs.symlink_path(state, zbuf, buf)
     if ino == 0 {
@@ -1022,6 +1010,13 @@ fn do_link(state: u64, me: u64, from: u64, to: u64) -> u64 {
     if errno.is_error(lb) {
         return lb
     }
+    if !perm.walk_w(state, me, a) || !perm.walk_w(state, me, b) {
+        return sysuser.neg(errno.E_ACCES)
+    }
+    let denied: u64 = dirperm.check_create(state, me, b)
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let ma: u64 = vfs.mount_for(state, a)
         let mb: u64 = vfs.mount_for(state, b)
@@ -1037,16 +1032,6 @@ fn do_link(state: u64, me: u64, from: u64, to: u64) -> u64 {
     }
     if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
-    }
-    if fs.path(state, b) != 0 {
-        return sysuser.neg(errno.E_EXIST)
-    }
-    let dir: u64 = fs.parent_ino(state, b)
-    if dir == 0 {
-        return sysuser.neg(errno.E_NOENT)
-    }
-    if !perm.may(state, me, dir, perm.R_WRITE | perm.R_EXEC) {
-        return sysuser.neg(errno.E_ACCES)
     }
     let r: u64 = fs.link_path(state, a, b)
     if r != 0 {
@@ -1102,6 +1087,13 @@ fn do_rename_flags(state: u64, me: u64, from: u64, to: u64, flags: u64) -> u64 {
     if !perm.walk_w(state, me, b) {
         return sysuser.neg(errno.E_ACCES)
     }
+    var denied: u64 = dirperm.check_remove(state, me, a)
+    if denied == 0 {
+        denied = dirperm.check_replace(state, me, b)
+    }
+    if denied != 0 {
+        return sysuser.neg(denied)
+    }
     if vfs.ready(state) {
         let ma: u64 = vfs.mount_for(state, a)
         let mb: u64 = vfs.mount_for(state, b)
@@ -1121,17 +1113,6 @@ fn do_rename_flags(state: u64, me: u64, from: u64, to: u64, flags: u64) -> u64 {
     }
     if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
-    }
-    let odir: u64 = fs.parent_ino(state, a)
-    let ndir: u64 = fs.parent_ino(state, b)
-    if odir == 0 || ndir == 0 {
-        return sysuser.neg(errno.E_NOENT)
-    }
-    if !perm.may(state, me, odir, perm.R_WRITE | perm.R_EXEC) {
-        return sysuser.neg(errno.E_ACCES)
-    }
-    if !perm.may(state, me, ndir, perm.R_WRITE | perm.R_EXEC) {
-        return sysuser.neg(errno.E_ACCES)
     }
     let r: u64 = fs.rename_path_mode(state, a, b, flags)
     if r != 0 {
@@ -1596,9 +1577,8 @@ fn do_access(state: u64, me: u64, name: u64, want: u64) -> u64 {
 // -------------------------------------------------- das Herunterfahren
 
 fn do_diskup(state: u64, me: u64) -> u64 {
-    // Any user: the installer of a signed-in person (uid != 0) opens the disks
-    // the same way (device nodes are not checked by perm.may), and the bring-up
-    // runs once per boot, so there is nothing to gain by calling it again.
+    // Any user may call this: it only brings a controller up, once per boot. Reading the disk still takes the device
+    // node, which is 0660 root (fs.devfs).
     var n: u64 = 0
     if blk.ahci_up(state) {
         n = n + blk.blocks_on(state, blk.DEV_AHCI)
@@ -1814,123 +1794,6 @@ fn do_chroot(state: u64, me: u64, name: u64) -> u64 {
     return uio.chdir_to(state, me, buf)
 }
 
-// statfs/fstatfs (struct statfs, 120 octets): a FAT mount answers with its own numbers, every other mount except /proc, /dev
-// with those of the root file system (OFS), because it keeps no count of its free blocks. f_files/f_ffree stay 0 (not counted).
-const TMPFS_MAGIC: u64 = 0x01021994
-const MSDOS_MAGIC: u64 = 0x4D44
-const STATFS_BLOCK: u64 = 4096
-const FS_BLOCKS_PER_UNIT: u64 = 8 // OFS counts in sectors of 512 octets
-const TMPFS_BLOCK_SIZE: u64 = 4096
-const STATFS_WORDS: u64 = 15
-const STATFS_BYTES: u64 = 120
-
-fn do_statfs_path(state: u64, me: u64, name: u64, out: u64) -> u64 {
-    let buf: u64 = sysuser.nameb(state)
-    let len: u64 = sysuser.fetch_path(state, me, name, buf, sysconst.MAX_NAME)
-    if errno.is_error(len) {
-        return len
-    }
-    if !devfs.is_shm_tree(buf) {
-        let m: u64 = vfs.mount_for(state, buf)
-        let ino: u64 = sysuser.ino_of_path(state, me, name)
-        if errno.is_error(ino) {
-            return ino
-        }
-        return do_statfs(state, me, out, m)
-    }
-    if !perm.walk(state, me, buf) {
-        return sysuser.neg(errno.E_ACCES)
-    }
-    if !devfs.is_shm_root(buf) && !shm_path_exists(state, buf) {
-        return sysuser.neg(errno.E_NOENT)
-    }
-    return do_statfs_tmpfs(state, me, out)
-}
-
-fn shm_path_exists(state: u64, path: u64) -> bool {
-    if !vfs.ready(state) {
-        return false
-    }
-    let m: u64 = vfs.mount_for(state, path)
-    return m < vfs.MAX_MNT && vfs.node_for(state, m, path) != 0
-}
-
-fn do_fstatfs(state: u64, me: u64, fd: u64, out: u64) -> u64 {
-    let of: u64 = fdscope.use(state, me, fd, 0)
-    if of >= file.MAX_OPEN {
-        return sysuser.neg(errno.E_BADF)
-    }
-    if file.open_kind(state, of) == file.K_SHM {
-        return do_statfs_tmpfs(state, me, out)
-    }
-    var m: u64 = vfs.MAX_MNT
-    let kind: u64 = file.open_kind(state, of)
-    if kind == file.K_VFILE || kind == file.K_VDIR {
-        m = file.open_mnt(state, of)
-    }
-    return do_statfs(state, me, out, m)
-}
-
-fn do_statfs_tmpfs(state: u64, me: u64, out: u64) -> u64 {
-    if !procfault.user_ok(state, me, out, STATFS_BYTES) {
-        return sysuser.neg(errno.E_FAULT)
-    }
-    var k: u64 = 0
-    while k < STATFS_WORDS {
-        if !sysuser.put64(state, me, out + k * 8, 0) {
-            return sysuser.neg(errno.E_FAULT)
-        }
-        k = k + 1
-    }
-    // Like Linux: a tmpfs may grow to half of the RAM.
-    let total: u64 = mmframe.frames_total(state) / 2
-    if !sysuser.put64(state, me, out, TMPFS_MAGIC)
-        || !sysuser.put64(state, me, out + 8, TMPFS_BLOCK_SIZE)
-        || !sysuser.put64(state, me, out + 16, total)
-        || !sysuser.put64(state, me, out + 24, total)
-        || !sysuser.put64(state, me, out + 32, total)
-        || !sysuser.put64(state, me, out + 64, 255)
-        || !sysuser.put64(state, me, out + 72, TMPFS_BLOCK_SIZE) {
-        return sysuser.neg(errno.E_FAULT)
-    }
-    return 0
-}
-
-fn do_statfs(state: u64, me: u64, out: u64, m: u64) -> u64 {
-    if !procfault.user_ok(state, me, out, 120) {
-        return sysuser.neg(errno.E_FAULT)
-    }
-    var k: u64 = 0
-    while k < 15 {
-        if !sysuser.put64(state, me, out + k * 8, 0) {
-            return sysuser.neg(errno.E_FAULT)
-        }
-        k = k + 1
-    }
-    var magic: u64 = 0x3353464F
-    var total: u64 = fs.total_blocks(state) / FS_BLOCKS_PER_UNIT
-    var free: u64 = fs.free_blocks(state) / FS_BLOCKS_PER_UNIT
-    let pseudo: u64 = vfs.pseudo_magic(state, m)
-    if pseudo != 0 {
-        magic = pseudo
-        total = 0
-        free = 0
-    } else if m < vfs.MAX_MNT && mnt.fstype(state, m) == vfsops.FS_FAT {
-        magic = MSDOS_MAGIC
-        total = fat.space_total(state, m) / STATFS_BLOCK
-        free = fat.space_free(state, m) / STATFS_BLOCK
-    }
-    if !sysuser.put64(state, me, out, magic)
-        || !sysuser.put64(state, me, out + 8, STATFS_BLOCK)
-        || !sysuser.put64(state, me, out + 16, total)
-        || !sysuser.put64(state, me, out + 24, free)
-        || !sysuser.put64(state, me, out + 32, free)
-        || !sysuser.put64(state, me, out + 64, fs.NAME_LEN - 1)
-        || !sysuser.put64(state, me, out + 72, STATFS_BLOCK) {
-        return sysuser.neg(errno.E_FAULT)
-    }
-    return 0
-}
 const IN_MOVED_FROM: u64 = 0x40
 const IN_MOVED_TO: u64 = 0x80
 

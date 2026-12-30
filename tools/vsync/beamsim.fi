@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Plays kernel/drv/gpu/beamrule.fi against a simulated raster: every start the rule accepts must leave each scan of the
+// band either all old or all new. run.sh copies both files next to each other.
+profile app
+
+import std.io
+import beamrule
+
+const VT: u64 = 120
+const VACTIVE: u64 = 108
+const PASSES: u64 = 3
+
+// Row y+k is written at time k*lead/h and read at time `at`; new when the write came first.
+fn is_new(k: u64, h: u64, lead: u64, at: u64) -> bool {
+    return at * h >= k * lead
+}
+
+// The scan that is inside the band when the copy starts (rows below the raster position q are still to be read).
+fn current_pass_tears(q: u64, h: u64, lead: u64) -> bool {
+    var k: u64 = q
+    while k < h {
+        if is_new(k, h, lead, k - q) {
+            return q > 0 || k > 0
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn later_pass_tears(q: u64, h: u64, lead: u64, pass: u64) -> bool {
+    var new_rows: u64 = 0
+    var k: u64 = 0
+    while k < h {
+        if is_new(k, h, lead, VT - q + k + pass * VT) {
+            new_rows = new_rows + 1
+        }
+        k = k + 1
+    }
+    return new_rows != 0 && new_rows != h
+}
+
+fn tears(q: u64, h: u64, lead: u64) -> bool {
+    if current_pass_tears(q, h, lead) {
+        return true
+    }
+    var pass: u64 = 0
+    while pass < PASSES {
+        if later_pass_tears(q, h, lead, pass) {
+            return true
+        }
+        pass = pass + 1
+    }
+    return false
+}
+
+struct Count { accepted: u64, torn: u64, full_screen: u64, anywhere_torn: u64 }
+
+fn try_start(c: inout Count, q: u64, h: u64, lead: u64) {
+    let torn: bool = tears(q, h, lead)
+    if torn {
+        c.anywhere_torn = c.anywhere_torn + 1
+    }
+    if !beamrule.may_start(q, h, VT, lead, true) {
+        return
+    }
+    c.accepted = c.accepted + 1
+    if h == VACTIVE {
+        c.full_screen = c.full_screen + 1
+    }
+    if torn {
+        c.torn = c.torn + 1
+    }
+}
+
+fn line(name: str, v: u64) {
+    var f = io.fmt_text(io.fmt_new(), name.p as u64, name.n)
+    f = io.fmt_number(f, v as i64)
+    io.fmt_print(f)
+    io.new_line()
+}
+
+fn main() -> i32 {
+    var c: Count = Count { accepted: 0, torn: 0, full_screen: 0, anywhere_torn: 0 }
+    var h: u64 = 1
+    while h <= VACTIVE {
+        var lead: u64 = 0
+        while lead < 2 * VT {
+            var q: u64 = 0
+            while q < VT {
+                try_start(inout c, q, h, lead)
+                q = q + 1
+            }
+            lead = lead + 1
+        }
+        h = h + 1
+    }
+    line("accepted=", c.accepted)
+    line("torn=", c.torn)
+    line("full_screen=", c.full_screen)
+    line("anywhere_torn=", c.anywhere_torn)
+    return 0
+}

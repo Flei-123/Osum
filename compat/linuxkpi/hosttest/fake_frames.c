@@ -29,7 +29,7 @@ struct run {
 static u8 pool[POOL_FRAMES * PAGE] __attribute__((aligned(4096)));
 static struct run runs[MAX_RUNS];
 static struct run windows[MAX_WINDOWS];
-static u64 pool_next;
+static u8 taken[POOL_FRAMES];
 static u64 denied;
 static long pool_fd = -1;
 
@@ -63,7 +63,8 @@ int fake_frames_reset(void)
 		if (windows[i].frames)
 			k_vunmap(windows[i].addr);
 	}
-	pool_next = 0;
+	for (i = 0; i < (int)POOL_FRAMES; i++)
+		taken[i] = 0;
 	denied = 0;
 	return pool_fd >= 0 || back_pool();
 }
@@ -104,18 +105,43 @@ static struct run *free_slot(struct run *table, int count)
 	return 0;
 }
 
+/* Freed frames are handed out again, like the kernel's allocator: lifetime tests run far longer than the pool is large. */
+static u64 find_gap(u64 count)
+{
+	u64 start = 0, i;
+
+	for (i = 0; i < POOL_FRAMES; i++) {
+		if (taken[i])
+			start = i + 1;
+		else if (i + 1 - start == count)
+			return start;
+	}
+	return POOL_FRAMES;
+}
+
+static void mark(u64 addr, u64 count, u8 value)
+{
+	u64 first = (addr - (u64)pool) / PAGE, i;
+
+	for (i = 0; i < count; i++)
+		taken[first + i] = value;
+}
+
 u64 k_frames(u64 count)
 {
 	struct run *run = free_slot(runs, MAX_RUNS);
-	u64 i;
+	u64 first, i;
 
-	if (!run || count == 0 || count > MAX_RUN_FRAMES || pool_next + count > POOL_FRAMES)
+	if (!run || count == 0 || count > MAX_RUN_FRAMES)
 		return 0;
-	run->addr = (u64)pool + pool_next * PAGE;
+	first = find_gap(count);
+	if (first == POOL_FRAMES)
+		return 0;
+	run->addr = (u64)pool + first * PAGE;
 	run->frames = count;
 	for (i = 0; i < count * PAGE; i++)
 		((volatile u8 *)run->addr)[i] = 0;
-	pool_next += count;
+	mark(run->addr, count, 1);
 	return run->addr;
 }
 
@@ -125,6 +151,7 @@ void k_frames_free(u64 addr, u64 count)
 
 	for (i = 0; i < MAX_RUNS; i++) {
 		if (runs[i].frames == count && runs[i].addr == addr && count) {
+			mark(addr, count, 0);
 			runs[i].frames = 0;
 			return;
 		}

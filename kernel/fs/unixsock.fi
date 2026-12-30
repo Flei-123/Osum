@@ -31,11 +31,11 @@ export {
     pending,
     send_peer, put_window, put_addr, put_commit, get_window, get_addr, get_commit, peek_window, peek_addr, waiting, room, peer_gone, read_closed, read_ended, write_closed, shut_read, shut_write, datagram, shutdown_sock,
     push_fd, pop_fd, fd_waiting, fd_room,
-    map_room, map_note, map_fork_lazy, map_release, map_release_all, maps_live, map_rec_base, map_rec_word, shm_file_cover_ref, shm_file_overlaps, shm_file_mark, shm_file_key,
-    map_arena_find, shm_demand, shm_lazy, shm_file_any, shm_frame_demand, shm_resident, UM_LAZY, UM_WRITE,
+    map_room, map_note, map_fork, map_release, map_release_all, maps_live, map_rec_base, map_rec_word, shm_file_find, shm_file_mark, shm_file_unmark, shm_file_is, shm_file_key, shm_file_used, shm_release_from, map_rec_first, map_same_space,
+    map_arena_find, shm_demand, shm_lazy, shm_file_any, shm_frame_demand, shm_frame_publish, shm_resident, UM_LAZY, UM_WRITE,
     shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_wrap_owned, shm_contig, shm_base, shm_flags, shm_max_pages, shm_new_foreign, shm_place, shm_cache_attr,
     shm_ref, shm_ref_live, shm_unref, shm_refs, shm_size, shm_set_size,
-    shm_seals, shm_add_seals, shm_wmaps, shm_wmap_take, shm_wmap_drop,
+    shm_seals, shm_add_seals, shm_wmaps, shm_wmap_take, shm_wmap_drop, shm_foreign,
     socks_live, shms_live, bytes_moved, fds_moved,
     USOCK_MAX, USHM_MAX, USHM_PAGED, USUN_MAX, FDQ_MAX, SCM_MAX_FD, SHM_PAGES_MAX, SHM_PAGES_LIMIT, SHM_PAGES_CONTIG, SMF_CONTIG, SMF_RO, SMF_KEEP, SMF_FILE, SMF_ANON, shm_new_anon, map_rec_slot, UM_PAGES_MASK, UMAP_MAX, map_live,
     S_FREE, S_OPEN, S_LISTEN, S_CONNECTED, S_CLOSED,
@@ -1555,62 +1555,108 @@ fn map_note(state: u64, task: u64, i: u64, base: u64, first: u64, pages: u64, fl
     return false
 }
 
-fn map_fork_lazy(state: u64, from: u64, to: u64) {
+// The child of a fork holds every mapping record of its parent. False: the table is full, the child must not run.
+fn map_fork(state: u64, from: u64, to: u64) -> bool {
     if map_live(state) == 0 {
-        return
+        return true
     }
     var k: u64 = 0
     while k < UMAP_MAX {
         let b: u64 = kstate.get(state, um_at(k))
         let w: u64 = kstate.get(state, um_at(k) + 8)
-        if b != 0 && (w & 0xFFFF) == from && (w & UM_LAZY) != 0 {
-            map_fork_one(state, to, b, map_first[k as usize], w)
+        if b != 0 && (w & 0xFFFF) == from {
+            if !map_copy(state, (w & ~0xFFFF) | to, b, map_first[k as usize], (w >> 32) & UM_PAGES_MASK) {
+                return false
+            }
         }
         k = k + 1
     }
-}
-
-fn map_fork_one(state: u64, to: u64, b: u64, first: u64, w: u64) {
-    let i: u64 = (w >> 16) & 0xFFFF
-    var flags: u64 = UM_LAZY
-    if (w & UM_WRITE) != 0 && shm_wmap_take(state, i) {
-        flags = flags | UM_WRITE
-    }
-    if !map_note(state, to, i, b, first, (w >> 32) & UM_PAGES_MASK, flags) {
-        if (flags & UM_WRITE) != 0 {
-            shm_wmap_drop(state, i)
-        }
-        return
-    }
-    shm_ref(state, i)
+    return true
 }
 
 fn map_live(state: u64) -> u64 {
     return kstate.get(state, mmlock.LOCK_BASE + C_UMAPS)
 }
 
-fn map_release(state: u64, task: u64, addr: u64, len: u64) -> bool {
-    if map_live(state) == 0 {
+fn map_rec_first(k: u64) -> u64 {
+    return map_first[k as usize]
+}
+
+fn map_forget_record(state: u64, k: u64, w: u64) {
+    kstate.set(state, um_at(k) + 8, 0)
+    kstate.set(state, um_at(k), 0)
+    let _live: u64 = atomic.fetch_sub(state + mmlock.LOCK_BASE + C_UMAPS, 1)
+    if (w & UM_WRITE) != 0 {
+        shm_wmap_drop(state, (w >> 16) & 0xFFFF)
+    }
+    shm_unref(state, (w >> 16) & 0xFFFF)
+}
+
+fn map_resize(state: u64, k: u64, pages: u64) {
+    let w: u64 = kstate.get(state, um_at(k) + 8)
+    kstate.set(state, um_at(k) + 8, (w & ~(UM_PAGES_MASK << 32)) | (pages << 32))
+}
+
+// Unmapping [addr, end) out of record k: forget it, cut its head or tail, or split it around the hole.
+fn map_trim(state: u64, k: u64, addr: u64, end: u64) {
+    let base: u64 = kstate.get(state, um_at(k))
+    let w: u64 = kstate.get(state, um_at(k) + 8)
+    let pages: u64 = (w >> 32) & UM_PAGES_MASK
+    let top: u64 = base + pages * mmframe.FRAME_SIZE
+    if addr <= base && end >= top {
+        map_forget_record(state, k, w)
+    } else if addr <= base {
+        let cut: u64 = (end - base) / mmframe.FRAME_SIZE
+        map_first[k as usize] = map_first[k as usize] + cut
+        map_resize(state, k, pages - cut)
+        kstate.set(state, um_at(k), end)
+    } else if end >= top {
+        map_resize(state, k, (addr - base) / mmframe.FRAME_SIZE)
+    } else {
+        // With a full table the record keeps covering the hole, which costs only a reference.
+        let skip: u64 = (end - base) / mmframe.FRAME_SIZE
+        if map_copy(state, w, end, map_first[k as usize] + skip, pages - skip) {
+            map_resize(state, k, (addr - base) / mmframe.FRAME_SIZE)
+        }
+    }
+}
+
+// A second record for the object of record word `w`, with its own references.
+fn map_copy(state: u64, w: u64, base: u64, first: u64, pages: u64) -> bool {
+    let i: u64 = (w >> 16) & 0xFFFF
+    var flags: u64 = w & UM_LAZY
+    if (w & UM_WRITE) != 0 && shm_wmap_take(state, i) {
+        flags = flags | UM_WRITE
+    }
+    if !map_note(state, w & 0xFFFF, i, base, first, pages, flags) {
+        if (flags & UM_WRITE) != 0 {
+            shm_wmap_drop(state, i)
+        }
         return false
     }
+    shm_ref(state, i)
+    return true
+}
+
+fn map_release(state: u64, task: u64, addr: u64, len: u64) -> bool {
+    if map_live(state) == 0 || addr == 0 {
+        return false
+    }
+    var hit: bool = false
     var k: u64 = 0
     while k < UMAP_MAX {
-        if kstate.get(state, um_at(k)) == addr && addr != 0 {
+        let base: u64 = kstate.get(state, um_at(k))
+        if base != 0 && base < addr + len {
             let w: u64 = kstate.get(state, um_at(k) + 8)
-            if (w & 0xFFFF) == task && (((w >> 32) & UM_PAGES_MASK) * mmframe.FRAME_SIZE) <= len {
-                kstate.set(state, um_at(k) + 8, 0)
-                kstate.set(state, um_at(k), 0)
-                let _live: u64 = atomic.fetch_sub(state + mmlock.LOCK_BASE + C_UMAPS, 1)
-                if (w & UM_WRITE) != 0 {
-                    shm_wmap_drop(state, (w >> 16) & 0xFFFF)
-                }
-                shm_unref(state, (w >> 16) & 0xFFFF)
-                return true
+            let top: u64 = base + ((w >> 32) & UM_PAGES_MASK) * mmframe.FRAME_SIZE
+            if (w & 0xFFFF) == task && addr < top {
+                map_trim(state, k, addr, addr + len)
+                hit = true
             }
         }
         k = k + 1
     }
-    return false
+    return hit
 }
 
 fn map_release_all(state: u64, task: u64) -> u64 {
@@ -1661,53 +1707,59 @@ fn shm_file_is(state: u64, i: u64, ino: u64) -> bool {
     return (kstate.get(state, sm_at(i) + SM_SIZE) & 0xFFFFFFFF) == ino + 1
 }
 
-fn shm_file_cover_ref(state: u64, ino: u64, first_pg: u64) -> u64 {
-    var best: u64 = USHM_MAX
-    var best_base: u64 = 0
+// The one page object of a file (object page = file page), with a reference for the caller; USHM_MAX if none.
+fn shm_file_find(state: u64, ino: u64) -> u64 {
     var i: u64 = 0
     while i < USHM_MAX {
-        if shm_file_is(state, i, ino) {
-            let base: u64 = kstate.get(state, sm_at(i) + SM_SIZE) >> 32
-            if base <= first_pg && (best == USHM_MAX || base > best_base) {
-                best = i
-                best_base = base
-            }
+        if shm_file_is(state, i, ino) && shm_ref_live(state, i) {
+            return i
         }
         i = i + 1
-    }
-    if best < USHM_MAX && shm_ref_live(state, best) {
-        return best
     }
     return USHM_MAX
 }
 
-fn shm_file_overlaps(state: u64, ino: u64, above_pg: u64, to_pg: u64) -> bool {
-    var i: u64 = 0
-    while i < USHM_MAX {
-        if shm_file_is(state, i, ino) {
-            let base: u64 = kstate.get(state, sm_at(i) + SM_SIZE) >> 32
-            if base > above_pg && base < to_pg {
-                return true
-            }
-        }
-        i = i + 1
-    }
-    return false
-}
-
 static mut file_objs: [u64; 1] = [0 as u64; 1]
+static mut file_used: [u64; 1] = [0 as u64; 1]
 
 fn shm_file_any() -> bool {
     return file_objs[0] != 0
 }
 
-fn shm_file_mark(state: u64, i: u64, ino: u64, first_pg: u64) {
+fn shm_file_mark(state: u64, i: u64, ino: u64) {
     if i < USHM_MAX {
         if (kstate.get(state, sm_at(i) + SM_FLAGS) & SMF_FILE) == 0 {
             __atomic_add((&file_objs[0]) as u64 as *mut u64, 1)
         }
-        kstate.set(state, sm_at(i) + SM_SIZE, (ino + 1) | (first_pg << 32))
+        __atomic_add((&file_used[0]) as u64 as *mut u64, 1)
+        kstate.set(state, sm_at(i) + SM_SIZE, ino + 1)
         kstate.set(state, sm_at(i) + SM_FLAGS, kstate.get(state, sm_at(i) + SM_FLAGS) | SMF_FILE)
+    }
+}
+
+// Has any file ever been mapped shared? Page table markers can outlive their file, so this never goes back to false.
+fn shm_file_used() -> bool {
+    return file_used[0] != 0
+}
+
+// Frees the pages from page `from` on. The caller has removed every mapping of them.
+fn shm_release_from(state: u64, i: u64, from: u64) {
+    var p: u64 = from
+    while p < shm_pages(state, i) {
+        let slot: u64 = pg_slot(state, i, p)
+        if slot != 0 && regio.read64(slot) != 0 {
+            mmframe.frame_free(state, regio.read64(slot))
+            regio.write64(slot, 0)
+        }
+        p = p + 1
+    }
+}
+
+// The object stays mapped but stops being a view of a file (see fs/mapview.forget).
+fn shm_file_unmark(state: u64, i: u64) {
+    if i < USHM_MAX && (kstate.get(state, sm_at(i) + SM_FLAGS) & SMF_FILE) != 0 {
+        __atomic_add((&file_objs[0]) as u64 as *mut u64, 0xFFFFFFFFFFFFFFFF)
+        kstate.set(state, sm_at(i) + SM_FLAGS, kstate.get(state, sm_at(i) + SM_FLAGS) ^ SMF_FILE)
     }
 }
 
@@ -1956,6 +2008,13 @@ fn shm_frame_demand(state: u64, i: u64, p: u64) -> u64 {
         return old
     }
     return f
+}
+
+// Puts a frame that already holds its content at page `p`; readers on other cores see it complete or not at all.
+// False: there is a page already (or no room for the table entry) and the frame stays the caller's.
+fn shm_frame_publish(state: u64, i: u64, p: u64, f: u64) -> bool {
+    let slot: u64 = pg_slot_make(state, i, p)
+    return slot != 0 && atomic.cas(slot, 0, f) == 0
 }
 
 fn shm_resident(state: u64, i: u64) -> u64 {

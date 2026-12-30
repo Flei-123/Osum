@@ -13,6 +13,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 command -v qemu-system-x86_64 >/dev/null || { echo "NETHOT: skipped, no qemu"; exit 0; }
 . tools/lib/firnenv.sh
+. tools/lib/oldtree.sh
 bash tools/sync/build.sh "$T/bin" 0 sh sleep echo dhcp ping cat > "$T/b.txt" 2>&1 || { tail "$T/b.txt"; exit 1; }
 KNEW="${NETHOT_KERNEL:-}"
 if [ -z "$KNEW" ]; then
@@ -77,7 +78,7 @@ grep -aq '[1-9][0-9]* received' "$H" && ok "usbonly: ping answered" || bad "usbo
 common usbonly
 if [ "${NETHOT_OLD:-1}" = 1 ]; then
     echo "== control: origin/main =="
-    mkdir -p "$T/old"; git archive "${NETHOT_BASE:-97b7e6b71}" | tar -x -C "$T/old"
+    old_tree "${NETHOT_BASE:-97b7e6b71}" "$T/old"
     firnenv_prepare_old_tree "$T/old"
     if (cd "$T/old" && FIRNLIB="$T/old/lib" ./tools/build-kernel.sh "$T/old.img" --stufe 0 > "$T/old.txt" 2>&1); then
         run ctl "$T/old.img" s_usb.sh 1 "$T/p_attach"; H="$T/ctl.klar"

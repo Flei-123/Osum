@@ -9,6 +9,7 @@ Self-hosted x86-64 assembler (`/bin/fas`). `kernel/user/fas.fi` keeps `u_start` 
 - `fassse`: SSE/vector encodings.
 - `fascode`: `kodiere`, the instruction encoder.
 - `fascmd`: directives and command lines.
+- `fasleb`: `.uleb128` (gate `k16` assembles every program, which uses it).
 - `fasbuild`: line loop, header/ELF writing, file I/O.
 
 Gates: `selfhost`, `selfhostsse`, `k16`. Proof of the split: `tools/structure/disdiff.py` over `progdis` of the old and the new program (all functions identical).

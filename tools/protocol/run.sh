@@ -128,7 +128,9 @@ if grep -qa 'smp: lograce' "$TMPD/race.txt"; then
     num "lines the cores wrote" "$z" eq 40000
     num "lines the ring counted (none may be lost)" "$g" eq 40000
     num "lines still in the ring" "$r" eq 510
-    num "lines the ring overwrote (40000 - 510)" "$ro" eq 39490
+    # The lines written before the race rotate out as well, and their number depends on the boot; they fit one ring.
+    num "lines the ring overwrote (at least 40000 - 510)" "$ro" ge 39490
+    num "lines the ring overwrote (at most all 40000)" "$ro" le 40000
     num "interleaved entries (head and text from different cores)" "$kp" eq 0
 else
     bad "the four-core run delivered no lograce line"
@@ -324,7 +326,7 @@ if [ -s "$TMPD/panic.ppm" ]; then
         chain=$(awk '/-- BACKTRACE/ { an = 1; next } /^-- / { an = 0 } an { print $1 }' \
             "$TMPD/screen.txt" | sed 's/+.*//' | tr '\n' ' ')
         same "(b) the backtrace on the screen is exactly the call chain" \
-            "crash.knall_b crash.knall_a crash.knall stage_late.crash_knall initstage.run initstage.run_all stages.run KERNEL_MAIN long_mode " "$chain"
+            "crash.knall_b crash.knall_a crash.knall stage_late.crash_knall initstage.run initstage.run_all KERNEL_MAIN long_mode " "$chain"
         n=$(grep -ac '?' "$TMPD/screen.txt")
         num "(b) lines with unreadable cells (the glyphs must match exactly)" \
             "${n:-0}" le 1
@@ -344,7 +346,7 @@ trace_names() { # file -> the names of the kspur lines, one per line
 has "$TMPD/panic.txt" "ktrace: rahmenkette" "(b) the backtrace walks the frame pointers, not the stack"
 chain=$(trace_names "$TMPD/panic.txt" | tr '\n' ' ')
 same "(b) the serial backtrace is exactly the call chain up to the start" \
-    "crash.knall_b crash.knall_a crash.knall stage_late.crash_knall initstage.run initstage.run_all stages.run KERNEL_MAIN long_mode " "$chain"
+    "crash.knall_b crash.knall_a crash.knall stage_late.crash_knall initstage.run initstage.run_all KERNEL_MAIN long_mode " "$chain"
 n=$(grep -acE '^ +[a-z_0-9]+\.[a-z_0-9]+\+0x[0-9a-f]+ \([a-z_0-9]+\.fi:[0-9]+\)$' \
     "$TMPD/panic.txt")
 num "(b) resolved symbols with file:line in the serial backtrace" "${n:-0}" ge 3

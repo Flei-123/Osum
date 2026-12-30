@@ -15,6 +15,9 @@ trap 'rm -rf "$D"' EXIT
 finish() { echo "NVMEMANY: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 BIG_BYTES=${BIG_BYTES:-1048576}
 MIN_RATIO=${MIN_RATIO:-4}
+# Cold starts are bound by the number of disk commands: the mean read must stay far above one 4 KiB page (8 sectors),
+# which is all a command moved before the driver built PRP lists and file read-ahead grew on NVMe.
+MIN_MEAN_SECTORS=${MIN_MEAN_SECTORS:-24}
 
 echo "== 1. build =="
 PROGS="sh cat shasum echo"
@@ -61,5 +64,8 @@ echo "  nvme read commands: off=${reads[off]} many=${reads[many]}; sectors: off=
 [ "${reads[many]}" -gt 0 ] && [ $(( reads[many] * MIN_RATIO )) -le "${reads[off]}" ] \
     && ok "default needs at least ${MIN_RATIO}x fewer read commands (${reads[off]} -> ${reads[many]})" \
     || bad "default command ratio too small (${reads[off]} -> ${reads[many]})"
+mean=$(( reads[many] > 0 ? sectors[many] / reads[many] : 0 ))
+[ "$mean" -ge "$MIN_MEAN_SECTORS" ] && ok "mean read command moves $mean sectors (>= $MIN_MEAN_SECTORS)" \
+    || bad "mean read command moves only $mean sectors (< $MIN_MEAN_SECTORS): small requests slow every cold start"
 [ "${reads[off]}" -ge $(( BIG_BYTES / 512 )) ] && ok "nonvmemany: one command per sector (${reads[off]})" || bad "nonvmemany: fewer commands than sectors (${reads[off]})"
 finish

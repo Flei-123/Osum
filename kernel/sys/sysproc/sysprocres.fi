@@ -14,6 +14,7 @@ import mm.mmframe
 import sched.proc.procbase
 import sched.proc.procfault
 import sched.sched
+import sys.userzero
 import sys.sysconst
 import sys.sysuser
 import sched.taskconst
@@ -106,23 +107,14 @@ fn do_rlimit(state: u64, me: u64, res: u64, newp: u64, oldp: u64) -> u64 {
 
 // The Linux `sysinfo`: uptime, load, memory in bytes (unit 1). The memory numbers are the frame allocator's.
 fn do_sysinfo_linux(state: u64, me: u64, out: u64) -> u64 {
-    if !procfault.user_ok(state, me, out, 112) {
-        return sysuser.neg(errno.E_FAULT)
-    }
-    var k: u64 = 0
-    while k < 14 {
-        if !sysuser.put64(state, me, out + k * 8, 0) {
-            return sysuser.neg(errno.E_FAULT)
-        }
-        k = k + 1
-    }
-    let total: u64 = mmframe.frames_total(state) * sysconst.PAGE
-    let free: u64 = mmframe.frames_free(state) * sysconst.PAGE
-    if !sysuser.put64(state, me, out, kstate.get(state, ksproc.TICKS) / 100)
-        || !sysuser.put64(state, me, out + 32, total)
-        || !sysuser.put64(state, me, out + 40, free)
-        || !sysuser.put32(state, me, out + 80, kstate.get(state, ksproc.TASKS))
-        || !sysuser.put32(state, me, out + 104, 1) {
+    // One copy for the whole struct sysinfo (112 octets): `procs` sits in word 10, `mem_unit` in word 13.
+    var rec: [u64; 14] = [0 as u64; 14]
+    rec[0] = kstate.get(state, ksproc.TICKS) / 100
+    rec[4] = mmframe.frames_total(state) * sysconst.PAGE
+    rec[5] = mmframe.frames_free(state) * sysconst.PAGE
+    rec[10] = kstate.get(state, ksproc.TASKS) & 0xFFFFFFFF
+    rec[13] = 1
+    if !sysuser.copy_out(state, me, out, (&rec[0 as usize]) as u64, 112) {
         return sysuser.neg(errno.E_FAULT)
     }
     return 0
@@ -130,15 +122,8 @@ fn do_sysinfo_linux(state: u64, me: u64, out: u64) -> u64 {
 
 // getrusage: the kernel keeps no per-process times of this kind; zeros are the honest "not accounted" and every field is there.
 fn do_getrusage(state: u64, me: u64, who: u64, out: u64) -> u64 {
-    if !procfault.user_ok(state, me, out, 144) {
+    if !userzero.zero_out(state, me, out, 144) {
         return sysuser.neg(errno.E_FAULT)
-    }
-    var k: u64 = 0
-    while k < 18 {
-        if !sysuser.put64(state, me, out + k * 8, 0) {
-            return sysuser.neg(errno.E_FAULT)
-        }
-        k = k + 1
     }
     return 0
 }
@@ -165,16 +150,8 @@ fn do_getaffinity(state: u64, me: u64, pid: u64, size: u64, out: u64) -> u64 {
     if n > 64 {
         n = 64
     }
-    if !procfault.user_ok(state, me, out, size) {
+    if !userzero.zero_out(state, me, out, size) {
         return sysuser.neg(errno.E_FAULT)
-    }
-    // (words through `put64`, which opens the SMAP window: a plain store to a user address from ring 0 is a #PF)
-    var k: u64 = 0
-    while k < size {
-        if !sysuser.put64(state, me, out + k, 0) {
-            return sysuser.neg(errno.E_FAULT)
-        }
-        k = k + 8
     }
     var mask: u64 = 0
     if n == 64 {

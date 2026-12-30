@@ -21,6 +21,7 @@
 #include <osum/drmrt.h>
 #include <osum/mapcapture.h>
 #include <osum/osum_if.h>
+#include <osum/shmexport.h>
 #include "../src/lkpi.h"
 #include "../src/lkpi_common.h"
 
@@ -73,7 +74,8 @@ static long file_ioctl(struct file *file, unsigned int cmd, unsigned long arg, u
 	if (slept_ns && hooks->restart_ioctl)
 		hooks->restart_ioctl(cmd, arg, slept_ns);
 	lkpi_call_begin();
-	result = file->f_op->unlocked_ioctl(file, cmd, arg);
+	result = cmd == OSUM_IOCTL_SHM_EXPORT ? lkpi_shm_export_ioctl((void *)arg) :
+						file->f_op->unlocked_ioctl(file, cmd, arg);
 	signalled = lkpi_call_end();
 	if (!gave_up_wait(result))
 		return result;
@@ -239,6 +241,8 @@ static long run_op(u64 code, struct file *file, u64 a, u64 b, u64 c)
 		return report_load((struct osum_gpu_load *)a);
 	case OSUM_DRMF_TICK:
 		return 0; /* pump() did it */
+	case OSUM_DRMF_HEAP:
+		return (long)lkpi_heap_used();
 	default:
 		return -EINVAL;
 	}
