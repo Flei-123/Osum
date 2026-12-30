@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/ir/opt/dead.fi -- drops every instruction whose result reaches neither an output, nor memory, nor control flow, and the
-// variables nobody uses any more.
+// variables and arrays nobody reads any more.
 
 import std.rt
 import gpu.ir.op
@@ -40,12 +40,17 @@ fn visit(m: *mut Marks, n: u32) {
     }
 }
 
-// new numbers for the variables that are left
-fn renumber(dst: *mut prog.Prog, src: *mut prog.Prog, vars: u64) {
+// new numbers for the variables and arrays that are left
+fn renumber(dst: *mut prog.Prog, src: *mut prog.Prog, vars: u64, arrays: u64) {
     var v: u32 = 0
     while v < (*src).nvars {
         if rt.ld32(vars, v as usize) != 0 { rt.st32(vars, v as usize, prog.var_new(dst, prog.var_ty(src, v)) + 1) }
         v = v + 1
+    }
+    var a: u32 = 0
+    while a < (*src).narrays {
+        if rt.ld32(arrays, a as usize) != 0 { rt.st32(arrays, a as usize, prog.array_new(dst, prog.array_ty(src, a), prog.array_len(src, a)) + 1) }
+        a = a + 1
     }
 }
 
@@ -60,6 +65,7 @@ fn copy_live(m: *mut Marks, dst: *mut prog.Prog, map: u64) {
             rt.st32(map, n as usize, i)
             let code: u32 = prog.ins_op(src, n)
             if code == op.OP_VGET || code == op.OP_VSET { prog.set_imm(dst, i, rt.ld32((*m).vars, prog.ins_imm(src, n) as usize) - 1) }
+            if code == op.OP_AGET || code == op.OP_ASET { prog.set_imm(dst, i, rt.ld32((*m).arrays, prog.ins_imm(src, n) as usize) - 1) }
         }
         n = n + 1
     }
@@ -82,7 +88,9 @@ fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
         }
     }
     (*dst).nvars = 0
-    renumber(dst, src, vars)
+    (*dst).narrays = 0
+    (*dst).scratch = 0
+    renumber(dst, src, vars, m.arrays)
     copy_live(&m, dst, map)
     rt.heap_free(mem, bytes)
     return true

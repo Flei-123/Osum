@@ -37,6 +37,10 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant native spanlife regs/alloc.fi 's/if v < (\*a).span \&\& i > (\*a).span .*//' &
     mutant native hoistload opt/hoist.fi 's/ || !loads)/)/' &
     mutant native hoistvalue opt/hoist.fi 's/if a != op.NONE \&\& .*//' &
+    mutant native tablescope opt/tables.fi 's/if written \&\& !is_open(f, .*$//' &
+    mutant native tableelse opt/tables.fi 's/if code == op.OP_ELSE || code == op.OP_CONTINUING { enter(f) }//' &
+    mutant native tableorder opt/tables.fi 's/if state \& READ != 0 || moved/if moved/' &
+    mutant native tableend opt/tables.fi 's/return prog.sel(dst, inside, row\[0\].*/return row[0]/' &
     mutant native pixelmask x86/span.fi 's/enc.vex_imm(a, enc.BLENDVPS, .*/enc.vex(a, enc.LOADUPS, gen.S1, 0, gen.opd(g, prog.ins_arg((*g).p, i, 0)))/' &
     wait
 } > "$T/mutants"
