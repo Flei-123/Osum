@@ -162,7 +162,10 @@ for p in $PROGS; do ARGS+=("/bin/$p=$TMPD/${p}0.elf"); done
 ARGS+=("/bin/files@/bin/explorer")
 printf 'on\n' > "$TMPD/uitrace"
 printf "grey\n" > "$TMPD/textsmooth.conf"
-ARGS+=(/etc/ "/etc/theme=$TMPD/baum/theme" "/etc/uitrace=$TMPD/uitrace" "/etc/textsmooth.conf=$TMPD/textsmooth.conf")
+# transparency=off: the pixel checks compare glyphs against the colour a surface reports, not against glass
+# (tools/glass measures the glass), the same reason as in tools/desktop.
+printf '# /etc/theme.conf\ntransparency=off\n' > "$TMPD/theme.conf"
+ARGS+=(/etc/ "/etc/theme=$TMPD/baum/theme" "/etc/theme.conf=$TMPD/theme.conf@0644" "/etc/uitrace=$TMPD/uitrace" "/etc/textsmooth.conf=$TMPD/textsmooth.conf")
 ARGS+=(/usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/en/
        "/usr/share/locale/en/messages=locale/en/messages"
        /usr/share/locale/de/
