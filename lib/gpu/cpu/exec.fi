@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/cpu/exec.fi -- one compiled shader program: machine code where the processor allows it, else the reference evaluator.
+// A program does not change once it is built, so any number of threads may run it, each with work memory of its own.
 
 import std.rt
 import gpu.ir.prog
@@ -8,39 +9,52 @@ import gpu.ir.opt.optimize
 import gpu.ir.x86.compile
 import gpu.ir.x86.cpu
 
-export { Exec, nothing, build, run, run_in, work_bytes, free, ALL_LANES }
+export { Exec, Work, nothing, build, run, run_in, work_new, work_free, work_bytes, free, ALL_LANES }
 
 const ALL_LANES: u32 = 255
 const VECTOR: usize = 32
 
-struct Exec {
-    p: prog.Prog,
-    code: compile.Code,
-    work: u64,
-}
+struct Exec { p: prog.Prog, code: compile.Code }
 
-fn nothing() -> Exec { return Exec { p: prog.prog_new(), code: compile.Code { entry: 0, bytes: 0, work: 0, buffers: 0, arrays_at: 0 }, work: 0 } }
+// memory a program needs while it runs; grows with the largest one
+struct Work { block: u64, bytes: usize }
+
+fn no_code() -> compile.Code { return compile.Code { entry: 0, bytes: 0, work: 0, buffers: 0, shared: 0, arrays_at: 0 } }
+fn nothing() -> Exec { return Exec { p: prog.prog_new(), code: no_code() } }
 
 // takes over p, also when it fails
 fn build(e: *mut Exec, p: prog.Prog) -> bool {
     (*e).p = p
-    (*e).code = compile.Code { entry: 0, bytes: 0, work: 0, buffers: 0, arrays_at: 0 }
-    (*e).work = 0
+    (*e).code = no_code()
     if optimize.optimize(&(*e).p).code != 0 {
         free(e)
         return false
     }
-    if !cpu.has_avx2() { return true }
-    (*e).code = compile.compile(&(*e).p)
-    if (*e).code.entry == 0 { return true }
-    (*e).work = rt.heap_alloc((*e).code.work + VECTOR)
-    if (*e).work == 0 { compile.release(&(*e).code) }
+    if cpu.has_avx2() { (*e).code = compile.compile(&(*e).p) }
     return true
 }
 
-fn run(e: *mut Exec, env: *mut eval.Env, lanes: u32) -> u32 { return run_in(e, env, lanes, ((*e).work + (VECTOR as u64) - 1) & ~((VECTOR as u64) - 1)) }
+fn work_new() -> Work { return Work { block: 0, bytes: 0 } }
 
-// work: work_bytes() of memory, 32-byte aligned. Each run that has not ended needs its own
+fn work_free(w: *mut Work) {
+    if (*w).block != 0 { rt.heap_free((*w).block, (*w).bytes) }
+    *w = work_new()
+}
+
+fn has_room(w: *mut Work, bytes: usize) -> bool {
+    if (*w).block != 0 && bytes + VECTOR <= (*w).bytes { return true }
+    work_free(w)
+    (*w).block = rt.heap_alloc(bytes + VECTOR)
+    (*w).bytes = bytes + VECTOR
+    return (*w).block != 0
+}
+
+fn run(e: *mut Exec, env: *mut eval.Env, lanes: u32, w: *mut Work) -> u32 {
+    if !has_room(w, (*e).code.work) { return eval.E_OOM }
+    return run_in(e, env, lanes, ((*w).block + (VECTOR as u64) - 1) & ~((VECTOR as u64) - 1))
+}
+
+// work: work_bytes() of memory, 32-byte aligned
 fn run_in(e: *mut Exec, env: *mut eval.Env, lanes: u32, work: u64) -> u32 {
     if (*e).code.entry == 0 { return eval.run(&(*e).p, env, lanes) }
     return compile.run(&(*e).code, env, lanes, work)
@@ -49,8 +63,6 @@ fn run_in(e: *mut Exec, env: *mut eval.Env, lanes: u32, work: u64) -> u32 {
 fn work_bytes(e: *mut Exec) -> usize { return (*e).code.work }
 
 fn free(e: *mut Exec) {
-    if (*e).work != 0 { rt.heap_free((*e).work, (*e).code.work + VECTOR) }
-    (*e).work = 0
     compile.release(&(*e).code)
     prog.prog_free(&(*e).p)
 }

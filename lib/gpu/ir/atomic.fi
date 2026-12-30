@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/ir/atomic.fi -- one lane of an ATOMIC instruction, for the evaluator and for machine code.
-// The programs of a draw or dispatch run on one thread, so nothing can come between the load and the store.
+// Other threads may change the same word at the same time, so the new one is only stored where the old one still stands.
 
 import std.rt
 import gpu.ir.prog
@@ -8,12 +8,25 @@ import gpu.ir.scalar
 
 export { apply }
 
+fn changed(kind: u32, old: u32, value: u32, expected: u32) -> u32 {
+    if kind == prog.EXCHANGE { return value }
+    if kind != prog.COMPARE { return scalar.arith(kind, old, value, 0) }
+    if old == expected { return value }
+    return old
+}
+
+// The processor swaps 64 bits at once here. Both words of the pair lie in the same page, so the neighbour is always readable.
 fn apply(base: u64, len: u64, kind: u32, at: u32, value: u32, expected: u32) -> u32 {
     if base == 0 || (at & 3) != 0 || (at as u64) + 4 > len { return 0 }
-    let old: u32 = rt.ld32(base + (at as u64), 0)
-    var new: u32 = value
-    if kind == prog.COMPARE && old != expected { new = old }
-    if kind != prog.COMPARE && kind != prog.EXCHANGE { new = scalar.arith(kind, old, value, 0) }
-    rt.st32(base + (at as u64), 0, new)
-    return old
+    let word: u64 = base + (at as u64)
+    let pair: u64 = word & ~(7 as u64)
+    let up: u64 = (word & 4) * 8
+    let mask: u64 = (0xFFFFFFFF as u64) << up
+    while true {
+        let seen: u64 = rt.ld64(pair, 0)
+        let old: u32 = ((seen >> up) & 0xFFFFFFFF) as u32
+        let fresh: u64 = (seen & ~mask) | ((changed(kind, old, value, expected) as u64) << up)
+        if __atomic_swap(pair as *mut u64, seen, fresh) == seen { return old }
+    }
+    return 0
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/cpu/link.fi -- pixel shader + fixed-function state -> one gpu.ir program that draws a run of 4x2 pixel blocks of a triangle.
 //
-// Lanes 0..3 are the left 2x2 quad, 4..7 the right one. Per lane the program gets IN_*, per triangle the words T_* of TRI_BUFFER, see words.fi
+// Lanes 0..3 are the left 2x2 quad, 4..7 the right one. Per lane the program gets IN_*, per triangle the words T_* as shared memory, see words.fi
 // (planes are value, step in x, step in y; positions are relative to the triangle origin). The attachments are surfaces, one word per
 // pixel and surface.
 
@@ -13,7 +13,6 @@ import gpu.pixel.codec
 import gpu.cpu.state
 import gpu.cpu.words
 import gpu.cpu.blend
-import gpu.cpu.texture.unit
 import gpu.cpu.texture.level
 import gpu.cpu.texture.lower
 import gpu.cpu.depthstencil
@@ -64,7 +63,7 @@ fn surface_of(k: *mut Link, number: u32) -> u32 { return (*k).sample * words.SUR
 
 struct Tested { live: u32, depth: u32, stencil: u32 }
 
-fn constant(k: *mut Link, ty: u32, word: u32) -> u32 { return unit.word_at((*k).p, ty, words.TRI_BUFFER, word) }
+fn constant(k: *mut Link, ty: u32, word: u32) -> u32 { return prog.ldshr((*k).p, ty, prog.iconst((*k).p, word * 4)) }
 
 // y first: that part is the same for the whole run
 fn plane(k: *mut Link, word: u32) -> u32 {
@@ -285,7 +284,7 @@ fn needs_quads(src: *mut prog.Prog, u: *mut lower.Units) -> bool {
 fn store(k: *mut Link, t: *mut Tested) {
     let p: *mut prog.Prog = (*k).p
     let s: *mut state.Pixel = (*k).s
-    if (*s).counts { prog.stbuf(p, words.TRI_BUFFER, prog.iconst(p, words.T_SEEN * 4), prog.iconst(p, 1)) }
+    if (*s).counts { prog.stout(p, words.OUT_SEEN, prog.iconst(p, 1)) }
     if (*s).stencil { prog.stpix(p, surface_of(k, words.STENCIL), (*t).stencil) }
     if (*s).depth && (*s).depth_write { prog.stpix(p, surface_of(k, words.DEPTH), (*t).depth) }
     var target: u32 = 0
@@ -414,6 +413,7 @@ fn declare_outputs(k: *mut Link) {
 fn link(src: *mut prog.Prog, interpolation: u64, s: *mut state.Pixel, units: *mut lower.Units, l: *mut Linked) -> bool {
     (*l).p = prog.prog_like(src)
     (*l).n = 0
+    (*l).p.shared = (words.TRI_WORDS * 4) as u32
     let p: *mut prog.Prog = &(*l).p
     var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, sample: 0, along: 0, x: 0, y: 0 }
     declare_outputs(&k)

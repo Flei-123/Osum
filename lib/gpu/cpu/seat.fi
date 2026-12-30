@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/seat.fi -- the memory of one drawing thread. It stays from one submission to the next.
+
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.arena
+import gpu.cpu.exec
+import gpu.cpu.raster
+import gpu.cpu.surface
+import gpu.cpu.team
+import gpu.cpu.words
+
+export { Seat, take, store_input, pick_up, put_down, forget_pieces, free_all }
+
+const VECTOR: usize = 32
+const INPUT_BYTES: usize = 10 * 32 // words.INPUTS
+const TRI_BYTES: usize = (words.TRI_WORDS + 7) / 8 * 32 // whole vectors
+const SMALL_BYTES: usize = 10 * 32 + (words.TRI_WORDS + 7) / 8 * 32 + 32
+const BLOCK_BYTES: usize = 10 * 32 + (words.TRI_WORDS + 7) / 8 * 32 + 32 + surface.WINDOW_BYTES + 32
+
+struct Seat {
+    number: usize,
+    block: u64,
+    inputs: u64,
+    tri: u64, // constants of the triangle at hand
+    outputs: u64,
+    window: surface.Window,
+    work: exec.Work,
+    pieces: arena.Arena,
+    raster: *mut raster.Raster, // whose program env is ready for
+    env: eval.Env,
+}
+
+static mut SEATS: [u64; 32] = [0 as u64; 32] // team.MOST
+
+fn build(number: usize) -> u64 {
+    let at: u64 = rt.heap_alloc(size_of[Seat]())
+    let block: u64 = rt.heap_alloc(BLOCK_BYTES)
+    if at == 0 || block == 0 {
+        if at != 0 { rt.heap_free(at, size_of[Seat]()) }
+        if block != 0 { rt.heap_free(block, BLOCK_BYTES) }
+        return 0
+    }
+    let first: u64 = (block + (VECTOR as u64) - 1) & ~((VECTOR as u64) - 1)
+    let tri: u64 = first + (INPUT_BYTES as u64)
+    rt.mem_set(first, 0 as u8, SMALL_BYTES) // the copies of the window are filled when they are used
+    let s: *mut Seat = at as *mut Seat
+    *s = Seat {
+        number: number,
+        block: block, inputs: first, tri: tri, outputs: tri + (TRI_BYTES as u64), window: surface.window(first + (SMALL_BYTES as u64)),
+        work: exec.work_new(), pieces: arena.arena_new(), raster: 0 as *mut raster.Raster, env: eval.env_new(0, 0),
+    }
+    var l: usize = 0
+    while l < eval.LANES {
+        store_float(first, (words.IN_X as usize) * eval.LANES + l, surface.lane_x(l))
+        store_float(first, (words.IN_Y as usize) * eval.LANES + l, surface.lane_y(l))
+        l = l + 1
+    }
+    return at
+}
+
+fn store_float(at: u64, word: usize, v: i64) { *((at + (word as u64) * 4) as *mut f32) = (v as f32) }
+
+fn store_input(s: *mut Seat, slot: u32, lane: usize, v: i64) { rt.st32((*s).inputs, (slot as usize) * eval.LANES + lane, (v & 0xFFFFFFFF) as u32) }
+
+// Each number belongs to one thread at a time, see team.fi. 0 = out of memory
+fn take(number: usize) -> *mut Seat {
+    if SEATS[number] == 0 { SEATS[number] = build(number) }
+    return SEATS[number] as *mut Seat
+}
+
+// after a scene, when no thread draws
+fn forget_pieces() {
+    var k: usize = 0
+    while k < team.MOST {
+        if SEATS[k] != 0 { arena.reset(&(*(SEATS[k] as *mut Seat)).pieces) }
+        k = k + 1
+    }
+}
+
+fn free_all() {
+    var k: usize = 0
+    while k < team.MOST {
+        if SEATS[k] != 0 {
+            let s: *mut Seat = SEATS[k] as *mut Seat
+            exec.work_free(&(*s).work)
+            arena.free(&(*s).pieces)
+            rt.heap_free((*s).block, BLOCK_BYTES)
+            rt.heap_free(SEATS[k], size_of[Seat]())
+            SEATS[k] = 0
+        }
+        k = k + 1
+    }
+}
+
+// ---- the program at hand
+
+fn pick_up(s: *mut Seat, r: *mut raster.Raster) {
+    if (*s).raster as u64 == r as u64 { return }
+    put_down(s)
+    (*s).raster = r
+    (*s).env = (*r).env
+    (*s).env.inputs = (*s).inputs
+    (*s).env.outputs = (*s).outputs
+    (*s).env.shared = (*s).tri
+    (*s).env.shared_len = (words.TRI_WORDS * 4) as u32
+    (*s).env.surfaces = surface.table(&(*s).window)
+}
+
+fn put_down(s: *mut Seat) {
+    if (*s).raster as u64 != 0 && (*(*s).raster).seen != 0 { note_seen(s) }
+    (*s).raster = 0 as *mut raster.Raster
+}
+
+fn note_seen(s: *mut Seat) {
+    var seen: u32 = 0
+    var l: usize = 0
+    while l < eval.LANES {
+        let word: usize = (words.OUT_SEEN as usize) * eval.LANES + l
+        seen = seen | rt.ld32((*s).outputs, word)
+        rt.st32((*s).outputs, word, 0)
+        l = l + 1
+    }
+    if seen != 0 { rt.st64((*(*s).raster).seen, 0, 1) }
+}

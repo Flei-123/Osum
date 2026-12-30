@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/paint.fi -- the part of a triangle inside of one tile: rows of 4x2 pixel blocks, one run of the pixel program per row.
+
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import gpu.cpu.raster
+import gpu.cpu.seat
+import gpu.cpu.setup
+import gpu.cpu.surface
+import gpu.cpu.words
+
+export { paint }
+
+struct Span { lo: i64, hi: i64 }
+
+// first pixel in lo .. hi + 1 where an edge that grows to the right is positive. The quotient is off by less than one, whole numbers decide.
+fn begin_of(n: i64, s: i64, inverse: f64, lo: i64, hi: i64) -> i64 {
+    let guess: f64 = ((0 - n) as f64) * inverse
+    if guess < (lo - 2) as f64 { return lo }
+    if guess > (hi + 1) as f64 { return hi + 1 }
+    var x: i64 = guess as i64
+    while n + s * x > 0 { x = x - 1 }
+    while n + s * (x + 1) <= 0 { x = x + 1 }
+    if x + 1 > lo { return x + 1 }
+    return lo
+}
+
+// last pixel in lo - 1 .. hi where an edge that falls to the right is positive
+fn end_of(n: i64, s: i64, inverse: f64, lo: i64, hi: i64) -> i64 {
+    let guess: f64 = (n as f64) * inverse
+    if guess > (hi + 2) as f64 { return hi }
+    if guess < (lo - 1) as f64 { return lo - 1 }
+    var x: i64 = guess as i64
+    while n + s * x <= 0 { x = x - 1 }
+    while n + s * (x + 1) > 0 { x = x + 1 }
+    if x < hi { return x }
+    return hi
+}
+
+// covered pixels of row y at a sample, from the three edge functions
+fn span(t: *mut setup.Tri, at: *mut setup.Sample, y: i64, clip: *mut raster.Rect) -> Span {
+    let nothing: Span = Span { lo: 1, hi: 0 }
+    if y < (*t).y0 || y > (*t).y1 || y > (*clip).y1 { return nothing }
+    var r: Span = Span { lo: larger((*t).x0, (*clip).x0), hi: smaller((*t).x1, (*clip).x1) }
+    var k: usize = 0
+    while k < 3 {
+        let n: i64 = (*t).e[k] + (*t).t[k] * y + setup.shift(t, k, at)
+        let s: i64 = (*t).s[k]
+        if s > 0 { r.lo = begin_of(n, s, (*t).inverse[k], r.lo, r.hi) }
+        else if s < 0 { r.hi = end_of(n, s, (*t).inverse[k], r.lo, r.hi) }
+        else if n <= 0 { return nothing }
+        if r.lo > r.hi { return nothing }
+        k = k + 1
+    }
+    return r
+}
+
+fn smaller(a: i64, b: i64) -> i64 {
+    if a < b { return a }
+    return b
+}
+fn larger(a: i64, b: i64) -> i64 {
+    if a > b { return a }
+    return b
+}
+
+fn both(a: Span, b: Span) -> Span {
+    if a.lo > a.hi { return b }
+    if b.lo > b.hi { return a }
+    return Span { lo: smaller(a.lo, b.lo), hi: larger(a.hi, b.hi) }
+}
+
+// covered pixels of both rows as every lane compares them with the distance of its block from x
+fn store_limits(s: *mut seat.Seat, rows: *mut [Span; 2], x: i64, sample: u32) {
+    var l: usize = 0
+    while l < eval.LANES {
+        let row: Span = (*rows)[surface.lane_y(l) as usize]
+        let left: i64 = x + surface.lane_x(l)
+        seat.store_input(s, words.IN_FIRST + 2 * sample, l, row.lo - left)
+        seat.store_input(s, words.IN_LAST + 2 * sample, l, row.hi - left)
+        l = l + 1
+    }
+}
+
+fn store_float(at: u64, word: u32, v: i64) { *((at + (word as u64) * 4) as *mut f32) = (v as f32) }
+
+fn draw_rows(s: *mut seat.Seat, t: *mut setup.Tri, y: i64, clip: *mut raster.Rect) {
+    let r: *mut raster.Raster = (*s).raster
+    let spots: *mut setup.Spots = &(*r).view.spots
+    var rows: [[Span; 2]; 4] = [[Span { lo: 1, hi: 0 }; 2]; 4]
+    var reach: Span = Span { lo: 1, hi: 0 }
+    var k: usize = 0
+    while k < (*spots).n {
+        if (*spots).sample[k].on { rows[k] = [span(t, &(*spots).sample[k], y, clip), span(t, &(*spots).sample[k], y + 1, clip)] }
+        reach = both(reach, both(rows[k][0], rows[k][1]))
+        k = k + 1
+    }
+    if reach.lo > reach.hi { return }
+    let origin: i64 = (*t).x0 & ~(3 as i64)
+    var x: i64 = reach.lo & ~(3 as i64)
+    while x <= reach.hi {
+        let n: i64 = surface.open(&(*s).window, &(*r).target, (*r).planes, x, y, (reach.hi - x) / 4 + 1)
+        k = 0
+        while k < (*spots).n {
+            store_limits(s, &rows[k], x, k as u32)
+            k = k + 1
+        }
+        store_float((*s).tri, words.T_X, x - origin)
+        (*s).env.blocks = n as u32
+        exec.run((*r).shader, &(*s).env, exec.ALL_LANES, &(*s).work)
+        surface.close(&(*s).window, &(*r).target, (*r).planes)
+        x = x + n * 4
+    }
+}
+
+// clip: whole blocks. Positions stay relative to the triangle, so the pixels do not depend on how the picture is cut into tiles.
+fn paint(s: *mut seat.Seat, p: *mut raster.Piece, clip: *mut raster.Rect) {
+    seat.pick_up(s, (*p).r)
+    let t: *mut setup.Tri = &(*p).t
+    rt.mem_copy((*s).tri, raster.words_of(p), words.tri_words((*(*(*p).r).linked).n) * 4)
+    let origin: i64 = (*t).y0 & ~(1 as i64)
+    let last: i64 = smaller((*t).y1, (*clip).y1)
+    var y: i64 = larger(origin, (*clip).y0)
+    while y <= last {
+        store_float((*s).tri, words.T_Y, y - origin)
+        draw_rows(s, t, y, clip)
+        y = y + 2
+    }
+}
