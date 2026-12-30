@@ -7,7 +7,7 @@ import gpu.ir.regs.alloc
 import gpu.eu.inst
 import gpu.eu.gen
 
-export { emit, zero_vars, zero_arrays }
+export { emit, zero_vars, zero_arrays, read_words }
 
 // data port messages with one word per lane, address = byte offset per lane
 const DATA_READ: u32 = 0x4E00
@@ -23,7 +23,7 @@ fn is_const(g: *mut gen.Gen, v: u32) -> bool { return prog.ins_op((*g).p, v) == 
 fn zero_vars(g: *mut gen.Gen, i: u32) {
     var u: u32 = alloc.first_unit((*g).r, i)
     while u != 0 {
-        if alloc.is_var((*g).r, u - 1) { gen.one(g, inst.MOV, inst.grf(gen.home(g, u - 1), inst.UD), inst.imm(inst.UD, 0)) }
+        if alloc.needs_zero((*g).r, u - 1) { gen.one(g, inst.MOV, inst.grf(gen.home(g, u - 1), inst.UD), inst.imm(inst.UD, 0)) }
         u = alloc.next_unit((*g).r, u - 1)
     }
 }
@@ -116,7 +116,7 @@ fn table_entry(g: *mut gen.Gen, i: u32, shared: bool) -> u32 {
 
 fn per_lane(g: *mut gen.Gen, i: u32, k: u32, spare: u32) -> inst.Reg {
     let r: inst.Reg = gen.arg(g, i, k, inst.UD)
-    if r.file == inst.GRF { return r }
+    if r.file == inst.GRF && r.vstride != 0 { return r }
     let m: inst.Reg = inst.grf(spare, inst.UD)
     gen.one(g, inst.MOV, m, r)
     return m
@@ -126,6 +126,16 @@ fn description(g: *mut gen.Gen, i: u32, shared: bool, message: u32) -> u32 {
     var lanes: u32 = EIGHT_LANES
     if (*g).wide == 2 { lanes = SIXTEEN_LANES }
     return message | lanes | table_entry(g, i, shared)
+}
+
+// eight words of a buffer, one address each
+fn read_words(g: *mut gen.Gen, d: inst.Reg, at: inst.Reg, slot: u32) -> *mut inst.Inst {
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, d, at)
+    (*x).function = inst.SF_DATA
+    (*x).desc = DATA_READ | EIGHT_LANES | gen.surface_of(g, slot, false)
+    (*x).a_len = 1
+    (*x).dst_len = 1
+    return x
 }
 
 fn load(g: *mut gen.Gen, i: u32, shared: bool) {

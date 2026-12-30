@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gpu/ir/opt/dead.fi -- drops every instruction whose result reaches neither an output, nor memory, nor control flow, and the
-// variables and arrays nobody reads any more.
+// lib/gpu/ir/opt/dead.fi -- drops every instruction whose result reaches neither an output, nor memory, nor control flow, the
+// variables and arrays nobody reads any more, and stores that the next store overwrites.
 
 import std.rt
 import gpu.ir.op
@@ -8,7 +8,15 @@ import gpu.ir.prog
 
 export { run }
 
-struct Marks { src: *mut prog.Prog, live: u64, vars: u64, arrays: u64, changed: bool }
+struct Marks {
+    src: *mut prog.Prog,
+    live: u64,
+    vars: u64,
+    arrays: u64,
+    lost: u64, // per variable: block in which a later store follows with no read in between
+    block: u32, // straight pieces of the program, counted from the end
+    changed: bool,
+}
 
 fn is_live(m: *mut Marks, n: u32) -> bool { return rt.ld32((*m).live, n as usize) != 0 }
 
@@ -20,16 +28,25 @@ fn mark(m: *mut Marks, table: u64, n: u32) {
 
 // is an instruction without result needed?
 fn effect_needed(m: *mut Marks, n: u32, code: u32) -> bool {
-    if code == op.OP_VSET { return rt.ld32((*m).vars, prog.ins_imm((*m).src, n) as usize) != 0 }
+    if code == op.OP_VSET {
+        let v: usize = prog.ins_imm((*m).src, n) as usize
+        let lost: bool = rt.ld32((*m).lost, v) == (*m).block
+        rt.st32((*m).lost, v, (*m).block)
+        return !lost && rt.ld32((*m).vars, v) != 0
+    }
     if code == op.OP_ASET { return rt.ld32((*m).arrays, prog.ins_imm((*m).src, n) as usize) != 0 }
     return true
 }
 
 fn visit(m: *mut Marks, n: u32) {
     let code: u32 = prog.ins_op((*m).src, n)
+    if code >= op.OP_IF && code <= op.OP_BLOCK { (*m).block = (*m).block + 1 }
     if op.has_effect(code) && effect_needed(m, n, code) { mark(m, (*m).live, n) }
     if !is_live(m, n) { return }
-    if code == op.OP_VGET { mark(m, (*m).vars, prog.ins_imm((*m).src, n)) }
+    if code == op.OP_VGET {
+        mark(m, (*m).vars, prog.ins_imm((*m).src, n))
+        rt.st32((*m).lost, prog.ins_imm((*m).src, n) as usize, 0)
+    }
     if code == op.OP_AGET { mark(m, (*m).arrays, prog.ins_imm((*m).src, n)) }
     if code == op.OP_TEXC { mark(m, (*m).live, n - prog.ins_imm((*m).src, n)) }
     var k: u32 = 0
@@ -72,15 +89,17 @@ fn copy_live(m: *mut Marks, dst: *mut prog.Prog, map: u64) {
 }
 
 fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
-    let bytes: usize = ((*src).n as usize + (*src).nvars as usize + (*src).narrays as usize) * 4 + 4
+    let bytes: usize = ((*src).n as usize + (*src).nvars as usize * 2 + (*src).narrays as usize) * 4 + 4
     let mem: u64 = rt.heap_alloc(bytes)
     if mem == 0 { return false }
     rt.mem_set(mem, 0 as u8, bytes)
     let vars: u64 = mem + ((*src).n as u64) * 4
-    var m: Marks = Marks { src: src, live: mem, vars: vars, arrays: vars + ((*src).nvars as u64) * 4, changed: true }
+    let row: u64 = ((*src).nvars as u64) * 4
+    var m: Marks = Marks { src: src, live: mem, vars: vars, lost: vars + row, arrays: vars + row * 2, block: 0, changed: true }
     // backwards once is enough except for variables, which flow around loops
     while m.changed {
         m.changed = false
+        m.block = m.block + 1
         var n: u32 = (*src).n
         while n > 0 {
             n = n - 1

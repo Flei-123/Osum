@@ -14,7 +14,7 @@ import gpu.eu.gen
 import gpu.eu.slots
 import spirv.ir.interface
 
-export { layout, prolog, input, finish }
+export { layout, prolog, input, finish, is_flat, plane_start }
 
 const FIRST: u32 = 2
 const PLANES: u32 = 2 // registers per attribute
@@ -138,27 +138,30 @@ fn prolog(g: *mut gen.Gen) {
 
 // ---- inputs
 
-fn varying(g: *mut gen.Gen, i: u32) {
+// value of an input at the start of its plane: the whole value when it is flat
+fn plane_start(g: *mut gen.Gen, slot: u32) -> inst.Reg {
     let o: *mut gen.Shader = (*g).out
-    let slot: u32 = prog.ins_imm((*g).p, i)
     var n: usize = 0
     while (*o).input[n] != slot / 4 { n = n + 1 }
-    let plane: u32 = (*o).payload + (n as u32) * PLANES + (slot & 3) / 2
-    let sub: u32 = (slot & 1) * 16
-    let start: inst.Reg = inst.scalar(plane, sub + 12, inst.F)
-    let m: u8 = mode(g, i)
-    if m == interface.FLAT {
-        gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.retype(start, inst.UD))
-        return
-    }
+    return inst.scalar((*o).payload + (n as u32) * PLANES + (slot & 3) / 2, (slot & 1) * 16 + 12, inst.F)
+}
+
+fn is_flat(g: *mut gen.Gen, i: u32) -> bool {
+    return prog.ins_imm((*g).p, i) < slots.LOCATIONS * 4 && mode(g, i) == interface.FLAT
+}
+
+fn varying(g: *mut gen.Gen, i: u32) {
+    let start: inst.Reg = plane_start(g, prog.ins_imm((*g).p, i))
+    let across: inst.Reg = inst.scalar(start.nr, start.sub - 12, inst.F)
+    let down: inst.Reg = inst.scalar(start.nr, start.sub - 8, inst.F)
     var weights: u32 = (*g).weights
-    if m == interface.LINEAR { weights = (*g).weights_linear }
+    if mode(g, i) == interface.LINEAR { weights = (*g).weights_linear }
     let d: inst.Reg = gen.dst(g, i, inst.F)
     var k: u32 = 0
     while k < (*g).wide {
         let t: inst.Reg = inst.grf(gen.T0 + k, inst.F)
-        gen.eight(gen.three(g, t, start, inst.scalar(plane, sub, inst.F), inst.grf(weights + k * 2, inst.F)), k)
-        gen.eight(gen.three(g, inst.part(d, k), t, inst.scalar(plane, sub + 4, inst.F), inst.grf(weights + k * 2 + 1, inst.F)), k)
+        gen.eight(gen.three(g, t, start, across, inst.grf(weights + k * 2, inst.F)), k)
+        gen.eight(gen.three(g, inst.part(d, k), t, down, inst.grf(weights + k * 2 + 1, inst.F)), k)
         k = k + 1
     }
 }

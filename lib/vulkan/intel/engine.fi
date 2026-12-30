@@ -5,6 +5,7 @@
 // OSUM_VULKAN=cpu keeps everything on the CPU; OSUM_VULKAN=gpu forbids it to draw: a submission the GPU cannot draw alone reports a lost device.
 import std.rt
 import std.env
+import std.io
 import gpu.i915.device
 import gpu.i915.memory
 import gpu.i915.pool
@@ -36,6 +37,7 @@ struct Engine {
 static mut ASKED: bool = false
 static mut ENGINE: u64 = 0
 static mut WHO: u32 = 0
+static mut REPORTED: bool = false // a lost GPU stays lost, once is enough
 static mut REFUSED: bool = false // a draw of this submission was left out
 
 // Not env.get(): its string needs the garbage collector, which a C program that loads this library never starts.
@@ -131,8 +133,14 @@ fn clear_images(c: *mut clear.Clear) -> bool {
 fn barrier() { if ENGINE != 0 && (*get()).drawing { pen.barrier(&(*get()).p) } }
 
 // Tests ask for the GPU alone: a silent change to the CPU would draw the right picture and prove nothing.
-fn cpu_may_draw() -> bool {
-    if WHO == GPU_ONLY { REFUSED = true }
+fn cpu_may_draw(part: str) -> bool {
+    if WHO == GPU_ONLY {
+        if !REFUSED {
+            io.eprint("nunatak: left out, the GPU cannot do it: ")
+            io.eprint_line(part)
+        }
+        REFUSED = true
+    }
     return !REFUSED
 }
 
@@ -143,6 +151,13 @@ fn complete() -> bool {
     return finish() && whole
 }
 
+fn report_loss(e: *mut Engine, sent: bool) {
+    REPORTED = true
+    if !stream.ok(&(*e).s) { io.eprint("nunatak: a job had no memory for its commands\n") }
+    else if sent { io.eprint("nunatak: the GPU did not finish a job\n") }
+    else { io.eprint("nunatak: the kernel refused a job\n") }
+}
+
 // false = a job was lost
 fn finish() -> bool {
     if ENGINE == 0 { return true }
@@ -150,7 +165,9 @@ fn finish() -> bool {
     if !(*e).drawing { return !(*e).d.lost }
     (*e).drawing = false
     base.flush(&(*e).s)
-    if stream.submit(&(*e).s) && stream.wait(&(*e).s, PATIENCE) { return true }
+    let sent: bool = stream.submit(&(*e).s)
+    if sent && stream.wait(&(*e).s, PATIENCE) { return true }
+    if !(*e).d.lost || !REPORTED { report_loss(e, sent) }
     (*e).d.lost = true
     return false
 }

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/uniform.fi -- values that are the same for every lane need no register of their own.
+//
+// Two kinds: flat inputs of a pixel shader stay where the hardware puts them, and buffer words at a constant address are fetched once at the
+// start of the thread, eight neighbours per register. Everybody else reads both as a scalar, see gen.src.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.gen
+import gpu.eu.pixel
+import gpu.eu.memory
+
+export { plan, load }
+
+const BLOCK_BYTES: u32 = 32
+const COUNT_UP: u32 = 0x76543210 // 0..7, one per lane
+
+fn note(g: *mut gen.Gen, i: u32, reg: u32, sub: u32) { rt.st32((*g).fixed, i as usize, reg * 8 + sub / 4 + 1) }
+
+// block of a buffer, gen.BLOCKS = no room for one more
+fn block(g: *mut gen.Gen, slot: u32, at: u32) -> usize {
+    var n: usize = 0
+    while n < (*g).nblocks && ((*g).block_slot[n] != slot || (*g).block_at[n] != at) { n = n + 1 }
+    if n == (*g).nblocks && n < gen.BLOCKS {
+        (*g).block_slot[n] = slot
+        (*g).block_at[n] = at
+        (*g).nblocks = n + 1
+    }
+    return n
+}
+
+fn note_word(g: *mut gen.Gen, i: u32) {
+    let address: u32 = prog.ins_arg((*g).p, i, 0)
+    if prog.ins_op((*g).p, address) != op.OP_CONST { return }
+    // the data port ignores the two low bits as well
+    let at: u32 = prog.ins_imm((*g).p, address)
+    let n: usize = block(g, prog.ins_imm((*g).p, i), at - at % BLOCK_BYTES)
+    if n < gen.BLOCKS { note(g, i, (*g).blocks + (n as u32), at % BLOCK_BYTES / 4 * 4) }
+}
+
+fn note_flat(g: *mut gen.Gen, i: u32) {
+    if (*g).stage != gen.PIXEL || !pixel.is_flat(g, i) { return }
+    let r: inst.Reg = pixel.plane_start(g, prog.ins_imm((*g).p, i))
+    note(g, i, r.nr, r.sub)
+}
+
+// fills Gen.fixed; `first` = register behind those of the hardware. Returns the register behind the blocks
+fn plan(g: *mut gen.Gen, first: u32) -> u32 {
+    (*g).blocks = first
+    // a program that writes to buffers may write the very word it reads
+    let buffers: bool = !prog.writes_buffers((*g).p)
+    var i: u32 = 0
+    while i < (*(*g).p).n {
+        let c: u32 = prog.ins_op((*g).p, i)
+        if c == op.OP_LDIN { note_flat(g, i) }
+        if c == op.OP_LDBUF && buffers { note_word(g, i) }
+        i = i + 1
+    }
+    return first + ((*g).nblocks as u32)
+}
+
+fn eight_always(i: *mut inst.Inst) {
+    (*i).size = 8
+    (*i).all_lanes = true
+}
+
+fn load(g: *mut gen.Gen) {
+    if (*g).nblocks == 0 { return }
+    // the hardware writes such a list as words only
+    let words: inst.Reg = inst.grf(gen.T0, inst.UW)
+    let offsets: inst.Reg = inst.grf(gen.T1, inst.UD)
+    eight_always(gen.one(g, inst.MOV, words, inst.imm(inst.V, COUNT_UP)))
+    eight_always(gen.two(g, inst.SHL, offsets, words, inst.imm(inst.UD, 2)))
+    var n: usize = 0
+    while n < (*g).nblocks {
+        let at: inst.Reg = inst.grf(gen.T0, inst.UD)
+        eight_always(gen.two(g, inst.ADD, at, offsets, inst.imm(inst.UD, (*g).block_at[n])))
+        eight_always(memory.read_words(g, inst.grf((*g).blocks + (n as u32), inst.UD), at, (*g).block_slot[n]))
+        n = n + 1
+    }
+}

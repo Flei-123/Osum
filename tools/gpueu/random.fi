@@ -139,11 +139,20 @@ fn dispatched(r: *mut Run) -> u32 {
 
 struct Groups { s: [state.State; 2] }
 
-// the second group has the inputs of the first one, but memory of its own
-fn fill(b: *mut Groups, data: u32) {
+const BUFFER_WORDS: usize = 192 // of all buffers; shared memory follows
+
+// the second group has the inputs of the first one, but memory of its own: the evaluator does not know in which order both groups write.
+// What nobody writes is the same for the whole thread, as it is on the hardware
+fn fill(b: *mut Groups, data: u32, p: *mut prog.Prog) {
     state.fill(&(*b).s[0], data)
     state.fill(&(*b).s[1], data ^ 0x33CC33CC)
     (*b).s[1].inputs = (*b).s[0].inputs
+    if prog.writes_buffers(p) { return }
+    var k: usize = 0
+    while k < BUFFER_WORDS {
+        (*b).s[1].buffers[k] = (*b).s[0].buffers[k]
+        k = k + 1
+    }
 }
 
 fn simulate(l: *mut inst.List, shader: *mut gen.Shader, r: *mut Run, b: *mut Groups) -> u32 {
@@ -190,7 +199,7 @@ fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> b
     else {
         (*t).ran = (*t).ran + 1
         var b: Groups = Groups { s: [state.blank(), state.blank()] }
-        fill(&b, (*r).data)
+        fill(&b, (*r).data, p)
         fine = simulate(&l, &shader, r, &b) == 0 && matches(want, &b, r)
     }
     inst.list_free(&l)
@@ -198,7 +207,7 @@ fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> b
 }
 
 fn reference(p: *mut prog.Prog, r: *mut Run, want: *mut Groups) -> bool {
-    fill(want, (*r).data)
+    fill(want, (*r).data, p)
     var half: usize = 0
     while half < 2 {
         if (*r).stage == gen.PIXEL { interpolate(&(*want).s[half], half) }
