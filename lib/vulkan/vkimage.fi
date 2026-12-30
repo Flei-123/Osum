@@ -14,7 +14,7 @@ import vulkan.vkmemory
 import vulkan.intel.engine
 
 export {
-    Shape, Part, shape_flat, create, destroy, bind, new_with_memory, free_with_memory, has_memory, width, height, format_of, sheet_of, is_volume, slices, samples, plane, bytes_per_unit,
+    Shape, Part, Rows, shape_flat, rows_plain, create, destroy, bind, start, new_with_memory, free_with_memory, has_memory, width, height, format_of, sheet_of, is_volume, slices, samples, plane, bytes_per_unit,
     layout_of, row_bytes, rows_for_cpu, memory_for_gpu, transfer, required_bytes, alignment, COLOR, DEPTH, STENCIL,
 }
 
@@ -37,18 +37,25 @@ const VOLUME: usize = 9
 const SECOND: usize = 10 // the stencil of an image with depth
 const SAMPLES: usize = 11 // per pixel, each in a slice of its own: layer * samples + sample
 
+const ACROSS: usize = 12 // see Rows
+const START: usize = 13
+
 const MODE: u64 = 0xFF
 const ROWS_OLD: u64 = 0x100
 const TILES_OLD: u64 = 0x200
 
 const PLAIN_ALIGNMENT: u64 = 16
 
-struct Shape { width: u32, height: u32, levels: u32, slices: u32, samples: u32, volume: bool, format: u32, tiles: bool }
+struct Shape { width: u32, height: u32, levels: u32, slices: u32, samples: u32, volume: bool, format: u32, tiles: bool, rows: Rows }
+
+// what somebody else decided about an image without tiles: units from one row to the next, 0 = as many as it is wide, and bytes in front
+struct Rows { across: u32, start: u64 }
 
 // a rectangle on one level of one slice, in units
 struct Part { level: u32, slice: u32, x: u32, y: u32, w: u32, h: u32 }
 
-fn shape_flat(w: u32, h: u32, f: u32) -> Shape { return Shape { width: w, height: h, levels: 1, slices: 1, samples: 1, volume: false, format: f, tiles: true } }
+fn shape_flat(w: u32, h: u32, f: u32) -> Shape { return Shape { width: w, height: h, levels: 1, slices: 1, samples: 1, volume: false, format: f, tiles: true, rows: rows_plain() } }
+fn rows_plain() -> Rows { return Rows { across: 0, start: 0 } }
 
 fn get(h: u64, field: usize) -> u64 { return vkobj.obj_get(h, vkobj.K_IMAGE, field) }
 fn set(h: u64, field: usize, x: u64) { vkobj.obj_set(h, vkobj.K_IMAGE, field, x) }
@@ -58,6 +65,7 @@ fn height(h: u64) -> u64 { return get(h, HEIGHT) }
 fn format_of(h: u64) -> u32 { return get(h, FORMAT) as u32 }
 fn bytes_per_unit(h: u64) -> u64 { return format.of(format_of(h)).bytes as u64 }
 
+fn start(h: u64) -> u64 { return get(h, START) } // bytes in front of the first row
 fn is_volume(h: u64) -> bool { return get(h, VOLUME) != 0 }
 fn slices(h: u64) -> u32 { return get(h, SLICES) as u32 } // of all samples
 fn samples(h: u64) -> u32 { return get(h, SAMPLES) as u32 }
@@ -65,7 +73,9 @@ fn samples(h: u64) -> u32 { return get(h, SAMPLES) as u32 }
 fn is_gen12() -> bool { return engine.present() && engine.generation() == chip.GEN12 }
 
 fn sheet_of(h: u64) -> sheet.Sheet {
-    return sheet.sheet_new(format_of(h), width(h) as u32, height(h) as u32, get(h, LEVELS) as u32, get(h, SLICES) as u32, get(h, VOLUME) != 0, is_gen12())
+    var s: sheet.Sheet = sheet.sheet_new(format_of(h), width(h) as u32, height(h) as u32, get(h, LEVELS) as u32, get(h, SLICES) as u32, get(h, VOLUME) != 0, is_gen12())
+    if get(h, ACROSS) != 0 { s.across = get(h, ACROSS) as u32 }
+    return s
 }
 
 fn row_bytes(h: u64) -> u64 {
@@ -117,6 +127,8 @@ fn create_one(s: *mut Shape, f: u32) -> u64 {
     set(image, SAMPLES, (*s).samples as u64)
     set(image, VOLUME, (*s).volume as u64)
     set(image, FORMAT, f as u64)
+    set(image, ACROSS, (*s).rows.across as u64)
+    set(image, START, (*s).rows.start)
     set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD)
     return image
 }
@@ -154,14 +166,14 @@ fn alignment(h: u64) -> u64 {
 fn up(n: u64, step: u64) -> u64 { return (n + step - 1) / step * step }
 
 fn required_bytes(h: u64) -> u64 {
-    let own: u64 = up(memory_bytes(h), alignment(h))
+    let own: u64 = up(get(h, START) + memory_bytes(h), alignment(h))
     if get(h, SECOND) == 0 { return own }
     return own + required_bytes(get(h, SECOND))
 }
 
 fn bind(h: u64, mem: u64, offset: u64) {
     set(h, MEMORY, mem)
-    set(h, OFFSET, offset)
+    set(h, OFFSET, offset + get(h, START))
     if get(h, SECOND) != 0 { bind(get(h, SECOND), mem, offset + up(memory_bytes(h), alignment(h))) }
 }
 

@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/vulkan/hwdraw.sh DEVICE -- every picture of draw.c drawn by the GPU of an OrientOS device (the CPU may not help) == lavapipe.
+# tools/vulkan/hwdraw.sh DEVICE [CASE] -- every picture of draw.c drawn by the GPU of an OrientOS device (the CPU may not help) == lavapipe.
+#   DEVICE is the id the bridge knows (osum-...), CASE a function of draw.c such as case_legacy.
 #   Exit 1 when a picture differs or the GPU cannot draw it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 DEVICE=${1:?device}
+ONLY=${2:+-DDRAW_ONLY=$2}
 . tools/vulkan/hw.sh
 hw_online
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
-hw_prepare "" &
+hw_prepare "$ONLY" &
 prepared=$!
 mkdir "$D/lvp" "$D/hw"
-gcc -O1 -o "$D/hostdraw" tools/vulkan/draw.c -ldl
+gcc -O1 $ONLY -o "$D/hostdraw" tools/vulkan/draw.c -ldl
 wait "$prepared"
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json "$D/hostdraw" libvulkan.so.1 1 "$D/lvp" "$D/spv" > "$D/lvp.log"
 {

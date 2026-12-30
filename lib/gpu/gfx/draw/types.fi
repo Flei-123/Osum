@@ -6,10 +6,11 @@ import gpu.gfx.surface
 
 export {
     Source, Attribute, Fetch, Draw, Area, Target, targets_none, TARGETS, Blend, Face, Tests, Bias, bias_none, fetch_new, blend_none, face_new, tests_none, POINTS, LIST, CULL_BOTH,
-    CULL_NONE, CULL_FRONT, CULL_BACK, SOURCES, ATTRIBUTES,
+    CULL_NONE, CULL_FRONT, CULL_BACK, SOURCES, ATTRIBUTES, LOGIC_NONE,
 }
 
-const SOURCES: usize = 8
+const LOGIC_NONE: u32 = 16
+const SOURCES: usize = 16
 const ATTRIBUTES: usize = 16
 const TARGETS: usize = 8
 
@@ -21,7 +22,7 @@ const CULL_NONE: u32 = 1
 const CULL_FRONT: u32 = 2
 const CULL_BACK: u32 = 3
 
-struct Source { at: u64, bytes: u64, stride: u32, per_instance: bool }
+struct Source { at: u64, bytes: u64, stride: u32, per_instance: bool, divisor: u32 } // divisor: instances that share an element, 0 = all
 
 // missing components become 0, 0, 0, 1
 struct Attribute {
@@ -34,7 +35,7 @@ struct Attribute {
 }
 
 struct Fetch {
-    source: [Source; 8],
+    source: [Source; 16],
     attribute: [Attribute; 16],
     nattributes: usize,
 }
@@ -46,7 +47,8 @@ struct Area { x0: i64, y0: i64, x1: i64, y1: i64 }
 struct Blend { on: bool, src: u32, dst: u32, how: u32, src_alpha: u32, dst_alpha: u32, how_alpha: u32 }
 
 // write_mask: red 1, green 2, blue 4, alpha 8. mark: surface.mark() of where the color goes, 0 = nowhere
-struct Target { write_mask: u32, blend: Blend, mark: u64 }
+// has_logic: its numbers are whole or normalized, so a logic operation counts
+struct Target { write_mask: u32, blend: Blend, mark: u64, has_logic: bool }
 
 // What the stencil does with one side of the triangles. Comparisons and operations are numbers of the hardware, everything else eight bits.
 struct Face { compare: u32, fail: u32, depth_fail: u32, pass: u32, reference: u32, read_mask: u32, write_mask: u32 }
@@ -78,16 +80,19 @@ struct Draw {
     cull: u32,
     bias: Bias, // of the depth of triangles
     clockwise: bool, // which triangles look at the viewer
+    last_provokes: bool, // the last vertex of a primitive gives the flat values, not the first
+    unclipped: bool, // nothing is cut off in depth
     depth_clamp: bool, // to the range of the viewport
     viewport: [f32; 6], // x, y, width, height, nearest and farthest depth
     area: Area, // nothing outside is drawn; must lie inside the target
     counted: bool, // by the pixel counter
     target: [Target; 8], // by the number of the color the pixel shader writes
+    logic: u32, // LOGIC_NONE or a function of the hardware for the bits of the new and the old number
     blend_constant: [f32; 4], // the hardware limits it to 0..1
     tests: Tests,
     indexed: bool,
     restart: bool, // the highest index ends a strip
-    indices: Source, // stride 2 or 4
+    indices: Source, // stride 1, 2 or 4
     count: u32, // vertices per instance
     first: u32,
     base: u32, // added to every index
@@ -99,7 +104,7 @@ fn bias_none() -> Bias { return Bias { on: false, constant: 0.0f, clamp: 0.0f, s
 
 fn blend_none() -> Blend { return Blend { on: false, src: 0, dst: 0, how: 0, src_alpha: 0, dst_alpha: 0, how_alpha: 0 } }
 
-fn targets_none() -> [Target; 8] { return [Target { write_mask: 0, blend: blend_none(), mark: 0 }; 8] }
+fn targets_none() -> [Target; 8] { return [Target { write_mask: 0, blend: blend_none(), mark: 0, has_logic: false }; 8] }
 
 fn face_new() -> Face { return Face { compare: 0, fail: 0, depth_fail: 0, pass: 0, reference: 0, read_mask: 255, write_mask: 255 } }
 
@@ -109,7 +114,7 @@ fn tests_none() -> Tests {
 
 fn fetch_new() -> Fetch {
     return Fetch {
-        source: [Source { at: 0, bytes: 0, stride: 0, per_instance: false }; 8],
+        source: [Source { at: 0, bytes: 0, stride: 0, per_instance: false, divisor: 1 }; 16],
         attribute: [Attribute { location: 0, source: 0, offset: 0, format: 0, components: 0, whole: false }; 16], nattributes: 0,
     }
 }

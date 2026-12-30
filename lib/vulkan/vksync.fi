@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vksync.fi -- fences, semaphores and events. A submission is done when vkQueueSubmit returns, so waiting only ever means waiting for another thread.
+// lib/vulkan/vksync.fi -- fences, semaphores and events. Waiting only ever means waiting for another thread: a submission
+//   that does not wait itself is done when vkQueueSubmit returns (vkqueue.fi).
 import std.rt
 import std.time
+import vulkan.vkchain
 import vulkan.vkcmd
 import vulkan.vkobj
 
 export {
     vkCreateFence, vkDestroyFence, vkResetFences, vkGetFenceStatus, vkWaitForFences, vkCreateSemaphore, vkDestroySemaphore, vkGetSemaphoreCounterValue, vkWaitSemaphores,
-    vkSignalSemaphore, vkCreateEvent, vkDestroyEvent, vkGetEventStatus, vkSetEvent, vkResetEvent, vkCmdSetEvent, vkCmdResetEvent, vkCmdWaitEvents, vkCmdSetEvent2,
-    vkCmdResetEvent2, vkCmdWaitEvents2, signal_fence, exec_event,
+    vkCreateEvent, vkDestroyEvent, vkGetEventStatus, vkSetEvent, vkResetEvent, vkCmdSetEvent, vkCmdResetEvent, vkCmdWaitEvents, vkCmdSetEvent2,
+    vkCmdResetEvent2, vkCmdWaitEvents2, signal_fence, signal, has_reached, exec_event,
 }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
@@ -18,9 +20,11 @@ const VK_EVENT_SET: i32 = 3
 const VK_EVENT_RESET: i32 = 4
 const FENCE_SIGNALED: u32 = 1
 const TYPE_INFO: u32 = 1000207002
+const TYPE_TIMELINE: u32 = 1
 const WAIT_ANY: u32 = 1
 const DONE: usize = 0 // field of a fence and an event
-const VALUE: usize = 0 // field of a semaphore; a binary one always stays 0
+const VALUE: usize = 0 // fields of a semaphore
+const TIMELINE: usize = 1 // 0 = binary: whoever waits for one stands behind whoever signals it
 
 // ---- what a thread can wait for
 
@@ -92,22 +96,25 @@ fn vkWaitForFences(dev: u64, count: u32, fences: u64, all: u32, timeout: u64) ->
 
 // ---- semaphores
 
-fn first_value(info: u64) -> u64 {
-    var next: u64 = rt.ld64(info, 1)
-    while next != 0 {
-        if rt.ld32(next, 0) == TYPE_INFO { return rt.ld64(next, 3) }
-        next = rt.ld64(next, 1)
-    }
-    return 0
-}
-
 #[export_c]
 fn vkCreateSemaphore(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     let h: u64 = vkobj.obj_new(vkobj.K_SEMAPHORE)
     if h == 0 { return VK_OUT_OF_HOST_MEMORY }
-    vkobj.obj_set(h, vkobj.K_SEMAPHORE, VALUE, first_value(info))
+    let kind: u64 = vkchain.find(info, TYPE_INFO)
+    if kind != 0 && rt.ld32(kind, 4) == TYPE_TIMELINE {
+        vkobj.obj_set(h, vkobj.K_SEMAPHORE, TIMELINE, 1)
+        vkobj.obj_set(h, vkobj.K_SEMAPHORE, VALUE, rt.ld64(kind, 3))
+    }
     rt.st64(out, 0, h)
     return 0
+}
+
+fn signal(semaphore: u64, value: u64) {
+    if vkobj.obj_get(semaphore, vkobj.K_SEMAPHORE, TIMELINE) != 0 { vkobj.obj_set(semaphore, vkobj.K_SEMAPHORE, VALUE, value) }
+}
+
+fn has_reached(semaphore: u64, value: u64) -> bool {
+    return vkobj.obj_get(semaphore, vkobj.K_SEMAPHORE, TIMELINE) == 0 || vkobj.obj_get(semaphore, vkobj.K_SEMAPHORE, VALUE) >= value
 }
 
 #[export_c]
@@ -116,12 +123,6 @@ fn vkDestroySemaphore(dev: u64, semaphore: u64, alloc: u64) { vkobj.obj_free(sem
 #[export_c]
 fn vkGetSemaphoreCounterValue(dev: u64, semaphore: u64, out: u64) -> i32 {
     rt.st64(out, 0, vkobj.obj_get(semaphore, vkobj.K_SEMAPHORE, VALUE))
-    return 0
-}
-
-#[export_c]
-fn vkSignalSemaphore(dev: u64, info: u64) -> i32 {
-    vkobj.obj_set(rt.ld64(info, 2), vkobj.K_SEMAPHORE, VALUE, rt.ld64(info, 3))
     return 0
 }
 

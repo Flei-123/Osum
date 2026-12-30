@@ -3,12 +3,13 @@
 
 import std.rt
 import std.math
+import gpu.pixel.places
 import gpu.cpu.clip
 import gpu.cpu.link
 import gpu.cpu.raster
 import gpu.cpu.words
 
-export { View, Sample, Spots, Cull, Bias, Tri, bias_none, MANY, every_sample, one_sample, shift, setup, attributes, view_words, Planes }
+export { View, Sample, Spots, Cull, Bias, Tri, bias_none, MANY, every_sample, one_sample, shift, setup, sprite, attributes, view_words, Planes }
 
 const SUBPIXEL: f64 = 256.0
 const ONE: i64 = 256
@@ -21,21 +22,18 @@ struct Bias { on: bool, constant: f32, clamp: f32, slope: f32, step: f32 } // st
 // one of the points of a pixel that are tested on their own; x and y from the middle of the pixel in 1 / 256
 struct Sample { on: bool, x: i64, y: i64 }
 
-struct View { x: f64, y: f64, w: f64, h: f64, near: f64, far: f64, clamped: bool, bias: Bias, spots: Spots } // clamped: see clip.fi
+struct View { x: f64, y: f64, w: f64, h: f64, near: f64, far: f64, unclipped: bool, bias: Bias, spots: Spots } // unclipped: see clip.fi
 
 // Either all samples of a pixel are drawn by one run of its program, or this run is only for number `only`.
 struct Spots { n: usize, only: u32, of: u32, sample: [Sample; 4] }
 
-// the standard places for four samples, in 1 / 16
-static ACROSS: [i64; 4] = [-2, 6, -6, 2]
-static DOWN: [i64; 4] = [-6, -2, 2, 6]
-const SIXTEENTH: i64 = 16
+const SIXTEENTH: i64 = 16 // of a pixel, in the unit of Sample
 
 const MANY: usize = 4
 
 fn sample_of(k: u32, count: u32) -> Sample {
     if count == 1 { return Sample { on: true, x: 0, y: 0 } }
-    return Sample { on: true, x: ACROSS[k as usize] * SIXTEENTH, y: DOWN[k as usize] * SIXTEENTH }
+    return Sample { on: true, x: places.across(k) as i64 * SIXTEENTH, y: places.down(k) as i64 * SIXTEENTH }
 }
 
 // k of count, which is 1 or 4
@@ -262,11 +260,20 @@ fn setup(v: *mut View, cull: *mut Cull, limit: *mut raster.Rect, poly: *mut clip
     return true
 }
 
+// where the pixels lie inside of a point; tri: ready but for this
+fn sprite(tri: u64, x: f64, y: f64, size: f64) {
+    let ox: f32 = *((tri + (words.T_ORIGIN_X as u64) * 4) as *mut f32)
+    let oy: f32 = *((tri + (words.T_ORIGIN_Y as u64) * 4) as *mut f32)
+    store_plane(tri, words.T_SPRITE, 0.5 + (ox as f64 + 0.5 - x) / size, 0.5 + (oy as f64 + 0.5 - y) / size, 1.0 / size)
+}
+
 // what all triangles of a draw have in common
 fn view_words(v: *mut View, tri: u64) {
     store(tri, words.T_LOWEST, math.fmin((*v).near, (*v).far))
     store(tri, words.T_HIGHEST, math.fmax((*v).near, (*v).far))
     rt.st32(tri, words.T_SAMPLE_BIT as usize, (1 as u32) << (*v).spots.only)
+    store(tri, words.T_SAMPLE_X, ((*v).spots.sample[0].x as f64) / SUBPIXEL)
+    store(tri, words.T_SAMPLE_Y, ((*v).spots.sample[0].y as f64) / SUBPIXEL)
     store(tri, words.T_LEAST_ALPHA, (((*v).spots.only as f64) + 0.5) / ((*v).spots.of as f64))
 }
 
@@ -281,12 +288,12 @@ fn component(vertex: u64, k: usize) -> f64 {
     return v as f64
 }
 
-// varyings of the three original vertices -> constants; a flat one comes from the first (provoking) vertex
-fn attributes(m: *mut Planes, l: *mut link.Linked, v: *mut [u64; 3], tri: u64) {
+// varyings of the three original vertices -> constants; a flat one comes from the provoking vertex
+fn attributes(m: *mut Planes, l: *mut link.Linked, v: *mut [u64; 3], provoking: u64, tri: u64) {
     var k: usize = 0
     while k < (*l).n {
         let word: u32 = words.T_VARY + 3 * (k as u32)
-        if (*l).mode[k] == link.FLAT { rt.st32(tri, word as usize, rt.ld32((*v)[0], k)) }
+        if (*l).mode[k] == link.FLAT { rt.st32(tri, word as usize, rt.ld32(provoking, k)) }
         else {
             var f: *mut [f64; 9] = &(*m).perspective
             if (*l).mode[k] == link.LINEAR { f = &(*m).linear }

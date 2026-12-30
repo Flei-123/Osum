@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkmodifier.fi -- images whose layout other programs know: "modifiers" are the numbers Linux gives to such layouts. There is one
+//   here, plain rows, because the desktop also reads these images with the CPU.
+import std.rt
+import gpu.pixel.format
+import gpu.pixel.sheet
+import vulkan.vkchain
+import vulkan.vkimage
+
+export { TILING, is_rows, is_known, is_shared, rows_of, list, vkGetImageDrmFormatModifierPropertiesEXT }
+
+const TILING_LINEAR: u32 = 1
+const TILING: u32 = 1000158000 // VkImageTiling: the application names modifiers
+const PLAIN_ROWS: u64 = 0
+
+// VkStructureType
+const EXTERNAL_MEMORY_IMAGE: u32 = 1000072001
+const LIST_OF_FORMAT: u32 = 1000158000
+const LIST_OF_FORMAT_2: u32 = 1000158006
+const QUESTION: u32 = 1000158002
+const CHOICE: u32 = 1000158003
+const EXPLICIT: u32 = 1000158004
+
+const ROW_STEP: u32 = 64 // bytes; displays and other GPUs want rows to start on such places
+
+fn is_rows(tiling: u32) -> bool { return tiling == TILING_LINEAR || tiling == TILING }
+
+// the modifier that a question about an image format is about
+fn is_known(question: u64, tiling: u32) -> bool {
+    if tiling != TILING { return true }
+    let q: u64 = vkchain.find(question, QUESTION)
+    return q != 0 && rt.ld64(q, 2) == PLAIN_ROWS
+}
+
+fn is_shared(info: u64) -> bool { return vkchain.find(info, EXTERNAL_MEMORY_IMAGE) != 0 }
+
+fn offers_rows(choice: u64) -> bool {
+    var i: usize = 0
+    while i < rt.ld32(choice, 4) as usize {
+        if rt.ld64(rt.ld64(choice, 3), i) == PLAIN_ROWS { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn padded(width: u32, number: u32) -> vkimage.Rows {
+    let bytes: u32 = format.of(number).bytes
+    let across: u32 = sheet.units(width, number)
+    if bytes == 0 || ROW_STEP % bytes != 0 { return vkimage.rows_plain() }
+    let step: u32 = ROW_STEP / bytes
+    return vkimage.Rows { across: (across + step - 1) / step * step, start: 0 }
+}
+
+// one plane with the numbers of whoever made it: VkSubresourceLayout is offset, size, row pitch
+fn given(explicit: u64, number: u32, out: *mut vkimage.Rows) -> bool {
+    let plane: u64 = rt.ld64(explicit, 4)
+    let bytes: u64 = format.of(number).bytes as u64
+    if rt.ld64(explicit, 2) != PLAIN_ROWS || rt.ld32(explicit, 6) != 1 || bytes == 0 || rt.ld64(plane, 2) % bytes != 0 { return false }
+    unsafe { *out = vkimage.Rows { across: (rt.ld64(plane, 2) / bytes) as u32, start: rt.ld64(plane, 0) } }
+    return true
+}
+
+// where the rows of a new image lie; false = nobody can lay it out like that
+fn rows_of(info: u64, tiling: u32, width: u32, number: u32, out: *mut vkimage.Rows) -> bool {
+    if tiling != TILING {
+        if is_shared(info) { unsafe { *out = padded(width, number) } }
+        return true
+    }
+    let explicit: u64 = vkchain.find(info, EXPLICIT)
+    if explicit != 0 { return given(explicit, number, out) && (*out).across >= sheet.units(width, number) }
+    let choice: u64 = vkchain.find(info, CHOICE)
+    unsafe { *out = padded(width, number) }
+    return choice != 0 && offers_rows(choice)
+}
+
+// Both lists: how many there are, then their address, 0 = only count.
+fn answer(list: u64, features: u32, wide: bool) {
+    let room: u32 = rt.ld32(list, 4)
+    let entries: u64 = rt.ld64(list, 3)
+    var n: u32 = 0
+    if features != 0 { n = 1 }
+    if entries != 0 && n > room { n = room }
+    rt.st32(list, 4, n)
+    if entries == 0 || n == 0 { return }
+    rt.st64(entries, 0, PLAIN_ROWS)
+    rt.st32(entries, 2, 1) // planes
+    if wide { rt.st64(entries, 2, features as u64) } else { rt.st32(entries, 3, features) }
+}
+
+// what the format can do in each layout, if the question asks for it
+fn list(question: u64, features: u32) {
+    let short: u64 = vkchain.find(question, LIST_OF_FORMAT)
+    if short != 0 { answer(short, features, false) }
+    let long: u64 = vkchain.find(question, LIST_OF_FORMAT_2)
+    if long != 0 { answer(long, features, true) }
+}
+
+#[export_c]
+fn vkGetImageDrmFormatModifierPropertiesEXT(dev: u64, image: u64, out: u64) -> i32 {
+    rt.st64(out, 2, PLAIN_ROWS)
+    return 0
+}

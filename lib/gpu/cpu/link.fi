@@ -19,7 +19,7 @@ import gpu.cpu.texture.level
 import gpu.cpu.texture.lower
 import gpu.cpu.depthstencil
 
-export { Linked, link, uses, SLOT_SAMPLE_BIT, ANYTHING, SOLID, SOLID_EVEN, PERSPECTIVE, LINEAR, FLAT, VARYINGS }
+export { Linked, link, uses, vertex_words, add_size, SLOT_SAMPLE_BIT, SLOT_SAMPLE_ID, SLOT_SAMPLE_PLACE, SLOT_POINT_SIZE, ANYTHING, SOLID, SOLID_EVEN, PERSPECTIVE, LINEAR, FLAT, VARYINGS }
 
 const VARYINGS: usize = 128
 const ANYTHING: u32 = 0
@@ -31,9 +31,13 @@ const FLAT: u8 = 2
 
 // interface slots of lib/spirv/ir
 const SLOT_FRAG_COORD: u32 = 148
+const SLOT_POINT_SIZE: usize = 132 // of the vertex shader
+const SLOT_POINT_COORD: usize = 152
 const SLOT_FRONT_FACING: u32 = 154
+const SLOT_SAMPLE_ID: u32 = 155
 const SLOT_FRAG_DEPTH: u32 = 156
 const SLOT_SAMPLE_BIT: u32 = 158
+const SLOT_SAMPLE_PLACE: u32 = 178
 const SLOT_SECOND_COLOR: u32 = 32
 const SLOTS: usize = 256
 const OUTPUTS: u32 = 32 // color components, four per target
@@ -46,6 +50,7 @@ struct Linked {
     p: prog.Prog,
     n: usize, // varying components in use
     slot: [u8; 128], // interface slot of varying k
+    sized: bool, // a vertex has the size of its point behind the varyings
     mode: [u8; 128],
 }
 
@@ -62,6 +67,8 @@ struct Link {
     along: u32, // pixels from the start of the run to the block
     x: u32,
     y: u32,
+    linked: *mut Linked,
+    back: u32, // w in the middle of the pixel
 }
 
 // a word of the pixels of an attachment
@@ -85,6 +92,13 @@ fn plane_from(k: *mut Link, origin: u32, word: u32) -> u32 {
     return prog.tri((*k).p, op.OP_FMAD, constant(k, op.T_F, word + 1), (*k).x, start)
 }
 
+// steps from the middle of the pixel
+fn plane_at(k: *mut Link, word: u32, x: u32, y: u32) -> u32 {
+    let p: *mut prog.Prog = (*k).p
+    let start: u32 = prog.tri(p, op.OP_FMAD, constant(k, op.T_F, word + 2), y, plane(k, word))
+    return prog.tri(p, op.OP_FMAD, constant(k, op.T_F, word + 1), x, start)
+}
+
 fn uses(src: *mut prog.Prog, code: u32, slot: u32) -> bool {
     var i: u32 = 0
     while i < (*src).n {
@@ -101,7 +115,7 @@ fn find_varyings(src: *mut prog.Prog, interpolation: u64, l: *mut Linked) {
     var i: u32 = 0
     while i < (*src).n {
         let slot: usize = prog.ins_imm(src, i) as usize
-        if prog.ins_op(src, i) == op.OP_LDIN && slot < VARYINGS {
+        if (prog.ins_op(src, i) == op.OP_LDIN || prog.ins_op(src, i) == op.OP_LDINAT) && slot < VARYINGS {
             if seen[slot] == 255 {
                 seen[slot] = (*l).n as u8
                 (*l).slot[(*l).n] = slot as u8
@@ -114,26 +128,50 @@ fn find_varyings(src: *mut prog.Prog, interpolation: u64, l: *mut Linked) {
     }
 }
 
+// FragCoord and all about the sample
+fn load_place(k: *mut Link, w: u32) {
+    let p: *mut prog.Prog = (*k).p
+    let half: u32 = prog.fconst(p, 0.5f)
+    let across: u32 = prog.bin(p, op.OP_FADD, constant(k, op.T_F, words.T_SAMPLE_X), half)
+    let down: u32 = prog.bin(p, op.OP_FADD, constant(k, op.T_F, words.T_SAMPLE_Y), half)
+    (*k).value[SLOT_SAMPLE_PLACE as usize] = across
+    (*k).value[SLOT_SAMPLE_PLACE as usize + 1] = down
+    let bit: u32 = constant(k, op.T_I, words.T_SAMPLE_BIT)
+    (*k).value[SLOT_SAMPLE_BIT as usize] = bit
+    // 1, 2, 4, 8 -> 0, 1, 2, 3
+    (*k).value[SLOT_SAMPLE_ID as usize] = prog.bin(p, op.OP_ISUB, prog.bin(p, op.OP_SHR, bit, prog.iconst(p, 1)), prog.bin(p, op.OP_SHR, bit, prog.iconst(p, 3)))
+    let coord: usize = SLOT_FRAG_COORD as usize
+    let x: u32 = prog.bin(p, op.OP_FADD, (*k).x, constant(k, op.T_F, words.T_ORIGIN_X))
+    let y: u32 = prog.bin(p, op.OP_FADD, (*k).y, constant(k, op.T_F, words.T_ORIGIN_Y))
+    if (*(*k).s).at_sample {
+        (*k).value[coord] = prog.bin(p, op.OP_FADD, x, across)
+        (*k).value[coord + 1] = prog.bin(p, op.OP_FADD, y, down)
+    }
+    else {
+        (*k).value[coord] = prog.bin(p, op.OP_FADD, x, half)
+        (*k).value[coord + 1] = prog.bin(p, op.OP_FADD, y, half)
+    }
+    (*k).value[coord + 2] = plane(k, words.T_Z)
+    (*k).value[coord + 3] = w
+}
+
 fn load_inputs(k: *mut Link, l: *mut Linked) {
     let p: *mut prog.Prog = (*k).p
     let even: bool = (*k).made_for == SOLID_EVEN
     var w: u32 = prog.fconst(p, 1.0f)
     if !even { w = plane(k, words.T_W) }
-    let back: u32 = prog.bin(p, op.OP_FDIV, prog.fconst(p, 1.0f), w)
-    let half: u32 = prog.fconst(p, 0.5f)
-    let coord: usize = SLOT_FRAG_COORD as usize
-    (*k).value[coord] = prog.bin(p, op.OP_FADD, prog.bin(p, op.OP_FADD, (*k).x, constant(k, op.T_F, words.T_ORIGIN_X)), half)
-    (*k).value[coord + 1] = prog.bin(p, op.OP_FADD, prog.bin(p, op.OP_FADD, (*k).y, constant(k, op.T_F, words.T_ORIGIN_Y)), half)
-    (*k).value[coord + 2] = plane(k, words.T_Z)
-    (*k).value[coord + 3] = w
+    (*k).back = prog.bin(p, op.OP_FDIV, prog.fconst(p, 1.0f), w)
+    load_place(k, w)
+    let step: u32 = constant(k, op.T_F, words.T_SPRITE + 2)
+    (*k).value[SLOT_POINT_COORD] = prog.tri(p, op.OP_FMAD, step, (*k).x, constant(k, op.T_F, words.T_SPRITE))
+    (*k).value[SLOT_POINT_COORD + 1] = prog.tri(p, op.OP_FMAD, step, (*k).y, constant(k, op.T_F, words.T_SPRITE + 1))
     (*k).value[SLOT_FRONT_FACING as usize] = constant(k, op.T_I, words.T_FRONT)
-    (*k).value[SLOT_SAMPLE_BIT as usize] = constant(k, op.T_I, words.T_SAMPLE_BIT)
     var i: usize = 0
     while i < (*l).n {
         let word: u32 = words.T_VARY + 3 * (i as u32)
         var v: u32 = 0
         if (*l).mode[i] == FLAT { v = constant(k, op.T_I, word) } else { v = plane(k, word) }
-        if (*l).mode[i] == PERSPECTIVE && !even { v = prog.bin(p, op.OP_FMUL, v, back) }
+        if (*l).mode[i] == PERSPECTIVE && !even { v = prog.bin(p, op.OP_FMUL, v, (*k).back) }
         (*k).value[(*l).slot[i] as usize] = v
         i = i + 1
     }
@@ -152,6 +190,45 @@ fn read_input(k: *mut Link, i: u32) -> u32 {
     if (slot as usize) < SLOTS { v = (*k).value[slot as usize] }
     if v == op.NONE { v = prog.iconst((*k).p, 0) }
     return as_type((*k).p, v, ty)
+}
+
+// number of the varying in this slot
+fn varying_of(l: *mut Linked, slot: u32) -> usize {
+    var i: usize = 0
+    while i < (*l).n && (*l).slot[i] as u32 != slot { i = i + 1 }
+    return i
+}
+
+// a, b: the place as values of the new program
+fn read_at(k: *mut Link, i: u32, a: u32, b: u32) -> u32 {
+    let slot: u32 = prog.ins_imm((*k).src, i)
+    let n: usize = varying_of((*k).linked, slot)
+    if n == (*(*k).linked).n || (*(*k).linked).mode[n] == FLAT { return read_input(k, i) }
+    var x: u32 = a
+    var y: u32 = b
+    if a == op.NONE {
+        x = constant(k, op.T_F, words.T_SAMPLE_X)
+        y = constant(k, op.T_F, words.T_SAMPLE_Y)
+    }
+    let v: u32 = plane_at(k, words.T_VARY + 3 * (n as u32), x, y)
+    if (*(*k).linked).mode[n] == LINEAR || (*k).made_for == SOLID_EVEN { return v }
+    return prog.bin((*k).p, op.OP_FDIV, v, plane_at(k, words.T_W, x, y))
+}
+
+fn mapped(k: *mut Link, map: u64, i: u32, which: u32) -> u32 {
+    let a: u32 = prog.ins_arg((*k).src, i, which)
+    if a == op.NONE { return a }
+    return rt.ld32(map, a as usize)
+}
+
+// words of a shaded vertex behind its position
+fn vertex_words(l: *mut Linked) -> usize { return (*l).n + (*l).sized as usize }
+
+// vertices bring the size of their point along
+fn add_size(l: *mut Linked) {
+    if (*l).n == VARYINGS { return }
+    (*l).slot[(*l).n] = SLOT_POINT_SIZE as u8
+    (*l).sized = true
 }
 
 // ---- shader body
@@ -189,6 +266,7 @@ fn copy_body(k: *mut Link, map: u64) {
     while i < (*(*k).src).n {
         let code: u32 = prog.ins_op((*k).src, i)
         if code == op.OP_LDIN { rt.st32(map, i as usize, read_input(k, i)) }
+        else if code == op.OP_LDINAT { rt.st32(map, i as usize, read_at(k, i, mapped(k, map, i, 0), mapped(k, map, i, 1))) }
         else if code == op.OP_STOUT { write_output(k, i, rt.ld32(map, prog.ins_arg((*k).src, i, 0) as usize)) }
         else if lower.touches(code) { lower.instruction((*k).p, (*k).src, i, (*k).units, map) }
         else if code == op.OP_RET { leave(k) }
@@ -451,9 +529,10 @@ fn declare_outputs(k: *mut Link) {
 fn link(src: *mut prog.Prog, interpolation: u64, s: *mut state.Pixel, units: *mut lower.Units, made_for: u32, l: *mut Linked) -> bool {
     (*l).p = prog.prog_like(src)
     (*l).n = 0
+    (*l).sized = false
     (*l).p.shared = (words.WORDS * 4) as u32
     let p: *mut prog.Prog = &(*l).p
-    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, made_for: made_for, sample: 0, along: 0, x: 0, y: 0 }
+    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, made_for: made_for, sample: 0, along: 0, x: 0, y: 0, linked: l, back: 0 }
     declare_outputs(&k)
     if uses(src, op.OP_RET, op.NONE) { k.returned = prog.var_new(p, op.T_B) }
     prog.ctl(p, op.OP_SPAN) // the optimizer moves what is the same for every block in front of it

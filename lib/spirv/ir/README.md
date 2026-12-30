@@ -10,6 +10,7 @@ Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu
 | `uses.fi` | finds ids used outside their own block |
 | `specialize.fi` | specialization constants become plain ones; runs in front of the parser |
 | `interface.fi` | interpolation of the fragment inputs |
+| `interpolate.fi` | fragment inputs at another place in the pixel |
 | `dynamic.fi` | finds variables indexed at run time |
 | `mem.fi` | variables, access chains, interface, buffers, shared memory |
 | `slots.fi` | slot of an input or output |
@@ -24,7 +25,7 @@ Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu
 ## Slots
 
 - Shader interface: `location * 4 + component` below 128. Built-ins: Position 128, PointSize 132, ClipDistance 136, VertexIndex 144,
-  InstanceIndex 145, FragCoord 148, PointCoord 152, FrontFacing 154, FragDepth 156, bit of the sample 158, compute ids 160-176, CullDistance 180.
+  InstanceIndex 145, FragCoord 148, PointCoord 152, FrontFacing 154, SampleId 155, FragDepth 156, bit of the sample 158, compute ids 160-176, SamplePosition 178, CullDistance 180.
 - Every sample of a pixel has its own run of the pixel shader. The samples of an image lie in layers behind each other: `layer * 4 + sample`.
 - Buffers and textures: `set * 32 + slot` with set < 7. Push constants are buffer 255, triangles 254. Three more only exist on the CPU:
   253 has a record for every texture unit (`gpu/cpu/texture/unit.fi`), 252 the bytes of every storage buffer, 251 the size of every image.

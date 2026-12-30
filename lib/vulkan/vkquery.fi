@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vkquery.fi -- query pools: did a draw reach any pixel, and what time is it.
+// lib/vulkan/vkquery.fi -- query pools: did a draw reach any pixel, how many primitives went to buffers, and what time is it.
 import std.rt
 import std.time
 import vulkan.vkcmd
@@ -10,7 +10,8 @@ import vulkan.intel.engine
 
 export {
     vkCreateQueryPool, vkDestroyQueryPool, vkGetQueryPoolResults, vkResetQueryPool, vkCmdResetQueryPool, vkCmdBeginQuery, vkCmdEndQuery, vkCmdWriteTimestamp,
-    vkCmdWriteTimestamp2, vkCmdCopyQueryPoolResults, exec_query, exec_copy_results, seen_at, only_counts,
+    vkCmdWriteTimestamp2, vkCmdCopyQueryPoolResults, vkCmdBeginQueryIndexedEXT, vkCmdEndQueryIndexedEXT, Running, running_none, exec_query, exec_copy_results,
+    seen_at, count_primitives, only_counts,
 }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
@@ -18,6 +19,7 @@ const VK_FEATURE_NOT_PRESENT: i32 = -8
 const VK_NOT_READY: i32 = 1
 const OCCLUSION: u32 = 0
 const TIMESTAMP: u32 = 2
+const CAPTURED: u32 = 1000028004 // primitives that transform feedback wrote, and those it had
 // VkQueryResultFlagBits
 const IN_64_BITS: u32 = 1
 const WAIT: u32 = 2
@@ -26,12 +28,14 @@ const PARTIAL: u32 = 8
 // fields of the object
 const MEMORY: usize = 0 // device memory, because the GPU writes its counters itself
 const COUNT: usize = 1
-// words of a query; the result is SEEN + UNTIL - FROM
+const KIND: usize = 2
+// words of a query; the result is SEEN + UNTIL - FROM, for CAPTURED it is SEEN and NEEDED
 const QUERY_BYTES: u64 = 32
 const SEEN: usize = 0 // 1 after a draw of the CPU, or the time
 const AVAILABLE: usize = 1
 const FROM: usize = 2 // the pixel counter of the GPU
 const UNTIL: usize = 3
+const NEEDED: usize = 2
 // what a record asks for
 const RESET: u64 = 0
 const BEGIN: u64 = 1
@@ -47,7 +51,7 @@ fn query_at(pool: u64, number: u32) -> u64 {
 #[export_c]
 fn vkCreateQueryPool(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     let kind: u32 = rt.ld32(info, 5)
-    if kind != OCCLUSION && kind != TIMESTAMP { return VK_FEATURE_NOT_PRESENT }
+    if kind != OCCLUSION && kind != TIMESTAMP && kind != CAPTURED { return VK_FEATURE_NOT_PRESENT }
     let count: u64 = rt.ld32(info, 6) as u64
     let mem: u64 = vkmemory.memory_new(count * QUERY_BYTES)
     if mem == 0 { return VK_OUT_OF_HOST_MEMORY }
@@ -58,6 +62,7 @@ fn vkCreateQueryPool(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     }
     vkobj.obj_set(h, vkobj.K_QUERIES, MEMORY, mem)
     vkobj.obj_set(h, vkobj.K_QUERIES, COUNT, count)
+    vkobj.obj_set(h, vkobj.K_QUERIES, KIND, kind as u64)
     rt.st64(out, 0, h)
     return 0
 }
@@ -90,17 +95,20 @@ fn put_number(at: u64, k: usize, x: u64, wide: bool) {
 }
 
 // false = not available
-fn write_result(q: u64, at: u64, flags: u32) -> bool {
+fn write_result(q: u64, captured: bool, at: u64, flags: u32) -> bool {
     let wide: bool = flags & IN_64_BITS != 0
     let there: bool = rt.ld64(q, AVAILABLE) != 0
     if there || flags & PARTIAL != 0 {
         var x: u64 = rt.ld64(q, SEEN)
-        if there { x = x + (rt.ld64(q, UNTIL) -% rt.ld64(q, FROM)) }
+        if there && !captured { x = x + (rt.ld64(q, UNTIL) -% rt.ld64(q, FROM)) }
         put_number(at, 0, x, wide)
+        if captured { put_number(at, 1, rt.ld64(q, NEEDED), wide) }
     }
-    if flags & WITH_AVAILABILITY != 0 { put_number(at, 1, there as u64, wide) }
+    if flags & WITH_AVAILABILITY != 0 { put_number(at, 1 + captured as usize, there as u64, wide) }
     return there
 }
+
+fn counts_primitives(pool: u64) -> bool { return vkobj.obj_get(pool, vkobj.K_QUERIES, KIND) == CAPTURED as u64 }
 
 fn write_results(pool: u64, first: u32, count: u32, at: u64, stride: u64, flags: u32) -> bool {
     var all: bool = true
@@ -109,7 +117,7 @@ fn write_results(pool: u64, first: u32, count: u32, at: u64, stride: u64, flags:
         let q: u64 = query_at(pool, first + i)
         if q != 0 {
             if flags & WAIT != 0 { wait_for(q) }
-            if !write_result(q, at + (i as u64) * stride, flags) { all = false }
+            if !write_result(q, counts_primitives(pool), at + (i as u64) * stride, flags) { all = false }
         }
         i = i + 1
     }
@@ -141,30 +149,61 @@ fn vkCmdBeginQuery(cb: u64, pool: u64, query: u32, flags: u32) { put(cb, pool, q
 #[export_c]
 fn vkCmdEndQuery(cb: u64, pool: u64, query: u32) { put(cb, pool, query, 1, END) }
 #[export_c]
+fn vkCmdBeginQueryIndexedEXT(cb: u64, pool: u64, query: u32, flags: u32, index: u32) { put(cb, pool, query, 1, BEGIN) }
+#[export_c]
+fn vkCmdEndQueryIndexedEXT(cb: u64, pool: u64, query: u32, index: u32) { put(cb, pool, query, 1, END) }
+#[export_c]
 fn vkCmdWriteTimestamp(cb: u64, stage: u32, pool: u64, query: u32) { put(cb, pool, query, 1, NOW) }
 #[export_c]
 fn vkCmdWriteTimestamp2(cb: u64, stage: u64, pool: u64, query: u32) { put(cb, pool, query, 1, NOW) }
 
-fn begin(q: u64) {
-    rt.mem_set(q, 0 as u8, QUERY_BYTES as usize)
-    engine.count_pixels(q + (FROM * 8) as u64)
+// the queries that count from now on, 0 = none
+struct Running { pixels: u64, primitives: u64 }
+
+fn running_none() -> Running { return Running { pixels: 0, primitives: 0 } }
+
+// The end is a command of the same job, so a result is complete once the job is.
+fn switch_pixels(r: *mut Running, q: u64, on: bool) {
+    if on {
+        rt.mem_set(q, 0 as u8, QUERY_BYTES as usize)
+        engine.count_pixels(q + (FROM * 8) as u64)
+        (*r).pixels = q
+        return
+    }
+    engine.count_pixels(q + (UNTIL * 8) as u64)
+    rt.st64(q, AVAILABLE, 1)
+    (*r).pixels = 0
 }
 
-// Returns the query that counts from now on, 0 = none. The end is a command of the same job, so a result is complete once the job is.
-fn exec_query(rec: u64, running: u64) -> u64 {
-    let what: u64 = rt.ld64(rec, 4)
+fn switch_primitives(r: *mut Running, q: u64, on: bool) {
+    if on { rt.mem_set(q, 0 as u8, QUERY_BYTES as usize) } else { rt.st64(q, AVAILABLE, 1) }
+    (*r).primitives = q * (on as u64)
+}
+
+fn exec_query(rec: u64, r: *mut Running) {
+    let pool: u64 = rt.ld64(rec, 1)
     let first: u32 = rt.ld64(rec, 2) as u32
-    let q: u64 = query_at(rt.ld64(rec, 1), first)
-    if q == 0 { return running }
-    if what == BEGIN {
-        begin(q)
-        return q
+    let what: u64 = rt.ld64(rec, 4)
+    let q: u64 = query_at(pool, first)
+    if q == 0 { return }
+    if what == BEGIN || what == END {
+        if counts_primitives(pool) { switch_primitives(r, q, what == BEGIN) } else { switch_pixels(r, q, what == BEGIN) }
+        return
     }
-    if what == END { engine.count_pixels(q + (UNTIL * 8) as u64) } else { engine.finish() }
-    if what == RESET { vkResetQueryPool(0, rt.ld64(rec, 1), first, rt.ld64(rec, 3) as u32) } else { rt.st64(q, AVAILABLE, 1) }
-    if what == NOW { rt.st64(q, SEEN, time.monotonic_ns()) }
-    if what == END { return 0 }
-    return running
+    engine.finish()
+    if what == RESET {
+        vkResetQueryPool(0, pool, first, rt.ld64(rec, 3) as u32)
+        return
+    }
+    rt.st64(q, SEEN, time.monotonic_ns())
+    rt.st64(q, AVAILABLE, 1)
+}
+
+// query: 0 = nobody asks
+fn count_primitives(query: u64, written: u64, needed: u64) {
+    if query == 0 { return }
+    rt.st64(query, SEEN, rt.ld64(query, SEEN) + written)
+    rt.st64(query, NEEDED, rt.ld64(query, NEEDED) + needed)
 }
 
 // where the CPU writes 1 when it has drawn a pixel; without a precise count any number but 0 is right

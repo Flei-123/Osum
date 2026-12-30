@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/feedback.fi -- which outputs of a vertex shader go to a buffer of the application, and where (Xfb decorations).
+import spirv.spv
+import spirv.parse
+import spirv.layout
+import spirv.ir.types
+import spirv.ir.state
+import spirv.ir.slots
+import gpu.ir.prog
+
+export { Captures, captures_none, collect, BUFFERS }
+
+const BUFFERS: usize = 4
+const MOST: usize = 128 // words of a vertex
+const DEC_XFB_BUFFER: u32 = 36
+const DEC_XFB_STRIDE: u32 = 37
+
+// word k of a vertex: from interface slot[k] to byte offset[k] of buffer[k]
+struct Captures { n: usize, slot: [u8; 128], buffer: [u8; 128], offset: [u32; 128], stride: [u32; 4] }
+
+fn captures_none() -> Captures { return Captures { n: 0, slot: [0 as u8; 128], buffer: [0 as u8; 128], offset: [0 as u32; 128], stride: [0 as u32; 4] } }
+
+struct Place { buffer: u32, stride: u32, offset: u32 }
+
+fn overlay(p: *mut Place, buffer: u32, stride: u32, offset: u32) {
+    if buffer != layout.NONE { (*p).buffer = buffer }
+    if stride != layout.NONE { (*p).stride = stride }
+    if offset != layout.NONE { (*p).offset = offset }
+}
+
+// leaves first, first + 1, ... of the variable, one word behind the other
+fn add(f: *mut state.Fe, c: *mut Captures, p: *mut Place, id: u32, t: u32, first: u32, count: u32) {
+    if (*p).buffer == layout.NONE || (*p).offset == layout.NONE { return }
+    if (*p).buffer as usize >= BUFFERS || count as usize > MOST - (*c).n {
+        state.fail(f, state.F_LIMIT)
+        return
+    }
+    if (*p).stride != layout.NONE { (*c).stride[(*p).buffer as usize] = (*p).stride }
+    var k: u32 = 0
+    while k < count && (*f).err == 0 {
+        (*c).slot[(*c).n] = slots.slot_of(f, id, t, first + k) as u8
+        (*c).buffer[(*c).n] = (*p).buffer as u8
+        (*c).offset[(*c).n] = (*p).offset + 4 * k
+        (*c).n = (*c).n + 1
+        k = k + 1
+    }
+}
+
+// block: element number k of the variable, or all of it. The elements go to buffers of their own, one behind the other.
+fn add_members(f: *mut state.Fe, c: *mut Captures, whole: *mut Place, id: u32, block: u32, k: u32) {
+    let m: *mut parse.Module = (*f).m
+    let t: u32 = parse.ptr_pointee(m, state.type_id(f, id))
+    var first: u32 = k * state.leaves(f, block)
+    var i: u32 = 0
+    while i < types.members(m, block) && (*f).err == 0 {
+        let count: u32 = state.leaves(f, types.member(m, block, i))
+        var p: Place = Place { buffer: (*whole).buffer, stride: (*whole).stride, offset: layout.NONE }
+        overlay(&p, layout.member_dec(m, block, i, DEC_XFB_BUFFER), layout.member_dec(m, block, i, DEC_XFB_STRIDE), layout.member_offset(m, block, i))
+        if p.buffer != layout.NONE { p.buffer = p.buffer + k }
+        add(f, c, &p, id, t, first, count)
+        first = first + count
+        i = i + 1
+    }
+}
+
+// an array of structures without a place of their own: their members say where they go
+fn is_block_array(m: *mut parse.Module, t: u32) -> bool {
+    if parse.def_op(m, t) != spv.OP_TYPEARRAY { return false }
+    let element: u32 = types.member(m, t, 0)
+    return parse.def_op(m, element) == spv.OP_TYPESTRUCT && layout.member_offset(m, element, 0) != layout.NONE
+}
+
+fn add_variable(f: *mut state.Fe, c: *mut Captures, at: usize) {
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = parse.w32(m, at + 2)
+    let t: u32 = parse.ptr_pointee(m, parse.w32(m, at + 1))
+    var p: Place = Place { buffer: layout.NONE, stride: layout.NONE, offset: layout.NONE }
+    overlay(&p, layout.decoration(m, id, DEC_XFB_BUFFER), layout.decoration(m, id, DEC_XFB_STRIDE), layout.decoration(m, id, spv.DEC_OFFSET))
+    if parse.def_op(m, t) == spv.OP_TYPESTRUCT { add_members(f, c, &p, id, t, 0) }
+    else if is_block_array(m, t) {
+        var k: u32 = 0
+        while k < types.members(m, t) && (*f).err == 0 {
+            add_members(f, c, &p, id, types.member(m, t, 0), k)
+            k = k + 1
+        }
+    }
+    else { add(f, c, &p, id, t, 0, state.leaves(f, t)) }
+}
+
+// false = more than there is room for
+fn collect(m: *mut parse.Module, c: *mut Captures) -> bool {
+    *c = captures_none()
+    var unused: prog.Prog = prog.prog_new()
+    var f: state.Fe = state.fe_open(m, &unused)
+    var i: usize = 0
+    while i < (*m).ninst && f.err == 0 {
+        let p: usize = parse.inst_pos(m, i)
+        if parse.op_at(m, p) == spv.OP_FUNCTION { break }
+        if parse.op_at(m, p) == spv.OP_VARIABLE && parse.w32(m, p + 3) == spv.SC_OUTPUT { add_variable(&f, c, p) }
+        i = i + 1
+    }
+    let ok: bool = f.err == 0
+    state.fe_close(&f)
+    prog.prog_free(&unused)
+    return ok
+}

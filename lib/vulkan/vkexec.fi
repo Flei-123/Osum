@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkexec.fi -- carries out the commands of a command buffer. Only one thread at a time may be in here (vkqueue.fi).
 import std.rt
 
 import vulkan.vkobj
 import vulkan.vkres
 import vulkan.vkresolve
 import vulkan.vkimagecopy
+import vulkan.vkcapture
 import vulkan.vkcmd
 import vulkan.vkrender
 import vulkan.vkblit
@@ -14,12 +16,7 @@ import vulkan.vksync
 import vulkan.vktransfer
 import vulkan.intel.engine
 
-export { vkQueueSubmit, vkQueueSubmit2, vkQueueWaitIdle, vkCmdExecuteCommands, close }
-
-static mut BUSY: u64 = 0 // lock: the GPU and the threads that draw belong to one submission at a time
-
-const VK_DEVICE_LOST: i32 = -4
-const TIMELINE_SUBMIT: u32 = 1000207003
+export { vkCmdExecuteCommands, exec_buffer, close }
 
 fn buf_range_ok(buf: u64, off: u64, len: u64) -> bool {
     let size: u64 = vkobj.obj_get(buf, vkobj.K_BUFFER, 2)
@@ -103,88 +100,11 @@ fn exec_buffer(cb: u64) {
     vkrender.rs_free(rs)
 }
 
-fn finish_submit(fence: u64) -> i32 {
-    let complete: bool = engine.complete()
-    if fence != 0 { vksync.signal_fence(fence) }
-    if !complete { return VK_DEVICE_LOST }
-    return 0
-}
-
-// VkTimelineSemaphoreSubmitInfo of a submission, 0 = there is none
-fn timeline_of(submit: u64) -> u64 {
-    var next: u64 = rt.ld64(submit, 1)
-    while next != 0 && rt.ld32(next, 0) != TIMELINE_SUBMIT { next = rt.ld64(next, 1) }
-    return next
-}
-
-fn signal(semaphore: u64, value: u64) { vkobj.obj_set(semaphore, vkobj.K_SEMAPHORE, 0, value) }
-
-fn submit(g: u64) {
-    var k: u32 = 0
-    while k < rt.ld32(g, 10) {
-        exec_buffer(rt.ld64(rt.ld64(g, 6), k as usize))
-        k = k + 1
-    }
-    let timeline: u64 = timeline_of(g)
-    if timeline == 0 { return }
-    engine.finish()
-    k = 0
-    while k < rt.ld32(g, 14) && k < rt.ld32(timeline, 8) {
-        signal(rt.ld64(rt.ld64(g, 8), k as usize), rt.ld64(rt.ld64(timeline, 5), k as usize))
-        k = k + 1
-    }
-}
-
-#[export_c]
-fn vkQueueSubmit(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
-    thread_lock(&BUSY)
-    var i: u32 = 0
-    while i < count {
-        submit(submits + (i as u64) * 72)
-        i = i + 1
-    }
-    let r: i32 = finish_submit(fence)
-    thread_unlock(&BUSY)
-    return r
-}
-
-fn submit2(g: u64) {
-    var k: u32 = 0
-    while k < rt.ld32(g, 8) {
-        exec_buffer(rt.ld64(rt.ld64(g, 5) + (k as u64) * 32, 2))
-        k = k + 1
-    }
-    engine.finish()
-    k = 0
-    while k < rt.ld32(g, 12) {
-        let s: u64 = rt.ld64(g, 7) + (k as u64) * 48
-        signal(rt.ld64(s, 2), rt.ld64(s, 3))
-        k = k + 1
-    }
-}
-
-#[export_c]
-fn vkQueueSubmit2(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
-    thread_lock(&BUSY)
-    var i: u32 = 0
-    while i < count {
-        submit2(submits + (i as u64) * 64)
-        i = i + 1
-    }
-    let r: i32 = finish_submit(fence)
-    thread_unlock(&BUSY)
-    return r
-}
-
 // after the last device
 fn close() {
-    thread_lock(&BUSY)
     vkscene.close()
-    thread_unlock(&BUSY)
+    vkcapture.close()
 }
-
-#[export_c]
-fn vkQueueWaitIdle(queue: u64) -> i32 { return 0 }
 
 #[export_c]
 fn vkCmdExecuteCommands(cb: u64, count: u32, buffers: u64) {

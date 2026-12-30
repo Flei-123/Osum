@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkdebug.fi -- VK_EXT_debug_utils: names and labels for a debugger, and messages an application sends to its own listeners.
+//   Names and labels are taken and dropped: the driver has no debugger to show them to.
+import std.rt
+import vulkan.vkobj
+
+export {
+    vkSetDebugUtilsObjectNameEXT, vkSetDebugUtilsObjectTagEXT, vkQueueBeginDebugUtilsLabelEXT, vkQueueEndDebugUtilsLabelEXT, vkQueueInsertDebugUtilsLabelEXT,
+    vkCmdBeginDebugUtilsLabelEXT, vkCmdEndDebugUtilsLabelEXT, vkCmdInsertDebugUtilsLabelEXT, vkCreateDebugUtilsMessengerEXT, vkDestroyDebugUtilsMessengerEXT,
+    vkSubmitDebugUtilsMessageEXT,
+}
+
+// fields of a listener
+const NEXT: usize = 0
+const SEVERITIES: usize = 1
+const TYPES: usize = 2
+const CALL: usize = 3
+const CONTEXT: usize = 4
+
+const FIRST: usize = 1 // field of the instance: its listeners
+
+#[export_c]
+fn vkSetDebugUtilsObjectNameEXT(dev: u64, info: u64) -> i32 { return 0 }
+#[export_c]
+fn vkSetDebugUtilsObjectTagEXT(dev: u64, info: u64) -> i32 { return 0 }
+#[export_c]
+fn vkQueueBeginDebugUtilsLabelEXT(queue: u64, label: u64) {}
+#[export_c]
+fn vkQueueEndDebugUtilsLabelEXT(queue: u64) {}
+#[export_c]
+fn vkQueueInsertDebugUtilsLabelEXT(queue: u64, label: u64) {}
+#[export_c]
+fn vkCmdBeginDebugUtilsLabelEXT(cb: u64, label: u64) {}
+#[export_c]
+fn vkCmdEndDebugUtilsLabelEXT(cb: u64) {}
+#[export_c]
+fn vkCmdInsertDebugUtilsLabelEXT(cb: u64, label: u64) {}
+
+#[export_c]
+fn vkCreateDebugUtilsMessengerEXT(inst: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let m: u64 = vkobj.obj_new(vkobj.K_MESSENGER)
+    if m == 0 { return -1 }
+    vkobj.obj_set(m, vkobj.K_MESSENGER, SEVERITIES, rt.ld32(info, 5) as u64)
+    vkobj.obj_set(m, vkobj.K_MESSENGER, TYPES, rt.ld32(info, 6) as u64)
+    vkobj.obj_set(m, vkobj.K_MESSENGER, CALL, rt.ld64(info, 4))
+    vkobj.obj_set(m, vkobj.K_MESSENGER, CONTEXT, rt.ld64(info, 5))
+    vkobj.obj_set(m, vkobj.K_MESSENGER, NEXT, vkobj.obj_get(inst, vkobj.K_INSTANCE, FIRST))
+    vkobj.obj_set(inst, vkobj.K_INSTANCE, FIRST, m)
+    rt.st64(out, 0, m)
+    return 0
+}
+
+fn unlink(inst: u64, m: u64) {
+    let behind: u64 = vkobj.obj_get(m, vkobj.K_MESSENGER, NEXT)
+    var at: u64 = vkobj.obj_get(inst, vkobj.K_INSTANCE, FIRST)
+    if at == m {
+        vkobj.obj_set(inst, vkobj.K_INSTANCE, FIRST, behind)
+        return
+    }
+    while at != 0 {
+        let next: u64 = vkobj.obj_get(at, vkobj.K_MESSENGER, NEXT)
+        if next == m { vkobj.obj_set(at, vkobj.K_MESSENGER, NEXT, behind) }
+        at = next
+    }
+}
+
+#[export_c]
+fn vkDestroyDebugUtilsMessengerEXT(inst: u64, m: u64, alloc: u64) {
+    if m == 0 { return }
+    unlink(inst, m)
+    vkobj.obj_free(m, vkobj.K_MESSENGER)
+}
+
+#[export_c]
+fn vkSubmitDebugUtilsMessageEXT(inst: u64, severity: u32, types: u32, data: u64) {
+    var m: u64 = vkobj.obj_get(inst, vkobj.K_INSTANCE, FIRST)
+    while m != 0 {
+        let next: u64 = vkobj.obj_get(m, vkobj.K_MESSENGER, NEXT) // a listener may destroy itself
+        let hears: bool = vkobj.obj_get(m, vkobj.K_MESSENGER, SEVERITIES) as u32 & severity != 0 && vkobj.obj_get(m, vkobj.K_MESSENGER, TYPES) as u32 & types != 0
+        if hears {
+            let call: fn(u32, u32, u64, u64) -> u32 = vkobj.obj_get(m, vkobj.K_MESSENGER, CALL) as fn(u32, u32, u64, u64) -> u32
+            call(severity, types, data, vkobj.obj_get(m, vkobj.K_MESSENGER, CONTEXT))
+        }
+        m = next
+    }
+}

@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vksampler.fi -- samplers: how a shader picks and mixes texels.
 import std.rt
+import vulkan.vkchain
 import vulkan.vkobj
 
-export { vkCreateSampler, vkDestroySampler, Sampler, sampler_of }
+export { vkCreateSampler, vkDestroySampler, Sampler, sampler_of, border_of, is_border_whole }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const LINEAR: u32 = 1
+const CUSTOM_BORDER: u32 = 1000287000 // structure behind the create info
+// VkBorderColor; every second one is for whole numbers
+const OPAQUE_BLACK: u32 = 2
+const OPAQUE_WHITE: u32 = 4
+const FIRST_CUSTOM: u32 = 1000287003 // for floating point numbers, the next one is for whole numbers
+const OWN_BORDER: usize = 13 // first of two fields with the bits of a color of the application, behind KEPT
+const ONE: u32 = 0x3F800000 // bits of 1.0
 
 // words of VkSamplerCreateInfo, kept in this order in the fields of the object
 static KEPT: [u32; 13] = [5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19]
@@ -22,6 +30,7 @@ struct Sampler {
     lowest: f32,
     highest: f32,
     border: u32, // VkBorderColor
+    own_border: [u32; 4], // bits of the components
     whole_pixels: bool,
 }
 
@@ -33,6 +42,11 @@ fn vkCreateSampler(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     while k < 13 {
         vkobj.obj_set(h, vkobj.K_SAMPLER, k, rt.ld32(info, KEPT[k] as usize) as u64)
         k = k + 1
+    }
+    let custom: u64 = vkchain.find(info, CUSTOM_BORDER)
+    if custom != 0 {
+        vkobj.obj_set(h, vkobj.K_SAMPLER, OWN_BORDER, rt.ld64(custom, 2))
+        vkobj.obj_set(h, vkobj.K_SAMPLER, OWN_BORDER + 1, rt.ld64(custom, 3))
     }
     rt.st64(out, 0, h)
     return 0
@@ -46,6 +60,28 @@ fn number(bits: u32) -> f32 {
     return *((&b) as u64 as *mut f32)
 }
 
+fn own_border(h: u64) -> [u32; 4] {
+    var pair: [u64; 2] = [vkobj.obj_get(h, vkobj.K_SAMPLER, OWN_BORDER), vkobj.obj_get(h, vkobj.K_SAMPLER, OWN_BORDER + 1)]
+    var bits: [u32; 4] = [0; 4]
+    rt.mem_copy((&bits[0]) as u64, (&pair[0]) as u64, 16)
+    return bits
+}
+
+fn is_border_whole(x: *mut Sampler) -> bool {
+    if (*x).border >= FIRST_CUSTOM { return (*x).border != FIRST_CUSTOM }
+    return (*x).border & 1 != 0
+}
+
+// bits of the components. whole: the texture holds whole numbers
+fn border_of(x: *mut Sampler, whole: bool) -> [u32; 4] {
+    if (*x).border >= FIRST_CUSTOM { return (*x).own_border }
+    var one: u32 = ONE
+    if whole { one = 1 }
+    if (*x).border >= OPAQUE_WHITE { return [one; 4] }
+    if (*x).border >= OPAQUE_BLACK { return [0, 0, 0, one] }
+    return [0; 4]
+}
+
 fn sampler_of(h: u64) -> Sampler {
     var w: [u32; 13] = [0 as u32; 13]
     var k: usize = 0
@@ -55,6 +91,6 @@ fn sampler_of(h: u64) -> Sampler {
     }
     return Sampler {
         mag_linear: w[0] == LINEAR, min_linear: w[1] == LINEAR, between_levels: w[2] == LINEAR, wrap: [w[3], w[4], w[5]], bias: number(w[6]),
-        compares: w[7] != 0, compare: w[8], lowest: number(w[9]), highest: number(w[10]), border: w[11], whole_pixels: w[12] != 0,
+        compares: w[7] != 0, compare: w[8], lowest: number(w[9]), highest: number(w[10]), border: w[11], own_border: own_border(h), whole_pixels: w[12] != 0,
     }
 }

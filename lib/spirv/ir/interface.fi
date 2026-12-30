@@ -10,12 +10,16 @@ import spirv.ir.state
 import spirv.ir.slots
 import gpu.ir.prog
 
-export { interpolation, PERSPECTIVE, LINEAR, FLAT, SLOTS }
+export { interpolation, where_of, PERSPECTIVE, LINEAR, FLAT, SLOTS, MIDDLE, INSIDE, AT_SAMPLE }
 
 const PERSPECTIVE: u8 = 0
 const LINEAR: u8 = 1
 const FLAT: u8 = 2
 const SLOTS: usize = 128
+// where in a pixel an input is taken
+const MIDDLE: u32 = 0
+const INSIDE: u32 = 1 // anywhere in the triangle, as at the sample
+const AT_SAMPLE: u32 = 2 // makes the whole shader run for samples
 
 // member of a block that holds the leaf
 fn member_of(f: *mut state.Fe, t: u32, leaf: u32) -> u32 {
@@ -41,6 +45,21 @@ fn mode_of(f: *mut state.Fe, id: u32, t: u32, leaf: u32) -> u8 {
     if flat { return FLAT }
     if linear { return LINEAR }
     return PERSPECTIVE
+}
+
+fn where_of(f: *mut state.Fe, id: u32, t: u32, leaf: u32) -> u32 {
+    let m: *mut parse.Module = (*f).m
+    if parse.builtin_of(m, id) != 0 || mode_of(f, id, t, leaf) == FLAT { return MIDDLE }
+    var inside: bool = parse.flags_of(m, id) & parse.F_CENTROID != 0
+    var sample: bool = parse.flags_of(m, id) & parse.F_SAMPLE != 0
+    if parse.def_op(m, t) == spv.OP_TYPESTRUCT {
+        let i: u32 = member_of(f, t, leaf)
+        inside = inside || layout.member_has(m, t, i, spv.DEC_CENTROID)
+        sample = sample || layout.member_has(m, t, i, spv.DEC_SAMPLE)
+    }
+    if sample { return AT_SAMPLE }
+    if inside { return INSIDE }
+    return MIDDLE
 }
 
 fn scan_variable(f: *mut state.Fe, p: usize, out: u64) {

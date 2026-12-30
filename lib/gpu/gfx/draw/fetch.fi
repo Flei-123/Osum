@@ -21,8 +21,8 @@ const CUT: u32 = 1 << 8
 const TOPOLOGY: u32 = 0x784B0000
 const PRIMITIVE: u32 = 0x7B000005
 
-const OWN: u32 = 8 // number of the buffer with first vertex and first instance
-const INDEX: usize = 9 // place of the index buffer in Seen
+const OWN: u32 = 16 // number of the buffer with first vertex and first instance
+const INDEX: usize = 17 // place of the index buffer in Seen
 
 const VALID: u32 = 1 << 25
 const R32G32_UINT: u32 = 135
@@ -36,9 +36,9 @@ const VERTEX_CACHE_INVALIDATE: u32 = 1 << 4
 
 // Gen9 tells addresses in its vertex cache apart by the place of the buffer and the low 32 bits only.
 // The union of all ranges a place has had since the cache was emptied must therefore stay below 4 GB.
-struct Seen { low: [u64; 10], end: [u64; 10] }
+struct Seen { low: [u64; 18], end: [u64; 18] }
 
-fn seen_new() -> Seen { return Seen { low: [0 as u64; 10], end: [0 as u64; 10] } }
+fn seen_new() -> Seen { return Seen { low: [0 as u64; 18], end: [0 as u64; 18] } }
 
 fn note(v: *mut Seen, place: usize, at: u64, bytes: u64) -> bool {
     var low: u64 = at
@@ -84,7 +84,7 @@ fn own_numbers(s: *mut stream.Stream, r: *mut types.Draw) -> types.Source {
     let t: stream.State = stream.state(s, 64, 64)
     if (*r).indexed { rt.st32(t.map, 0, (*r).base) } else { rt.st32(t.map, 0, (*r).first) }
     rt.st32(t.map, 1, (*r).first_instance)
-    return types.Source { at: stream.base_of(s) + (t.offset as u64), bytes: 8, stride: 0, per_instance: false }
+    return types.Source { at: stream.base_of(s) + (t.offset as u64), bytes: 8, stride: 0, per_instance: false, divisor: 1 }
 }
 
 fn buffers(s: *mut stream.Stream, r: *mut types.Draw, used: u32) {
@@ -142,14 +142,14 @@ fn channels(a: *mut types.Attribute) -> u32 {
     return x
 }
 
-fn element(s: *mut stream.Stream, at: u64, number: u32, a: *mut types.Attribute, per_instance: bool) {
+fn element(s: *mut stream.Stream, at: u64, number: u32, a: *mut types.Attribute, from: *mut types.Source) {
     rt.st32(at, 0, ((*a).source << 26) | VALID | ((*a).format << 16) | (*a).offset)
     rt.st32(at, 1, channels(a))
     let step: u64 = stream.command(s, INSTANCING)
     rt.st32(step, 1, number)
-    if per_instance {
+    if (*from).per_instance {
         rt.st32(step, 1, number | (1 << 8))
-        rt.st32(step, 2, 1)
+        rt.st32(step, 2, (*from).divisor)
     }
 }
 
@@ -163,18 +163,18 @@ fn layout(s: *mut stream.Stream, r: *mut types.Draw) -> u32 {
     var i: u32 = 0
     while i < n {
         var a: types.Attribute = types.Attribute { location: 0, source: 0, offset: 0, format: FORMAT_RGBA32, components: 0, whole: false }
-        var per_instance: bool = false
+        var from: types.Source = types.Source { at: 0, bytes: 0, stride: 0, per_instance: false, divisor: 1 }
         if (i as usize) < (*p).shader.ninputs {
             let k: usize = attribute_of(f, (*p).shader.input[i as usize])
             if k < (*f).nattributes {
                 a = (*f).attribute[k]
                 used = used | (1 as u32) << a.source
-                per_instance = (*f).source[a.source as usize].per_instance
+                from = (*f).source[a.source as usize]
             }
         } else if (*p).shader.draw_ids {
             a = types.Attribute { location: 0, source: OWN, offset: 0, format: R32G32_UINT, components: 2, whole: true }
         }
-        element(s, list + (i as u64) * 8, i, &a, per_instance)
+        element(s, list + (i as u64) * 8, i, &a, &from)
         i = i + 1
     }
     return used
@@ -192,9 +192,7 @@ fn system_values(s: *mut stream.Stream, p: *mut program.Program) {
 
 fn indices(s: *mut stream.Stream, r: *mut types.Draw) {
     let p: u64 = stream.command(s, INDEX_BUFFER)
-    var kind: u32 = 1
-    if (*r).indices.stride == 4 { kind = 2 }
-    rt.st32(p, 1, (kind << 8) | (*(*s).d).chip.cached)
+    rt.st32(p, 1, (((*r).indices.stride / 2) << 8) | (*(*s).d).chip.cached)
     base.address(p, 2, (*r).indices.at)
     rt.st32(p, 4, (*r).indices.bytes as u32)
     var rules: u32 = INDEX_RULES

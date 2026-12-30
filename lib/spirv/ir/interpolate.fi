@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/interpolate.fi -- InterpolateAtCentroid, InterpolateAtSample and InterpolateAtOffset: an input of a pixel shader as it is
+// at another place in the pixel, whatever its decorations say.
+
+import spirv.parse
+import spirv.ir.interface
+import spirv.ir.mem
+import spirv.ir.state
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.places
+
+export { is_one, translate }
+
+const AT_CENTROID: u32 = 76
+const AT_SAMPLE: u32 = 77
+const AT_OFFSET: u32 = 78
+
+struct Place { x: u32, y: u32 }
+
+fn is_one(inst: u32) -> bool { return inst >= AT_CENTROID && inst <= AT_OFFSET }
+
+fn sixteenths(p: *mut prog.Prog, n: i32) -> u32 { return prog.fconst(p, n as f32 / places.SIXTEENTHS) }
+
+fn sample_place(p: *mut prog.Prog, sample: u32) -> Place {
+    var at: Place = Place { x: sixteenths(p, places.across(0)), y: sixteenths(p, places.down(0)) }
+    var k: u32 = 1
+    while k < places.MANY {
+        let hit: u32 = prog.bin(p, op.OP_IEQ, sample, prog.iconst(p, k))
+        at.x = prog.sel(p, hit, sixteenths(p, places.across(k)), at.x)
+        at.y = prog.sel(p, hit, sixteenths(p, places.down(k)), at.y)
+        k = k + 1
+    }
+    // the only sample of a pixel lies in its middle, where none of four does
+    let zero: u32 = prog.fconst(p, 0.0f)
+    let alone: u32 = prog.bin(p, op.OP_FEQ, mem.from_middle(p, 0), zero)
+    return Place { x: prog.sel(p, alone, zero, at.x), y: prog.sel(p, alone, zero, at.y) }
+}
+
+fn place_of(f: *mut state.Fe, inst: u32, operand: u32) -> Place {
+    if inst == AT_CENTROID { return Place { x: op.NONE, y: op.NONE } }
+    if inst == AT_SAMPLE { return sample_place((*f).p, state.get(f, operand, 0)) }
+    return Place { x: state.get(f, operand, 0), y: state.get(f, operand, 1) }
+}
+
+fn leaf_at(f: *mut state.Fe, r: *mut mem.Ptr, t: u32, leaf: u32, at: *mut Place) -> u32 {
+    if state.kind_of(f, t, leaf) != op.T_F { state.fail(f, state.F_UNSUPPORTED) }
+    return mem.read_input_at(f, (*r).root, t, leaf, (*at).x, (*at).y)
+}
+
+// component c of what the pointer leads to. An index known only at run time chooses among all it could mean.
+fn component(f: *mut state.Fe, r: *mut mem.Ptr, t: u32, c: u32, at: *mut Place) -> u32 {
+    let p: *mut prog.Prog = (*f).p
+    let first: u32 = (*r).leaf + c
+    var v: u32 = leaf_at(f, r, t, first, at)
+    if (*r).index == op.NONE { return v }
+    var leaf: u32 = first + 1
+    while leaf < state.leaves(f, t) && state.kind_of(f, t, leaf) == op.T_F && (*f).err == 0 {
+        let hit: u32 = prog.bin(p, op.OP_IEQ, (*r).index, prog.iconst(p, leaf - first))
+        v = prog.sel(p, hit, leaf_at(f, r, t, leaf, at), v)
+        leaf = leaf + 1
+    }
+    return v
+}
+
+fn translate(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = parse.w32(m, pos + 2)
+    let inst: u32 = parse.w32(m, pos + 4)
+    var operand: u32 = 0
+    if inst != AT_CENTROID { operand = parse.w32(m, pos + 6) }
+    var at: Place = place_of(f, inst, operand)
+    var r: mem.Ptr = mem.resolve(f, parse.w32(m, pos + 5))
+    let t: u32 = parse.ptr_pointee(m, state.type_id(f, r.root))
+    var c: u32 = 0
+    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+        state.set(f, id, c, component(f, &r, t, c, &at))
+        c = c + 1
+    }
+}
