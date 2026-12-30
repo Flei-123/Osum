@@ -18,7 +18,8 @@ typedef uint64_t (VKAPI_PTR *PFN_vkOsumGetPresentCountOSUM)(VkSurfaceKHR);
     X(vkResetCommandBuffer) X(vkCreateShaderModule) X(vkCreateGraphicsPipelines) X(vkCreatePipelineLayout) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) \
     X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCreateImageView) X(vkCreateSampler) X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdBindPipeline) \
     X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdDraw) X(vkCmdDrawIndexed) \
-    X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdClearAttachments) X(vkCmdBlitImage)
+    X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdClearAttachments) X(vkCmdBlitImage) \
+    X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdDispatchBase) X(vkCmdDispatchIndirect)
 #define DECL(n) static PFN_##n n;
 FNS(DECL)
 
@@ -34,7 +35,7 @@ enum { W = 1280, H = 720 };
 enum { W = 64, H = 48 };
 #endif
 static int g_area[4] = { 0, 0, W, H };
-static int g_keep;
+static int g_keep; // 1 = the target already has its layout, 2 = and its contents matter
 static const char *outdir = ".";
 static const char *spvdir = ".";
 
@@ -204,7 +205,7 @@ static void begin_pass(Target *t, float r, float g, float b, float a)
 {
     transition(t->color.i, VK_IMAGE_ASPECT_COLOR_BIT, g_keep ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo ca = { .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = t->color.v, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = { .color = { .float32 = { r, g, b, a } } } };
+        .loadOp = g_keep == 2 ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = { .color = { .float32 = { r, g, b, a } } } };
     VkRenderingAttachmentInfo da = { .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = t->depth.v, .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = { .depthStencil = { 1.0f, 0 } } };
     if (t->depth.i) transition(t->depth.i, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
@@ -224,6 +225,22 @@ static void set_vp(int x, int y, int w, int h, int sx, int sy, int sw, int sh)
     vkCmdSetScissor(cb, 0, 1, &s);
 }
 
+static void write_picture(const char *name, const uint8_t *pixels, int bgra)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.rgba", outdir, name);
+    FILE *f = strcmp(outdir, "-") ? fopen(path, "wb") : 0;
+    uint64_t hash = 1469598103934665603ull;
+    for (int i = 0; i < W * H; i++) {
+        const uint8_t *p = pixels + i * 4;
+        uint8_t px[4] = { p[bgra ? 2 : 0], p[1], p[bgra ? 0 : 2], p[3] };
+        for (int k = 0; k < 4; k++) hash = (hash ^ px[k]) * 1099511628211ull;
+        if (f) fwrite(px, 1, 4, f);
+    }
+    if (f) fclose(f);
+    printf("VK img %s %016llx\n", name, (unsigned long long)hash);
+}
+
 static void readback(Target *t, const char *name, Buf *rb, VkImageLayout from)
 {
     transition(t->color.i, VK_IMAGE_ASPECT_COLOR_BIT, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -232,19 +249,7 @@ static void readback(Target *t, const char *name, Buf *rb, VkImageLayout from)
     char label[128];
     snprintf(label, sizeof label, "draw %s submits", name);
     check(label, submit_wait());
-    char path[512];
-    snprintf(path, sizeof path, "%s/%s.rgba", outdir, name);
-    FILE *f = strcmp(outdir, "-") ? fopen(path, "wb") : 0;
-    uint64_t hash = 1469598103934665603ull;
-    for (int i = 0; i < W * H; i++) {
-        uint8_t *p = rb->p + i * 4;
-        uint8_t px[4] = { p[0], p[1], p[2], p[3] };
-        if (t->fmt == VK_FORMAT_B8G8R8A8_UNORM) { px[0] = p[2]; px[2] = p[0]; }
-        for (int k = 0; k < 4; k++) hash = (hash ^ px[k]) * 1099511628211ull;
-        if (f) fwrite(px, 1, 4, f);
-    }
-    if (f) fclose(f);
-    printf("VK img %s %016llx\n", name, (unsigned long long)hash);
+    write_picture(name, rb->p, t->fmt == VK_FORMAT_B8G8R8A8_UNORM);
 }
 
 static void finish(Target *t, const char *name, Buf *rb)
@@ -797,6 +802,7 @@ static void case_wsi(void)
 #else
 #include "shaders.h"
 #include "grids.h"
+#include "kernels.h"
 #endif
 
 int main(int argc, char **argv)
@@ -882,6 +888,7 @@ int main(int argc, char **argv)
     g_sfmt = VK_FORMAT_UNDEFINED;
     case_blends();
     case_stencil_ops();
+    case_kernels();
 #endif
     printf("VK DONE bad=%d\n", bad);
     return bad ? 1 : 0;

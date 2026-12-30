@@ -9,6 +9,8 @@ import gpu.cpu.state
 import vulkan.vkattach
 import vulkan.vkbind
 import vulkan.vkcmd
+import vulkan.vkdispatch
+import vulkan.vkkernel
 import vulkan.vkpipe
 import vulkan.vkvariant
 import vulkan.vkvertex
@@ -20,6 +22,7 @@ export { rs_new, rs_free, rs_exec }
 const STRIP: u32 = 4
 const FAN: u32 = 5
 const INDEX_UINT32: u64 = 1
+const POINT_COMPUTE: u64 = 1
 
 struct State {
     attachments: vkattach.Attachments,
@@ -27,6 +30,8 @@ struct State {
     batch: vkvertex.Batch,
     memory: raster.Memory,
     pipe: *mut vkpipe.Pipe,
+    kernel: *mut vkkernel.Kernel,
+    kernel_bindings: vkbind.Bindings, // compute shaders have their own, only the push constants are common
     vertex_buffer: [u64; 16], // pairs (buffer, offset)
     index_buffer: [u64; 3], // buffer, offset, type
     viewport: [f32; 6],
@@ -51,7 +56,7 @@ fn rs_new() -> u64 {
     let s: *mut State = at as *mut State
     vkattach.end(&(*s).attachments)
     (*s).memory = raster.memory_new()
-    let ready: bool = vkbind.bindings_new(&(*s).bindings) && vkvertex.batch_new(&(*s).batch)
+    let ready: bool = vkbind.bindings_new(&(*s).bindings) && vkbind.bindings_new(&(*s).kernel_bindings) && vkvertex.batch_new(&(*s).batch)
     if ready && (*s).memory.block != 0 { return at }
     rs_free(at)
     return 0
@@ -61,6 +66,7 @@ fn rs_free(at: u64) {
     if at == 0 { return }
     let s: *mut State = at as *mut State
     vkbind.bindings_free(&(*s).bindings)
+    vkbind.bindings_free(&(*s).kernel_bindings)
     vkvertex.batch_free(&(*s).batch)
     raster.memory_free(&(*s).memory)
     rt.heap_free(at, size_of[State]())
@@ -69,6 +75,10 @@ fn rs_free(at: u64) {
 // ---- state commands
 
 fn bind_pipeline(s: *mut State, rec: u64) {
+    if rt.ld64(rec, 2) == POINT_COMPUTE {
+        (*s).kernel = vkkernel.kernel_of(rt.ld64(rec, 1))
+        return
+    }
     let p: *mut vkpipe.Pipe = vkpipe.pipe_of(rt.ld64(rec, 1))
     (*s).pipe = p
     if p as u64 == 0 { return }
@@ -80,6 +90,15 @@ fn bind_pipeline(s: *mut State, rec: u64) {
         (*s).scissor = (*p).scissor
         (*s).has_scissor = true
     }
+}
+
+fn bind_set(s: *mut State, rec: u64) {
+    if rt.ld64(rec, 1) >> 32 == POINT_COMPUTE { vkbind.bind_set(&(*s).kernel_bindings, rec) } else { vkbind.bind_set(&(*s).bindings, rec) }
+}
+
+fn push(s: *mut State, rec: u64) {
+    vkbind.push(&(*s).bindings, rec)
+    vkbind.push(&(*s).kernel_bindings, rec)
 }
 
 fn bind_vertex(s: *mut State, rec: u64) {
@@ -241,10 +260,12 @@ fn rs_exec(at: u64, op: u64, rec: u64) {
     if op == vkcmd.OP_BIND_PIPELINE { bind_pipeline(s, rec) }
     if op == vkcmd.OP_BIND_VERTEX { bind_vertex(s, rec) }
     if op == vkcmd.OP_BIND_INDEX { bind_index(s, rec) }
-    if op == vkcmd.OP_BIND_SET { vkbind.bind_set(&(*s).bindings, rec) }
-    if op == vkcmd.OP_PUSH { vkbind.push(&(*s).bindings, rec) }
+    if op == vkcmd.OP_BIND_SET { bind_set(s, rec) }
+    if op == vkcmd.OP_PUSH { push(s, rec) }
     if op == vkcmd.OP_VIEWPORT { set_viewport(s, rec) }
     if op == vkcmd.OP_SCISSOR { set_scissor(s, rec) }
     if op == vkcmd.OP_DRAW { draw(s, rec, false) }
     if op == vkcmd.OP_DRAW_INDEXED { draw(s, rec, true) }
+    if op == vkcmd.OP_DISPATCH { vkdispatch.run((*s).kernel, &(*s).kernel_bindings, rec) }
+    if op == vkcmd.OP_BARRIER { engine.barrier() }
 }

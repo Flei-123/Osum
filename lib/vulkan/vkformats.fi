@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkformats.fi -- what the driver can do with each format, and how large a picture may be.
+import std.rt
+import vulkan.vkimage
+import vulkan.vkvertex
+
+export { vkGetPhysicalDeviceFormatProperties, vkGetPhysicalDeviceFormatProperties2, vkGetPhysicalDeviceImageFormatProperties, vkGetPhysicalDeviceImageFormatProperties2 }
+
+const VK_FORMAT_NOT_SUPPORTED: i32 = -11
+// VkFormatFeatureFlagBits
+const SAMPLED: u32 = 0x1
+const VERTEX_BUFFER: u32 = 0x40
+const COLOR: u32 = 0x180 // as a target, also blended
+const DEPTH_STENCIL: u32 = 0x200
+const BLIT: u32 = 0xC00
+const LINEAR_FILTER: u32 = 0x1000
+const TRANSFER: u32 = 0xC000
+// VkImageUsageFlagBits
+const USE_TRANSFER: u32 = 0x3
+const USE_SAMPLED: u32 = 0x4
+const USE_COLOR: u32 = 0x10
+const USE_DEPTH_STENCIL: u32 = 0x20
+
+const TYPE_2D: u32 = 1
+const TILING_LINEAR: u32 = 1
+const MAX_SIZE: u32 = 8192
+const MAX_BYTES: u64 = 0x40000000
+
+fn for_images(format: u32) -> u32 {
+    if format == vkimage.RGBA8_UNORM || format == vkimage.BGRA8_UNORM { return SAMPLED | COLOR | BLIT | LINEAR_FILTER | TRANSFER }
+    if format == vkimage.R8_UNORM { return SAMPLED | LINEAR_FILTER | TRANSFER }
+    if format == vkimage.D32_SFLOAT || format == vkimage.S8_UINT { return DEPTH_STENCIL }
+    return 0
+}
+
+fn for_linear_images(format: u32) -> u32 { return for_images(format) & (SAMPLED | LINEAR_FILTER | TRANSFER) }
+
+fn for_buffers(format: u32) -> u32 {
+    if vkvertex.reads(format) { return VERTEX_BUFFER }
+    return 0
+}
+
+#[export_c]
+fn vkGetPhysicalDeviceFormatProperties(phys: u64, format: u32, out: u64) {
+    rt.st32(out, 0, for_linear_images(format))
+    rt.st32(out, 1, for_images(format))
+    rt.st32(out, 2, for_buffers(format))
+}
+
+#[export_c]
+fn vkGetPhysicalDeviceFormatProperties2(phys: u64, format: u32, out: u64) { vkGetPhysicalDeviceFormatProperties(phys, format, out + 16) }
+
+fn uses(features: u32) -> u32 {
+    var u: u32 = 0
+    if features & TRANSFER != 0 { u = u | USE_TRANSFER }
+    if features & SAMPLED != 0 { u = u | USE_SAMPLED }
+    if features & COLOR != 0 { u = u | USE_COLOR }
+    if features & DEPTH_STENCIL != 0 { u = u | USE_DEPTH_STENCIL }
+    return u
+}
+
+#[export_c]
+fn vkGetPhysicalDeviceImageFormatProperties(phys: u64, format: u32, kind: u32, tiling: u32, usage: u32, flags: u32, out: u64) -> i32 {
+    rt.mem_set(out, 0 as u8, 32)
+    var features: u32 = for_images(format)
+    if tiling == TILING_LINEAR { features = for_linear_images(format) }
+    if kind != TYPE_2D || features == 0 || flags != 0 || usage & ~uses(features) != 0 { return VK_FORMAT_NOT_SUPPORTED }
+    let words: [u32; 6] = [MAX_SIZE, MAX_SIZE, 1, 1, 1, 1] // width, height, depth, mipmaps, layers, samples
+    rt.mem_copy(out, (&words[0]) as u64, 24)
+    rt.st64(out, 3, MAX_BYTES)
+    return 0
+}
+
+#[export_c]
+fn vkGetPhysicalDeviceImageFormatProperties2(phys: u64, info: u64, out: u64) -> i32 {
+    let q: u64 = info + 16 // format, type, tiling, usage, flags
+    return vkGetPhysicalDeviceImageFormatProperties(phys, rt.ld32(q, 0), rt.ld32(q, 1), rt.ld32(q, 2), rt.ld32(q, 3), rt.ld32(q, 4), out + 16)
+}

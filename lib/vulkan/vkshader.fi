@@ -3,12 +3,14 @@
 import std.rt
 import spirv.parse
 import spirv.validate
+import spirv.ir.specialize
+import spirv.workgroup
 import spirv.ir.translate
 import spirv.ir.interface
 import gpu.ir.prog
 import vulkan.vkobj
 
-export { vkCreateShaderModule, vkDestroyShaderModule, translate_module }
+export { vkCreateShaderModule, vkDestroyShaderModule, translate_module, translate_kernel }
 
 const VK_SUCCESS: i32 = 0
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
@@ -41,15 +43,35 @@ fn vkDestroyShaderModule(dev: u64, module: u64, alloc: u64) {
     vkobj.obj_free(module, vkobj.K_SHADER)
 }
 
-// model: translate.VERTEX or FRAGMENT; interpolation: interface.SLOTS bytes or 0. The caller frees p, also after a failure.
-fn translate_module(module: u64, model: u32, p: *mut prog.Prog, interpolation: u64) -> bool {
+// constants: VkSpecializationInfo or 0. The caller closes m, also after a failure.
+fn open_module(module: u64, constants: u64, m: *mut parse.Module) -> bool {
+    *m = parse.module_zero()
     let words: u64 = vkobj.obj_get(module, vkobj.K_SHADER, 0)
-    let size: u64 = vkobj.obj_get(module, vkobj.K_SHADER, 1)
+    let size: usize = vkobj.obj_get(module, vkobj.K_SHADER, 1) as usize
     if words == 0 { return false }
+    let own: u64 = rt.heap_alloc(size)
+    if own == 0 { return false }
+    rt.mem_copy(own, words, size)
+    specialize.apply(own, size / 4, constants)
+    let fine: bool = parse.module_open(m, own, size / 4) == 0 && validate.validate(m) == 0
+    rt.heap_free(own, size)
+    return fine
+}
+
+// model: translate.VERTEX or FRAGMENT; interpolation: interface.SLOTS bytes or 0. The caller frees p, also after a failure.
+fn translate_module(module: u64, model: u32, constants: u64, p: *mut prog.Prog, interpolation: u64) -> bool {
     var m: parse.Module = parse.module_zero()
-    var ok: bool = parse.module_open(&m, words, (size / 4) as usize) == 0 && validate.validate(&m) == 0
-    if ok { ok = translate.translate(&m, model, p).code == 0 }
+    var ok: bool = open_module(module, constants, &m) && translate.translate(&m, model, p).code == 0
     if ok && interpolation != 0 { ok = interface.interpolation(&m, interpolation) }
+    parse.module_close(&m)
+    return ok
+}
+
+// a compute shader and the size of its workgroups
+fn translate_kernel(module: u64, constants: u64, p: *mut prog.Prog, local: *mut [u32; 3]) -> bool {
+    var m: parse.Module = parse.module_zero()
+    let ok: bool = open_module(module, constants, &m) && translate.translate(&m, translate.COMPUTE, p).code == 0
+    if ok { *local = workgroup.local_size(&m) }
     parse.module_close(&m)
     return ok
 }

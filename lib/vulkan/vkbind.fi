@@ -9,20 +9,19 @@ import vulkan.vkres
 import vulkan.vkimage
 import vulkan.vkdesc
 
-export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, describe_sampler, image_at, format_of, put_buffer, SLOTS, SLOT_PUSH }
+export { Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, describe_sampler, image_at, format_of, put_buffer, SLOTS, SLOT_PUSH, SETS, PUSH_BYTES }
 
 const SLOTS: u32 = 256
-const SETS: usize = 4
+const SETS: usize = 7
 const PER_SET: usize = 32
 const SLOT_PUSH: u32 = 255
 const PUSH_BYTES: u64 = 128
-const MAX_DYNAMIC: usize = 4
 const FILTER_LINEAR: u64 = 1
 
 struct Bindings {
     table: u64, // u64 pairs (address, bytes)
-    set: [u64; 4],
-    offset: [u64; 32], // dynamic offset per set and binding
+    set: [u64; 7],
+    offset: [u64; 224], // dynamic offset per set and binding
     pushed: [u64; 16],
     sizes: [u32; 64], // four words per texture unit
     stale: bool,
@@ -44,9 +43,9 @@ fn put_buffer(b: *mut Bindings, slot: u32, address: u64, bytes: u64) {
     rt.st64((*b).table, (slot as usize) * 2 + 1, bytes)
 }
 
-// record: set number, set, mask of the bindings with a dynamic offset, the offsets in binding order
+// record: set number (upper half: bind point), set, mask of the bindings with a dynamic offset, the offsets in binding order, 32 bits each
 fn bind_set(b: *mut Bindings, rec: u64) {
-    let number: usize = rt.ld64(rec, 1) as usize
+    let number: usize = (rt.ld64(rec, 1) & 0xFFFFFFFF) as usize
     if number >= SETS { return }
     (*b).set[number] = rt.ld64(rec, 2)
     (*b).stale = true
@@ -55,11 +54,11 @@ fn bind_set(b: *mut Bindings, rec: u64) {
     var k: usize = 0
     while k < vkdesc.SLOT_COUNT {
         var offset: u64 = 0
-        if (mask >> (k as u64)) & 1 != 0 && used < MAX_DYNAMIC {
-            offset = rt.ld64(rec, 4 + used)
+        if (mask >> (k as u64)) & 1 != 0 && used < vkdesc.MAX_DYNAMIC {
+            offset = rt.ld32(rec + 32, used) as u64
             used = used + 1
         }
-        (*b).offset[number * vkdesc.SLOT_COUNT + k] = offset
+        (*b).offset[number * PER_SET + k] = offset
         k = k + 1
     }
 }
@@ -88,23 +87,28 @@ fn image_of(d: u64) -> u64 {
     return vkobj.obj_get(rt.ld64(d, 1), vkobj.K_VIEW, 0)
 }
 
+fn refresh_set(b: *mut Bindings, number: usize) {
+    let n: usize = vkdesc.slots((*b).set[number])
+    var binding: usize = 0
+    while binding < n {
+        let slot: usize = number * PER_SET + binding
+        let d: u64 = vkdesc.set_slot((*b).set[number], binding)
+        let t: u64 = rt.ld64(d, 0)
+        if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot as u32, d, (*b).offset[slot]) }
+        binding = binding + 1
+    }
+}
+
 fn refresh(b: *mut Bindings) {
     if !(*b).stale { return }
     (*b).stale = false
     rt.mem_set((*b).table, 0 as u8, table_bytes())
     put_buffer(b, SLOT_PUSH, (&(*b).pushed[0]) as u64, PUSH_BYTES)
     put_buffer(b, sample.UNIT_BUFFER, (&(*b).sizes[0]) as u64, 256)
-    var i: usize = 0
-    while i < SETS * vkdesc.SLOT_COUNT {
-        let number: usize = i / vkdesc.SLOT_COUNT
-        let binding: usize = i % vkdesc.SLOT_COUNT
-        let slot: u32 = (number * PER_SET + binding) as u32
-        let d: u64 = vkdesc.set_slot((*b).set[number], binding)
-        if d != 0 {
-            let t: u64 = rt.ld64(d, 0)
-            if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot, d, (*b).offset[i]) }
-        }
-        i = i + 1
+    var number: usize = 0
+    while number < SETS {
+        refresh_set(b, number)
+        number = number + 1
     }
 }
 

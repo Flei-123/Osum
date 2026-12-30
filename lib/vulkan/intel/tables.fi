@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/tables.fi -- the binding table of a shader: everything it reads and writes, in the order the compiler numbered it.
+import std.rt
+import gpu.eu.gen
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.program
+import vulkan.vkattach
+import vulkan.vkbind
+import vulkan.intel.targets
+import vulkan.intel.textures
+
+export { table }
+
+fn target(s: *mut stream.Stream, a: *mut vkattach.Attachments) -> u32 {
+    if (*a).color == 0 { return surface.empty(s, (*a).w as u32, (*a).h as u32) }
+    var i: surface.Image = targets.image((*a).color, true)
+    return surface.image(s, &i, surface.TARGET)
+}
+
+// Push constants live in ordinary memory and change between draws, so every draw gets its copy.
+fn buffer(s: *mut stream.Stream, b: *mut vkbind.Bindings, slot: u32) -> u32 {
+    let at: u64 = rt.ld64((*b).table, slot as usize * 2)
+    let bytes: u64 = rt.ld64((*b).table, slot as usize * 2 + 1)
+    if slot != vkbind.SLOT_PUSH { return surface.buffer(s, at, bytes) }
+    let copy: stream.State = stream.state(s, bytes as u32, 64)
+    rt.mem_copy(copy.map, at, bytes as usize)
+    return surface.buffer(s, stream.base_of(s) + (copy.offset as u64), bytes)
+}
+
+// attachments: 0 for a compute shader, which has no targets
+fn table(s: *mut stream.Stream, b: *mut vkbind.Bindings, attachments: *mut vkattach.Attachments, p: *mut program.Program) -> u32 {
+    let n: usize = (*p).shader.nsurfaces
+    let t: stream.State = stream.table(s, n as u32)
+    var i: usize = 0
+    while i < n {
+        let slot: u32 = (*p).shader.surface[i]
+        var entry: u32 = 0
+        if slot & gen.TARGET != 0 { entry = target(s, attachments) }
+        else if slot & gen.TEXTURE != 0 { entry = textures.image(s, b, slot & ~gen.TEXTURE) }
+        else { entry = buffer(s, b, slot) }
+        rt.st32(t.map, i, entry)
+        i = i + 1
+    }
+    return t.offset
+}

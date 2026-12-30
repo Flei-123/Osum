@@ -14,7 +14,7 @@ import gpu.gfx.program
 import gpu.gfx.draw.pen
 import gpu.gfx.draw.clear
 
-export { present, chip_id, generation, device_of, code_of, stream_of, pen_of, clear_images, barrier, finish, complete, cpu_may_draw }
+export { present, chip_id, generation, device_of, code_of, compute_stream, pen_of, clear_images, barrier, finish, complete, cpu_may_draw }
 
 const PATIENCE: i64 = 5000000000 // ns
 const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
@@ -88,10 +88,9 @@ fn chip_id() -> u32 { return (*get()).d.chip.id }
 fn generation() -> u32 { return (*get()).d.chip.gen }
 fn device_of() -> *mut device.Device { return &(*get()).d }
 fn code_of() -> *mut pool.Pool { return &(*get()).code }
-fn stream_of() -> *mut stream.Stream { return &(*get()).s }
 
-// where the next draw goes, ready for its tables; 0 = the GPU cannot take it
-fn pen_of() -> *mut pen.Pen {
+// the open job with room for another draw; 0 = the GPU cannot take it
+fn job() -> *mut pen.Pen {
     let e: *mut Engine = get()
     if (*e).drawing && (*e).s.used > MOST_BUFFERS { finish() }
     if !(*e).drawing {
@@ -103,6 +102,22 @@ fn pen_of() -> *mut pen.Pen {
     return &(*e).p
 }
 
+// where the next draw goes, ready for its tables; 0 = the GPU cannot take it
+fn pen_of() -> *mut pen.Pen {
+    let p: *mut pen.Pen = job()
+    if p as u64 != 0 && (*(*p).s).computes { pen.resume(p) }
+    return p
+}
+
+// the same for a compute shader
+fn compute_stream() -> *mut stream.Stream {
+    if !present() { return 0 as *mut stream.Stream }
+    let p: *mut pen.Pen = job()
+    if p as u64 == 0 { return 0 as *mut stream.Stream }
+    if !(*(*p).s).computes { base.use_compute((*p).s) }
+    return (*p).s
+}
+
 // false = the CPU has to do it
 fn clear_images(c: *mut clear.Clear) -> bool {
     if !present() || !(*get()).clearing.ready { return false }
@@ -112,7 +127,7 @@ fn clear_images(c: *mut clear.Clear) -> bool {
     return true
 }
 
-// between render passes: a pass may use what the one before it wrote
+// what comes next may use what was written so far
 fn barrier() { if ENGINE != 0 && (*get()).drawing { pen.barrier(&(*get()).p) } }
 
 // Tests ask for the GPU alone: a silent change to the CPU would draw the right picture and prove nothing.

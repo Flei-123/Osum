@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkphys.fi -- what the physical device says about itself. Offsets are those of the 64-bit C structs of the Vulkan headers.
 import std.rt
+import vulkan.vklimits
 import vulkan.intel.engine
 
 export { vkGetPhysicalDeviceProperties, vkGetPhysicalDeviceProperties2, API_VERSION }
@@ -12,7 +13,14 @@ const VENDOR_NONE: u32 = 0x10005 // software
 const TYPE_INTEGRATED: u32 = 1
 const TYPE_CPU: u32 = 4
 const DRIVER_PROPERTIES: u32 = 1000196000 // structure type
-const DRIVER_BYTES: u64 = 520 // name, details, version of the tests
+const DRIVER_BYTES: usize = 520 // name, details, version of the tests
+const VULKAN_1_1: u32 = 50
+const VULKAN_1_2: u32 = 52
+const VULKAN_1_3: u32 = 54
+const SUBGROUP: u32 = 1000094000
+const LANES: u32 = 8
+const STAGE_COMPUTE: u32 = 0x20
+const MAX_BYTES: u64 = 0x40000000
 
 fn put_text(at: u64, s: str) { rt.mem_copy(at, s.p as u64, s.n) }
 
@@ -32,11 +40,42 @@ fn vkGetPhysicalDeviceProperties(phys: u64, out: u64) {
         rt.st32(out, 4, TYPE_CPU)
         put_text(out + 20, "Nunatak (CPU)")
     }
-    let limits: [u32; 5] = [8192, 8192, 2048, 8192, 8192] // image sizes: 1D, 2D, 3D, cube, array layers
-    var i: usize = 0
-    while i < 5 {
-        rt.st32(out + 296, i, limits[i])
-        i = i + 1
+    vklimits.fill(out + 296)
+}
+
+fn name_driver(at: u64) {
+    rt.mem_set(at, 0 as u8, DRIVER_BYTES)
+    put_text(at + 4, "Nunatak")
+    if engine.present() { put_text(at + 260, "own shader compiler, i915") } else { put_text(at + 260, "software") }
+}
+
+// Structures with an unknown type stay untouched: their length is unknown.
+fn describe(at: u64) {
+    let kind: u32 = rt.ld32(at, 0)
+    if kind == DRIVER_PROPERTIES { name_driver(at + 16) }
+    if kind == SUBGROUP {
+        rt.mem_set(at + 16, 0 as u8, 16)
+        rt.st32(at, 4, LANES)
+        rt.st32(at, 5, STAGE_COMPUTE)
+    }
+    if kind == VULKAN_1_1 {
+        rt.mem_set(at + 16, 0 as u8, 96)
+        put_text(at + 16, "Nunatak") // device and driver id
+        put_text(at + 32, "Nunatak")
+        rt.st32(at + 64, 0, LANES)
+        rt.st32(at + 64, 1, STAGE_COMPUTE)
+        rt.st32(at + 96, 0, 1024) // descriptors of a set
+        rt.st64(at + 104, 0, MAX_BYTES)
+    }
+    if kind == VULKAN_1_2 {
+        rt.mem_set(at + 16, 0 as u8, 712)
+        name_driver(at + 16)
+    }
+    if kind == VULKAN_1_3 {
+        rt.mem_set(at + 16, 0 as u8, 200)
+        rt.st32(at, 4, LANES) // smallest and largest subgroup
+        rt.st32(at, 5, LANES)
+        rt.st64(at + 208, 0, MAX_BYTES)
     }
 }
 
@@ -45,11 +84,7 @@ fn vkGetPhysicalDeviceProperties2(phys: u64, out: u64) {
     vkGetPhysicalDeviceProperties(phys, out + 16)
     var next: u64 = rt.ld64(out, 1)
     while next != 0 {
-        if rt.ld32(next, 0) == DRIVER_PROPERTIES {
-            rt.mem_set(next + 16, 0 as u8, DRIVER_BYTES as usize)
-            put_text(next + 20, "Nunatak")
-            if engine.present() { put_text(next + 276, "own shader compiler, i915") } else { put_text(next + 276, "software") }
-        }
+        describe(next)
         next = rt.ld64(next, 1)
     }
 }

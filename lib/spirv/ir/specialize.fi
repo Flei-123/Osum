@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/specialize.fi -- turns specialization constants into plain ones, so nothing behind it has to know about them.
+//
+//     specialize.apply(words, count, info)        // changes the words in place; info: VkSpecializationInfo or 0
+//
+// Runs in front of parse.fi on untrusted words: it only follows ids and lengths it has checked. What it does not understand stays as it is
+// and is refused by the parser. Results that need fewer words are followed by OpNop.
+import std.rt
+import spirv.spv
+import gpu.ir.op
+import gpu.ir.scalar
+
+export { apply }
+
+const HEADER_WORDS: usize = 5
+const MAX_BOUND: u32 = 262144
+const DEC_SPEC_ID: u32 = 1
+const OP_EXTRACT: u32 = 81
+const OP_SMOD: u32 = 139
+const OP_NOT: u32 = 200
+const OP_NEGATE: u32 = 126
+const OP_UGREATER: u32 = 172 // followed by SGreater, UGreaterEqual, SGreaterEqual and the four with "less"
+const OP_SGREATEREQUAL: u32 = 175
+const MAP_ENTRY_BYTES: u64 = 16
+
+struct Pass {
+    words: u64,
+    n: usize,
+    info: u64,
+    bound: u32,
+    number: u64, // u32 [bound]: SpecId + 1
+    at: u64, // u32 [bound]: position of a constant whose value is known
+}
+
+fn w(s: *mut Pass, i: usize) -> u32 { return rt.ld32((*s).words, i) }
+fn put(s: *mut Pass, i: usize, x: u32) { rt.st32((*s).words, i, x) }
+fn head(code: u32, count: usize) -> u32 { return ((count as u32) << 16) | code }
+
+fn known(s: *mut Pass, id: u32) -> usize {
+    if id >= (*s).bound { return 0 }
+    return rt.ld32((*s).at, id as usize) as usize
+}
+
+fn is_scalar(s: *mut Pass, id: u32) -> bool {
+    let p: usize = known(s, id)
+    return p != 0 && w(s, p) & 0xFFFF != spv.OP_CONSTANTCOMPOSITE
+}
+
+// true and false are ~0 and 0, as in gpu.ir
+fn value_of(s: *mut Pass, id: u32) -> u32 {
+    let p: usize = known(s, id)
+    if p == 0 { return 0 }
+    let o: u32 = w(s, p) & 0xFFFF
+    if o == spv.OP_CONSTANT { return w(s, p + 3) }
+    if o == spv.OP_CONSTANTTRUE { return ~(0 as u32) }
+    return 0
+}
+
+// the value the application gives for a constant, or the one in the module
+fn chosen(s: *mut Pass, id: u32, usual: u32) -> u32 {
+    let number: u32 = rt.ld32((*s).number, id as usize)
+    if number == 0 || (*s).info == 0 { return usual }
+    let entries: u32 = rt.ld32((*s).info, 0)
+    let map: u64 = rt.ld64((*s).info, 1)
+    let bytes: u64 = rt.ld64((*s).info, 2)
+    var i: u32 = 0
+    while i < entries {
+        let e: u64 = map + (i as u64) * MAP_ENTRY_BYTES
+        let offset: u64 = rt.ld32(e, 1) as u64
+        if rt.ld32(e, 0) == number - 1 && rt.ld64(e, 1) == 4 && offset + 4 <= bytes {
+            var x: u32 = 0
+            rt.mem_copy((&x) as u64, rt.ld64((*s).info, 3) + offset, 4)
+            return x
+        }
+        i = i + 1
+    }
+    return usual
+}
+
+fn truth(yes: bool) -> u32 {
+    if yes { return 1 }
+    return 0
+}
+
+// the operation of gpu.ir that computes an OpSpecConstantOp of single numbers; 0 = none does
+fn code_of(o: u32) -> u32 {
+    if o == 128 { return op.OP_IADD }
+    if o == 130 { return op.OP_ISUB }
+    if o == 132 { return op.OP_IMUL }
+    if o == 134 { return op.OP_UDIV }
+    if o == 135 { return op.OP_SDIV }
+    if o == 137 { return op.OP_UREM }
+    if o == 138 { return op.OP_SREM }
+    if o == 164 { return op.OP_IEQ }
+    if o == 165 { return op.OP_INE }
+    if o == 166 { return op.OP_BOR }
+    if o == 167 { return op.OP_BAND }
+    if o == 168 { return op.OP_BNOT }
+    if o == 169 { return op.OP_SEL }
+    if o == 170 { return op.OP_IEQ }
+    if o == 171 { return op.OP_INE }
+    if o == 176 { return op.OP_ULT }
+    if o == 177 { return op.OP_ILT }
+    if o == 178 { return op.OP_ULE }
+    if o == 179 { return op.OP_ILE }
+    if o == 194 { return op.OP_SHR }
+    if o == 195 { return op.OP_SAR }
+    if o == 196 { return op.OP_SHL }
+    if o == 197 { return op.OP_OR }
+    if o == 198 { return op.OP_XOR }
+    if o == 199 { return op.OP_AND }
+    if o == 113 || o == 114 || o == 124 { return op.OP_BITI } // conversions between integers of one size, bit cast
+    return 0
+}
+
+// the same comparison with its operands exchanged: a > b is b < a
+fn mirrored(o: u32) -> u32 {
+    if o >= OP_UGREATER && o <= OP_SGREATEREQUAL { return o + 4 }
+    return 0
+}
+
+struct Result { ok: bool, x: u32 }
+
+fn calculate(o: u32, a: u32, b: u32, c: u32) -> Result {
+    if o == OP_NOT { return Result { ok: true, x: ~a } }
+    if o == OP_SMOD {
+        let rest: u32 = scalar.arith(op.OP_SREM, a, b, 0)
+        if rest != 0 && (rest ^ b) >> 31 != 0 { return Result { ok: true, x: rest +% b } } // the sign follows the divisor
+        return Result { ok: true, x: rest }
+    }
+    if o == OP_NEGATE { return Result { ok: true, x: 0 -% a } }
+    if mirrored(o) != 0 { return Result { ok: true, x: scalar.arith(code_of(mirrored(o)), b, a, 0) } }
+    let code: u32 = code_of(o)
+    if code == 0 { return Result { ok: false, x: 0 } }
+    return Result { ok: true, x: scalar.arith(code, a, b, c) }
+}
+
+fn remember(s: *mut Pass, p: usize) {
+    let id: u32 = w(s, p + 2)
+    if id < (*s).bound { rt.st32((*s).at, id as usize, p as u32) }
+}
+
+fn is_bool(s: *mut Pass, t: u32) -> bool {
+    var p: usize = HEADER_WORDS
+    while p < (*s).n {
+        let count: usize = (w(s, p) >> 16) as usize
+        if count == 2 && w(s, p) & 0xFFFF == spv.OP_TYPEBOOL && w(s, p + 1) == t { return true }
+        p = p + count
+    }
+    return false
+}
+
+fn write_scalar(s: *mut Pass, p: usize, count: usize, x: u32) {
+    var used: usize = 4
+    if is_bool(s, w(s, p + 1)) {
+        used = 3
+        if x != 0 { put(s, p, head(spv.OP_CONSTANTTRUE, 3)) } else { put(s, p, head(spv.OP_CONSTANTFALSE, 3)) }
+    } else {
+        put(s, p, head(spv.OP_CONSTANT, 4))
+        put(s, p + 3, x)
+    }
+    while used < count {
+        put(s, p + used, head(spv.OP_NOP, 1))
+        used = used + 1
+    }
+    remember(s, p)
+}
+
+// member of a composite constant that is itself a known constant
+fn extract(s: *mut Pass, composite: u32, index: u32) -> u32 {
+    let p: usize = known(s, composite)
+    if p == 0 || w(s, p) & 0xFFFF != spv.OP_CONSTANTCOMPOSITE || index as usize + 3 >= (w(s, p) >> 16) as usize { return 0 }
+    return w(s, p + 3 + index as usize)
+}
+
+fn operation(s: *mut Pass, p: usize, count: usize) {
+    if count < 5 { return }
+    let o: u32 = w(s, p + 3)
+    if o == OP_EXTRACT {
+        if count != 6 { return }
+        let member: u32 = extract(s, w(s, p + 4), w(s, p + 5))
+        if is_scalar(s, member) { write_scalar(s, p, count, value_of(s, member)) }
+        return
+    }
+    var value: [u32; 3] = [0, 0, 0]
+    if count > 7 { return }
+    var k: usize = 0
+    while k + 4 < count {
+        if !is_scalar(s, w(s, p + 4 + k)) { return }
+        value[k] = value_of(s, w(s, p + 4 + k))
+        k = k + 1
+    }
+    let r: Result = calculate(o, value[0], value[1], value[2])
+    if r.ok { write_scalar(s, p, count, r.x) }
+}
+
+fn constant(s: *mut Pass, p: usize, o: u32, count: usize) {
+    if count < 3 || w(s, p + 2) >= (*s).bound { return }
+    let id: u32 = w(s, p + 2)
+    if o == spv.OP_SPECCONSTANTTRUE || o == spv.OP_SPECCONSTANTFALSE {
+        var code: u32 = spv.OP_CONSTANTFALSE
+        if chosen(s, id, truth(o == spv.OP_SPECCONSTANTTRUE)) != 0 { code = spv.OP_CONSTANTTRUE }
+        put(s, p, head(code, count))
+        remember(s, p)
+    } else if o == spv.OP_SPECCONSTANT && count == 4 {
+        put(s, p, head(spv.OP_CONSTANT, count))
+        put(s, p + 3, chosen(s, id, w(s, p + 3)))
+        remember(s, p)
+    } else if o == spv.OP_SPECCONSTANTCOMPOSITE {
+        put(s, p, head(spv.OP_CONSTANTCOMPOSITE, count))
+        remember(s, p)
+    } else if o == spv.OP_SPECCONSTANTOP { operation(s, p, count) }
+    else if (o == spv.OP_CONSTANT && count == 4) || o == spv.OP_CONSTANTTRUE || o == spv.OP_CONSTANTFALSE || o == spv.OP_CONSTANTCOMPOSITE { remember(s, p) }
+}
+
+// Every length is checked before anything changes: false = the module ends inside an instruction.
+fn lengths_fit(s: *mut Pass) -> bool {
+    var p: usize = HEADER_WORDS
+    while p < (*s).n {
+        let count: usize = (w(s, p) >> 16) as usize
+        if count == 0 || count > (*s).n - p { return false }
+        p = p + count
+    }
+    return true
+}
+
+fn walk(s: *mut Pass) {
+    var p: usize = HEADER_WORDS
+    while p < (*s).n {
+        let count: usize = (w(s, p) >> 16) as usize
+        let o: u32 = w(s, p) & 0xFFFF
+        if o == spv.OP_FUNCTION { return }
+        if o == spv.OP_DECORATE && count == 4 && w(s, p + 2) == DEC_SPEC_ID && w(s, p + 1) < (*s).bound && w(s, p + 3) != 0xFFFFFFFF {
+            rt.st32((*s).number, w(s, p + 1) as usize, w(s, p + 3) + 1)
+        }
+        if o >= spv.OP_CONSTANTTRUE && o <= spv.OP_SPECCONSTANTOP { constant(s, p, o, count) }
+        p = p + count
+    }
+}
+
+fn apply(words: u64, n: usize, info: u64) {
+    if n <= HEADER_WORDS || rt.ld32(words, 3) == 0 || rt.ld32(words, 3) > MAX_BOUND { return }
+    var s: Pass = Pass { words: words, n: n, info: info, bound: rt.ld32(words, 3), number: 0, at: 0 }
+    if !lengths_fit(&s) { return }
+    let bytes: usize = s.bound as usize * 4
+    s.number = rt.heap_alloc(bytes)
+    s.at = rt.heap_alloc(bytes)
+    if s.number != 0 && s.at != 0 {
+        rt.mem_set(s.number, 0 as u8, bytes)
+        rt.mem_set(s.at, 0 as u8, bytes)
+        walk(&s)
+    }
+    if s.number != 0 { rt.heap_free(s.number, bytes) }
+    if s.at != 0 { rt.heap_free(s.at, bytes) }
+}

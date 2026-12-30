@@ -8,6 +8,7 @@ Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu
 | `state.fi` | translation state, id -> values, scopes |
 | `types.fi` | composite types as flat rows of scalars, interface slots, byte offsets |
 | `uses.fi` | finds ids used outside their own block |
+| `specialize.fi` | specialization constants become plain ones; runs in front of the parser |
 | `interface.fi` | interpolation of the fragment inputs |
 | `dynamic.fi` | finds variables indexed at run time |
 | `mem.fi` | variables, access chains, interface, buffers, image handles |
@@ -23,6 +24,6 @@ Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu
 - Buffers and textures: `set * 32 + binding` with set < 7; push constants are buffer 255.
 
 Not supported yet (reported as `F_UNSUPPORTED`): storage images, atomics, texture gradients and offsets, shadow samplers, arrays of
-textures, runtime array length, 16 and 64 bit types, specialization constants.
+textures, runtime array length, 16 and 64 bit types.
 
 Tests: `tools/spirv/ir/run.sh` (gate `spirvir`).

@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkdispatch.fi -- runs the workgroups of a compute shader, on the GPU or eight invocations at a time on the CPU.
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import vulkan.vkbind
+import vulkan.vkcmd
+import vulkan.vkkernel
+import vulkan.vkres
+import vulkan.intel.engine
+import vulkan.intel.kernels
+
+export { vkCmdDispatch, vkCmdDispatchBase, vkCmdDispatchIndirect, run }
+
+// interface slots of lib/spirv/ir
+const SLOTS: usize = 184
+const SLOT_COUNT: usize = 160 // of workgroups
+const SLOT_GROUP: usize = 164
+const SLOT_LOCAL: usize = 168
+const SLOT_GLOBAL: usize = 172
+const SLOT_INDEX: usize = 176
+
+#[export_c]
+fn vkCmdDispatch(cb: u64, x: u32, y: u32, z: u32) { vkCmdDispatchBase(cb, 0, 0, 0, x, y, z) }
+
+#[export_c]
+fn vkCmdDispatchBase(cb: u64, from_x: u32, from_y: u32, from_z: u32, x: u32, y: u32, z: u32) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_DISPATCH)
+    if r == 0 { return }
+    let words: [u32; 6] = [x, y, z, from_x, from_y, from_z]
+    rt.mem_copy(r + 8, (&words[0]) as u64, 24)
+}
+
+#[export_c]
+fn vkCmdDispatchIndirect(cb: u64, buffer: u64, offset: u64) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_DISPATCH)
+    if r == 0 { return }
+    rt.st64(r, 5, buffer)
+    rt.st64(r, 6, offset)
+}
+
+fn put(inputs: u64, slot: usize, lane: usize, x: u32) { rt.st32(inputs, slot * eval.LANES + lane, x) }
+
+fn describe_lane(inputs: u64, lane: usize, i: u32, local: *mut [u32; 3], groups: *mut [u32; 3], group: *mut [u32; 3]) {
+    let spot: [u32; 3] = [i % (*local)[0], i / (*local)[0] % (*local)[1], i / (*local)[0] / (*local)[1]]
+    var c: usize = 0
+    while c < 3 {
+        put(inputs, SLOT_COUNT + c, lane, (*groups)[c])
+        put(inputs, SLOT_GROUP + c, lane, (*group)[c])
+        put(inputs, SLOT_LOCAL + c, lane, spot[c])
+        put(inputs, SLOT_GLOBAL + c, lane, (*group)[c] *% (*local)[c] +% spot[c])
+        c = c + 1
+    }
+    put(inputs, SLOT_INDEX, lane, i)
+}
+
+fn run_group(k: *mut vkkernel.Kernel, env: *mut eval.Env, groups: *mut [u32; 3], group: *mut [u32; 3]) {
+    let total: u32 = (*k).local[0] * (*k).local[1] * (*k).local[2]
+    var i: u32 = 0
+    while i < total {
+        var lanes: u32 = 0
+        while (lanes as usize) < eval.LANES && i + lanes < total {
+            describe_lane((*env).inputs, lanes as usize, i + lanes, &(*k).local, groups, group)
+            lanes = lanes + 1
+        }
+        exec.run(&(*k).cpu, env, ((1 as u32) << lanes) - 1)
+        i = i + lanes
+    }
+}
+
+fn run_on_cpu(k: *mut vkkernel.Kernel, b: *mut vkbind.Bindings, groups: *mut [u32; 3], first: *mut [u32; 3]) {
+    let bytes: usize = SLOTS * eval.LANES * 4
+    let inputs: u64 = rt.heap_alloc(bytes)
+    if inputs == 0 { return }
+    var env: eval.Env = eval.env_new(inputs, 0)
+    env.buffers = (*b).table
+    env.nbuffers = vkbind.SLOTS
+    var n: u64 = 0
+    let total: u64 = ((*groups)[0] as u64) * ((*groups)[1] as u64) * ((*groups)[2] as u64)
+    while n < total {
+        let across: u64 = (*groups)[0] as u64
+        let down: u64 = (*groups)[1] as u64
+        var group: [u32; 3] = [(n % across) as u32 +% (*first)[0], (n / across % down) as u32 +% (*first)[1], (n / across / down) as u32 +% (*first)[2]]
+        run_group(k, &env, groups, &group)
+        n = n + 1
+    }
+    rt.heap_free(inputs, bytes)
+}
+
+fn groups_of(rec: u64) -> [u32; 3] {
+    var from: u64 = rec + 8
+    if rt.ld64(rec, 5) != 0 {
+        engine.finish() // the GPU may still be writing the numbers
+        from = vkres.buffer_at(rt.ld64(rec, 5))
+        if from == 0 { return [0, 0, 0] }
+        from = from + rt.ld64(rec, 6)
+    }
+    return [rt.ld32(from, 0), rt.ld32(from, 1), rt.ld32(from, 2)]
+}
+
+fn run(k: *mut vkkernel.Kernel, b: *mut vkbind.Bindings, rec: u64) {
+    if k as u64 == 0 { return }
+    var groups: [u32; 3] = groups_of(rec)
+    if groups[0] == 0 || groups[1] == 0 || groups[2] == 0 { return }
+    var first: [u32; 3] = [0, 0, 0]
+    if rt.ld64(rec, 5) == 0 { first = [rt.ld32(rec + 20, 0), rt.ld32(rec + 20, 1), rt.ld32(rec + 20, 2)] }
+    vkbind.refresh(b)
+    if (*k).on_gpu && kernels.run(&(*k).gpu, b, &(*k).local, &groups, &first) { return }
+    engine.finish()
+    if engine.cpu_may_draw() && (*k).on_cpu { run_on_cpu(k, b, &groups, &first) }
+}

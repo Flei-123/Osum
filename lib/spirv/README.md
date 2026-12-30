@@ -11,6 +11,7 @@ Reads SPIR-V modules. Whatever an application hands over is refused with an erro
 | `globals.fi` | types, constants, module variables |
 | `check.fi` | questions about types shared by all rules |
 | `operands.fi` `extinst.fi` | operand types per instruction, GLSL.std.450 |
+| `workgroup.fi` | size of the workgroups of a compute shader |
 | `cycles.fi` | ways back only to loop headers |
 | `ir/` | translation into `lib/gpu/ir` |
 
