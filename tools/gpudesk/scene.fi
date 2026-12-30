@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The window table of the kernel (ui/wm/wmcompose.fi `tab_publish`) as an ordered list of layers, and what of the
+// screen changed since the previous take. No GPU and no system call here: the host test runs the same code.
+
+import rect
+
+export { Layer, Scene, blank, plan, TABLE_WORDS, MAX_LAYERS, SHADOW_SPREAD, CORNER_RADIUS }
+
+const TABLE_WORDS: usize = 432
+const MAX_LAYERS: usize = 32
+const ROWS_WORD: usize = 2
+const FIRST_ROW: usize = 16
+const ROW_WORDS: usize = 12
+const DAMAGE_WORD: usize = 400
+const LOW32: u64 = 0xFFFFFFFF
+const HIDDEN_OR_PEEK: u64 = 257
+const SHADOW_BIT: u64 = 0x200000000
+const PIXEL_ALPHA_BIT: u64 = 0x1000000000000
+const SHADOW_SPREAD: i64 = 16
+const CORNER_RADIUS: u64 = 8
+const OPAQUE: u64 = 255
+
+struct Layer {
+    used: bool,
+    slot: usize,
+    window: u64, // the window id, for WM_BUFFD
+    order: u64,
+    picture: u64, // shared-memory object number: a new one means a new picture
+    pitch: u64, // bytes
+    body: rect.Rect, // where the picture lies on the screen
+    outer: rect.Rect, // body plus shadow
+    radius: u64,
+    opacity: u64,
+    alpha: bool, // the picture carries premultiplied alpha
+    shadow: bool,
+}
+
+struct Scene {
+    count: usize,
+    layers: [Layer; 32], // bottom first
+    before: [Layer; 32], // by slot, from the previous plan
+    started: bool,
+    damage: rect.Rect,
+}
+
+fn blank() -> Scene {
+    let l: Layer = Layer { used: false, slot: 0, window: 0, order: 0, picture: 0, pitch: 0, body: rect.none(), outer: rect.none(),
+        radius: 0, opacity: 0, alpha: false, shadow: false }
+    return Scene { count: 0, layers: [l; 32], before: [l; 32], started: false, damage: rect.none() }
+}
+
+// Words 2 and 3 of a row are signed positions, stored as two's complement.
+fn signed(v: u64) -> i64 {
+    return v as i64
+}
+
+fn opacity_of(word: u64) -> u64 {
+    let v: u64 = word & LOW32
+    if v == 0 || v > OPAQUE {
+        return OPAQUE
+    }
+    return v - 1
+}
+
+fn layer_of(table: &[u64; 432], row: usize) -> Layer {
+    let at: usize = FIRST_ROW + row * ROW_WORDS
+    let inset: u64 = (*table)[at + 8]
+    let flags: u64 = (*table)[at + 11]
+    let shadow: bool = (flags & SHADOW_BIT) != 0
+    let body: rect.Rect = rect.make(signed((*table)[at + 2]) + ((inset & LOW32) as i64),
+        signed((*table)[at + 3]) + ((inset >> 32) as i64), (*table)[at + 4] as i64, (*table)[at + 5] as i64)
+    var outer: rect.Rect = body
+    var radius: u64 = 0
+    if shadow {
+        outer = rect.grow(body, SHADOW_SPREAD)
+        radius = CORNER_RADIUS
+    }
+    let z: u64 = (*table)[at + 6]
+    return Layer { used: true, slot: ((*table)[at] >> 32) as usize, window: (*table)[at] & LOW32,
+        order: (((z >> 16) & 255) << 16) | (z & 0xFFFF), picture: (*table)[at + 9], pitch: (*table)[at + 10],
+        body: body, outer: outer, radius: radius, opacity: opacity_of(flags),
+        alpha: (flags & PIXEL_ALPHA_BIT) != 0, shadow: shadow }
+}
+
+fn visible(table: &[u64; 432], row: usize) -> bool {
+    let at: usize = FIRST_ROW + row * ROW_WORDS
+    let slot: u64 = (*table)[at] >> 32
+    return slot < (MAX_LAYERS as u64) && (*table)[at + 9] != 0 && ((*table)[at + 7] & HIDDEN_OR_PEEK) == 0
+        && (*table)[at + 4] != 0 && (*table)[at + 5] != 0
+}
+
+// Insertion keeps the list sorted by (layer, z); at most 32 entries.
+fn insert(s: *mut Scene, l: Layer) {
+    unsafe {
+        var i: usize = (*s).count
+        while i > 0 && (*s).layers[i - 1].order > l.order {
+            (*s).layers[i] = (*s).layers[i - 1]
+            i = i - 1
+        }
+        (*s).layers[i] = l
+        (*s).count = (*s).count + 1
+    }
+}
+
+// The damage words hold the box inside the picture: x0 | y0 << 16 | x1 << 32 | y1 << 48.
+fn content_damage(table: &[u64; 432], l: Layer) -> rect.Rect {
+    let word: u64 = (*table)[DAMAGE_WORD + l.slot]
+    let box: rect.Rect = rect.Rect { x0: (word & 0xFFFF) as i64, y0: ((word >> 16) & 0xFFFF) as i64,
+        x1: ((word >> 32) & 0xFFFF) as i64, y1: (word >> 48) as i64 }
+    if rect.empty(box) {
+        return rect.none()
+    }
+    return rect.clip(rect.shift(box, l.body.x0, l.body.y0), l.body)
+}
+
+fn moved(a: Layer, b: Layer) -> bool {
+    return !rect.same(a.outer, b.outer) || a.order != b.order || a.opacity != b.opacity || a.alpha != b.alpha
+        || a.shadow != b.shadow
+}
+
+fn slot_damage(table: &[u64; 432], old: Layer, new: Layer) -> rect.Rect {
+    if !old.used && !new.used {
+        return rect.none()
+    }
+    if !old.used {
+        return new.outer
+    }
+    if !new.used {
+        return old.outer
+    }
+    if moved(old, new) {
+        return rect.cover(old.outer, new.outer)
+    }
+    if old.picture != new.picture {
+        return new.body
+    }
+    return content_damage(table, new)
+}
+
+// Reads one take of the table. `screen` bounds the damage; the first plan damages all of it.
+fn plan(s: *mut Scene, table: &[u64; 432], screen: rect.Rect) {
+    unsafe {
+        var now: [Layer; 32] = (*s).before
+        var i: usize = 0
+        while i < MAX_LAYERS {
+            now[i].used = false
+            i = i + 1
+        }
+        (*s).count = 0
+        var rows: usize = (*table)[ROWS_WORD] as usize
+        if rows > MAX_LAYERS {
+            rows = MAX_LAYERS
+        }
+        var row: usize = 0
+        while row < rows {
+            if visible(table, row) {
+                let l: Layer = layer_of(table, row)
+                now[l.slot] = l
+                insert(s, l)
+            }
+            row = row + 1
+        }
+        var damage: rect.Rect = rect.none()
+        i = 0
+        while i < MAX_LAYERS {
+            damage = rect.cover(damage, slot_damage(table, (*s).before[i], now[i]))
+            i = i + 1
+        }
+        if !(*s).started {
+            damage = screen
+        }
+        (*s).started = true
+        (*s).before = now
+        (*s).damage = rect.clip(damage, screen)
+    }
+}

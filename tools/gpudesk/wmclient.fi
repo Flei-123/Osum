@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The compositor side of the kernel window manager: WM_COMP, the window table page and WM_BUFFD (sys/sys/sxnumwm.fi).
+
+export { attach, detach, wait, take, present, table_map, snapshot, picture_fd }
+
+const SYS_CLOSE: i64 = 3
+const SYS_MMAP: i64 = 9
+const WM_TABLE: i64 = 2142
+const WM_BUFFD: i64 = 2143
+const WM_COMP: i64 = 2144
+const CP_ATTACH: i64 = 0
+const CP_WAIT: i64 = 1
+const CP_PRESENT: i64 = 2
+const CP_DETACH: i64 = 4
+const CP_TAKE: i64 = 11
+const CP_F_OWN: i64 = 1
+const PAGE: i64 = 4096
+const PROT_READ: i64 = 1
+const MAP_SHARED: i64 = 1
+const SEQUENCE_WORD: u64 = 1
+const RETRIES: usize = 64
+
+fn call(number: i64, a: i64, b: i64, c: i64) -> i64 {
+    return syscall(number, a, b, c, 0, 0, 0)
+}
+
+// From here on the kernel paints nothing; it takes the screen back when this task dies or stops presenting.
+fn attach() -> bool {
+    return call(WM_COMP, CP_ATTACH, CP_F_OWN, 0) == 0
+}
+
+fn detach() {
+    let _r: i64 = call(WM_COMP, CP_DETACH, 0, 0)
+}
+
+// The newest frame number, `seen` again after `ms` without one; negative: not the compositor any more.
+fn wait(seen: i64, ms: i64) -> i64 {
+    return call(WM_COMP, CP_WAIT, seen, ms)
+}
+
+fn take() -> i64 {
+    return call(WM_COMP, CP_TAKE, 0, 0)
+}
+
+fn present() -> i64 {
+    return call(WM_COMP, CP_PRESENT, 0, 0)
+}
+
+// 0 = no table
+fn table_map() -> u64 {
+    let fd: i64 = call(WM_TABLE, 0, 0, 0)
+    if fd < 0 {
+        return 0
+    }
+    let at: i64 = syscall(SYS_MMAP, 0, PAGE, PROT_READ, MAP_SHARED, fd, 0)
+    let _c: i64 = call(SYS_CLOSE, fd, 0, 0)
+    if at < 0 {
+        return 0
+    }
+    return at as u64
+}
+
+fn word(page: u64, i: u64) -> u64 {
+    unsafe {
+        return __mmio_read64((page + i * 8) as *mut u64)
+    }
+}
+
+// The kernel writes the page under a sequence number (odd while writing): copy until one even number covers the copy.
+fn snapshot(page: u64, out: *mut [u64; 432]) -> bool {
+    var tries: usize = 0
+    while tries < RETRIES {
+        let before: u64 = word(page, SEQUENCE_WORD)
+        var i: usize = 0
+        while i < 432 {
+            unsafe {
+                (*out)[i] = word(page, i as u64)
+            }
+            i = i + 1
+        }
+        if (before & 1) == 0 && word(page, SEQUENCE_WORD) == before {
+            return true
+        }
+        tries = tries + 1
+    }
+    return false
+}
+
+// A writable descriptor of the window's picture (only the owning compositor gets one), negative on refusal.
+fn picture_fd(window: u64) -> i64 {
+    return call(WM_BUFFD, window as i64, 0, 0)
+}
