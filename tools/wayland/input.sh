@@ -389,6 +389,15 @@ note "$syms2"
     || bad "devtools keys: '$syms2', expected 'F12 Ctrl+I Ctrl+Tab'"
 has "$(grep -a 'depressed=5' "$TMPD/keys2.txt")" "depressed=5" "Ctrl+Shift+I carries Shift (xkb mask 1) and Ctrl (4)"
 
+# Enter with a modifier: the plain octet 13 lost it, so Shift+Enter sent the message instead of breaking the line
+mark
+keys shift-ret ctrl-ret ctrl-shift-ret shift-kp_enter ret
+since A ${M[A]} | grep -aE "^wlin\[A\]: (mods|key) " > "$TMPD/keys3.txt"
+enters=$(awk '/mods serial=/ { sub(/.*depressed=/, ""); m = $1 + 0 } /key=28 state=1/ { printf "%s%d", sep, m; sep = " " }' "$TMPD/keys3.txt")
+[ "$enters" = "1 4 5 1 0" ] \
+    && ok "Shift, Ctrl, Ctrl+Shift and Shift+keypad Enter keep their modifiers; the plain Enter after them has none" \
+    || bad "modifier masks at Enter: '$enters', expected '1 4 5 1 0'"
+
 echo "== 7. the clipboard =="
 # A copied at its first key press (the Shift of 'shift-a', serial of that key)
 sa=$(L A)
