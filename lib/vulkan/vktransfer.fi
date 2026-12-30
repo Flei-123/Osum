@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vktransfer.fi -- the less common copies: image to image, a few bytes out of the command buffer, clearing depth and stencil.
+import std.rt
+import vulkan.vkcmd
+import vulkan.vkimage
+import vulkan.vkobj
+import vulkan.vkres
+
+export { vkCmdUpdateBuffer, vkCmdCopyImage, vkCmdResolveImage, vkCmdClearDepthStencilImage, exec_update, exec_copy_image, exec_clear_depth_stencil }
+
+const CHUNK: u64 = 32 // bytes that fit into a record
+const REGION_BYTES: u64 = 68 // VkImageCopy and VkImageResolve
+
+fn pair(a: u32, b: u32) -> u64 { return a as u64 | ((b as u64) << 32) }
+fn low(x: u64) -> u64 { return x & 0xFFFFFFFF }
+fn high(x: u64) -> u64 { return x >> 32 }
+
+#[export_c]
+fn vkCmdUpdateBuffer(cb: u64, buffer: u64, offset: u64, bytes: u64, data: u64) {
+    var done: u64 = 0
+    while done < bytes {
+        let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_UPDATE)
+        if r == 0 { return }
+        var n: u64 = bytes - done
+        if n > CHUNK { n = CHUNK }
+        rt.st64(r, 1, buffer)
+        rt.st64(r, 2, offset + done)
+        rt.st64(r, 3, n)
+        rt.mem_copy(r + 32, data + done, n as usize)
+        done = done + n
+    }
+}
+
+fn exec_update(rec: u64) {
+    let buffer: u64 = rt.ld64(rec, 1)
+    let at: u64 = vkres.buffer_at(buffer)
+    if at == 0 || rt.ld64(rec, 2) + rt.ld64(rec, 3) > vkobj.obj_get(buffer, vkobj.K_BUFFER, 2) { return }
+    rt.mem_copy(at + rt.ld64(rec, 2), rec + 32, rt.ld64(rec, 3) as usize)
+}
+
+// record: source, target, x and y in the source, x and y in the target, size
+#[export_c]
+fn vkCmdCopyImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32, count: u32, regions: u64) {
+    var i: u32 = 0
+    while i < count {
+        let g: u64 = regions + (i as u64) * REGION_BYTES
+        let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_COPY_IMAGE)
+        if r == 0 { return }
+        rt.st64(r, 1, src)
+        rt.st64(r, 2, dst)
+        rt.st64(r, 3, pair(rt.ld32(g, 4), rt.ld32(g, 5)))
+        rt.st64(r, 4, pair(rt.ld32(g, 11), rt.ld32(g, 12)))
+        rt.st64(r, 5, pair(rt.ld32(g, 14), rt.ld32(g, 15)))
+        i = i + 1
+    }
+}
+
+// every image has one sample
+#[export_c]
+fn vkCmdResolveImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32, count: u32, regions: u64) {
+    vkCmdCopyImage(cb, src, src_layout, dst, dst_layout, count, regions)
+}
+
+fn is_inside(image: u64, corner: u64, size: u64) -> bool {
+    return vkimage.has_memory(image) && low(corner) + low(size) <= vkimage.width(image) && high(corner) + high(size) <= vkimage.height(image)
+}
+
+fn exec_copy_image(rec: u64) {
+    let src: u64 = rt.ld64(rec, 1)
+    let dst: u64 = rt.ld64(rec, 2)
+    let from: u64 = rt.ld64(rec, 3)
+    let to: u64 = rt.ld64(rec, 4)
+    let size: u64 = rt.ld64(rec, 5)
+    let pitch: u64 = low(size) * vkimage.bytes_per_pixel(vkimage.format(src))
+    if pitch == 0 || high(size) == 0 || !is_inside(src, from, size) || !is_inside(dst, to, size) { return }
+    if vkimage.bytes_per_pixel(vkimage.format(dst)) != vkimage.bytes_per_pixel(vkimage.format(src)) { return }
+    let bytes: usize = (pitch * high(size)) as usize
+    let rows: u64 = rt.heap_alloc(bytes)
+    if rows == 0 { return }
+    vkimage.transfer(src, low(from), high(from), low(size), high(size), rows, pitch, false)
+    vkimage.transfer(dst, low(to), high(to), low(size), high(size), rows, pitch, true)
+    rt.heap_free(rows, bytes)
+}
+
+// Images have one layer and one mipmap, and depth and stencil never share an image, so there is only one range to clear.
+#[export_c]
+fn vkCmdClearDepthStencilImage(cb: u64, image: u64, layout: u32, value: u64, count: u32, ranges: u64) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_CLEAR_DEPTH_STENCIL)
+    if r == 0 { return }
+    rt.st64(r, 1, image)
+    rt.st64(r, 2, rt.ld64(value, 0))
+}
+
+fn exec_clear_depth_stencil(rec: u64) {
+    let image: u64 = rt.ld64(rec, 1)
+    var word: u32 = low(rt.ld64(rec, 2)) as u32
+    if vkimage.format(image) == vkimage.S8_UINT { word = ((high(rt.ld64(rec, 2)) & 255) as u32) * 0x01010101 }
+    vkimage.fill(image, word)
+}

@@ -1,32 +1,37 @@
 // tools/vulkan/kernels.h -- pictures made by compute shaders: specialization constants, dispatches that depend on each other, draws between
 //   dispatches. Included by draw.c.
 
-typedef struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSet set; } Kernel;
+typedef struct { VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout sets; VkDescriptorSet set; } Kernel;
 
 static VkBufferView g_texels[3]; // the next kernel reads these at bindings 2, 3 and 4 if the first one is set
 
-static Kernel mkkernel(const char *name, const VkSpecializationInfo *constants, const Buf *out, const Buf *in)
+static Kernel build_kernel(const char *name, const VkSpecializationInfo *constants, const VkDescriptorSetLayoutBinding *b, uint32_t n)
 {
-    Kernel k;
-    VkDescriptorSetLayoutBinding b[5] = { { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 }, { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 },
-        { 2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 }, { 3, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 },
-        { 4, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 } };
-    VkDescriptorSetLayoutCreateInfo li = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = b };
-    VkDescriptorSetLayout dsl;
-    vkCreateDescriptorSetLayout(dev, &li, 0, &dsl);
+    Kernel k = { 0 };
+    VkDescriptorSetLayoutCreateInfo li = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = n, .pBindings = b };
+    vkCreateDescriptorSetLayout(dev, &li, 0, &k.sets);
     VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 };
-    VkPipelineLayoutCreateInfo pl = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr };
+    VkPipelineLayoutCreateInfo pl = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &k.sets, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr };
     vkCreatePipelineLayout(dev, &pl, 0, &k.layout);
     VkComputePipelineCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .flags = VK_PIPELINE_CREATE_DISPATCH_BASE_BIT, .layout = k.layout,
         .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = load_shader(name), .pName = "main", .pSpecializationInfo = constants } };
     char label[64];
     snprintf(label, sizeof label, "%s pipeline", name);
     check(label, vkCreateComputePipelines(dev, 0, 1, &ci, 0, &k.pipe) == VK_SUCCESS && k.pipe);
+    return k;
+}
+
+static Kernel mkkernel(const char *name, const VkSpecializationInfo *constants, const Buf *out, const Buf *in)
+{
+    const VkDescriptorSetLayoutBinding b[5] = { { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 }, { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 },
+        { 2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 }, { 3, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 },
+        { 4, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 } };
+    Kernel k = build_kernel(name, constants, b, 5);
     VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 }, { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 3 } };
     VkDescriptorPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = ps };
     VkDescriptorPool pool;
     vkCreateDescriptorPool(dev, &pi, 0, &pool);
-    VkDescriptorSetAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &dsl };
+    VkDescriptorSetAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &k.sets };
     vkAllocateDescriptorSets(dev, &ai, &k.set);
     VkDescriptorBufferInfo bi[2] = { { out->b, 0, VK_WHOLE_SIZE }, { in->b, 0, VK_WHOLE_SIZE } };
     VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = k.set, .descriptorCount = 2, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = bi };

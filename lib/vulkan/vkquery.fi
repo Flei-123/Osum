@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkquery.fi -- query pools: did a draw reach any pixel, and what time is it.
+import std.rt
+import std.time
+import vulkan.vkcmd
+import vulkan.vkmemory
+import vulkan.vkobj
+import vulkan.vkres
+import vulkan.intel.engine
+
+export {
+    vkCreateQueryPool, vkDestroyQueryPool, vkGetQueryPoolResults, vkResetQueryPool, vkCmdResetQueryPool, vkCmdBeginQuery, vkCmdEndQuery, vkCmdWriteTimestamp,
+    vkCmdWriteTimestamp2, vkCmdCopyQueryPoolResults, exec_query, exec_copy_results, note_seen,
+}
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_FEATURE_NOT_PRESENT: i32 = -8
+const VK_NOT_READY: i32 = 1
+const OCCLUSION: u32 = 0
+const TIMESTAMP: u32 = 2
+// VkQueryResultFlagBits
+const IN_64_BITS: u32 = 1
+const WAIT: u32 = 2
+const WITH_AVAILABILITY: u32 = 4
+const PARTIAL: u32 = 8
+// fields of the object
+const MEMORY: usize = 0 // device memory, because the GPU writes its counters itself
+const COUNT: usize = 1
+// words of a query; the result is SEEN + UNTIL - FROM
+const QUERY_BYTES: u64 = 32
+const SEEN: usize = 0 // 1 after a draw of the CPU, or the time
+const AVAILABLE: usize = 1
+const FROM: usize = 2 // the pixel counter of the GPU
+const UNTIL: usize = 3
+// what a record asks for
+const RESET: u64 = 0
+const BEGIN: u64 = 1
+const END: u64 = 2
+const NOW: u64 = 3
+
+fn query_at(pool: u64, number: u32) -> u64 {
+    let at: u64 = vkobj.obj_get(vkobj.obj_get(pool, vkobj.K_QUERIES, MEMORY), vkobj.K_MEMORY, 0)
+    if at == 0 || number as u64 >= vkobj.obj_get(pool, vkobj.K_QUERIES, COUNT) { return 0 }
+    return at + (number as u64) * QUERY_BYTES
+}
+
+#[export_c]
+fn vkCreateQueryPool(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let kind: u32 = rt.ld32(info, 5)
+    if kind != OCCLUSION && kind != TIMESTAMP { return VK_FEATURE_NOT_PRESENT }
+    let count: u64 = rt.ld32(info, 6) as u64
+    let mem: u64 = vkmemory.memory_new(count * QUERY_BYTES)
+    if mem == 0 { return VK_OUT_OF_HOST_MEMORY }
+    let h: u64 = vkobj.obj_new(vkobj.K_QUERIES)
+    if h == 0 {
+        vkmemory.memory_free(mem)
+        return VK_OUT_OF_HOST_MEMORY
+    }
+    vkobj.obj_set(h, vkobj.K_QUERIES, MEMORY, mem)
+    vkobj.obj_set(h, vkobj.K_QUERIES, COUNT, count)
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyQueryPool(dev: u64, pool: u64, alloc: u64) {
+    let mem: u64 = vkobj.obj_get(pool, vkobj.K_QUERIES, MEMORY)
+    if mem != 0 { vkmemory.memory_free(mem) }
+    vkobj.obj_free(pool, vkobj.K_QUERIES)
+}
+
+#[export_c]
+fn vkResetQueryPool(dev: u64, pool: u64, first: u32, count: u32) {
+    var i: u32 = 0
+    while i < count {
+        let q: u64 = query_at(pool, first + i)
+        if q != 0 { rt.mem_set(q, 0 as u8, QUERY_BYTES as usize) }
+        i = i + 1
+    }
+}
+
+// ---- results
+
+fn wait_for(q: u64) {
+    while rt.ld64(q, AVAILABLE) == 0 { time.sleep_ms(1) } // another thread still has to submit it
+}
+
+fn put_number(at: u64, k: usize, x: u64, wide: bool) {
+    if wide { rt.st64(at, k, x) } else { rt.st32(at, k, (x & 0xFFFFFFFF) as u32) }
+}
+
+// false = not available
+fn write_result(q: u64, at: u64, flags: u32) -> bool {
+    let wide: bool = flags & IN_64_BITS != 0
+    let there: bool = rt.ld64(q, AVAILABLE) != 0
+    if there || flags & PARTIAL != 0 {
+        var x: u64 = rt.ld64(q, SEEN)
+        if there { x = x + (rt.ld64(q, UNTIL) -% rt.ld64(q, FROM)) }
+        put_number(at, 0, x, wide)
+    }
+    if flags & WITH_AVAILABILITY != 0 { put_number(at, 1, there as u64, wide) }
+    return there
+}
+
+fn write_results(pool: u64, first: u32, count: u32, at: u64, stride: u64, flags: u32) -> bool {
+    var all: bool = true
+    var i: u32 = 0
+    while i < count {
+        let q: u64 = query_at(pool, first + i)
+        if q != 0 {
+            if flags & WAIT != 0 { wait_for(q) }
+            if !write_result(q, at + (i as u64) * stride, flags) { all = false }
+        }
+        i = i + 1
+    }
+    return all
+}
+
+#[export_c]
+fn vkGetQueryPoolResults(dev: u64, pool: u64, first: u32, count: u32, bytes: u64, at: u64, stride: u64, flags: u32) -> i32 {
+    if write_results(pool, first, count, at, stride, flags) { return 0 }
+    return VK_NOT_READY
+}
+
+// ---- commands
+
+// record: pool, first query, how many, what
+fn put(cb: u64, pool: u64, first: u32, count: u32, what: u64) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_QUERY)
+    if r == 0 { return }
+    rt.st64(r, 1, pool)
+    rt.st64(r, 2, first as u64)
+    rt.st64(r, 3, count as u64)
+    rt.st64(r, 4, what)
+}
+
+#[export_c]
+fn vkCmdResetQueryPool(cb: u64, pool: u64, first: u32, count: u32) { put(cb, pool, first, count, RESET) }
+#[export_c]
+fn vkCmdBeginQuery(cb: u64, pool: u64, query: u32, flags: u32) { put(cb, pool, query, 1, BEGIN) }
+#[export_c]
+fn vkCmdEndQuery(cb: u64, pool: u64, query: u32) { put(cb, pool, query, 1, END) }
+#[export_c]
+fn vkCmdWriteTimestamp(cb: u64, stage: u32, pool: u64, query: u32) { put(cb, pool, query, 1, NOW) }
+#[export_c]
+fn vkCmdWriteTimestamp2(cb: u64, stage: u64, pool: u64, query: u32) { put(cb, pool, query, 1, NOW) }
+
+fn begin(q: u64) {
+    rt.mem_set(q, 0 as u8, QUERY_BYTES as usize)
+    engine.count_pixels(q + (FROM * 8) as u64)
+}
+
+// Returns the query that counts from now on, 0 = none. The end is a command of the same job, so a result is complete once the job is.
+fn exec_query(rec: u64, running: u64) -> u64 {
+    let what: u64 = rt.ld64(rec, 4)
+    let first: u32 = rt.ld64(rec, 2) as u32
+    let q: u64 = query_at(rt.ld64(rec, 1), first)
+    if q == 0 { return running }
+    if what == BEGIN {
+        begin(q)
+        return q
+    }
+    if what == END { engine.count_pixels(q + (UNTIL * 8) as u64) } else { engine.finish() }
+    if what == RESET { vkResetQueryPool(0, rt.ld64(rec, 1), first, rt.ld64(rec, 3) as u32) } else { rt.st64(q, AVAILABLE, 1) }
+    if what == NOW { rt.st64(q, SEEN, time.monotonic_ns()) }
+    if what == END { return 0 }
+    return running
+}
+
+// the CPU has drawn a pixel; without a precise count any number but 0 is right
+fn note_seen(query: u64) { rt.st64(query, SEEN, 1) }
+
+// record: pool, first and count, buffer, offset, stride, flags
+#[export_c]
+fn vkCmdCopyQueryPoolResults(cb: u64, pool: u64, first: u32, count: u32, buffer: u64, offset: u64, stride: u64, flags: u32) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_COPY_RESULTS)
+    if r == 0 { return }
+    let words: [u64; 6] = [pool, first as u64 | ((count as u64) << 32), buffer, offset, stride, flags as u64]
+    rt.mem_copy(r + 8, (&words[0]) as u64, 48)
+}
+
+fn exec_copy_results(rec: u64) {
+    let buffer: u64 = rt.ld64(rec, 3)
+    let count: u64 = rt.ld64(rec, 2) >> 32
+    let last: u64 = rt.ld64(rec, 4) + (count - 1) * rt.ld64(rec, 5)
+    if count == 0 || vkres.buffer_at(buffer) == 0 || last + 4 > vkobj.obj_get(buffer, vkobj.K_BUFFER, 2) { return }
+    let flags: u32 = (rt.ld64(rec, 6) as u32) & ~WAIT // whatever could be waited for has run before this command
+    write_results(rt.ld64(rec, 1), (rt.ld64(rec, 2) & 0xFFFFFFFF) as u32, count as u32, vkres.buffer_at(buffer) + rt.ld64(rec, 4), rt.ld64(rec, 5), flags)
+}

@@ -19,7 +19,7 @@ for s in tools/spirv/ir/shaders/*.frag "$T"/random/*.frag; do
 done
 for s in tools/spirv/ir/shaders/*.spvasm; do
     b=$(basename "$s" .spvasm)
-    spirv-as "$s" -o "$T/$b.spv" && spirv-val "$T/$b.spv" || { echo "FAIL  spirv-as $b"; rc=1; }
+    spirv-as --target-env spv1.3 "$s" -o "$T/$b.spv" && spirv-val "$T/$b.spv" || { echo "FAIL  spirv-as $b"; rc=1; }
 done
 timeout 60 "$T/run" "$T"/*.spv || { echo "FAIL  shaders"; rc=1; }
 mutant() { # <name> <file> <sed expression>
@@ -38,5 +38,11 @@ mutant rowmajor types.fi 's/if l.row_major { l.step = l.matrix_stride }//'
 mutant fallthrough flow.fi 's/if target != otherwise && !switch.seen_before(m, p, k)/if target != otherwise/'
 mutant dynamic dynamic.fi 's/if mark(f, arg) { changed = true }//'
 mutant specialized specialize.fi 's/if o == 135 { return op.OP_SDIV }/if o == 135 { return op.OP_UDIV }/'
+mutant carry wide.fi 's/a, b), a))$/a, b), prog.iconst(p, 0)))/'
+mutant signed_high wide.fi 's/unsigned, if_negative(p, a, b)/unsigned, if_negative(p, b, b)/'
+mutant condition uses.fi 's/var k: usize = 1 /var k: usize = 2 /'
+mutant length length.fi 's/OP_UMAX, bytes, first), first)/OP_UMAX, bytes, first), prog.iconst(p, 0))/'
+mutant same_label flow.fi 's/if yes.to == no.to { follow(f, yes, merge) }/if yes.to == no.to { go(f, yes, merge) }/'
+mutant past_end mem.fi 's/    return n - 1$/    return i/'
 mutant half pack.fi 's/prog.iconst(p, 0xFFF)/prog.iconst(p, 0x1000)/'
 exit $rc

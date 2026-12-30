@@ -2,8 +2,16 @@
 import std.rt
 import vulkan.vkobj
 
-export { vkCreateCommandPool, vkDestroyCommandPool, vkResetCommandPool, vkAllocateCommandBuffers, vkFreeCommandBuffers, vkBeginCommandBuffer, vkEndCommandBuffer, vkResetCommandBuffer, vkCmdClearColorImage, vkCmdCopyBuffer, vkCmdCopyImageToBuffer, vkCmdCopyBufferToImage, vkCmdFillBuffer, vkCmdPipelineBarrier, OP_CLEAR, OP_COPY_BUFFER, OP_IMAGE_TO_BUFFER, OP_BUFFER_TO_IMAGE, OP_FILL, OP_BEGIN_RENDERING, OP_END_RENDERING, OP_BIND_PIPELINE, OP_BIND_VERTEX, OP_BIND_INDEX, OP_BIND_SET, OP_PUSH, OP_VIEWPORT, OP_SCISSOR, OP_DRAW, OP_DRAW_INDEXED, OP_BEGIN_STENCIL, OP_CLEAR_ATT, OP_BLIT, OP_DISPATCH, OP_BARRIER, CMD_WORDS, F_LIST, F_COUNT, F_CAP, F_OVERFLOW, rec_new }
+export {
+    vkCreateCommandPool, vkDestroyCommandPool, vkResetCommandPool, vkAllocateCommandBuffers, vkFreeCommandBuffers, vkBeginCommandBuffer, vkEndCommandBuffer,
+    vkResetCommandBuffer, vkCmdClearColorImage, vkCmdCopyBuffer, vkCmdCopyImageToBuffer, vkCmdCopyBufferToImage, vkCmdFillBuffer, vkCmdPipelineBarrier,
+    OP_CLEAR, OP_COPY_BUFFER, OP_IMAGE_TO_BUFFER, OP_BUFFER_TO_IMAGE, OP_FILL, OP_STATE, OP_EXECUTE, OP_DRAW_INDIRECT, OP_QUERY, OP_COPY_RESULTS, OP_EVENT, OP_UPDATE, OP_COPY_IMAGE,
+    OP_CLEAR_DEPTH_STENCIL, OP_BEGIN_RENDERING, OP_END_RENDERING, OP_BIND_PIPELINE, OP_BIND_VERTEX, OP_BIND_INDEX, OP_BIND_SET, OP_PUSH, OP_VIEWPORT,
+    OP_SCISSOR, OP_DRAW, OP_DRAW_INDEXED, OP_BEGIN_STENCIL, OP_CLEAR_ATT, OP_BLIT, OP_DISPATCH, OP_BARRIER, CMD_WORDS, F_LIST, F_COUNT, F_CAP, F_OVERFLOW,
+    rec_new,
+}
 
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const OP_CLEAR: u64 = 1
 const OP_COPY_BUFFER: u64 = 2
 const OP_IMAGE_TO_BUFFER: u64 = 3
@@ -25,6 +33,15 @@ const OP_CLEAR_ATT: u64 = 18
 const OP_BLIT: u64 = 19
 const OP_DISPATCH: u64 = 20
 const OP_BARRIER: u64 = 21
+const OP_STATE: u64 = 22
+const OP_EXECUTE: u64 = 23
+const OP_DRAW_INDIRECT: u64 = 24
+const OP_QUERY: u64 = 25
+const OP_EVENT: u64 = 26 // from here on everything touches memory with the CPU
+const OP_UPDATE: u64 = 27
+const OP_COPY_IMAGE: u64 = 28
+const OP_CLEAR_DEPTH_STENCIL: u64 = 29
+const OP_COPY_RESULTS: u64 = 30
 const CMD_WORDS: usize = 8
 const CMD_START: usize = 1024
 const CMD_LIMIT: usize = 1048576
@@ -32,6 +49,10 @@ const F_LIST: usize = 0
 const F_COUNT: usize = 1
 const F_CAP: usize = 2
 const F_OVERFLOW: usize = 3
+const F_POOL: usize = 4
+const F_NEXT: usize = 5
+const F_BEFORE: usize = 6
+const POOL_FIRST: usize = 0
 
 #[export_c]
 fn vkCreateCommandPool(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
@@ -41,44 +62,85 @@ fn vkCreateCommandPool(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     return 0
 }
 
+fn cb_field(cb: u64, k: usize) -> u64 { return vkobj.obj_get(cb, vkobj.K_CMDBUF, k) }
+
+fn unlink(cb: u64) {
+    let next: u64 = cb_field(cb, F_NEXT)
+    let before: u64 = cb_field(cb, F_BEFORE)
+    if next != 0 { vkobj.obj_set(next, vkobj.K_CMDBUF, F_BEFORE, before) }
+    if before != 0 { vkobj.obj_set(before, vkobj.K_CMDBUF, F_NEXT, next) } else { vkobj.obj_set(cb_field(cb, F_POOL), vkobj.K_POOL, POOL_FIRST, next) }
+}
+
+fn free_one(cb: u64) {
+    if vkobj.obj_addr(cb, vkobj.K_CMDBUF) == 0 { return }
+    unlink(cb)
+    if cb_field(cb, F_LIST) != 0 { rt.heap_free(cb_field(cb, F_LIST), (cb_field(cb, F_CAP) as usize) * CMD_WORDS * 8) }
+    vkobj.obj_free(cb, vkobj.K_CMDBUF)
+}
+
+// 0 = no memory
+fn new_one(pool: u64) -> u64 {
+    let h: u64 = vkobj.obj_new(vkobj.K_CMDBUF)
+    if h == 0 { return 0 }
+    let first: u64 = vkobj.obj_get(pool, vkobj.K_POOL, POOL_FIRST)
+    vkobj.obj_set(h, vkobj.K_CMDBUF, F_POOL, pool)
+    vkobj.obj_set(h, vkobj.K_CMDBUF, F_NEXT, first)
+    if first != 0 { vkobj.obj_set(first, vkobj.K_CMDBUF, F_BEFORE, h) }
+    vkobj.obj_set(pool, vkobj.K_POOL, POOL_FIRST, h)
+    let list: u64 = rt.heap_alloc(CMD_START * CMD_WORDS * 8)
+    if list == 0 {
+        free_one(h)
+        return 0
+    }
+    vkobj.obj_set(h, vkobj.K_CMDBUF, F_LIST, list)
+    vkobj.obj_set(h, vkobj.K_CMDBUF, F_CAP, CMD_START as u64)
+    return h
+}
+
 #[export_c]
 fn vkDestroyCommandPool(dev: u64, pool: u64, alloc: u64) {
+    var cb: u64 = vkobj.obj_get(pool, vkobj.K_POOL, POOL_FIRST)
+    while cb != 0 {
+        free_one(cb)
+        cb = vkobj.obj_get(pool, vkobj.K_POOL, POOL_FIRST)
+    }
     vkobj.obj_free(pool, vkobj.K_POOL)
 }
 
 #[export_c]
 fn vkResetCommandPool(dev: u64, pool: u64, flags: u32) -> i32 {
-    return 0
-}
-
-#[export_c]
-fn vkAllocateCommandBuffers(dev: u64, info: u64, out: u64) -> i32 {
-    let n: u32 = rt.ld32(info + 28 as u64, 0)
-    var i: u32 = 0 as u32
-    while i < n {
-        let h: u64 = vkobj.obj_new(vkobj.K_CMDBUF)
-        if h == 0 as u64 { return -1 }
-        let list: u64 = rt.heap_alloc(CMD_START * CMD_WORDS * 8)
-        if list == 0 as u64 { return -1 }
-        vkobj.obj_set(h, vkobj.K_CMDBUF, F_LIST, list)
-        vkobj.obj_set(h, vkobj.K_CMDBUF, F_CAP, CMD_START as u64)
-        rt.st64(out, i as usize, h)
-        i = i + 1 as u32
+    var cb: u64 = vkobj.obj_get(pool, vkobj.K_POOL, POOL_FIRST)
+    while cb != 0 {
+        vkResetCommandBuffer(cb, flags)
+        cb = cb_field(cb, F_NEXT)
     }
     return 0
 }
 
 #[export_c]
 fn vkFreeCommandBuffers(dev: u64, pool: u64, count: u32, bufs: u64) {
-    var i: u32 = 0 as u32
+    var i: u32 = 0
     while i < count {
-        let h: u64 = rt.ld64(bufs, i as usize)
-        let list: u64 = vkobj.obj_get(h, vkobj.K_CMDBUF, F_LIST)
-        let cap: u64 = vkobj.obj_get(h, vkobj.K_CMDBUF, F_CAP)
-        if list != 0 as u64 { rt.heap_free(list, (cap as usize) * CMD_WORDS * 8) }
-        vkobj.obj_free(h, vkobj.K_CMDBUF)
-        i = i + 1 as u32
+        free_one(rt.ld64(bufs, i as usize))
+        i = i + 1
     }
+}
+
+#[export_c]
+fn vkAllocateCommandBuffers(dev: u64, info: u64, out: u64) -> i32 {
+    let n: u32 = rt.ld32(info + 28, 0)
+    var i: u32 = 0
+    while i < n {
+        let cb: u64 = new_one(rt.ld64(info, 2))
+        rt.st64(out, i as usize, cb)
+        if cb == 0 { // all or nothing
+            vkFreeCommandBuffers(dev, 0, i, out)
+            rt.mem_set(out, 0 as u8, (n as usize) * 8)
+            return VK_OUT_OF_HOST_MEMORY
+        }
+        i = i + 1
+    }
+    return 0
 }
 
 #[export_c]

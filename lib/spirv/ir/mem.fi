@@ -13,16 +13,18 @@ import spirv.ir.dynamic
 import gpu.ir.op
 import gpu.ir.prog
 
-export { open_globals, open_local, flush_outputs, load, store, store_component, handle, Handle, slot_of, SLOT_PUSH }
+export { open_globals, open_local, flush_outputs, load, store, copy, store_component, handle, Handle, slot_of, SLOT_PUSH, SLOT_NUMBERS, Ptr, resolve, resource_slot }
 
 const SC_STORAGE: u32 = 12
 const SLOT_PUSH: u32 = 255
+const SLOT_NUMBERS: u32 = 252 // a word for every slot: bytes of a storage buffer, or log2 of the bytes of a pixel of a buffer view
 const M_VARS: u32 = 1 // one variable per leaf
 const M_ARRAY: u32 = 2 // one indexable array of integers
 const M_INPUT: u32 = 3 // read straight from the interface
 
 struct Ptr {
     root: u32, // variable id
+    element: u32, // of an array of buffers or images, each of which has its own slot
     ty: u32, // pointee
     leaf: u32, // first leaf (variables, interface)
     mem: types.MemLayout, // first byte (buffers)
@@ -77,7 +79,7 @@ fn slot_of(f: *mut state.Fe, id: u32, t: u32, leaf: u32) -> u32 {
     let m: *mut parse.Module = (*f).m
     var at: u32 = types.NOWHERE
     if parse.builtin_of(m, id) != 0 { at = built_in(parse.builtin_of(m, id) - 1, leaf) }
-    else if parse.loc_of(m, id) != 0 { at = located((parse.loc_of(m, id) - 1) *% 4, types.io_slot(m, (*f).leaf, t, leaf)) }
+    else if parse.loc_of(m, id) != 0 { at = located(first_slot(parse.loc_of(m, id) - 1, layout.decoration(m, id, spv.DEC_COMPONENT)), types.io_slot(m, (*f).leaf, t, leaf)) }
     else if parse.def_op(m, t) == spv.OP_TYPESTRUCT { at = member_slot(f, t, leaf) }
     if at == types.NOWHERE { state.fail(f, state.F_INTERFACE) }
     return at
@@ -87,6 +89,12 @@ fn built_in(b: u32, leaf: u32) -> u32 {
     let s: u32 = types.builtin_slot(b)
     if s == types.NOWHERE || leaf >= 8 { return types.NOWHERE }
     return s + leaf
+}
+
+// several variables may share a location and take a part of its four components each
+fn first_slot(location: u32, component: u32) -> u32 {
+    if component == layout.NONE { return location *% 4 }
+    return location *% 4 +% (component & 3)
 }
 
 fn located(first: u32, rel: u32) -> u32 {
@@ -107,7 +115,7 @@ fn member_slot(f: *mut state.Fe, t: u32, leaf: u32) -> u32 {
     if b != layout.NONE { return built_in(b, rest) }
     let loc: u32 = layout.member_dec(m, t, i, spv.DEC_LOCATION)
     if loc == layout.NONE { return types.NOWHERE }
-    return located(loc *% 4, types.io_slot(m, (*f).leaf, types.member(m, t, i), rest))
+    return located(first_slot(loc, layout.member_dec(m, t, i, spv.DEC_COMPONENT)), types.io_slot(m, (*f).leaf, types.member(m, t, i), rest))
 }
 
 fn read_input(f: *mut state.Fe, id: u32, t: u32, leaf: u32) -> u32 {
@@ -200,11 +208,31 @@ fn scaled(f: *mut state.Fe, r: *mut Ptr, ix: u32, unit: u32) {
     else { (*r).index = prog.bin((*f).p, op.OP_IADD, (*r).index, part) }
 }
 
+// Outermost arrays of these classes hold resources; arrays inside of a buffer are behind its structure.
+fn is_resource_array(f: *mut state.Fe, r: *mut Ptr) -> bool {
+    let class: u32 = class_of(f, (*r).root)
+    if class != spv.SC_UNIFORM && class != SC_STORAGE && class != spv.SC_UNIFORMCONSTANT { return false }
+    return parse.def_op((*f).m, (*r).ty) == spv.OP_TYPEARRAY && (*r).ty == parse.ptr_pointee((*f).m, state.type_id(f, (*r).root))
+}
+
+// a constant index past the end would reach the neighbours
+fn inside(m: *mut parse.Module, t: u32, i: u32) -> u32 {
+    let n: u32 = types.members(m, t)
+    if n == 0 || i < n { return i }
+    return n - 1
+}
+
 fn select(f: *mut state.Fe, r: *mut Ptr, ix: u32, buffer: bool) {
     let m: *mut parse.Module = (*f).m
     let t: u32 = (*r).ty
+    if is_resource_array(f, r) {
+        if parse.def_op(m, ix) != spv.OP_CONSTANT { state.fail(f, state.F_UNSUPPORTED) } // no feature promises an index known at run time
+        (*r).element = inside(m, t, parse.const_word(m, ix))
+        (*r).ty = types.member(m, t, 0)
+        return
+    }
     var i: u32 = 0
-    if parse.def_op(m, ix) == spv.OP_CONSTANT { i = parse.const_word(m, ix) }
+    if parse.def_op(m, ix) == spv.OP_CONSTANT { i = inside(m, t, parse.const_word(m, ix)) }
     else if buffer { scaled(f, r, ix, types.stride(m, t, (*r).mem)) }
     else { scaled(f, r, ix, state.tab((*f).leaf, types.member(m, t, 0))) }
     if buffer { (*r).mem = types.enter(m, t, i, (*r).mem) }
@@ -227,14 +255,16 @@ fn resolve(f: *mut state.Fe, id0: u32) -> Ptr {
         }
         return r
     }
+    if parse.def_op(m, id) == spv.OP_COPYOBJECT { return resolve(f, parse.w32(m, parse.def_pos(m, id) + 3)) }
     if parse.def_op(m, id) != spv.OP_VARIABLE { state.fail(f, state.F_UNSUPPORTED) }
     return Ptr {
-        root: id, ty: parse.ptr_pointee(m, state.type_id(f, id)), leaf: 0,
+        root: id, element: 0, ty: parse.ptr_pointee(m, state.type_id(f, id)), leaf: 0,
         mem: types.MemLayout { at: 0, matrix_stride: 16, row_major: false, step: 4 }, index: op.NONE,
     }
 }
 
-fn resource_slot(f: *mut state.Fe, id: u32) -> u32 {
+fn resource_slot(f: *mut state.Fe, r: *mut Ptr) -> u32 {
+    let id: u32 = (*r).root
     let m: *mut parse.Module = (*f).m
     if class_of(f, id) == spv.SC_PUSHCONSTANT { return SLOT_PUSH }
     let set: u32 = parse.dset_of(m, id)
@@ -244,14 +274,21 @@ fn resource_slot(f: *mut state.Fe, id: u32) -> u32 {
         state.fail(f, state.F_INTERFACE)
         return 0
     }
-    return (set - 1) * 32 + binding - 1
+    var slot: u32 = binding - 1
+    if (*f).slots != 0 { slot = rt.ld8((*f).slots, ((set - 1) * 32 + slot) as usize) as u32 }
+    slot = slot +% (*r).element
+    if slot >= 32 {
+        state.fail(f, state.F_INTERFACE)
+        return 0
+    }
+    return (set - 1) * 32 + slot
 }
 
 fn load_leaf(f: *mut state.Fe, r: *mut Ptr, c: u32) -> u32 {
     let kind: u32 = state.kind_of(f, (*r).ty, c)
     if in_buffer(class_of(f, (*r).root)) {
         let at: u32 = plus((*f).p, (*r).index, types.leaf_byte((*f).m, (*f).leaf, (*r).ty, c, (*r).mem))
-        return prog.ldbuf((*f).p, kind, resource_slot(f, (*r).root), at)
+        return prog.ldbuf((*f).p, kind, resource_slot(f, r), at)
     }
     let mode: u32 = state.tab((*f).store, (*r).root)
     let all: u32 = parse.ptr_pointee((*f).m, state.type_id(f, (*r).root))
@@ -278,7 +315,7 @@ fn store_leaf(f: *mut state.Fe, r: *mut Ptr, c: u32, v: u32) {
     let class: u32 = class_of(f, (*r).root)
     if in_buffer(class) {
         let at: u32 = plus((*f).p, (*r).index, types.leaf_byte((*f).m, (*f).leaf, (*r).ty, c, (*r).mem))
-        prog.stbuf((*f).p, resource_slot(f, (*r).root), at, v)
+        prog.stbuf((*f).p, resource_slot(f, r), at, v)
         return
     }
     let mode: u32 = state.tab((*f).store, (*r).root)
@@ -306,6 +343,17 @@ fn store(f: *mut state.Fe, ptr: u32, value: u32) {
     }
 }
 
+fn copy(f: *mut state.Fe, to: u32, from: u32) {
+    var r: Ptr = resolve(f, from)
+    var w: Ptr = resolve(f, to)
+    let n: u32 = state.leaves(f, r.ty)
+    var c: u32 = 0
+    while c < n && (*f).err == 0 {
+        store_leaf(f, &w, c, load_leaf(f, &r, c))
+        c = c + 1
+    }
+}
+
 fn store_component(f: *mut state.Fe, ptr: u32, c: u32, v: u32) {
     var r: Ptr = resolve(f, ptr)
     store_leaf(f, &r, c, v)
@@ -315,20 +363,21 @@ fn store_component(f: *mut state.Fe, ptr: u32, c: u32, v: u32) {
 
 struct Handle { image: u32, sampler: u32 }
 
-fn handle(f: *mut state.Fe, id: u32) -> Handle {
+fn handle(f: *mut state.Fe, id0: u32) -> Handle {
     let m: *mut parse.Module = (*f).m
+    let id: u32 = param_root(f, id0)
     let p: usize = parse.def_pos(m, id)
     let o: u32 = parse.def_op(m, id)
     if o == spv.OP_SAMPLEDIMAGE {
         return Handle { image: handle(f, parse.w32(m, p + 3)).image, sampler: handle(f, parse.w32(m, p + 4)).image }
     }
-    if o == spv.OP_IMAGE { return handle(f, parse.w32(m, p + 3)) }
+    if o == spv.OP_IMAGE || o == spv.OP_COPYOBJECT { return handle(f, parse.w32(m, p + 3)) }
     if o != spv.OP_LOAD {
         state.fail(f, state.F_UNSUPPORTED)
         return Handle { image: 0, sampler: 0 }
     }
-    let r: Ptr = resolve(f, parse.w32(m, p + 3))
+    var r: Ptr = resolve(f, parse.w32(m, p + 3))
     if r.index != op.NONE || r.leaf != 0 { state.fail(f, state.F_UNSUPPORTED) }
-    let s: u32 = resource_slot(f, r.root)
+    let s: u32 = resource_slot(f, &r)
     return Handle { image: s, sampler: s }
 }

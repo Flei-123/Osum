@@ -15,6 +15,7 @@ import spirv.ir.phi
 import spirv.ir.switch
 import spirv.ir.glsl
 import spirv.ir.image
+import spirv.ir.length
 import gpu.ir.op
 import gpu.ir.prog
 
@@ -23,7 +24,6 @@ export { entry }
 const MAX_CALLS: usize = 32
 const OP_LINE: u32 = 8
 const OP_NOLINE: u32 = 317
-const OP_TERMINATEINVOCATION: u32 = 4416
 
 // ---- branches
 
@@ -92,9 +92,11 @@ fn branch_cond(f: *mut state.Fe, from: u32, p: usize, merge: u32, stop: u32) -> 
     let cond: u32 = state.get(f, parse.w32(m, p + 1), 0)
     let yes: phi.Edge = phi.Edge { from: from, to: parse.w32(m, p + 2) }
     let no: phi.Edge = phi.Edge { from: from, to: parse.w32(m, p + 3) }
-    if yes.to == no.to { return go(f, yes, stop) }
-    if merge == 0 { return open_branch(f, cond, yes, no, stop) }
-    both_sides(f, cond, yes, no, merge)
+    if merge == 0 {
+        if yes.to == no.to { return go(f, yes, stop) }
+        return open_branch(f, cond, yes, no, stop)
+    }
+    if yes.to == no.to { follow(f, yes, merge) } else { both_sides(f, cond, yes, no, merge) }
     return merge
 }
 
@@ -170,7 +172,7 @@ fn terminator(f: *mut state.Fe, from: u32, p: usize, merge: u32, stop: u32) -> u
     if o == spv.OP_BRANCH { return go(f, phi.Edge { from: from, to: parse.w32(m, p + 1) }, stop) }
     if o == spv.OP_BRANCHCONDITIONAL { return branch_cond(f, from, p, merge, stop) }
     if o == spv.OP_SWITCH { return branch_switch(f, from, p, merge, stop) }
-    if o == spv.OP_KILL || o == OP_TERMINATEINVOCATION { prog.ctl((*f).p, op.OP_KILL) }
+    if o == spv.OP_KILL || o == spv.OP_TERMINATEINVOCATION { prog.ctl((*f).p, op.OP_KILL) }
     else if o == spv.OP_RETURN || o == spv.OP_RETURNVALUE { leave_function(f, p) }
     else if o != spv.OP_UNREACHABLE { state.fail(f, state.F_UNSUPPORTED) }
     return 0
@@ -206,7 +208,7 @@ fn loop_merge(f: *mut state.Fe, label: u32) -> usize {
         let p: usize = parse.inst_pos(m, i)
         let o: u32 = parse.op_at(m, p)
         if o == spv.OP_LOOPMERGE { return p }
-        if o >= spv.OP_BRANCH && o <= spv.OP_UNREACHABLE { return 0 }
+        if parse.ends_block(o) { return 0 }
         i = i + 1
     }
     return 0
@@ -241,7 +243,7 @@ fn straight(f: *mut state.Fe, label: u32, first: u32, stop: u32) -> u32 {
             if merge == stop { return 0 }
             return merge
         }
-        if o >= spv.OP_BRANCH && o <= spv.OP_UNREACHABLE || o == OP_TERMINATEINVOCATION { return terminator(f, label, p, 0, stop) }
+        if parse.ends_block(o) { return terminator(f, label, p, 0, stop) }
         instruction(f, p, o)
         i = i + 1
     }
@@ -258,19 +260,25 @@ fn is_handle(f: *mut state.Fe, id: u32) -> bool {
     return o >= spv.OP_TYPEIMAGE && o <= spv.OP_TYPESAMPLEDIMAGE
 }
 
+// never has a value of its own
+fn is_name(f: *mut state.Fe, id: u32) -> bool { return is_handle(f, id) || state.is_pointer(f, id) }
+
 fn instruction(f: *mut state.Fe, p: usize, o: u32) {
     let m: *mut parse.Module = (*f).m
     // pointers, image handles, undefined values and debug lines are looked up where they are used
     if o == spv.OP_NOP || o == spv.OP_UNDEF || o == OP_LINE || o == OP_NOLINE || o == spv.OP_LOOPMERGE { return }
     if o == spv.OP_ACCESSCHAIN || o == spv.OP_INBOUNDSACCESSCHAIN || o == spv.OP_SAMPLEDIMAGE || o == spv.OP_IMAGE { return }
+    if o == spv.OP_COPYOBJECT && is_name(f, parse.w32(m, p + 2)) { return }
     if o == spv.OP_PHI { phi.read(f, p) }
     else if o == spv.OP_VARIABLE { mem.open_local(f, p) }
     else if o == spv.OP_LOAD {
         if !is_handle(f, parse.w32(m, p + 2)) { mem.load(f, parse.w32(m, p + 2), parse.w32(m, p + 3)) }
     }
     else if o == spv.OP_STORE { mem.store(f, parse.w32(m, p + 1), parse.w32(m, p + 2)) }
+    else if o == spv.OP_COPYMEMORY { mem.copy(f, parse.w32(m, p + 1), parse.w32(m, p + 2)) }
     else if o == spv.OP_FUNCTIONCALL { call(f, p) }
     else if o == spv.OP_EXTINST { glsl.translate(f, p) }
+    else if o == spv.OP_ARRAYLENGTH { length.translate(f, p) }
     else if image.is_read(o) { image.translate(f, p) }
     else if parse.res_kind(o) == 2 { alu.translate(f, p) }
     else { state.fail(f, state.F_UNSUPPORTED) }
@@ -279,11 +287,10 @@ fn instruction(f: *mut state.Fe, p: usize, o: u32) {
 // ---- functions
 
 fn bind_param(f: *mut state.Fe, param: u32, arg: u32) {
-    if state.is_pointer(f, arg) {
+    if is_name(f, arg) {
         state.tset((*f).alias, param, arg)
         return
     }
-    if is_handle(f, arg) { state.fail(f, state.F_UNSUPPORTED) }
     var c: u32 = 0
     while c < state.leaves(f, state.type_id(f, param)) && (*f).err == 0 {
         state.set(f, param, c, state.get(f, arg, c))

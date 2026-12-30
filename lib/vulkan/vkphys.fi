@@ -1,27 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vkphys.fi -- what the physical device says about itself. Offsets are those of the 64-bit C structs of the Vulkan headers.
+// lib/vulkan/vkphys.fi -- what the physical device says about itself: name, limits, and the numbers that came with Vulkan 1.1 to 1.3.
+//   Offsets are those of the 64 bit structures of the Vulkan headers.
 import std.rt
+import vulkan.vkchain
 import vulkan.vklimits
 import vulkan.intel.engine
 
 export { vkGetPhysicalDeviceProperties, vkGetPhysicalDeviceProperties2, API_VERSION, CACHE_UUID }
 
-const API_VERSION: u32 = 0x00403000
+const API_VERSION: u32 = 0x403000 // 1.3
 const PROPERTIES_BYTES: usize = 824
 const CACHE_UUID: u64 = 276
+const LIMITS: u64 = 296
 const VENDOR_INTEL: u32 = 0x8086
 const VENDOR_NONE: u32 = 0x10005 // software
 const TYPE_INTEGRATED: u32 = 1
 const TYPE_CPU: u32 = 4
-const DRIVER_PROPERTIES: u32 = 1000196000 // structure type
-const DRIVER_BYTES: usize = 520 // name, details, version of the tests
-const VULKAN_1_1: u32 = 50
-const VULKAN_1_2: u32 = 52
-const VULKAN_1_3: u32 = 54
-const SUBGROUP: u32 = 1000094000
 const LANES: u32 = 8
 const STAGE_COMPUTE: u32 = 0x20
 const MAX_BYTES: u64 = 0x40000000
+const TEXEL_ALIGNMENT: u64 = 16
+const RESOLVE_FIRST_SAMPLE: u32 = 1
+const ONE_SAMPLE: u32 = 1
+// bytes of the structures of 1.1, 1.2 and 1.3 without their heads
+const BYTES_1_1: usize = 96
+const BYTES_1_2: usize = 720
+const BYTES_1_3: usize = 200
+
+const PARTS: usize = 17
+static STRETCHES: [vkchain.Part; 17] = [
+    vkchain.Part { kind: 1000071004, version: 0, from: 0, bytes: 48 }, // ids
+    vkchain.Part { kind: 1000094000, version: 0, from: 48, bytes: 16 }, // subgroups
+    vkchain.Part { kind: 1000117000, version: 0, from: 64, bytes: 4 }, // clipping of points
+    vkchain.Part { kind: 1000053002, version: 0, from: 68, bytes: 8 }, // multiview
+    vkchain.Part { kind: 1000145002, version: 0, from: 76, bytes: 4 }, // protected memory
+    vkchain.Part { kind: 1000168000, version: 0, from: 80, bytes: 16 }, // maintenance3
+    vkchain.Part { kind: 1000196000, version: 1, from: 0, bytes: 520 }, // driver
+    vkchain.Part { kind: 1000197000, version: 1, from: 520, bytes: 68 }, // float controls
+    vkchain.Part { kind: 1000161002, version: 1, from: 588, bytes: 92 }, // descriptor indexing
+    vkchain.Part { kind: 1000199000, version: 1, from: 680, bytes: 16 }, // resolving depth and stencil
+    vkchain.Part { kind: 1000130001, version: 1, from: 696, bytes: 8 }, // filters for minimum and maximum
+    vkchain.Part { kind: 1000207001, version: 1, from: 704, bytes: 8 }, // timeline semaphores
+    vkchain.Part { kind: 1000225000, version: 2, from: 0, bytes: 16 }, // subgroup size
+    vkchain.Part { kind: 1000138001, version: 2, from: 16, bytes: 20 }, // inline uniform blocks
+    vkchain.Part { kind: 1000280001, version: 2, from: 40, bytes: 120 }, // integer dot product
+    vkchain.Part { kind: 1000281001, version: 2, from: 160, bytes: 32 }, // alignment of texel buffers
+    vkchain.Part { kind: 1000413001, version: 2, from: 192, bytes: 8 }, // maintenance4
+]
 
 fn put_text(at: u64, s: str) { rt.mem_copy(at, s.p as u64, s.n) }
 
@@ -42,51 +67,46 @@ fn vkGetPhysicalDeviceProperties(phys: u64, out: u64) {
         put_text(out + 20, "Nunatak (CPU)")
     }
     put_text(out + CACHE_UUID, "Nunatak") // the same for every version: a cache holds nothing that could be too old
-    vklimits.fill(out + 296)
+    vklimits.fill(out + LIMITS)
 }
 
-fn name_driver(at: u64) {
-    rt.mem_set(at, 0 as u8, DRIVER_BYTES)
+fn describe_1_1(at: u64) {
+    put_text(at, "Nunatak") // device and driver id
+    put_text(at + 16, "Nunatak")
+    rt.st32(at + 48, 0, LANES)
+    rt.st32(at + 48, 1, STAGE_COMPUTE)
+    rt.st32(at + 80, 0, 1024) // descriptors of a set
+    rt.st64(at + 88, 0, MAX_BYTES)
+}
+
+fn describe_1_2(at: u64) {
     put_text(at + 4, "Nunatak")
     if engine.present() { put_text(at + 260, "own shader compiler, i915") } else { put_text(at + 260, "software") }
+    rt.st32(at + 680, 0, RESOLVE_FIRST_SAMPLE)
+    rt.st32(at + 680, 1, RESOLVE_FIRST_SAMPLE)
+    rt.st64(at + 704, 0, 0x7FFFFFFFFFFFFFFF) // distance of timeline values
+    rt.st32(at + 712, 0, ONE_SAMPLE) // targets with integers
 }
 
-// Structures with an unknown type stay untouched: their length is unknown.
-fn describe(at: u64) {
-    let kind: u32 = rt.ld32(at, 0)
-    if kind == DRIVER_PROPERTIES { name_driver(at + 16) }
-    if kind == SUBGROUP {
-        rt.mem_set(at + 16, 0 as u8, 16)
-        rt.st32(at, 4, LANES)
-        rt.st32(at, 5, STAGE_COMPUTE)
-    }
-    if kind == VULKAN_1_1 {
-        rt.mem_set(at + 16, 0 as u8, 96)
-        put_text(at + 16, "Nunatak") // device and driver id
-        put_text(at + 32, "Nunatak")
-        rt.st32(at + 64, 0, LANES)
-        rt.st32(at + 64, 1, STAGE_COMPUTE)
-        rt.st32(at + 96, 0, 1024) // descriptors of a set
-        rt.st64(at + 104, 0, MAX_BYTES)
-    }
-    if kind == VULKAN_1_2 {
-        rt.mem_set(at + 16, 0 as u8, 712)
-        name_driver(at + 16)
-    }
-    if kind == VULKAN_1_3 {
-        rt.mem_set(at + 16, 0 as u8, 200)
-        rt.st32(at, 4, LANES) // smallest and largest subgroup
-        rt.st32(at, 5, LANES)
-        rt.st64(at + 208, 0, MAX_BYTES)
-    }
+fn describe_1_3(at: u64) {
+    rt.st32(at, 0, LANES) // smallest and largest subgroup
+    rt.st32(at, 1, LANES)
+    rt.st64(at + 160, 0, TEXEL_ALIGNMENT) // storage, uniform
+    rt.st64(at + 176, 0, TEXEL_ALIGNMENT)
+    rt.st64(at + 192, 0, MAX_BYTES) // buffer
 }
 
 #[export_c]
 fn vkGetPhysicalDeviceProperties2(phys: u64, out: u64) {
-    vkGetPhysicalDeviceProperties(phys, out + 16)
-    var next: u64 = rt.ld64(out, 1)
-    while next != 0 {
-        describe(next)
-        next = rt.ld64(next, 1)
+    vkGetPhysicalDeviceProperties(phys, out + vkchain.HEAD)
+    var bytes: [u64; 127] = [0 as u64; 127] // all three
+    let first: u64 = (&bytes[0]) as u64
+    var a: vkchain.Answers = vkchain.Answers {
+        at: [first, first + (BYTES_1_1 as u64), first + ((BYTES_1_1 + BYTES_1_2) as u64)], bytes: [BYTES_1_1 as u64, BYTES_1_2 as u64, BYTES_1_3 as u64],
+        kind: [50, 52, 54],
     }
+    describe_1_1(a.at[0])
+    describe_1_2(a.at[1])
+    describe_1_3(a.at[2])
+    vkchain.answer(&a, (&STRETCHES[0]) as u64, PARTS, rt.ld64(out, 1))
 }

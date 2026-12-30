@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vklayout.fi -- which slot of the shader programs a binding has. The elements of an array take one slot each, so the bindings of a
+// set are packed in the order of their numbers; the shader compiler gets the table of its pipeline layout.
+import std.rt
+import vulkan.vkobj
+
+export {
+    vkCreateDescriptorSetLayout, vkDestroyDescriptorSetLayout, vkGetDescriptorSetLayoutSupport, vkCreatePipelineLayout, vkDestroyPipelineLayout, slot_of, slots,
+    dynamic, fixed_sampler, table, SLOT_COUNT, MAX_DYNAMIC, SETS,
+}
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_INITIALIZATION_FAILED: i32 = -3
+const VK_UNIFORM_DYNAMIC: u32 = 8
+const VK_STORAGE_DYNAMIC: u32 = 9
+const VK_COMBINED: u32 = 1 // the types up to here have a sampler
+const SLOT_COUNT: usize = 32 // of a set, as many as lib/spirv/ir can tell apart
+const MAX_DYNAMIC: usize = 8 // in one set, as many as a recorded command has room for
+const SETS: usize = 7
+const BINDING_BYTES: u64 = 24
+const LAYOUT: usize = 0 // field of both objects
+
+struct Layout {
+    first: [u8; 32], // slot of a binding
+    count: [u8; 32],
+    slots: usize,
+    dynamic: u64, // slots with a dynamic offset
+    sampler: [u64; 32], // given by the layout, per slot
+}
+
+fn layout_of(h: u64) -> *mut Layout { return vkobj.obj_get(h, vkobj.K_DSLAYOUT, LAYOUT) as *mut Layout }
+
+fn slots(h: u64) -> usize {
+    if layout_of(h) as u64 == 0 { return 0 }
+    return (*layout_of(h)).slots
+}
+
+fn dynamic(h: u64) -> u64 {
+    if layout_of(h) as u64 == 0 { return 0 }
+    return (*layout_of(h)).dynamic
+}
+
+fn fixed_sampler(h: u64, slot: usize) -> u64 {
+    if layout_of(h) as u64 == 0 || slot >= SLOT_COUNT { return 0 }
+    return (*layout_of(h)).sampler[slot]
+}
+
+// Writes may run on into the next bindings, which are the next slots. SLOT_COUNT = no such binding.
+fn slot_of(h: u64, binding: u32, element: u32) -> usize {
+    let l: *mut Layout = layout_of(h)
+    if l as u64 == 0 || binding as usize >= SLOT_COUNT { return SLOT_COUNT }
+    return (*l).first[binding as usize] as usize + element as usize
+}
+
+fn count_bindings(l: *mut Layout, info: u64) -> bool {
+    var i: u32 = 0
+    while i < rt.ld32(info, 5) {
+        let b: u64 = rt.ld64(info, 3) + (i as u64) * BINDING_BYTES
+        if rt.ld32(b, 0) as usize >= SLOT_COUNT || rt.ld32(b, 2) as usize > SLOT_COUNT { return false }
+        (*l).count[rt.ld32(b, 0) as usize] = rt.ld32(b, 2) as u8
+        i = i + 1
+    }
+    var binding: usize = 0
+    while binding < SLOT_COUNT {
+        (*l).first[binding] = (*l).slots as u8
+        (*l).slots = (*l).slots + (*l).count[binding] as usize
+        binding = binding + 1
+    }
+    return (*l).slots <= SLOT_COUNT
+}
+
+fn describe_slots(l: *mut Layout, b: u64) {
+    let kind: u32 = rt.ld32(b, 1)
+    let samplers: u64 = rt.ld64(b, 2)
+    var k: usize = 0
+    while k < rt.ld32(b, 2) as usize {
+        let slot: usize = (*l).first[rt.ld32(b, 0) as usize] as usize + k
+        if kind == VK_UNIFORM_DYNAMIC || kind == VK_STORAGE_DYNAMIC { (*l).dynamic = (*l).dynamic | (1 as u64 << (slot as u64)) }
+        if kind <= VK_COMBINED && samplers != 0 { (*l).sampler[slot] = rt.ld64(samplers, k) }
+        k = k + 1
+    }
+}
+
+fn read(l: *mut Layout, info: u64) -> bool {
+    rt.mem_set(l as u64, 0 as u8, size_of[Layout]())
+    if !count_bindings(l, info) { return false }
+    var i: u32 = 0
+    while i < rt.ld32(info, 5) {
+        describe_slots(l, rt.ld64(info, 3) + (i as u64) * BINDING_BYTES)
+        i = i + 1
+    }
+    return true
+}
+
+#[export_c]
+fn vkCreateDescriptorSetLayout(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let at: u64 = rt.heap_alloc(size_of[Layout]())
+    if at == 0 { return VK_OUT_OF_HOST_MEMORY }
+    var h: u64 = 0
+    let fits: bool = read(at as *mut Layout, info)
+    if fits { h = vkobj.obj_new(vkobj.K_DSLAYOUT) }
+    if h == 0 {
+        rt.heap_free(at, size_of[Layout]())
+        if fits { return VK_OUT_OF_HOST_MEMORY }
+        return VK_INITIALIZATION_FAILED
+    }
+    vkobj.obj_set(h, vkobj.K_DSLAYOUT, LAYOUT, at)
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyDescriptorSetLayout(dev: u64, layout: u64, alloc: u64) {
+    if layout_of(layout) as u64 != 0 { rt.heap_free(layout_of(layout) as u64, size_of[Layout]()) }
+    vkobj.obj_free(layout, vkobj.K_DSLAYOUT)
+}
+
+#[export_c]
+fn vkGetDescriptorSetLayoutSupport(dev: u64, info: u64, out: u64) {
+    let at: u64 = rt.heap_alloc(size_of[Layout]())
+    rt.st32(out, 4, (at != 0 && read(at as *mut Layout, info)) as u32)
+    if at != 0 { rt.heap_free(at, size_of[Layout]()) }
+}
+
+// ---- pipeline layouts: the first slots of all sets in one table
+
+fn table_bytes() -> usize { return SETS * SLOT_COUNT }
+
+fn table(h: u64) -> u64 { return vkobj.obj_get(h, vkobj.K_PLAYOUT, LAYOUT) }
+
+#[export_c]
+fn vkCreatePipelineLayout(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let n: usize = rt.ld32(info, 5) as usize
+    if n > SETS { return VK_INITIALIZATION_FAILED }
+    let at: u64 = rt.heap_alloc(table_bytes())
+    if at == 0 { return VK_OUT_OF_HOST_MEMORY }
+    let h: u64 = vkobj.obj_new(vkobj.K_PLAYOUT)
+    if h == 0 {
+        rt.heap_free(at, table_bytes())
+        return VK_OUT_OF_HOST_MEMORY
+    }
+    rt.mem_set(at, 0 as u8, table_bytes())
+    var i: usize = 0
+    while i < n {
+        let l: *mut Layout = layout_of(rt.ld64(rt.ld64(info, 3), i))
+        if l as u64 != 0 { rt.mem_copy(at + (i * SLOT_COUNT) as u64, (&(*l).first[0]) as u64, SLOT_COUNT) }
+        i = i + 1
+    }
+    vkobj.obj_set(h, vkobj.K_PLAYOUT, LAYOUT, at)
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyPipelineLayout(dev: u64, layout: u64, alloc: u64) {
+    if table(layout) != 0 { rt.heap_free(table(layout), table_bytes()) }
+    vkobj.obj_free(layout, vkobj.K_PLAYOUT)
+}

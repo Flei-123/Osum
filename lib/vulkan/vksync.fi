@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vksync.fi -- fences, semaphores and events. A submission is done when vkQueueSubmit returns, so waiting only ever means waiting for another thread.
+import std.rt
+import std.time
+import vulkan.vkcmd
+import vulkan.vkobj
+
+export {
+    vkCreateFence, vkDestroyFence, vkResetFences, vkGetFenceStatus, vkWaitForFences, vkCreateSemaphore, vkDestroySemaphore, vkGetSemaphoreCounterValue, vkWaitSemaphores,
+    vkSignalSemaphore, vkCreateEvent, vkDestroyEvent, vkGetEventStatus, vkSetEvent, vkResetEvent, vkCmdSetEvent, vkCmdResetEvent, vkCmdWaitEvents, vkCmdSetEvent2,
+    vkCmdResetEvent2, vkCmdWaitEvents2, signal_fence, exec_event,
+}
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_NOT_READY: i32 = 1
+const VK_TIMEOUT: i32 = 2
+const VK_EVENT_SET: i32 = 3
+const VK_EVENT_RESET: i32 = 4
+const FENCE_SIGNALED: u32 = 1
+const TYPE_INFO: u32 = 1000207002
+const WAIT_ANY: u32 = 1
+const DONE: usize = 0 // field of a fence and an event
+const VALUE: usize = 0 // field of a semaphore; a binary one always stays 0
+
+// ---- what a thread can wait for
+
+struct Wish { kind: u64, count: u32, handles: u64, values: u64, all: bool }
+
+fn is_reached(w: *mut Wish, i: usize) -> bool {
+    let now: u64 = vkobj.obj_get(rt.ld64((*w).handles, i), (*w).kind, 0)
+    if (*w).values == 0 { return now != 0 }
+    return now >= rt.ld64((*w).values, i)
+}
+
+fn is_fulfilled(w: *mut Wish) -> bool {
+    var reached: u32 = 0
+    var i: u32 = 0
+    while i < (*w).count {
+        if is_reached(w, i as usize) { reached = reached + 1 }
+        i = i + 1
+    }
+    return reached == (*w).count || (!(*w).all && reached != 0)
+}
+
+fn wait(w: *mut Wish, timeout: u64) -> i32 {
+    if is_fulfilled(w) { return 0 }
+    let start: u64 = time.monotonic_ns()
+    while time.monotonic_ns() - start < timeout {
+        time.sleep_ms(1)
+        if is_fulfilled(w) { return 0 }
+    }
+    return VK_TIMEOUT
+}
+
+// ---- fences
+
+#[export_c]
+fn vkCreateFence(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let h: u64 = vkobj.obj_new(vkobj.K_FENCE)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    vkobj.obj_set(h, vkobj.K_FENCE, DONE, (rt.ld32(info + 16, 0) & FENCE_SIGNALED) as u64)
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyFence(dev: u64, fence: u64, alloc: u64) { vkobj.obj_free(fence, vkobj.K_FENCE) }
+
+#[export_c]
+fn vkResetFences(dev: u64, count: u32, fences: u64) -> i32 {
+    var i: u32 = 0
+    while i < count {
+        vkobj.obj_set(rt.ld64(fences, i as usize), vkobj.K_FENCE, DONE, 0)
+        i = i + 1
+    }
+    return 0
+}
+
+fn signal_fence(fence: u64) { vkobj.obj_set(fence, vkobj.K_FENCE, DONE, 1) }
+
+#[export_c]
+fn vkGetFenceStatus(dev: u64, fence: u64) -> i32 {
+    if vkobj.obj_get(fence, vkobj.K_FENCE, DONE) != 0 { return 0 }
+    return VK_NOT_READY
+}
+
+#[export_c]
+fn vkWaitForFences(dev: u64, count: u32, fences: u64, all: u32, timeout: u64) -> i32 {
+    var w: Wish = Wish { kind: vkobj.K_FENCE, count: count, handles: fences, values: 0, all: all != 0 }
+    return wait(&w, timeout)
+}
+
+// ---- semaphores
+
+fn first_value(info: u64) -> u64 {
+    var next: u64 = rt.ld64(info, 1)
+    while next != 0 {
+        if rt.ld32(next, 0) == TYPE_INFO { return rt.ld64(next, 3) }
+        next = rt.ld64(next, 1)
+    }
+    return 0
+}
+
+#[export_c]
+fn vkCreateSemaphore(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let h: u64 = vkobj.obj_new(vkobj.K_SEMAPHORE)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    vkobj.obj_set(h, vkobj.K_SEMAPHORE, VALUE, first_value(info))
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroySemaphore(dev: u64, semaphore: u64, alloc: u64) { vkobj.obj_free(semaphore, vkobj.K_SEMAPHORE) }
+
+#[export_c]
+fn vkGetSemaphoreCounterValue(dev: u64, semaphore: u64, out: u64) -> i32 {
+    rt.st64(out, 0, vkobj.obj_get(semaphore, vkobj.K_SEMAPHORE, VALUE))
+    return 0
+}
+
+#[export_c]
+fn vkSignalSemaphore(dev: u64, info: u64) -> i32 {
+    vkobj.obj_set(rt.ld64(info, 2), vkobj.K_SEMAPHORE, VALUE, rt.ld64(info, 3))
+    return 0
+}
+
+#[export_c]
+fn vkWaitSemaphores(dev: u64, info: u64, timeout: u64) -> i32 {
+    var w: Wish = Wish { kind: vkobj.K_SEMAPHORE, count: rt.ld32(info, 5), handles: rt.ld64(info, 3), values: rt.ld64(info, 4), all: rt.ld32(info, 4) & WAIT_ANY == 0 }
+    return wait(&w, timeout)
+}
+
+// ---- events
+
+#[export_c]
+fn vkCreateEvent(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let h: u64 = vkobj.obj_new(vkobj.K_EVENT)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyEvent(dev: u64, event: u64, alloc: u64) { vkobj.obj_free(event, vkobj.K_EVENT) }
+
+#[export_c]
+fn vkGetEventStatus(dev: u64, event: u64) -> i32 {
+    if vkobj.obj_get(event, vkobj.K_EVENT, DONE) != 0 { return VK_EVENT_SET }
+    return VK_EVENT_RESET
+}
+
+#[export_c]
+fn vkSetEvent(dev: u64, event: u64) -> i32 {
+    vkobj.obj_set(event, vkobj.K_EVENT, DONE, 1)
+    return 0
+}
+
+#[export_c]
+fn vkResetEvent(dev: u64, event: u64) -> i32 {
+    vkobj.obj_set(event, vkobj.K_EVENT, DONE, 0)
+    return 0
+}
+
+fn put(cb: u64, event: u64, on: u64) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_EVENT)
+    if r == 0 { return }
+    rt.st64(r, 1, event)
+    rt.st64(r, 2, on)
+}
+
+fn exec_event(rec: u64) { vkobj.obj_set(rt.ld64(rec, 1), vkobj.K_EVENT, DONE, rt.ld64(rec, 2)) }
+
+#[export_c]
+fn vkCmdSetEvent(cb: u64, event: u64, stages: u32) { put(cb, event, 1) }
+#[export_c]
+fn vkCmdSetEvent2(cb: u64, event: u64, info: u64) { put(cb, event, 1) }
+#[export_c]
+fn vkCmdResetEvent(cb: u64, event: u64, stages: u32) { put(cb, event, 0) }
+#[export_c]
+fn vkCmdResetEvent2(cb: u64, event: u64, stages: u64) { put(cb, event, 0) }
+
+// Commands run in their order, so an event set by one is set by now; what is left is to see what was written.
+#[export_c]
+fn vkCmdWaitEvents(cb: u64, count: u32, events: u64, from: u32, to: u32, n_memory: u32, memory: u64, n_buffers: u32, buffers: u64, n_images: u32, images: u64) {
+    vkcmd.rec_new(cb, vkcmd.OP_BARRIER)
+}
+#[export_c]
+fn vkCmdWaitEvents2(cb: u64, count: u32, events: u64, infos: u64) { vkcmd.rec_new(cb, vkcmd.OP_BARRIER) }

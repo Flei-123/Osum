@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkstate.fi -- the fixed state of a draw: what the pipeline says, replaced by what vkCmdSet* said where the pipeline leaves it open.
+import std.rt
+import gpu.cpu.setup
+import gpu.cpu.state
+import vulkan.vkcmd
+
+export {
+    vkCmdSetLineWidth, vkCmdSetDepthBias, vkCmdSetBlendConstants, vkCmdSetDepthBounds, vkCmdSetStencilCompareMask, vkCmdSetStencilWriteMask, vkCmdSetStencilReference,
+    vkCmdSetCullMode, vkCmdSetFrontFace, vkCmdSetPrimitiveTopology, vkCmdSetDepthTestEnable, vkCmdSetDepthWriteEnable, vkCmdSetDepthCompareOp,
+    vkCmdSetDepthBoundsTestEnable, vkCmdSetStencilTestEnable, vkCmdSetStencilOp, vkCmdSetRasterizerDiscardEnable, vkCmdSetDepthBiasEnable, vkCmdSetPrimitiveRestartEnable,
+    Fixed, fixed_new, cull_mode, open_states, is_open, record, merge, VIEWPORT, SCISSOR, VIEWPORT_COUNT, SCISSOR_COUNT, STRIDE, MAX_BINDINGS,
+}
+
+const MAX_BINDINGS: usize = 8
+const TRIANGLE_LIST: u32 = 3
+const NO_STATE: u32 = 64
+const FACE_FRONT: u32 = 1
+const FACE_BACK: u32 = 2
+// VkDynamicState, the later ones packed behind the first nine
+const VIEWPORT: u32 = 0
+const SCISSOR: u32 = 1
+const DEPTH_BIAS: u32 = 3
+const BLEND_CONSTANTS: u32 = 4
+const COMPARE_MASK: u32 = 6
+const WRITE_MASK: u32 = 7
+const REFERENCE: u32 = 8
+const FIRST_OF_1_3: u32 = 1000267000
+const CULL_MODE: u32 = 9
+const FRONT_FACE: u32 = 10
+const TOPOLOGY: u32 = 11
+const VIEWPORT_COUNT: u32 = 12
+const SCISSOR_COUNT: u32 = 13
+const STRIDE: u32 = 14
+const DEPTH_TEST: u32 = 15
+const DEPTH_WRITE: u32 = 16
+const DEPTH_COMPARE: u32 = 17
+const STENCIL_TEST: u32 = 19
+const STENCIL_OP: u32 = 20
+const FIRST_OF_SECOND: u32 = 1000377001
+const DISCARD: u32 = 21
+const BIAS_ENABLE: u32 = 22
+const RESTART_ENABLE: u32 = 24
+
+struct Fixed {
+    pixel: state.Pixel, // depth and stencil say what is asked for, not what is attached
+    topology: u32,
+    restart: bool,
+    cull: setup.Cull,
+    discard: bool, // nothing reaches the pixels
+    bias: setup.Bias,
+    stride: [u32; 8],
+}
+
+fn fixed_new() -> Fixed {
+    return Fixed {
+        pixel: state.pixel_new(), topology: TRIANGLE_LIST, restart: false, cull: setup.Cull { front: false, back: false, clockwise: false, only_front: false }, discard: false,
+        bias: setup.bias_none(), stride: [0; 8],
+    }
+}
+
+fn number_of(vk: u32) -> u32 {
+    if vk <= REFERENCE { return vk }
+    if vk >= FIRST_OF_1_3 && vk <= FIRST_OF_1_3 + 11 { return vk - FIRST_OF_1_3 + CULL_MODE }
+    if vk >= FIRST_OF_SECOND && vk <= FIRST_OF_SECOND + 3 { return vk - FIRST_OF_SECOND + DISCARD }
+    return NO_STATE
+}
+
+// VkPipelineDynamicStateCreateInfo -> one bit per state the pipeline leaves open
+fn open_states(info: u64) -> u64 {
+    if info == 0 { return 0 }
+    var open: u64 = 0
+    var i: u32 = 0
+    while i < rt.ld32(info + 20, 0) {
+        let n: u32 = number_of(rt.ld32(rt.ld64(info + 24, 0), i as usize))
+        if n != NO_STATE { open = open | (1 as u64 << (n as u64)) }
+        i = i + 1
+    }
+    return open
+}
+
+fn is_open(open: u64, number: u32) -> bool { return (open >> (number as u64)) & 1 != 0 }
+
+fn cull_mode(c: *mut setup.Cull, mode: u32) {
+    (*c).front = mode & 1 != 0
+    (*c).back = mode & 2 != 0
+}
+
+// ---- commands -> records: number of the state, then up to five words
+
+fn put(cb: u64, number: u32, words: *mut [u32; 5]) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_STATE)
+    if r == 0 { return }
+    rt.st64(r, 1, number as u64)
+    rt.mem_copy(r + 16, words as u64, 20)
+}
+
+fn put_one(cb: u64, number: u32, x: u32) {
+    var words: [u32; 5] = [x, 0, 0, 0, 0]
+    put(cb, number, &words)
+}
+
+fn put_faces(cb: u64, number: u32, faces: u32, x: u32) {
+    var words: [u32; 5] = [faces, x, 0, 0, 0]
+    put(cb, number, &words)
+}
+
+fn bits(x: f32) -> u32 {
+    var y: f32 = x
+    return rt.ld32((&y) as u64, 0)
+}
+
+// Lines of one pixel and no depth bounds are all there is (vkfeatures.fi), so these two have nothing to say.
+#[export_c]
+fn vkCmdSetLineWidth(cb: u64, width: f32) {}
+#[export_c]
+fn vkCmdSetDepthBounds(cb: u64, low: f32, high: f32) {}
+#[export_c]
+fn vkCmdSetDepthBoundsTestEnable(cb: u64, on: u32) {}
+
+#[export_c]
+fn vkCmdSetDepthBias(cb: u64, constant: f32, clamp: f32, slope: f32) {
+    var words: [u32; 5] = [bits(constant), bits(clamp), bits(slope), 0, 0]
+    put(cb, DEPTH_BIAS, &words)
+}
+
+#[export_c]
+fn vkCmdSetBlendConstants(cb: u64, rgba: u64) {
+    var words: [u32; 5] = [rt.ld32(rgba, 0), rt.ld32(rgba, 1), rt.ld32(rgba, 2), rt.ld32(rgba, 3), 0]
+    put(cb, BLEND_CONSTANTS, &words)
+}
+
+#[export_c]
+fn vkCmdSetStencilCompareMask(cb: u64, faces: u32, mask: u32) { put_faces(cb, COMPARE_MASK, faces, mask) }
+#[export_c]
+fn vkCmdSetStencilWriteMask(cb: u64, faces: u32, mask: u32) { put_faces(cb, WRITE_MASK, faces, mask) }
+#[export_c]
+fn vkCmdSetStencilReference(cb: u64, faces: u32, reference: u32) { put_faces(cb, REFERENCE, faces, reference) }
+
+#[export_c]
+fn vkCmdSetStencilOp(cb: u64, faces: u32, fail: u32, pass: u32, depth_fail: u32, compare: u32) {
+    var words: [u32; 5] = [faces, fail, pass, depth_fail, compare]
+    put(cb, STENCIL_OP, &words)
+}
+
+#[export_c]
+fn vkCmdSetCullMode(cb: u64, mode: u32) { put_one(cb, CULL_MODE, mode) }
+#[export_c]
+fn vkCmdSetFrontFace(cb: u64, face: u32) { put_one(cb, FRONT_FACE, face) }
+#[export_c]
+fn vkCmdSetPrimitiveTopology(cb: u64, topology: u32) { put_one(cb, TOPOLOGY, topology) }
+#[export_c]
+fn vkCmdSetDepthTestEnable(cb: u64, on: u32) { put_one(cb, DEPTH_TEST, on) }
+#[export_c]
+fn vkCmdSetDepthWriteEnable(cb: u64, on: u32) { put_one(cb, DEPTH_WRITE, on) }
+#[export_c]
+fn vkCmdSetDepthCompareOp(cb: u64, compare: u32) { put_one(cb, DEPTH_COMPARE, compare) }
+#[export_c]
+fn vkCmdSetStencilTestEnable(cb: u64, on: u32) { put_one(cb, STENCIL_TEST, on) }
+#[export_c]
+fn vkCmdSetRasterizerDiscardEnable(cb: u64, on: u32) { put_one(cb, DISCARD, on) }
+#[export_c]
+fn vkCmdSetDepthBiasEnable(cb: u64, on: u32) { put_one(cb, BIAS_ENABLE, on) }
+#[export_c]
+fn vkCmdSetPrimitiveRestartEnable(cb: u64, on: u32) { put_one(cb, RESTART_ENABLE, on) }
+
+// ---- records -> the state chosen by commands
+
+fn record_face(f: *mut state.Face, number: u32, words: u64) {
+    if number == COMPARE_MASK { (*f).compare_mask = rt.ld32(words, 1) }
+    if number == WRITE_MASK { (*f).write_mask = rt.ld32(words, 1) }
+    if number == REFERENCE { (*f).reference = rt.ld32(words, 1) }
+    if number == STENCIL_OP {
+        (*f).fail = rt.ld32(words, 1)
+        (*f).pass = rt.ld32(words, 2)
+        (*f).depth_fail = rt.ld32(words, 3)
+        (*f).compare = rt.ld32(words, 4)
+    }
+}
+
+fn record_faces(p: *mut state.Pixel, number: u32, words: u64) {
+    let faces: u32 = rt.ld32(words, 0)
+    if faces & FACE_FRONT != 0 { record_face(&(*p).front, number, words) }
+    if faces & FACE_BACK != 0 { record_face(&(*p).back, number, words) }
+}
+
+fn record(f: *mut Fixed, rec: u64) {
+    let number: u32 = rt.ld64(rec, 1) as u32
+    let words: u64 = rec + 16
+    let x: u32 = rt.ld32(words, 0)
+    if number == COMPARE_MASK || number == WRITE_MASK || number == REFERENCE || number == STENCIL_OP { record_faces(&(*f).pixel, number, words) }
+    if number == DEPTH_BIAS { rt.mem_copy((&(*f).bias.constant) as u64, words, 12) }
+    if number == BLEND_CONSTANTS { rt.mem_copy((&(*f).pixel.blend_constant[0]) as u64, words, 16) }
+    if number == CULL_MODE { cull_mode(&(*f).cull, x) }
+    if number == FRONT_FACE { (*f).cull.clockwise = x == 1 }
+    if number == TOPOLOGY { (*f).topology = x }
+    if number == DEPTH_TEST { (*f).pixel.depth = x != 0 }
+    if number == DEPTH_WRITE { (*f).pixel.depth_write = x != 0 }
+    if number == DEPTH_COMPARE { (*f).pixel.depth_compare = x }
+    if number == STENCIL_TEST { (*f).pixel.stencil = x != 0 }
+    if number == DISCARD { (*f).discard = x != 0 }
+    if number == BIAS_ENABLE { (*f).bias.on = x != 0 }
+    if number == RESTART_ENABLE { (*f).restart = x != 0 }
+}
+
+fn merge_face(f: *mut state.Face, open: u64, chosen: *mut state.Face) {
+    if is_open(open, COMPARE_MASK) { (*f).compare_mask = (*chosen).compare_mask }
+    if is_open(open, WRITE_MASK) { (*f).write_mask = (*chosen).write_mask }
+    if is_open(open, REFERENCE) { (*f).reference = (*chosen).reference }
+    if is_open(open, STENCIL_OP) {
+        (*f).fail = (*chosen).fail
+        (*f).pass = (*chosen).pass
+        (*f).depth_fail = (*chosen).depth_fail
+        (*f).compare = (*chosen).compare
+    }
+}
+
+fn merge_pixel(p: *mut state.Pixel, open: u64, chosen: *mut state.Pixel) {
+    merge_face(&(*p).front, open, &(*chosen).front)
+    merge_face(&(*p).back, open, &(*chosen).back)
+    if is_open(open, BLEND_CONSTANTS) { (*p).blend_constant = (*chosen).blend_constant }
+    if is_open(open, DEPTH_TEST) { (*p).depth = (*chosen).depth }
+    if is_open(open, DEPTH_WRITE) { (*p).depth_write = (*chosen).depth_write }
+    if is_open(open, DEPTH_COMPARE) { (*p).depth_compare = (*chosen).depth_compare }
+    if is_open(open, STENCIL_TEST) { (*p).stencil = (*chosen).stencil }
+}
+
+// f comes in as the pipeline says it
+fn merge(f: *mut Fixed, open: u64, chosen: *mut Fixed) {
+    if open == 0 { return }
+    merge_pixel(&(*f).pixel, open, &(*chosen).pixel)
+    if is_open(open, DEPTH_BIAS) {
+        let on: bool = (*f).bias.on
+        (*f).bias = (*chosen).bias
+        (*f).bias.on = on
+    }
+    if is_open(open, BIAS_ENABLE) { (*f).bias.on = (*chosen).bias.on }
+    if is_open(open, CULL_MODE) {
+        (*f).cull.front = (*chosen).cull.front
+        (*f).cull.back = (*chosen).cull.back
+    }
+    if is_open(open, FRONT_FACE) { (*f).cull.clockwise = (*chosen).cull.clockwise }
+    if is_open(open, TOPOLOGY) { (*f).topology = (*chosen).topology }
+    if is_open(open, DISCARD) { (*f).discard = (*chosen).discard }
+    if is_open(open, RESTART_ENABLE) { (*f).restart = (*chosen).restart }
+    if is_open(open, STRIDE) { (*f).stride = (*chosen).stride }
+}

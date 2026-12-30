@@ -9,8 +9,9 @@ import gpu.cpu.link
 import vulkan.vkobj
 import vulkan.vkres
 import vulkan.vkpipe
+import vulkan.vkstate
 
-export { Source, Buffer, Indices, Batch, batch_new, batch_free, batch_start, source_new, indices_of, index_at, place, shade, reads, MAX_VERTICES }
+export { Source, Buffer, Indices, Batch, batch_new, batch_free, batch_start, source_new, indices_of, index_at, is_cut, place, shade, reads, MAX_VERTICES }
 
 const MAX_VERTICES: usize = 1024
 const MASK: usize = 4095 // entries of the vertex map - 1
@@ -84,16 +85,16 @@ fn place(b: *mut Batch, number: u32) -> u64 {
 }
 
 // bound: pairs (buffer, offset) per binding
-fn source_new(p: *mut vkpipe.Pipe, bound: u64) -> Source {
+fn source_new(p: *mut vkpipe.Pipe, stride: *mut [u32; 8], bound: u64) -> Source {
     var s: Source = Source { pipe: p, buffer: [Buffer { base: 0, size: 0, stride: 0, per_instance: false }; 8] }
     var k: usize = 0
-    while k < vkpipe.MAX_BINDINGS {
+    while k < vkstate.MAX_BINDINGS {
         let h: u64 = rt.ld64(bound, k * 2)
         let offset: u64 = rt.ld64(bound, k * 2 + 1)
         let base: u64 = vkres.buffer_at(h)
         let size: u64 = vkobj.obj_get(h, vkobj.K_BUFFER, 2)
         if base != 0 && offset < size {
-            s.buffer[k] = Buffer { base: base + offset, size: size - offset, stride: (*p).stride[k] as u64, per_instance: (*p).per_instance[k] }
+            s.buffer[k] = Buffer { base: base + offset, size: size - offset, stride: (*stride)[k] as u64, per_instance: (*p).per_instance[k] }
         }
         k = k + 1
     }
@@ -111,6 +112,14 @@ fn indices_of(buffer: u64, offset: u64, wide: bool, on: bool, first: u64, add: i
         r.count = (size - offset) / width
     }
     return r
+}
+
+// does the strip end here
+fn is_cut(x: *mut Indices, k: u64) -> bool {
+    let i: usize = ((*x).first + k) as usize
+    if i as u64 >= (*x).count { return false }
+    if (*x).wide { return rt.ld32((*x).base, i) == 0xFFFFFFFF }
+    return rt.ld16((*x).base, i) == 0xFFFF
 }
 
 fn index_at(x: *mut Indices, k: u64) -> u32 {

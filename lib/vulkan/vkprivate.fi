@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkprivate.fi -- private data: a number an application hangs on any object, kept in the slot it was filed under.
+import std.rt
+import vulkan.vkobj
+
+export { vkCreatePrivateDataSlot, vkDestroyPrivateDataSlot, vkSetPrivateData, vkGetPrivateData }
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const LIST: usize = 0 // pairs of handle and number
+const COUNT: usize = 1
+const ROOM: usize = 2
+const FIRST_ROOM: u64 = 16
+
+fn field(slot: u64, k: usize) -> u64 { return vkobj.obj_get(slot, vkobj.K_PRIVATE, k) }
+
+#[export_c]
+fn vkCreatePrivateDataSlot(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let h: u64 = vkobj.obj_new(vkobj.K_PRIVATE)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyPrivateDataSlot(dev: u64, slot: u64, alloc: u64) {
+    if field(slot, ROOM) != 0 { rt.heap_free(field(slot, LIST), (field(slot, ROOM) * 16) as usize) }
+    vkobj.obj_free(slot, vkobj.K_PRIVATE)
+}
+
+fn entry(slot: u64, handle: u64) -> u64 {
+    var i: u64 = 0
+    while i < field(slot, COUNT) {
+        let at: u64 = field(slot, LIST) + i * 16
+        if rt.ld64(at, 0) == handle { return at }
+        i = i + 1
+    }
+    return 0
+}
+
+fn new_entry(slot: u64) -> u64 {
+    let n: u64 = field(slot, COUNT)
+    let room: u64 = field(slot, ROOM)
+    if n == room {
+        var larger: u64 = room * 2
+        if room == 0 { larger = FIRST_ROOM }
+        let list: u64 = rt.heap_alloc((larger * 16) as usize)
+        if list == 0 { return 0 }
+        if room != 0 {
+            rt.mem_copy(list, field(slot, LIST), (room * 16) as usize)
+            rt.heap_free(field(slot, LIST), (room * 16) as usize)
+        }
+        vkobj.obj_set(slot, vkobj.K_PRIVATE, LIST, list)
+        vkobj.obj_set(slot, vkobj.K_PRIVATE, ROOM, larger)
+    }
+    vkobj.obj_set(slot, vkobj.K_PRIVATE, COUNT, n + 1)
+    return field(slot, LIST) + n * 16
+}
+
+#[export_c]
+fn vkSetPrivateData(dev: u64, kind: u32, handle: u64, slot: u64, data: u64) -> i32 {
+    var at: u64 = entry(slot, handle)
+    if at == 0 { at = new_entry(slot) }
+    if at == 0 { return VK_OUT_OF_HOST_MEMORY }
+    rt.st64(at, 0, handle)
+    rt.st64(at, 1, data)
+    return 0
+}
+
+#[export_c]
+fn vkGetPrivateData(dev: u64, kind: u32, handle: u64, slot: u64, out: u64) {
+    let at: u64 = entry(slot, handle)
+    if at == 0 { rt.st64(out, 0, 0) } else { rt.st64(out, 0, rt.ld64(at, 1)) }
+}

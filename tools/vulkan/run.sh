@@ -43,7 +43,7 @@ mutate "fill skipped" vkexec.fi 's/if op == vkcmd.OP_FILL { exec_fill(rec) }//'
 gcc -O1 -Wall -o "$D/draw" tools/vulkan/draw.c -ldl && ck "draw client builds" ok || { ck "draw client builds" no; exit 1; }
 mkdir -p "$D/lvpd" "$D/oursd"
 bash tools/vulkan/shaders.sh "$D/spv" && ck "shaders compile" ok || { ck "shaders compile" no; exit 1; }
-CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit blends stencil_ops grid blur verts texels"
+CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit blends stencil_ops grid blur verts texels dynamic dynamic_stencil lines indirect arrays"
 for s in tools/spirv/shaders/*.frag; do CASES="$CASES $(basename "$s" .frag)"; done
 for k in $(seq 0 17); do CASES="$CASES fuikind$k"; done
 WSI_CASES="wsi wsi1 wsi2"
@@ -121,8 +121,8 @@ mutate_draw "depth compare op ignored" vulkan/vkpipe.fi 's/(\*s).depth_compare =
 mutate_draw "stencil ignored" vulkan/vkpipe.fi 's/(\*s).stencil = .*/(*s).stencil = false/'
 mutate_draw "alpha blend factors swapped" vulkan/vkpipe.fi 's/src_alpha: rt.ld32(a, 4), dst_alpha: rt.ld32(a, 5)/src_alpha: rt.ld32(a, 5), dst_alpha: rt.ld32(a, 4)/'
 mutate_draw "back of the stencil ignored" vulkan/vkpipe.fi 's/read_face(ds + 68)/read_face(ds + 40)/'
-mutate_draw "cull ignored" vulkan/vkpipe.fi 's/front: mode & 1 != 0, back: mode & 2 != 0/front: false, back: false/'
-mutate_draw "front face ignored" vulkan/vkpipe.fi 's/clockwise: rt.ld32(raster + 36, 0) == 1/clockwise: false/'
+mutate_draw "cull ignored" vulkan/vkpipe.fi 's/vkstate.cull_mode(&(\*p).fixed.cull, .*//'
+mutate_draw "front face ignored" vulkan/vkpipe.fi 's/cull.clockwise = rt.ld32(raster + 36, 0) == 1/cull.clockwise = false/'
 mutate_draw "command buffer capped at 2048 commands" vulkan/vkcmd.fi 's/const CMD_LIMIT: usize = 1048576/const CMD_LIMIT: usize = 2048/'
 mutate_draw "BGRA target ignored" vulkan/vkattach.fi 's/{ (\*a).color_format = state.FORMAT_BGRA8 }/{ }/'
 mutate_draw "BGRA texture ignored" vulkan/vkbind.fi 's/(\*t).bgra = .*/(*t).bgra = false/'
@@ -139,6 +139,20 @@ mutate_draw "instance rate ignored" vulkan/vkvertex.fi 's/if (\*v).per_instance 
 mutate_draw "repeat wrap ignored" gpu/cpu/sample.fi 's/if wrap == state.WRAP_REPEAT { return .*/if wrap == state.WRAP_REPEAT { return t }/;s/prog.bin(p, op.OP_ISUB, up, count)/up/'
 mutate_draw "texel centre ignored" gpu/cpu/sample.fi 's/if linear { x = .*//'
 mutate_draw "flat varyings interpolated" gpu/cpu/setup.fi 's/if (\*l).mode\[k\] == link.FLAT/if (*l).mode[k] == 99/'
+mutate_draw "state set by commands ignored" vulkan/vkstate.fi 's/if open == 0 { return }/if true { return }/'
+mutate_draw "stride set by a command ignored" vulkan/vkstate.fi 's/if is_open(open, STRIDE) .*//'
+mutate_draw "stencil commands mix up the sides" vulkan/vkstate.fi 's/if faces & FACE_BACK != 0/if faces \& FACE_FRONT != 0/'
+mutate_draw "constant depth bias ignored" gpu/cpu/setup.fi 's/(\*b).constant as f64 \* step/0.0/'
+mutate_draw "depth bias by slope ignored" gpu/cpu/setup.fi 's/ + (\*b).slope as f64 .*//'
+mutate_draw "end of a strip ignored" vulkan/vkassembly.fi 's/if !restart || /if true || /'
+mutate_draw "points are lost" gpu/cpu/raster.fi 's/if !clip.in_view(&middle) { return }/return/'
+mutate_draw "lines lose their direction" gpu/cpu/raster.fi 's/if math.fabs(across) >= math.fabs(down)/if true/'
+mutate_draw "secondary command buffers skipped" vulkan/vkexec.fi 's/{ exec_list(rt.ld64(rec, 1), rs) }/{ }/'
+mutate_draw "count of indirect draws ignored" vulkan/vkindirect.fi 's/if said < r.count/if false/'
+mutate_draw "copies between images lose their place" vulkan/vktransfer.fi 's/pair(rt.ld32(g, 11), rt.ld32(g, 12))/0/'
+mutate_draw "element of a buffer array ignored" spirv/ir/mem.fi 's/(\*r).element = parse.const_word(m, ix)/(*r).element = 0/'
+mutate_draw "slots of a layout ignored" spirv/ir/translate.fi 's/f.slots = slots//'
+mutate_draw "offset in an update template ignored" vulkan/vktemplate.fi 's/data + rt.ld64(e, 2)/data/'
 mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, t.live) }//'
 wait
 for i in $(seq "$mutants"); do

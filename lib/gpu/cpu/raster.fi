@@ -4,6 +4,7 @@
 // A block is read and written back as a whole, so two threads may only draw at the same time when their rectangles share no block.
 
 import std.rt
+import std.math
 import gpu.ir.eval
 import gpu.cpu.exec
 import gpu.cpu.link
@@ -11,7 +12,7 @@ import gpu.cpu.clip
 import gpu.cpu.setup
 import gpu.cpu.surface
 
-export { Rect, Raster, Memory, memory_new, memory_free, triangle }
+export { Rect, Raster, Memory, memory_new, memory_free, take_seen, triangle, line, point }
 
 const VECTOR: usize = 32
 
@@ -110,6 +111,13 @@ fn store_limits(m: *mut Memory, rows: *mut [Span; 2], x: i64) {
     }
 }
 
+// true = a program that counts has passed a pixel since the last call
+fn take_seen(m: *mut Memory) -> bool {
+    let seen: bool = rt.ld32((*m).tri, link.T_SEEN as usize) != 0
+    rt.st32((*m).tri, link.T_SEEN as usize, 0)
+    return seen
+}
+
 fn draw_rows(r: *mut Raster, t: *mut setup.Tri, y: i64, origin: i64) {
     var rows: [Span; 2] = [span(t, y), span(t, y + 1)]
     let reach: Span = both(rows[0], rows[1])
@@ -150,23 +158,73 @@ fn vertex(v: u64, k: usize) -> clip.Vertex {
     return r
 }
 
-// v: addresses of three vertices (clip position, then the varyings in the order of Linked.slot), the first one is the provoking vertex
-fn triangle(r: *mut Raster, v: *mut [u64; 3]) {
-    var p: clip.Polygon = clip.Polygon { n: 3, v: [vertex((*v)[0], 0); 12] }
-    p.v[1] = vertex((*v)[1], 1)
-    p.v[2] = vertex((*v)[2], 2)
-    if !(clip.inside_all(&p.v[0]) && clip.inside_all(&p.v[1]) && clip.inside_all(&p.v[2])) { clip.clip(&p) }
+// p: convex, around its first corner. v: addresses of the vertices its weights stand for, the first one is the provoking vertex.
+fn polygon(r: *mut Raster, view: *mut setup.View, cull: *mut setup.Cull, p: *mut clip.Polygon, v: *mut [u64; 3]) {
+    var inside: bool = true
+    var k: usize = 0
+    while k < (*p).n {
+        inside = inside && clip.inside_all(&(*p).v[k])
+        k = k + 1
+    }
+    if !inside { clip.clip(p) }
     var values: [u64; 3] = [(*v)[0] + 16, (*v)[1] + 16, (*v)[2] + 16]
-    var k: usize = 1
-    while k + 1 < p.n {
+    k = 1
+    while k + 1 < (*p).n {
         var t: setup.Tri = setup.Tri {
             x0: (*r).rect.x0, y0: (*r).rect.y0, x1: (*r).rect.x1, y1: (*r).rect.y1, e: [0 as i64; 3], s: [0 as i64; 3], t: [0 as i64; 3],
         }
         var m: setup.Planes = setup.Planes { perspective: [0.0; 9], linear: [0.0; 9] }
-        if setup.setup(&(*r).view, &(*r).cull, &p, k, &t, (*(*r).m).tri, &m) {
+        if setup.setup(view, cull, p, k, &t, (*(*r).m).tri, &m) {
             setup.attributes(&m, (*r).linked, &values, (*(*r).m).tri)
             draw(r, &t)
         }
         k = k + 1
     }
+}
+
+// v: addresses of three vertices (clip position, then the varyings in the order of Linked.slot)
+fn triangle(r: *mut Raster, v: *mut [u64; 3]) {
+    var p: clip.Polygon = clip.Polygon { n: 3, v: [vertex((*v)[0], 0); 12] }
+    p.v[1] = vertex((*v)[1], 1)
+    p.v[2] = vertex((*v)[2], 2)
+    polygon(r, &(*r).view, &(*r).cull, &p, v)
+}
+
+fn moved(p: clip.Vertex, x: f64, y: f64) -> clip.Vertex {
+    var r: clip.Vertex = p
+    r.x = p.x + x * p.w
+    r.y = p.y + y * p.w
+    return r
+}
+
+// a strip one pixel wide; x and y = half of its width in units of the view
+fn strip(r: *mut Raster, ends: *mut [clip.Vertex; 2], x: f64, y: f64, v: *mut [u64; 3]) {
+    var p: clip.Polygon = clip.Polygon { n: 4, v: [moved((*ends)[0], 0.0 - x, 0.0 - y); 12] }
+    p.v[1] = moved((*ends)[1], 0.0 - x, 0.0 - y)
+    p.v[2] = moved((*ends)[1], x, y)
+    p.v[3] = moved((*ends)[0], x, y)
+    var view: setup.View = (*r).view
+    view.bias.on = false
+    var cull: setup.Cull = setup.Cull { front: false, back: false, clockwise: false, only_front: true }
+    polygon(r, &view, &cull, &p, v)
+}
+
+// v[2] is not used. The strip is cut off straight at both ends along the axis the line follows least.
+fn line(r: *mut Raster, v: *mut [u64; 3]) {
+    var ends: [clip.Vertex; 2] = [vertex((*v)[0], 0), vertex((*v)[1], 1)]
+    var both: [u64; 3] = [(*v)[0], (*v)[1], (*v)[0]]
+    let across: f64 = (ends[1].x / ends[1].w - ends[0].x / ends[0].w) * (*r).view.w
+    let down: f64 = (ends[1].y / ends[1].w - ends[0].y / ends[0].w) * (*r).view.h
+    if math.fabs(across) >= math.fabs(down) { strip(r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &both) }
+    else { strip(r, &ends, 1.0 / (*r).view.w, 0.0, &both) }
+}
+
+// a square of one pixel around the middle; a middle outside of the view hides all of it
+fn point(r: *mut Raster, v: *mut [u64; 3]) {
+    let middle: clip.Vertex = vertex((*v)[0], 0)
+    if !clip.in_view(&middle) { return }
+    let half: f64 = 1.0 / (*r).view.w
+    var ends: [clip.Vertex; 2] = [moved(middle, 0.0 - half, 0.0), moved(middle, half, 0.0)]
+    var same: [u64; 3] = [(*v)[0], (*v)[0], (*v)[0]]
+    strip(r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &same)
 }

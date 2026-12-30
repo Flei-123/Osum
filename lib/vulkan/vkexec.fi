@@ -7,11 +7,15 @@ import vulkan.vkimage
 import vulkan.vkcmd
 import vulkan.vkrender
 import vulkan.vkblit
+import vulkan.vkquery
+import vulkan.vksync
+import vulkan.vktransfer
 import vulkan.intel.engine
 
-export { vkCreateFence, vkDestroyFence, vkResetFences, vkGetFenceStatus, vkWaitForFences, vkCreateSemaphore, vkDestroySemaphore, vkQueueSubmit, vkQueueWaitIdle }
+export { vkQueueSubmit, vkQueueSubmit2, vkQueueWaitIdle, vkCmdExecuteCommands }
 
 const VK_DEVICE_LOST: i32 = -4
+const TIMELINE_SUBMIT: u32 = 1000207003
 
 fn float_at(p: u64, k: usize) -> f32 { return *((p + (k as u64) * 4) as *mut f32) }
 
@@ -111,109 +115,121 @@ fn exec_image_copy(rec: u64, to_buffer: bool) {
 }
 
 // commands the CPU always carries out itself, on memory that earlier draws may still be writing
-fn touches_memory(op: u64) -> bool { return op <= vkcmd.OP_FILL || op == vkcmd.OP_BLIT }
+fn touches_memory(op: u64) -> bool { return op <= vkcmd.OP_FILL || op == vkcmd.OP_BLIT || op >= vkcmd.OP_EVENT }
 
-fn exec_list(cb: u64) {
+fn exec_one(op: u64, rec: u64) {
+    engine.finish()
+    if op == vkcmd.OP_CLEAR { exec_clear(rec) }
+    if op == vkcmd.OP_COPY_BUFFER { exec_copy_buffer(rec) }
+    if op == vkcmd.OP_IMAGE_TO_BUFFER { exec_image_copy(rec, true) }
+    if op == vkcmd.OP_BUFFER_TO_IMAGE { exec_image_copy(rec, false) }
+    if op == vkcmd.OP_FILL { exec_fill(rec) }
+    if op == vkcmd.OP_BLIT { vkblit.exec_blit(rec) }
+    if op == vkcmd.OP_EVENT { vksync.exec_event(rec) }
+    if op == vkcmd.OP_UPDATE { vktransfer.exec_update(rec) }
+    if op == vkcmd.OP_COPY_RESULTS { vkquery.exec_copy_results(rec) }
+    if op == vkcmd.OP_COPY_IMAGE { vktransfer.exec_copy_image(rec) }
+    if op == vkcmd.OP_CLEAR_DEPTH_STENCIL { vktransfer.exec_clear_depth_stencil(rec) }
+}
+
+// a secondary command buffer goes on in the render pass of the one that calls it
+fn exec_list(cb: u64, rs: u64) {
     let list: u64 = vkobj.obj_get(cb, vkobj.K_CMDBUF, vkcmd.F_LIST)
     let n: u64 = vkobj.obj_get(cb, vkobj.K_CMDBUF, vkcmd.F_COUNT)
-    let rs: u64 = vkrender.rs_new()
-    var i: u64 = 0 as u64
+    var i: u64 = 0
     while i < n {
-        let rec: u64 = list + i * (vkcmd.CMD_WORDS as u64) * 8 as u64
+        let rec: u64 = list + i * (vkcmd.CMD_WORDS as u64) * 8
         let op: u64 = rt.ld64(rec, 0)
-        if touches_memory(op) { engine.finish() }
-        if op == vkcmd.OP_CLEAR { exec_clear(rec) }
-        if op == vkcmd.OP_COPY_BUFFER { exec_copy_buffer(rec) }
-        if op == vkcmd.OP_IMAGE_TO_BUFFER { exec_image_copy(rec, true) }
-        if op == vkcmd.OP_BUFFER_TO_IMAGE { exec_image_copy(rec, false) }
-        if op == vkcmd.OP_FILL { exec_fill(rec) }
-        if op == vkcmd.OP_BLIT { vkblit.exec_blit(rec) }
-        if op > vkcmd.OP_FILL { vkrender.rs_exec(rs, op, rec) }
-        i = i + 1 as u64
+        if op == vkcmd.OP_EXECUTE { exec_list(rt.ld64(rec, 1), rs) }
+        else if touches_memory(op) { exec_one(op, rec) }
+        else { vkrender.rs_exec(rs, op, rec) }
+        i = i + 1
     }
+}
+
+fn exec_buffer(cb: u64) {
+    let rs: u64 = vkrender.rs_new()
+    exec_list(cb, rs)
     vkrender.rs_free(rs)
 }
 
-#[export_c]
-fn vkQueueSubmit(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
-    var s: u32 = 0 as u32
-    while s < count {
-        let g: u64 = submits + (s as u64) * 72 as u64
-        let nb: u32 = rt.ld32(g + 40 as u64, 0)
-        let pb: u64 = rt.ld64(g + 48 as u64, 0)
-        var k: u32 = 0 as u32
-        while k < nb {
-            exec_list(rt.ld64(pb, k as usize))
-            k = k + 1 as u32
-        }
-        s = s + 1 as u32
-    }
+fn finish_submit(fence: u64) -> i32 {
     let complete: bool = engine.complete()
-    if fence != 0 as u64 { vkobj.obj_set(fence, vkobj.K_FENCE, 0, 1 as u64) }
+    if fence != 0 { vksync.signal_fence(fence) }
     if !complete { return VK_DEVICE_LOST }
     return 0
 }
 
-#[export_c]
-fn vkQueueWaitIdle(queue: u64) -> i32 {
-    return 0
+// VkTimelineSemaphoreSubmitInfo of a submission, 0 = there is none
+fn timeline_of(submit: u64) -> u64 {
+    var next: u64 = rt.ld64(submit, 1)
+    while next != 0 && rt.ld32(next, 0) != TIMELINE_SUBMIT { next = rt.ld64(next, 1) }
+    return next
+}
+
+fn signal(semaphore: u64, value: u64) { vkobj.obj_set(semaphore, vkobj.K_SEMAPHORE, 0, value) }
+
+fn submit(g: u64) {
+    var k: u32 = 0
+    while k < rt.ld32(g, 10) {
+        exec_buffer(rt.ld64(rt.ld64(g, 6), k as usize))
+        k = k + 1
+    }
+    let timeline: u64 = timeline_of(g)
+    if timeline == 0 { return }
+    engine.finish()
+    k = 0
+    while k < rt.ld32(g, 14) && k < rt.ld32(timeline, 8) {
+        signal(rt.ld64(rt.ld64(g, 8), k as usize), rt.ld64(rt.ld64(timeline, 5), k as usize))
+        k = k + 1
+    }
 }
 
 #[export_c]
-fn vkCreateFence(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let h: u64 = vkobj.obj_new(vkobj.K_FENCE)
-    if h == 0 as u64 { return -1 }
-    if (rt.ld32(info + 16 as u64, 0) & 1 as u32) != 0 as u32 { vkobj.obj_set(h, vkobj.K_FENCE, 0, 1 as u64) }
-    rt.st64(out, 0, h)
-    return 0
-}
-
-#[export_c]
-fn vkDestroyFence(dev: u64, fence: u64, alloc: u64) {
-    vkobj.obj_free(fence, vkobj.K_FENCE)
-}
-
-#[export_c]
-fn vkResetFences(dev: u64, count: u32, fences: u64) -> i32 {
-    var i: u32 = 0 as u32
+fn vkQueueSubmit(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
+    var i: u32 = 0
     while i < count {
-        vkobj.obj_set(rt.ld64(fences, i as usize), vkobj.K_FENCE, 0, 0 as u64)
-        i = i + 1 as u32
+        submit(submits + (i as u64) * 72)
+        i = i + 1
     }
-    return 0
+    return finish_submit(fence)
+}
+
+fn submit2(g: u64) {
+    var k: u32 = 0
+    while k < rt.ld32(g, 8) {
+        exec_buffer(rt.ld64(rt.ld64(g, 5) + (k as u64) * 32, 2))
+        k = k + 1
+    }
+    engine.finish()
+    k = 0
+    while k < rt.ld32(g, 12) {
+        let s: u64 = rt.ld64(g, 7) + (k as u64) * 48
+        signal(rt.ld64(s, 2), rt.ld64(s, 3))
+        k = k + 1
+    }
 }
 
 #[export_c]
-fn vkGetFenceStatus(dev: u64, fence: u64) -> i32 {
-    if vkobj.obj_get(fence, vkobj.K_FENCE, 0) != 0 as u64 { return 0 }
-    return 1
-}
-
-#[export_c]
-fn vkWaitForFences(dev: u64, count: u32, fences: u64, wait_all: u32, timeout: u64) -> i32 {
-    var done: u32 = 0 as u32
-    var i: u32 = 0 as u32
+fn vkQueueSubmit2(queue: u64, count: u32, submits: u64, fence: u64) -> i32 {
+    var i: u32 = 0
     while i < count {
-        if vkobj.obj_get(rt.ld64(fences, i as usize), vkobj.K_FENCE, 0) != 0 as u64 { done = done + 1 as u32 }
-        i = i + 1 as u32
+        submit2(submits + (i as u64) * 64)
+        i = i + 1
     }
-    if wait_all != 0 as u32 {
-        if done == count { return 0 }
-        return 2
-    }
-    if done > 0 as u32 { return 0 }
-    return 2
+    return finish_submit(fence)
 }
 
 #[export_c]
-fn vkCreateSemaphore(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let h: u64 = vkobj.obj_new(vkobj.K_SEMAPHORE)
-    if h == 0 as u64 { return -1 }
-    rt.st64(out, 0, h)
-    return 0
-}
+fn vkQueueWaitIdle(queue: u64) -> i32 { return 0 }
 
 #[export_c]
-fn vkDestroySemaphore(dev: u64, sem: u64, alloc: u64) {
-    vkobj.obj_free(sem, vkobj.K_SEMAPHORE)
+fn vkCmdExecuteCommands(cb: u64, count: u32, buffers: u64) {
+    var i: u32 = 0
+    while i < count {
+        let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_EXECUTE)
+        if r == 0 { return }
+        rt.st64(r, 1, rt.ld64(buffers, i as usize))
+        i = i + 1
+    }
 }

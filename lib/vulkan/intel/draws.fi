@@ -10,6 +10,7 @@ import gpu.gfx.draw.types
 import vulkan.vkattach
 import vulkan.vkbind
 import vulkan.vkpipe
+import vulkan.vkstate
 import vulkan.vkvertex
 import vulkan.intel.blending
 import vulkan.intel.engine
@@ -21,7 +22,6 @@ export { Request, draw }
 
 const MAX_STRIDE: u64 = 2048
 const MAX_OFFSET: u32 = 2047
-const TOPOLOGY_LIST: u32 = 3 // Vulkan
 const TOPOLOGY_FAN: u32 = 5
 const BGRA8_UNORM: u32 = 44
 const RGBA8_UNORM: u32 = 37
@@ -29,6 +29,7 @@ const R32_UINT: u32 = 98
 
 struct Request {
     pipe: *mut vkpipe.Pipe,
+    fixed: *mut vkstate.Fixed,
     attachments: *mut vkattach.Attachments,
     bindings: *mut vkbind.Bindings,
     source: *mut vkvertex.Source,
@@ -42,9 +43,9 @@ struct Request {
 
 fn is_supported(r: *mut Request) -> bool {
     let p: *mut vkpipe.Pipe = (*r).pipe
-    let fixed: *mut state.Pixel = &(*p).variants.fixed
+    let fixed: *mut state.Pixel = &(*(*r).fixed).pixel
     if !(*p).programs.ready || !blending.is_supported(&(*fixed).blend) { return false }
-    return (*p).topology >= TOPOLOGY_LIST && (*p).topology <= TOPOLOGY_FAN
+    return (*(*r).fixed).topology <= TOPOLOGY_FAN
 }
 
 // ---- vertex input
@@ -107,16 +108,18 @@ fn set_indices(x: *mut vkvertex.Indices, d: *mut types.Draw) {
 fn describe(r: *mut Request, f: *mut types.Fetch) -> types.Draw {
     let p: *mut vkpipe.Pipe = (*r).pipe
     let v: setup.View = (*r).view
-    var mask: u32 = (*p).variants.fixed.write_mask
+    let fixed: *mut vkstate.Fixed = (*r).fixed
+    var mask: u32 = (*fixed).pixel.write_mask
     if (*(*r).attachments).color == 0 { mask = 0 }
     let nothing: types.Source = types.Source { at: 0, bytes: 0, stride: 0, per_instance: false }
     var d: types.Draw = types.Draw {
         vertex: &(*p).programs.vertex, pixel: &(*p).programs.pixel, pixel_wide: program.wide_of(&(*p).programs), vertex_table: 0, pixel_table: 0,
         vertex_samplers: 0, pixel_samplers: 0, fetch: f,
-        topology: (*p).topology - TOPOLOGY_LIST + types.LIST, cull: cull_of(&(*p).cull), clockwise: (*p).cull.clockwise,
+        topology: (*fixed).topology + types.POINTS, cull: cull_of(&(*fixed).cull), clockwise: (*fixed).cull.clockwise,
+        bias: types.Bias { on: v.bias.on, constant: v.bias.constant, clamp: v.bias.clamp, slope: v.bias.slope }, restart: (*fixed).restart, counted: true,
         viewport: [v.x as f32, v.y as f32, v.w as f32, v.h as f32, v.near as f32, v.far as f32],
         area: types.Area { x0: (*r).rect.x0, y0: (*r).rect.y0, x1: (*r).rect.x1, y1: (*r).rect.y1 }, write_mask: mask,
-        blend: blending.blend_of(&(*p).variants.fixed), tests: testing.tests_of(&(*p).variants.fixed, (*r).attachments),
+        blend: blending.blend_of(&(*fixed).pixel), tests: testing.tests_of(&(*fixed).pixel, (*r).attachments),
         indexed: false, indices: nothing, count: (*r).count as u32, first: 0, base: 0, instances: (*r).instances as u32,
         first_instance: (*r).instance as u32,
     }

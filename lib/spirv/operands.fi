@@ -11,6 +11,8 @@ export { plain, special }
 
 const OP_VECTOREXTRACTDYNAMIC: u32 = 77
 const OP_VECTORINSERTDYNAMIC: u32 = 78
+const OP_IADDCARRY: u32 = 149
+const OP_SMULEXTENDED: u32 = 152
 const OP_NOT: u32 = 200
 const OP_BITINSERT: u32 = 201
 const OP_BITSEXTRACT: u32 = 202
@@ -18,6 +20,20 @@ const OP_BITUEXTRACT: u32 = 203
 const OP_BITCOUNT: u32 = 205
 const OP_DPDX: u32 = 207
 const OP_FWIDTHCOARSE: u32 = 215
+
+const ALIGNED: u32 = 2 // brings a word with the alignment
+const ACCESS: u32 = 7 // Volatile, Aligned, Nontemporal: nothing the translation has to care about
+
+// the word behind the memory access flags at word k
+fn behind_access(m: *mut parse.Module, pos: usize, wc: usize, k: usize) -> usize {
+    if k < wc && parse.w32(m, pos + k) & ALIGNED != 0 { return k + 2 }
+    return k + 1
+}
+
+// memory access flags, the last operand of loads and stores
+fn access_ok(m: *mut parse.Module, pos: usize, wc: usize, k: usize) -> bool {
+    return wc == k || (parse.w32(m, pos + k) <= ACCESS && wc == behind_access(m, pos, wc, k))
+}
 
 // column type, number of columns and of rows of a matrix
 struct Shape { column: u32, cols: u32, rows: u32 }
@@ -71,6 +87,50 @@ fn dynamic_fits(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> bool {
     return wc == 6 && t == vector && check.ty(m, parse.w32(m, pos + 4)) == parse.comp_type(m, t) && is_one_int(m, parse.w32(m, pos + 5))
 }
 
+// the result is a structure of the low and the high word
+fn wide_fits(m: *mut parse.Module, pos: usize, wc: usize) -> bool {
+    let t: u32 = parse.w32(m, pos + 1)
+    let word: u32 = check.comp_member(m, t, 0)
+    if wc != 5 || !check.is_op(m, t, spv.OP_TYPESTRUCT) || check.comp_count(m, t) != 2 || check.comp_member(m, t, 1) != word { return false }
+    return check.is_int(m, word) && check.like_int(m, parse.w32(m, pos + 3), word) && check.like_int(m, parse.w32(m, pos + 4), word)
+}
+
+fn may_write(class: u32) -> bool { return class != spv.SC_INPUT && class != spv.SC_UNIFORMCONSTANT && class != spv.SC_PUSHCONSTANT }
+
+// of the target, then of the source
+fn copy_access_ok(m: *mut parse.Module, pos: usize, wc: usize) -> bool {
+    if access_ok(m, pos, wc, 3) { return true }
+    let second: usize = behind_access(m, pos, wc, 3)
+    return second < wc && parse.w32(m, pos + 3) <= ACCESS && access_ok(m, pos, wc, second)
+}
+
+fn length_fits(m: *mut parse.Module, pos: usize, wc: usize) -> bool {
+    let block: u32 = parse.ptr_pointee(m, check.ty(m, parse.w32(m, pos + 3)))
+    let member: u32 = parse.w32(m, pos + 4)
+    let t: u32 = parse.w32(m, pos + 1)
+    if wc != 5 || !check.is_int(m, t) || parse.ncomp(m, t) != 1 || !check.is_op(m, block, spv.OP_TYPESTRUCT) { return false }
+    return member + 1 == check.comp_count(m, block) && check.is_op(m, check.comp_member(m, block, member), spv.OP_TYPERUNTIMEARRAY)
+}
+
+fn copy_fits(m: *mut parse.Module, pos: usize) -> bool {
+    let to: u32 = check.ty(m, parse.w32(m, pos + 1))
+    let what: u32 = parse.ptr_pointee(m, to)
+    return what != 0 && what == parse.ptr_pointee(m, check.ty(m, parse.w32(m, pos + 2))) && may_write(parse.ptr_class(m, to))
+}
+
+fn insert_fits(m: *mut parse.Module, pos: usize, wc: usize) -> bool {
+    let t: u32 = parse.w32(m, pos + 1)
+    if check.ty(m, parse.w32(m, pos + 4)) != t { return false }
+    var part: u32 = t
+    var k: usize = 5
+    while k < wc {
+        part = check.comp_member(m, part, parse.w32(m, pos + k))
+        if part == 0 { return false }
+        k = k + 1
+    }
+    return part == check.ty(m, parse.w32(m, pos + 3))
+}
+
 fn more_ok(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
     let t: u32 = parse.w32(m, pos + 1)
     let a: u32 = check.ty(m, parse.w32(m, pos + 3))
@@ -78,6 +138,9 @@ fn more_ok(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
     if op >= OP_NOT && op <= OP_BITCOUNT { fits = bits_fit(m, pos, op, wc) }
     else if op >= OP_DPDX && op <= OP_FWIDTHCOARSE { fits = wc == 4 && check.is_fl(m, t) && a == t }
     else if op == OP_VECTOREXTRACTDYNAMIC || op == OP_VECTORINSERTDYNAMIC { fits = dynamic_fits(m, pos, op, wc) }
+    else if op == spv.OP_ARRAYLENGTH { fits = length_fits(m, pos, wc) }
+    else if op == spv.OP_COPYLOGICAL { fits = wc == 4 && check.alike(m, t, a) }
+    else if op >= OP_IADDCARRY && op <= OP_SMULEXTENDED { fits = wide_fits(m, pos, wc) }
     else { return check.bad(m, parse.E_UNKNOWNOP, pos) }
     if !fits { return check.bad(m, parse.E_OPERAND, pos) }
     return 0
@@ -126,8 +189,8 @@ fn plain(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
     else if op == spv.OP_LOGICALNOT { if !check.is_bl(m, t) || check.ty(m, a) != t { return check.bad(m, parse.E_OPERAND, pos) } }
     else if op == spv.OP_SELECT {
         let c: u32 = check.ty(m, a)
-        if !check.is_bl(m, c) || parse.ncomp(m, c) != parse.ncomp(m, t) || check.ty(m, b) != t || check.ty(m, parse.w32(m, pos + 5)) != t { return check.bad(m, parse.E_OPERAND, pos) }
-        if parse.ncomp(m, t) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
+        if !check.is_bl(m, c) || (parse.ncomp(m, c) != 1 && parse.ncomp(m, c) != parse.ncomp(m, t)) || check.ty(m, b) != t || check.ty(m, parse.w32(m, pos + 5)) != t { return check.bad(m, parse.E_OPERAND, pos) }
+        if parse.ncomp(m, t) == 0 && check.comp_count(m, t) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
     }
     else if op == spv.OP_CONVERTFTOU || op == spv.OP_CONVERTFTOS {
         let want: u32 = parse.K_SINT
@@ -155,22 +218,25 @@ fn special(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
     if op == spv.OP_LOAD {
         let p: u32 = parse.w32(m, pos + 3)
         if parse.ptr_pointee(m, check.ty(m, p)) != t || t == 0 { return check.bad(m, parse.E_OPERAND, pos) }
-        if wc > 4 && parse.w32(m, pos + 4) > 3 { return check.bad(m, parse.E_UNSUPPORTED, pos) } // Volatile|Aligned|Nontemporal only
-        if wc > 5 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        if !access_ok(m, pos, wc, 4) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
     }
     else if op == spv.OP_STORE {
         let p: u32 = parse.w32(m, pos + 1)
         let o: u32 = parse.w32(m, pos + 2)
         let pc: u32 = parse.ptr_class(m, check.ty(m, p))
         if parse.ptr_pointee(m, check.ty(m, p)) != check.ty(m, o) || check.ty(m, o) == 0 { return check.bad(m, parse.E_OPERAND, pos) }
-        if pc == spv.SC_INPUT || pc == spv.SC_UNIFORMCONSTANT || pc == spv.SC_PUSHCONSTANT { return check.bad(m, parse.E_OPERAND, pos) }
-        if wc > 3 && parse.w32(m, pos + 3) > 3 { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+        if !may_write(pc) { return check.bad(m, parse.E_OPERAND, pos) }
+        if !access_ok(m, pos, wc, 3) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
+    }
+    else if op == spv.OP_COPYMEMORY {
+        if !copy_fits(m, pos) { return check.bad(m, parse.E_OPERAND, pos) }
+        if !copy_access_ok(m, pos, wc) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
     }
     else if op == spv.OP_ACCESSCHAIN || op == spv.OP_INBOUNDSACCESSCHAIN {
         let base: u32 = parse.w32(m, pos + 3)
         var cur: u32 = parse.ptr_pointee(m, check.ty(m, base))
         let sc: u32 = parse.ptr_class(m, check.ty(m, base))
-        if cur == 0 || wc < 5 { return check.bad(m, parse.E_OPERAND, pos) }
+        if cur == 0 { return check.bad(m, parse.E_OPERAND, pos) }
         var k: usize = 4
         while k < wc {
             let ix: u32 = parse.w32(m, pos + k)
@@ -216,10 +282,7 @@ fn special(m: *mut parse.Module, pos: usize, op: u32, wc: usize) -> u32 {
         if cur != t || wc < 5 { return check.bad(m, parse.E_OPERAND, pos) }
     }
     else if op == spv.OP_COMPOSITEINSERT {
-        let cty: u32 = check.ty(m, parse.w32(m, pos + 4))
-        if cty != t || wc != 6 || !check.is_op(m, t, spv.OP_TYPEVECTOR) { return check.bad(m, parse.E_OPERAND, pos) }
-        let ix: u32 = parse.w32(m, pos + 5)
-        if ix >= parse.ncomp(m, t) || check.ty(m, parse.w32(m, pos + 3)) != check.comp_member(m, t, ix) { return check.bad(m, parse.E_OPERAND, pos) }
+        if !insert_fits(m, pos, wc) { return check.bad(m, parse.E_OPERAND, pos) }
     }
     else if op == spv.OP_VECTORSHUFFLE {
         let a: u32 = parse.w32(m, pos + 3)

@@ -3,9 +3,15 @@ import std.rt
 import vulkan.vkobj
 import vulkan.vkcmd
 
-export { vkCreateRenderPass, vkDestroyRenderPass, vkCreateFramebuffer, vkDestroyFramebuffer, vkCmdBeginRenderPass, vkCmdEndRenderPass, vkCmdClearAttachments }
+export {
+    vkCreateRenderPass, vkCreateRenderPass2, vkCmdBeginRenderPass2, vkCmdEndRenderPass2, vkDestroyRenderPass, vkCreateFramebuffer, vkDestroyFramebuffer,
+    vkCmdBeginRenderPass, vkCmdEndRenderPass, vkCmdClearAttachments,
+}
 
 const MAX_ATT: u32 = 8 as u32
+const HEAD: u64 = 16 // type and next of the structures of Vulkan 1.2
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_INITIALIZATION_FAILED: i32 = -3
 const NONE: u64 = 0xFFFF as u64
 const FMT_DEPTH: u64 = 126
 const FMT_STENCIL: u64 = 127
@@ -17,35 +23,56 @@ fn ref_index(ref_ptr: u64) -> u64 {
     return a as u64
 }
 
-#[export_c]
-fn vkCreateRenderPass(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
-    let n: u32 = rt.ld32(info + 20 as u64, 0)
-    let patt: u64 = rt.ld64(info + 24 as u64, 0)
-    let nsub: u32 = rt.ld32(info + 32 as u64, 0)
-    let psub: u64 = rt.ld64(info + 40 as u64, 0)
-    if nsub != 1 as u32 || psub == 0 as u64 || n > MAX_ATT { return -3 }
-    if n != 0 as u32 && patt == 0 as u64 { return -3 }
-    if rt.ld32(psub + 24 as u64, 0) > 1 as u32 { return -3 }
+// Where the numbers of a render pass stand in either version of the structures. One subpass, at most one color target; the places of the
+// color and the depth target are 0 when there is none.
+struct Shape { attachments: u64, count: u32, stride: u64, colors: u32, color: u64, depth: u64 }
+
+fn new_pass(p: *mut Shape, out: u64) -> i32 {
+    if (*p).count > MAX_ATT || (*p).colors > 1 || ((*p).count != 0 && (*p).attachments == 0) { return VK_INITIALIZATION_FAILED }
     let h: u64 = vkobj.obj_new(vkobj.K_RENDERPASS)
-    if h == 0 as u64 { return -1 }
     let tab: u64 = rt.heap_alloc((MAX_ATT as usize) * 8)
+    if h == 0 || tab == 0 { return VK_OUT_OF_HOST_MEMORY }
     rt.mem_set(tab, 0 as u8, (MAX_ATT as usize) * 8)
-    var i: u32 = 0 as u32
-    while i < n {
-        let a: u64 = patt + (i as u64) * 36 as u64
-        let word: u64 = (rt.ld32(a + 4 as u64, 0) as u64) | ((rt.ld32(a + 12 as u64, 0) as u64) << 32 as u64) | ((rt.ld32(a + 20 as u64, 0) as u64) << 40 as u64)
-        rt.st64(tab, i as usize, word)
-        i = i + 1 as u32
+    var i: u32 = 0
+    while i < (*p).count {
+        let a: u64 = (*p).attachments + (i as u64) * (*p).stride
+        rt.st64(tab, i as usize, (rt.ld32(a, 1) as u64) | ((rt.ld32(a, 3) as u64) << 32) | ((rt.ld32(a, 5) as u64) << 40))
+        i = i + 1
     }
-    var cidx: u64 = NONE
-    if rt.ld32(psub + 24 as u64, 0) == 1 as u32 { cidx = ref_index(rt.ld64(psub + 32 as u64, 0)) }
-    let didx: u64 = ref_index(rt.ld64(psub + 48 as u64, 0))
+    var color: u64 = NONE
+    if (*p).colors == 1 { color = ref_index((*p).color) }
     vkobj.obj_set(h, vkobj.K_RENDERPASS, 0, tab)
-    vkobj.obj_set(h, vkobj.K_RENDERPASS, 1, n as u64)
-    vkobj.obj_set(h, vkobj.K_RENDERPASS, 2, cidx)
-    vkobj.obj_set(h, vkobj.K_RENDERPASS, 3, didx)
+    vkobj.obj_set(h, vkobj.K_RENDERPASS, 1, (*p).count as u64)
+    vkobj.obj_set(h, vkobj.K_RENDERPASS, 2, color)
+    vkobj.obj_set(h, vkobj.K_RENDERPASS, 3, ref_index((*p).depth))
     rt.st64(out, 0, h)
     return 0
+}
+
+#[export_c]
+fn vkCreateRenderPass(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let subpass: u64 = rt.ld64(info, 5)
+    if rt.ld32(info, 8) != 1 || subpass == 0 { return VK_INITIALIZATION_FAILED }
+    var p: Shape = Shape {
+        attachments: rt.ld64(info, 3), count: rt.ld32(info, 5), stride: 36, colors: rt.ld32(subpass, 6), color: rt.ld64(subpass, 4), depth: rt.ld64(subpass, 6),
+    }
+    return new_pass(&p, out)
+}
+
+fn behind_head(at: u64) -> u64 {
+    if at == 0 { return 0 }
+    return at + HEAD
+}
+
+#[export_c]
+fn vkCreateRenderPass2(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    let subpass: u64 = rt.ld64(info, 5)
+    if rt.ld32(info, 8) != 1 || subpass == 0 { return VK_INITIALIZATION_FAILED }
+    var p: Shape = Shape {
+        attachments: behind_head(rt.ld64(info, 3)), count: rt.ld32(info, 5), stride: 56, colors: rt.ld32(subpass, 10), color: behind_head(rt.ld64(subpass, 6)),
+        depth: behind_head(rt.ld64(subpass, 8)),
+    }
+    return new_pass(&p, out)
 }
 
 #[export_c]
@@ -144,6 +171,11 @@ fn vkCmdBeginRenderPass(cb: u64, info: u64, contents: u32) {
 fn vkCmdEndRenderPass(cb: u64) {
     vkcmd.rec_new(cb, vkcmd.OP_END_RENDERING)
 }
+
+#[export_c]
+fn vkCmdBeginRenderPass2(cb: u64, info: u64, subpass: u64) { vkCmdBeginRenderPass(cb, info, 0) }
+#[export_c]
+fn vkCmdEndRenderPass2(cb: u64, subpass: u64) { vkCmdEndRenderPass(cb) }
 
 #[export_c]
 fn vkCmdClearAttachments(cb: u64, natt: u32, atts: u64, nrect: u32, rects: u64) {
