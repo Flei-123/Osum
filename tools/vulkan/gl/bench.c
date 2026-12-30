@@ -1,0 +1,158 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * tools/vulkan/gl/bench.c -- frame times of OpenGL ES 3 scenes that look like what browsers and games do, without a window.
+ *   bench [scene]    "GL renderer <name>", then per scene "GL bench <scene> <ms per frame>" and "GL sum <scene> <checksum of the picture>".
+ * Loads the libraries itself, so one program measures every driver the environment selects. Called by ../hwgl.sh. */
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include "calls.h"
+
+enum { W = 1920, H = 1080, WARM = 5, LEAST_FRAMES = 10, MOST_FRAMES = 400 };
+static const double SECONDS = 1.0;
+
+typedef struct { const char *name; void (*make)(void); void (*frame)(int n); } Scene;
+
+static double now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+static void die(const char *what) { printf("GL error %s\n", what); exit(1); }
+
+static void open_context(void)
+{
+    const PFNEGLGETPLATFORMDISPLAYEXTPROC display_of = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    const EGLDisplay d = display_of(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, 0);
+    if (!eglInitialize(d, 0, 0)) die("eglInitialize");
+    eglBindAPI(EGL_OPENGL_ES_API);
+    const EGLint want[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    const EGLContext c = eglCreateContext(d, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, want);
+    if (!c || !eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, c)) die("context");
+}
+
+static GLuint shader(GLenum kind, const char *body)
+{
+    const char *parts[2] = { "#version 300 es\nprecision highp float;\n", body };
+    const GLuint s = glCreateShader(kind);
+    GLint ok = 0;
+    glShaderSource(s, 2, parts, 0);
+    glCompileShader(s);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) die("shader");
+    return s;
+}
+
+static GLuint program(const char *vs, const char *fs)
+{
+    const GLuint p = glCreateProgram();
+    GLint ok = 0;
+    glAttachShader(p, shader(GL_VERTEX_SHADER, vs));
+    glAttachShader(p, shader(GL_FRAGMENT_SHADER, fs));
+    glLinkProgram(p);
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) die("program");
+    glUseProgram(p);
+    return p;
+}
+
+static GLuint texture(int side, const void *texels)
+{
+    GLuint t;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, side, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    return t;
+}
+
+static uint32_t *noise(int side)
+{
+    uint32_t *p = malloc((size_t)side * (size_t)side * 4);
+    for (int i = 0; i < side * side; i++) p[i] = (uint32_t)i * 2654435761u | 0x40000000u;
+    return p;
+}
+
+static void screen(void)
+{
+    GLuint f, color, depth;
+    glGenFramebuffers(1, &f);
+    glBindFramebuffer(GL_FRAMEBUFFER, f);
+    glGenRenderbuffers(1, &color);
+    glBindRenderbuffer(GL_RENDERBUFFER, color);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, W, H);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    glGenRenderbuffers(1, &depth);
+    glBindRenderbuffer(GL_RENDERBUFFER, depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) die("framebuffer");
+    glViewport(0, 0, W, H);
+}
+
+#include "scenes.h"
+
+static void checksum(const char *name)
+{
+    uint32_t *p = malloc(W * H * 4), sum = 2166136261u;
+    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    for (int i = 0; i < W * H; i++) sum = (sum ^ p[i]) * 16777619u;
+    printf("GL sum %s %08x\n", name, sum);
+    free(p);
+}
+
+/* Waits for the frame before the last one, as a program with a swap chain does. */
+static double pace(const Scene *s, int first, int frames)
+{
+    GLsync behind = 0;
+    const double t = now();
+    for (int i = 0; i < frames; i++) {
+        s->frame(first + i);
+        const GLsync here = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        glFlush();
+        if (behind) {
+            glClientWaitSync(behind, 0, 5000000000ull);
+            glDeleteSync(behind);
+        }
+        behind = here;
+    }
+    glFinish();
+    glDeleteSync(behind);
+    return (now() - t) / frames;
+}
+
+static void measure(const Scene *s)
+{
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    s->make();
+    const double once = pace(s, 0, WARM);
+    int frames = (int)(SECONDS / once);
+    if (frames < LEAST_FRAMES) frames = LEAST_FRAMES;
+    if (frames > MOST_FRAMES) frames = MOST_FRAMES;
+    printf("GL bench %s %.3f\n", s->name, pace(s, WARM, frames) * 1000);
+    s->frame(0);
+    checksum(s->name);
+    if (glGetError()) printf("GL error in %s\n", s->name);
+    fflush(stdout);
+}
+
+int main(int argc, char **argv)
+{
+    load_calls();
+    open_context();
+    printf("GL renderer %s | %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+    screen();
+    for (size_t i = 0; i < sizeof SCENES / sizeof SCENES[0]; i++)
+        if (argc < 2 || !strcmp(argv[1], SCENES[i].name)) measure(&SCENES[i]);
+    puts("GL DONE");
+    return 0;
+}

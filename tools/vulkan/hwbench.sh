@@ -8,14 +8,14 @@ DEVICE=${1:?device}
 . tools/vulkan/hw.sh
 hw_online
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
-hw_prepare -DDRAW_BENCH tri.vert tri.frag quad.vert quad.frag
+hw_prepare -DDRAW_BENCH
 # No counting loop: $((i+1)) never ended in the shell of the device and blocked the bridge.
 cat > "$D/rounds.sh" <<EOF
 for round in 1 2 3; do
 echo driver own
-OSUM_VULKAN=gpu $ON_DEVICE.draw $ON_DEVICE.so 0 - /tmp
+OSUM_VULKAN=gpu $ON_DEVICE.draw $ON_DEVICE.so 0 - $ON_DEVICE.spv
 echo driver mesa
-$ON_DEVICE.draw /usr/lib/libvulkan.so.1 1 - /tmp
+$ON_DEVICE.draw /usr/lib/libvulkan.so.1 1 - $ON_DEVICE.spv
 done
 EOF
 hw_push "$D/rounds.sh" "$ON_DEVICE.sh"

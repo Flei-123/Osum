@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/vulkan/hw.sh -- sourced by hwbench.sh and hwdraw.sh: builds the driver and draw.c for an OrientOS device and copies them there.
+# tools/vulkan/hw.sh -- sourced by hwbench.sh, hwdraw.sh and hwgl.sh: builds the driver, draw.c and its shaders for an OrientOS device and copies them there.
 # Expects DEVICE and the empty folder D.
 . tools/lib/firnenv.sh
 ON_DEVICE=/tmp/hwvulkan
@@ -24,16 +24,25 @@ print(Bridge(device=sys.argv[1]).run(sys.argv[2], timeout=int(sys.argv[3])).body
 EOF
 }
 
-hw_prepare() { # <flags for draw.c> <shader without .spv>...
-    local flags=$1 library shader; shift
-    FIRNLIB="$PWD/lib" "$FIRNC" --shared --opt-level=release-fast -o "$D/libvulkan.so.1" lib/vulkan/libvulkan.fi > "$D/build.log" 2>&1 & library=$!
+hw_library() { # DRIVER takes a finished one instead of building it
+    if [ -n "${DRIVER:-}" ]; then cp "$DRIVER" "$D/libvulkan.so.1"; return; fi
+    FIRNLIB="$PWD/lib" "$FIRNC" --shared --opt-level=release-fast -o "$D/libvulkan.so.1" lib/vulkan/libvulkan.fi > "$D/build.log" 2>&1
+}
+
+hw_prepare() { # <flags for draw.c>; the shaders end up in $ON_DEVICE.spv
+    local flags=$1 library
+    hw_library & library=$!
     mkdir "$D/inc"; ln -s /usr/include/vulkan /usr/include/vk_video "$D/inc/"
     # shellcheck disable=SC2086 # no flag at all is fine
     musl-gcc -O1 $flags -I"$D/inc" -o "$D/draw" tools/vulkan/draw.c
     bash tools/vulkan/shaders.sh "$D/spv"
     wait "$library"
-    hw_push "$D/draw" "$ON_DEVICE.draw"
-    hw_push "$D/libvulkan.so.1" "$ON_DEVICE.so"
-    [ $# -gt 0 ] || set -- $(cd "$D/spv" && ls ./*.spv | sed 's/^\.\///; s/\.spv$//')
-    for shader in "$@"; do hw_push "$D/spv/$shader.spv" "/tmp/$shader.spv"; done
+    # one archive, because every file of its own costs seconds; the tar of the device only knows its own folder
+    (cd "$D/spv" && tar --format=ustar -cf "$D/shaders.tar" ./*.spv)
+    hw_push "$D/draw" "$ON_DEVICE.draw" &
+    hw_push "$D/libvulkan.so.1" "$ON_DEVICE.so" &
+    hw_push "$D/shaders.tar" "$ON_DEVICE.tar"
+    hw_run "/bin/mkdir -p $ON_DEVICE.spv" 20 > /dev/null
+    hw_run "/bin/sh -c \"cd $ON_DEVICE.spv && /bin/tar -xf $ON_DEVICE.tar\"" 30 > /dev/null
+    wait
 }

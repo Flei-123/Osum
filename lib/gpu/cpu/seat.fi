@@ -17,8 +17,10 @@ export { Seat, take, pick_up, put_down, forget_pieces, free_all }
 const VECTOR: usize = 32
 const INPUT_BYTES: usize = 4 * 32 // words.INPUTS
 const TRI_BYTES: usize = (words.WORDS + 7) / 8 * 32 // whole vectors
-const SMALL_BYTES: usize = 4 * 32 + (words.WORDS + 7) / 8 * 32 + 32
-const BLOCK_BYTES: usize = 4 * 32 + (words.WORDS + 7) / 8 * 32 + 32 + surface.WINDOW_BYTES + 32
+const PASSED_WORDS: usize = 128 // bins.TILE_W, a run is never longer
+const PASSED_BYTES: usize = 2 * 128 * 4
+const SMALL_BYTES: usize = 4 * 32 + (words.WORDS + 7) / 8 * 32 + 2 * 128 * 4
+const BLOCK_BYTES: usize = 4 * 32 + (words.WORDS + 7) / 8 * 32 + 2 * 128 * 4 + surface.WINDOW_BYTES + 32
 
 struct Seat {
     number: usize,
@@ -26,7 +28,7 @@ struct Seat {
     inputs: u64,
     tri: u64, // shared memory of the pixel program
     polygon: clip.Polygon, // that is being cut into triangles
-    outputs: u64,
+    passed: u64, // two rows of counters, see words.PASSED
     window: surface.Window,
     work: exec.Work,
     pieces: arena.Arena,
@@ -52,9 +54,10 @@ fn build(number: usize) -> u64 {
     let s: *mut Seat = at as *mut Seat
     *s = Seat {
         number: number,
-        block: block, inputs: first, tri: tri, polygon: clip.polygon_none(), outputs: tri + (TRI_BYTES as u64), window: surface.window(first + (SMALL_BYTES as u64)),
+        block: block, inputs: first, tri: tri, polygon: clip.polygon_none(), passed: tri + (TRI_BYTES as u64), window: surface.window(first + (SMALL_BYTES as u64)),
         work: exec.work_new(), pieces: arena.arena_new(), raster: 0 as *mut raster.Raster, even: 0, missed: [0 as u64; 2], env: eval.env_new(0, 0),
     }
+    surface.look_at(&(*s).window, words.PASSED, (*s).passed, (*s).passed + (PASSED_WORDS as u64) * 4)
     var l: usize = 0
     while l < eval.LANES {
         store_float(first, (words.IN_X as usize) * eval.LANES + l, surface.lane_x(l))
@@ -106,7 +109,6 @@ fn pick_up(s: *mut Seat, r: *mut raster.Raster) {
     (*s).raster = r
     (*s).env = (*r).env
     (*s).env.inputs = (*s).inputs
-    (*s).env.outputs = (*s).outputs
     (*s).env.shared = (*s).tri
     (*s).env.shared_len = (words.WORDS * 4) as u32
     (*s).env.surfaces = surface.table(&(*s).window)
@@ -114,7 +116,7 @@ fn pick_up(s: *mut Seat, r: *mut raster.Raster) {
 }
 
 fn put_down(s: *mut Seat) {
-    if (*s).raster as u64 != 0 && (*(*s).raster).seen != 0 { note_seen(s) }
+    if (*s).raster as u64 != 0 && (*(*s).raster).passed != 0 { report_passed(s) }
     var k: usize = 0
     while k < 2 {
         if (*s).missed[k] != 0 { __atomic_add(&(*(*(*s).raster).missed)[k], (*s).missed[k]) }
@@ -124,14 +126,13 @@ fn put_down(s: *mut Seat) {
     (*s).raster = 0 as *mut raster.Raster
 }
 
-fn note_seen(s: *mut Seat) {
-    var seen: u32 = 0
-    var l: usize = 0
-    while l < eval.LANES {
-        let word: usize = (words.OUT_SEEN as usize) * eval.LANES + l
-        seen = seen | rt.ld32((*s).outputs, word)
-        rt.st32((*s).outputs, word, 0)
-        l = l + 1
+fn report_passed(s: *mut Seat) {
+    var sum: u64 = 0
+    var k: usize = 0
+    while k < 2 * PASSED_WORDS {
+        sum = sum + (rt.ld32((*s).passed, k) as u64)
+        k = k + 1
     }
-    if seen != 0 { rt.st64((*(*s).raster).seen, 0, 1) }
+    rt.mem_set((*s).passed, 0 as u8, PASSED_BYTES)
+    if sum != 0 { __atomic_add((*(*s).raster).passed as *mut u64, sum) }
 }

@@ -22,8 +22,8 @@ ROOT = pathlib.Path(os.environ.get("GPUREF", "/root/jarvis/data/gpuref")) / "roo
 SETTINGS = {"LD_LIBRARY_PATH": "/tmp/driver:/opt/zink/lib", "EGL_PLATFORM": "surfaceless", "GALLIUM_DRIVER": "zink", "LIBGL_ALWAYS_SOFTWARE": "1",
             "MESA_LOADER_DRIVER_OVERRIDE": "zink", "OSUM_VULKAN": "cpu", "HOME": "/tmp", "MESA_LOG_FILE": "", "OSUM_VULKAN_THREADS": "1", "LP_NUM_THREADS": "1"}
 CONFIG = ["--deqp-surface-type=fbo", "--deqp-gl-config-name=rgba8888d24s8"]
-# With a framebuffer object as the screen, these draw into the screen's own object and leave it broken for the rest of the process.
-BREAKS_SCREEN = "dEQP-GLES2.functional.fbo.render.shared_colorbuffer_clear."
+# These use the framebuffer object number 1 without asking for it. That is the screen here, so they leave it broken for the rest of the process.
+BREAKS_SCREEN = ("dEQP-GLES2.functional.fbo.render.shared_colorbuffer_clear.", "dEQP-GLES2.functional.fbo.render.texsubimage.")
 GOOD = ("Pass", "NotSupported", "QualityWarning", "CompatibilityWarning", "Waiver")
 
 
@@ -81,8 +81,12 @@ def main():
     names = open(options.cases).read().split() if options.cases else cases_of(options.groups)
     found = {}
     for api in sorted({api_of(name) for name in names}):
-        order = sorted((name for name in names if api_of(name) == api), key=lambda name: name.startswith(BREAKS_SCREEN))
-        found |= deqprun.run_parallel(starter(options.library, api), order, options.jobs)
+        own = [name for name in names if api_of(name) == api]
+        alone = [name for name in own if name.startswith(BREAKS_SCREEN)]
+        together = [name for name in own if name not in set(alone)]
+        found |= deqprun.run_parallel(starter(options.library, api), together, options.jobs)
+        for name in alone:
+            found |= deqprun.run_all(starter(options.library, api), [name])
     deqprun.write(options.results, names, found)
     deqprun.summary(names, found, lambda name: ".".join(name.split(".")[:3]))
     if options.against:

@@ -18,19 +18,21 @@ wait "$prepared"
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json "$D/hostdraw" libvulkan.so.1 1 "$D/lvp" "$D/spv" > "$D/lvp.log"
 {
     echo "/bin/mkdir $ON_DEVICE.out"
-    echo "OSUM_VULKAN=gpu $ON_DEVICE.draw $ON_DEVICE.so 0 $ON_DEVICE.out /tmp"
+    echo "OSUM_VULKAN=gpu $ON_DEVICE.draw $ON_DEVICE.so 0 $ON_DEVICE.out $ON_DEVICE.spv"
 } > "$D/draw.sh"
 hw_push "$D/draw.sh" "$ON_DEVICE.sh"
 hw_run "/bin/sh $ON_DEVICE.sh" 60 > "$D/log"
 python3 - "$DEVICE" "$ON_DEVICE.out" "$D" <<'EOF'
 import os, sys
+from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, "tools/qa/hw_walk")
 from bridge import Bridge
 device, folder, work = sys.argv[1:]
-bridge = Bridge(device=device)
-for name in sorted(os.listdir(work + "/lvp")):
-    picture = bridge.read(folder + "/" + name).text.encode("latin1")
+def fetch(name):
+    picture = Bridge(device=device).read(folder + "/" + name).text.encode("latin1")
     open(work + "/hw/" + name, "wb").write(picture)
+with ThreadPoolExecutor(8) as pool:
+    list(pool.map(fetch, sorted(os.listdir(work + "/lvp"))))
 EOF
 bad=0
 for file in "$D"/lvp/*.rgba; do
