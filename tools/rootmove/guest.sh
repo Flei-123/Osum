@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # QEMU helpers of tools/rootmove/run.sh: boot the installed disk, cut the power, type at the prompt.
+. tools/lib/pidkill.sh
 BASIS="osum vfs nosched noproc nofs noring3"
 
 # boot <name> <extra words> [extra qemu args...]: starts QEMU in the background, serial to $T/<name>.txt
@@ -30,8 +31,8 @@ wait_line() {
 
 # The host's page cache keeps what QEMU wrote; killing it is the guest's power cut.
 power_off() {
-    kill -9 "$QPID" 2>/dev/null
-    pkill -9 -f "file=$DISK," 2>/dev/null
+    # QPID is the timeout wrapper; QEMU is its child.
+    osum_kill_tree "$QPID" KILL
     wait "$QPID" 2>/dev/null
 }
 
