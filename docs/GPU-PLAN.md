@@ -578,3 +578,16 @@ Proposal: move composition into one user process
   still composes into its back buffer; skipping that for a GPU compositor, and recomposing everything when it dies,
   is part of the same step.
 
+
+### 17.4 Own composition in the kernel (30.12.)
+
+- `CP_ATTACH(CP_F_OWN)`: the compositor puts the picture on screen itself. The kernel paints and presents nothing, hands
+  damage over as before, and `CP_PRESENT` only reports the frame as shown (`ui/wm/wmown.fi`).
+- Death, three missed 50 ms periods, the lock screen or the magnifier detach it and recompose the whole screen.
+- Only this compositor gets a writable descriptor from `WM_BUFFD` (the module's dma-buf export needs one); it keeps
+  descriptors it already holds after a detach.
+- The fallback is only proven with a compositor that draws nothing (QEMU). A compositor that page-flips its own KMS
+  framebuffer would keep the screen on a hang, and the kernel's repaint would stay invisible. Rendering into the lit
+  scan-out buffer (17.1) avoids that; a page flip needs the kernel to take the CRTC back first.
+- Screenshots read the kernel's back buffer, which is stale in this mode.
+- `gpu.vk_dmabuf` exists on the Firn branch `staff/firn-vk-dmabuf`, not in the pinned toolchain.
