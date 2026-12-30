@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/sync/guilock.fi -- how a system call takes the GUI lock. The window server holds it for milliseconds (a
+// frame copy), and every program that asks it anything meanwhile used to spin with interrupts off: 47.7 thousand
+// million spins on a Surface Laptop 4, the CPU time of the whole idle looking desktop (r50). A waiter sleeps instead.
+//
+// Only for callers that hold no spin lock and no per-CPU buffer: after a nap it may run on another processor.
+profile kernel
+
+import arch.arch
+import arch.cpu
+import sched.sched
+import sched.time
+import sync.atomic
+import sync.tlbserve
+
+export { enter }
+
+// Short holds are the normal case and must not cost a sleep.
+const SPIN_TRIES: u64 = 512
+const NAP_NS: u64 = 200000
+
+fn spin_take(state: u64) -> bool {
+    var i: u64 = 0
+    while i < SPIN_TRIES {
+        if atomic.lock_try(state, atomic.L_GUI, cpu.here(state)) {
+            return true
+        }
+        // the owner may wait for this processor to flush its TLB, and interrupts are off
+        tlbserve.serve(state)
+        arch.pause()
+        i = i + 1
+    }
+    return false
+}
+
+fn nap(state: u64) {
+    let was_on: bool = arch.irq_are_on()
+    arch.irq_on()
+    sched.sleep_fine(state, time.mono_ns(state) + NAP_NS)
+    if !was_on {
+        arch.irq_off()
+    }
+}
+
+// Released with atomic.lock_give(state, atomic.L_GUI).
+fn enter(state: u64) {
+    while !spin_take(state) {
+        nap(state)
+    }
+}

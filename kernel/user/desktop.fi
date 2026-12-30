@@ -594,8 +594,11 @@ fn ctx_step() {
     }
 }
 
-// One look at the picture file per second (the main loop sleeps 25 ms per round).
-const WALL_CHECK_ROUNDS: u64 = 40
+// Periods in 10 ms ticks: by time, because a round has no fixed length.
+const VALUES_TICKS: u64 = 100
+const SCREEN_TICKS: u64 = 25
+const FRAME_WAIT_MS: u64 = 25
+const IDLE_WAIT_MS: u64 = 200
 
 fn wall_step() {
     let res: u64 = wpeengine.step()
@@ -847,7 +850,8 @@ fn u_start(args: u64) -> u64 {
 
     icons_start()
     var sum: u64 = thapply.theme_sum()
-    var runde: u64 = 0
+    var due_screen: u64 = 0
+    var due_values: u64 = 0
     var lebt: bool = true
     while lebt {
         var n: u64 = 0
@@ -965,23 +969,28 @@ fn u_start(args: u64) -> u64 {
             ctx_step()
         }
         wall_step()
-        runde = runde + 1
-        if (runde % WALL_CHECK_ROUNDS) == 0 && deskwall.changed() {
-            wallpaper_reload()
-        }
-        if (runde % 40) == 0 && !widgetboard.zieht() {
-            if widgetboard.fetch_values() {
+        let now: u64 = clockapi.ticks()
+        if now >= due_values {
+            due_values = now + VALUES_TICKS
+            if deskwall.changed() {
+                wallpaper_reload()
+            }
+            if !widgetboard.zieht() && widgetboard.fetch_values() {
                 widgetboard.build_texts()
                 widgets_paint()
             }
         }
-        if (runde % 10) == 5 && !widgetboard.zieht() {
+        let screen_turn: bool = now >= due_screen
+        if screen_turn {
+            due_screen = now + SCREEN_TICKS
+        }
+        if screen_turn && !widgetboard.zieht() {
             let _sr: bool = hosthead.screen_refresh()
             if hosthead.screen_w() != sw || hosthead.screen_h() != sh {
                 let _rb: bool = desk_rebuild()
             }
         }
-        if (runde % 10) == 0 {
+        if screen_turn {
             if thload.theme_poll() {
                 sum = thapply.theme_sum()
                 schema = thload.theme_scheme_keys()
@@ -994,7 +1003,12 @@ fn u_start(args: u64) -> u64 {
                 nl()
             }
         }
-        clockapi.sleep_ms(25)
+        // a moving wallpaper and an open menu (it watches the pointer) need frame pace, else sleep until input
+        if wpeengine.live() || ctx_open != 0 {
+            uisys.wait_events(FRAME_WAIT_MS)
+        } else {
+            uisys.wait_events(IDLE_WAIT_MS)
+        }
     }
     return 0
 }

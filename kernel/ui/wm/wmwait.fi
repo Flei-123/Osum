@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/ui/wm/wmwait.fi -- WM_WAIT: a program sleeps until one of ITS windows gets an event. Without it every
+// program polled WM_EVENT on a fixed 8 to 50 ms nap, also while nothing happened (r50, battery).
+//
+// Edge triggered on purpose: it returns for events that ARRIVED since the last call, not for events still queued.
+// A window whose queue its program never drains would otherwise turn every wait into a busy loop.
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksgfx
+import lib.kstate.ksproc
+import lib.modes.words_boot
+import sched.sched
+import ui.wm.wmbase
+import ui.wm.wmlayout
+
+export { note_event, wait }
+
+const MS_PER_TICK: u64 = 10
+const OLD_NAP_TICKS: u64 = 1
+const SLOTS: u64 = ksproc.MAX_TASKS
+
+static mut arrived: [u64; 4096] = [0 as u64; 4096]
+static mut taken: [u64; 4096] = [0 as u64; 4096]
+static mut waiting: [u8; 4096] = [0 as u8; 4096]
+
+// Called for every queued event. The global sequence moves before the wake: a waiter that read it earlier does not
+// fall asleep (sleep_ticks_unless compares it under the scheduler lock).
+fn note_event(state: u64, i: u64) {
+    let owner: u64 = wmbase.win_owner(state, i)
+    if owner >= SLOTS {
+        return
+    }
+    arrived[owner as usize] = arrived[owner as usize] +% 1
+    wmlayout.ss(state, wmlayout.S_EVSEQ, wmlayout.gs(state, wmlayout.S_EVSEQ) +% 1)
+    if waiting[owner as usize] != 0 as u8 {
+        sched.wake_sleeper(state, owner)
+    }
+}
+
+fn take(me: u64) -> u64 {
+    if arrived[me as usize] == taken[me as usize] {
+        return 0
+    }
+    taken[me as usize] = arrived[me as usize]
+    return 1
+}
+
+// The caller must NOT hold the GUI lock: a sleeper that owns it stalls every window call.
+fn wait(state: u64, me: u64, ms: u64) -> u64 {
+    if me >= SLOTS {
+        return 0
+    }
+    var ticks: u64 = (ms + MS_PER_TICK - 1) / MS_PER_TICK
+    let old: bool = kstate.mode_on(state, words_boot.M_NOWMWAIT)
+    if ticks == 0 || old {
+        ticks = OLD_NAP_TICKS
+    }
+    // the counter-proof behaves like the old loops: a plain nap that input does not cut short
+    if !old {
+        waiting[me as usize] = 1 as u8
+    }
+    let seen: u64 = wmlayout.gs(state, wmlayout.S_EVSEQ)
+    if old || arrived[me as usize] == taken[me as usize] {
+        sched.sleep_ticks_unless(state, ksgfx.WM_OFF + wmlayout.S_EVSEQ, seen, ticks)
+    }
+    waiting[me as usize] = 0 as u8
+    return take(me)
+}
