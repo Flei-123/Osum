@@ -12,6 +12,6 @@ Host-side helpers around the kernel build and the kernel gate.
 - `pack.sh`, `packkernel.py` -- the compressed, self-unpacking image of a product kernel (`boot/unpack`). Gate: `kernelpack`.
 - `recommit.sh` -- the same product kernel under another commit, for update gates.
 - `buildcache.sh` (+ `buildcache-test.sh`) -- content-addressed cache for the two Firn compile steps of the kernel and for the
-  object of every user program.
+  object of every user program. Both are keyed by the files the compiler read (dependency manifest). Gate: `kbuildcache`.
 - `firnc-cached.sh` -- the `$FIRNC` of `tools/lib/firnenv.sh`: `firnc -c` for a program goes through that cache, every other call
   straight to the compiler.  Gate: `progcache`.

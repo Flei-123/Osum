@@ -4,7 +4,7 @@
 #   1. cold build (cache empty) = miss x2
 #   2. warm build (same tree)   = hit x2, byte-identical image + ELF
 #   3. uncached build (OSUM_BUILD_CACHE=off) is byte-identical to the cached ones
-#   4. counter-proof: a changed source line gives a miss AND a different image
+#   4. counter-proof: a changed source line gives a miss AND a different image; a changed program still hits
 #   5. paranoid verify mode (OSUM_BUILD_CACHE_VERIFY=1) accepts the hit
 #   6. cross-commit: another commit hash / image id still hits, the stamped image is byte-identical to an uncached build
 #   7. two builds of the same tree at the same moment compile once
@@ -49,8 +49,13 @@ build ctl X=1 && ok "private-tree control build ok ($(secs ctl) s)" || bad "priv
 cp --remove-destination kernel/klog.fi "$COPY/kernel/klog.fi"
 echo "// buildcache-test marker" >> "$COPY/kernel/klog.fi"
 build chg X=1 && ok "changed-source build ok ($(secs chg) s)" || bad "changed-source build failed"
-[[ $(miss chg) -eq 2 ]] && ok "changed source: 2 misses (key follows the content)" || bad "changed source: miss=$(miss chg) hit=$(hits chg)"
+[[ $(miss chg) -eq 1 && $(hits chg) -eq 1 ]] && grep -q "buildcache: miss  kernel/kmain.fi" "$T/chg.log" && ok "changed source: kmain.fi misses, uprog.fi (does not read it) hits" || bad "changed source: miss=$(miss chg) hit=$(hits chg)"
 cmp -s "$T/ctl.mb" "$T/chg.mb" && bad "changed source gave the SAME image (cache or build blind)" || ok "changed source gives a different image"
+# the ratchet for "keyed by what was read": a program mutant must not recompile the kernel
+cp --remove-destination kernel/user/notepad.fi "$COPY/kernel/user/notepad.fi"
+echo "// buildcache-test marker" >> "$COPY/kernel/user/notepad.fi"
+build prog X=1 && ok "changed-program build ok ($(secs prog) s)" || bad "changed-program build failed"
+[[ $(hits prog) -eq 2 && $(miss prog) -eq 0 ]] && ok "program the kernel never reads: 2 hits, 0 misses" || bad "unread program change: miss=$(miss prog) hit=$(hits prog)"
 unset BUILD_DIR
 git diff --quiet -- kernel/klog.fi && ok "the shared worktree stayed untouched" || bad "kernel/klog.fi in the shared worktree changed"
 echo "== 5. verify mode =="

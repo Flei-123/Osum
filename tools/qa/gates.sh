@@ -6,7 +6,7 @@
 #   gates.sh --changed --only tokens,softui --run     explicit gates, same runner + classification
 #   gates.sh --list [--level L]       manifest table (tools/qa/gates.tsv)
 #   gates.sh --check                  manifest vs tools/*/run.sh + tools/qa/runners.tsv (new gate without a row = error)
-#   gates.sh --times                  last measured wall time per gate (from earlier --run)
+#   gates.sh --times                  last measured run time per gate, without the wait in the heavy queue (from earlier --run)
 #
 # --changed prints the gates for the files changed against BASE (default
 # origin/main, three-dot) plus uncommitted files. Without --run it only prints
@@ -162,12 +162,14 @@ ensure_old_tree() { # merge-base worktree, created once even when several jobs a
     [[ -e $OLD_TREE ]]
 }
 
-run_command() { # gate tree logfile -> exit code of the gate
+run_command() { # gate tree logfile -> exit code of the gate; logfile.started = when the gate left the queue
     local cmd minutes
     # own scratch dir per run: the branch run and the old-main counter run of one gate must not share /tmp/look-run
     export LOOKTMP; LOOKTMP=$(mktemp -d "$OUT/scratch.XXXXXX")
     cmd=$(runner_command "$1")
     cmd=${cmd//@OUT@/$OUT/$1.dir}
+    # stamped inside heavy: the time before it is queue wait, not the gate's run time
+    cmd="date +%s > $(printf %q "$3.started"); $cmd"
     minutes=$(gate_minutes "$1")
     if [[ -x $HEAVY ]]; then (cd "$2" && HEAVY_TIMELIMIT=${minutes:-90} "$HEAVY" bash -c "$cmd") > "$3" 2>&1
     else (cd "$2" && bash -c "$cmd") > "$3" 2>&1; fi
@@ -209,7 +211,7 @@ is_new_red() { # gate: 0 when the branch log of the gate is red and not an expec
 }
 
 run_one() { # gate
-    local g=$1 t0 t1 rc cmd miss
+    local g=$1 t0 t1 started rc cmd miss
     t0=$(date +%s)
     cmd=$(runner_command "$g")
     miss=$(missing_input "$g")
@@ -223,7 +225,8 @@ run_one() { # gate
     fi
     t1=$(date +%s)
     echo "$rc" > "$OUT/$g.rc"
-    [[ $rc -eq $SKIP_RC ]] || printf '%s\t%d\t%s\t%s\n' "$g" $((t1 - t0)) "$(date +%F)" "rc=$rc" >> "$TIMES"
+    started=$(cat "$OUT/$g.log.started" 2>/dev/null || echo "$t0")
+    [[ $rc -eq $SKIP_RC ]] || printf '%s\t%d\t%s\t%s\twait=%d\n' "$g" $((t1 - started)) "$(date +%F)" "rc=$rc" $((started - t0)) >> "$TIMES"
     [[ $COUNTER == red ]] && is_new_red "$g" && run_counter "$g"
     return 0
 }
