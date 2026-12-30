@@ -35,8 +35,8 @@ mutate() {
     cmp -s "$D/lvp.cases" "$D/m/cases" && ck "counter-proof $name: mutant must differ from lavapipe" no || ck "counter-proof $name: mutant differs from lavapipe" ok
 }
 mutate "no rounding" vkres.fi 's/v \* 255.0f + 0.5f/v * 255.0f/'
-mutate "no BGRA swizzle" vkexec.fi 's/if format == 44 as u32 { return b/if format == 99 as u32 { return b/'
-mutate "ignored row length" vkexec.fi 's/if rowlen == 0 as u64 { rowlen = w }/rowlen = w/'
+mutate "no BGRA swizzle" vkexec.fi 's/if format == vkimage.BGRA8_UNORM { return b/if format == 99 { return b/'
+mutate "ignored row length" vkexec.fi 's/if row_pixels == 0 { row_pixels = w }/row_pixels = w/'
 mutate "wrong copy offset" vkexec.fi 's/rt.mem_copy(dp + d_o, sp + so, n as usize)/rt.mem_copy(dp + d_o, sp, n as usize)/'
 mutate "fill skipped" vkexec.fi 's/if op == vkcmd.OP_FILL { exec_fill(rec) }//'
 gcc -O1 -Wall -o "$D/draw" tools/vulkan/draw.c -ldl && ck "draw client builds" ok || { ck "draw client builds" no; exit 1; }
@@ -82,7 +82,7 @@ mutate_wsi() {
     timeout 120 stdbuf -o0 "$D/draw" "$D/m/libvulkan.so.1" 0 "$D/m/out" "$D/spv" > "$D/m/out.txt" 2>&1
     if grep -q "^VK FAIL $pat" "$D/m/out.txt"; then ck "wsi counter-proof $name: client reports FAIL $pat" ok; else ck "wsi counter-proof $name: mutant must fail $pat" no; fi
 }
-mutate_wsi "sink stride ignored" vkwsi.fi 's/let d: u64 = dst + y \* stride/let d: u64 = dst + y * w * 4 as u64/' "sink rows"
+mutate_wsi "sink stride ignored" vkwsi.fi 's/transfer(image, 0, 0, w, h, dst, stride, false)/transfer(image, 0, 0, w, h, dst, w * 4, false)/' "sink rows"
 mutate_wsi "present skips sink" vkwsi.fi 's/if dst == 0 as u64 { return }/return/' "sink rows"
 mutate_wsi "acquire does not advance" vkwsi.fi 's/(i + 1 as u64) % n)/i)/' "acquire cycles"
 mutate_wsi "present counter dropped" vkwsi.fi 's/S_PRESENTS) + 1 as u64)/S_PRESENTS))/' "present counter"
@@ -114,6 +114,8 @@ mutate_draw "depth test ignored" vulkan/vkpipe.fi 's/(\*s).depth = .*/(*s).depth
 mutate_draw "depth write ignored" vulkan/vkpipe.fi 's/(\*s).depth_write = .*/(*s).depth_write = true/'
 mutate_draw "depth compare op ignored" vulkan/vkpipe.fi 's/(\*s).depth_compare = .*/(*s).depth_compare = 1/'
 mutate_draw "stencil ignored" vulkan/vkpipe.fi 's/(\*s).stencil = .*/(*s).stencil = false/'
+mutate_draw "alpha blend factors swapped" vulkan/vkpipe.fi 's/src_alpha: rt.ld32(a, 4), dst_alpha: rt.ld32(a, 5)/src_alpha: rt.ld32(a, 5), dst_alpha: rt.ld32(a, 4)/'
+mutate_draw "back of the stencil ignored" vulkan/vkpipe.fi 's/read_face(ds + 68)/read_face(ds + 40)/'
 mutate_draw "cull ignored" vulkan/vkpipe.fi 's/front: mode & 1 != 0, back: mode & 2 != 0/front: false, back: false/'
 mutate_draw "front face ignored" vulkan/vkpipe.fi 's/clockwise: rt.ld32(raster + 36, 0) == 1/clockwise: false/'
 mutate_draw "command buffer capped at 2048 commands" vulkan/vkcmd.fi 's/const CMD_LIMIT: usize = 1048576/const CMD_LIMIT: usize = 2048/'
@@ -121,7 +123,7 @@ mutate_draw "BGRA target ignored" vulkan/vkattach.fi 's/{ (\*a).color_format = s
 mutate_draw "BGRA texture ignored" vulkan/vkbind.fi 's/(\*t).bgra = .*/(*t).bgra = false/'
 mutate_draw "index buffer offset ignored" vulkan/vkvertex.fi 's/r.base = r.base + offset/r.base = r.base/'
 mutate_draw "vertex attribute offset ignored" vulkan/vkvertex.fi 's/ + ((\*a).offset as u64)$//'
-mutate_draw "texture slot shifted" vulkan/vkbind.fi 's/put_image(b, slot, /put_image(b, slot + 1, /'
+mutate_draw "texture slot shifted" vulkan/vkbind.fi 's/put_buffer(b, (\*u).image\[k\], /put_buffer(b, (*u).image[k] + 1, /'
 mutate_draw "scissor ignored" vulkan/vkrender.fi 's/if !(\*s).has_scissor { return r }/if true { return r }/'
 mutate_draw "viewport ignored" vulkan/vkrender.fi 's/if !(\*s).has_viewport {/if true {/'
 mutate_draw "uniform buffer offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + dynamic/dynamic/'
