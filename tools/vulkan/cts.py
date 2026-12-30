@@ -8,8 +8,10 @@ DEQP_VK names the folder with deqp-vk and its data, DEQP_ROOT a root file system
 """
 import argparse
 import os
+import sys
 
-import deqprun
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves it out
+import deqprun  # noqa: E402
 
 DEQP = os.environ.get("DEQP_VK", "/root/jarvis/data/deqpvk/deqp")
 ROOT = os.environ.get("DEQP_ROOT", "/root/fxhp/fx-root")
