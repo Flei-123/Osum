@@ -339,7 +339,7 @@ part "$D" D-STATUS FERTIG > "$TMPD/p.txt"
 has "$TMPD/p.txt" "ok=1" "init started vaultd from the inittab line; vaultctl gets an answer"
 
 echo "== 6. the image builder ships it =="
-grep -q 'screenreader xfx vaultd vaultctl' tools/usbimg/build.sh && ok "PROGS lists vaultd and vaultctl" || bad "PROGS misses vaultd/vaultctl"
+sed -n '/^PROGS=/,/"}$/p' tools/usbimg/build.sh | grep -qw 'vaultd vaultctl' && ok "PROGS lists vaultd and vaultctl" || bad "PROGS misses vaultd/vaultctl"
 grep -q '/bin/vaultd /bin/vaultctl' tools/usbimg/build.sh && ok "the build check (PFLICHT) counts both" || bad "PFLICHT misses vaultd/vaultctl"
 
 echo "VAULTD-QEMU: $pass passed, $fail failed"

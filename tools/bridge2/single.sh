@@ -24,6 +24,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 echo "== 1. build =="
 . tools/lib/firnenv.sh
+. tools/lib/tmpdir.sh
 ./tools/build-kernel.sh "$W/k0.mb" > "$W/k.log" 2>&1 || { echo "kernel does not build"; tail -15 "$W/k.log"; exit 1; }
 as --64 -o "$W/crt.o" kernel/user/crt.s 2>"$W/as.err" || { cat "$W/as.err"; exit 1; }
 for p in sh ls cat echo sleep ps; do
@@ -39,7 +40,7 @@ buildj() {
 buildj kernel/app/jarvisd.fi "$W/jarvisd-new.elf"
 # the base: the jarvisd BEFORE this change (f30c2b78 = main of 08.10.2026), or $BASE_REF
 BASE_TREE=$W/base-tree
-mkdir -p "$BASE_TREE" && cp -al kernel lib vendor "$BASE_TREE"/ || exit 1
+mkdir -p "$BASE_TREE" && link_tree kernel lib vendor "$BASE_TREE"/ || exit 1
 git show "${BASE_REF:-f30c2b78}:kernel/app/jarvisd.fi" > "$BASE_TREE/kernel/app/jarvisd_base.fi" || exit 1
 trap '[ -n "${CLEAN:-}" ] && rm -rf "$W"' EXIT
 BUILD_ROOT=$BASE_TREE buildj kernel/app/jarvisd_base.fi "$W/jarvisd-base.elf"

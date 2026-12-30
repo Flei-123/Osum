@@ -32,7 +32,7 @@ bash tools/build-kernel.sh "$TMPD/new.mb" > "$TMPD/new.log" 2>&1 \
 
 OLD="$TMPD/oldtree"
 mkdir -p "$OLD"
-for e in $(ls -A | grep -v '^\.git$'); do cp -al "$e" "$OLD/"; done
+for e in $(ls -A | grep -v '^\.git$'); do link_tree "$e" "$OLD/"; done
 cut=0
 for f in ext4 ntfs exfat; do
     before=$(grep -cF "$DROP" "$OLD/kernel/fs/$f.fi")
@@ -58,7 +58,7 @@ fi
 
 OLD_UNLINK="$TMPD/oldunlink"
 mkdir -p "$OLD_UNLINK"
-for e in $(ls -A | grep -v '^\.git$'); do cp -al "$e" "$OLD_UNLINK/"; done
+for e in $(ls -A | grep -v '^\.git$'); do link_tree "$e" "$OLD_UNLINK/"; done
 DETACH='if detach && node_detach(state, node) {'
 DETACH_OFF='if false && node_detach(state, node) {'
 fat_src=$(cat "$OLD_UNLINK/kernel/fs/fat.fi")
@@ -73,7 +73,7 @@ grep -qF "$DETACH_OFF" "$OLD_UNLINK/kernel/fs/fat.fi" && ok "unlink-old variant:
 patch_variant() {
     local dir=$1 from=$2 to=$3 label=$4 mb=$5
     mkdir -p "$dir"
-    for e in $(ls -A | grep -v '^\.git$'); do cp -al "$e" "$dir/"; done
+    for e in $(ls -A | grep -v '^\.git$'); do link_tree "$e" "$dir/"; done
     local src
     src=$(cat "$dir/kernel/fs/fat.fi")
     printf '%s\n' "${src//"$from"/"$to"}" > "$TMPD/fat.$label.patched"

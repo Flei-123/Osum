@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/tmpdir.sh
 BUILD=${1:?deqp build directory (deqp-build.sh output)}
 OUT=${2:?output directory}
 LIN=${LINUX_REF:-/root/abbilder/svl/lin}
@@ -13,7 +14,7 @@ XPID=""
 trap '[ -n "$XPID" ] && kill "$XPID" 2>/dev/null; rm -rf "$T"' EXIT
 mkdir -p "$OUT"
 [ -x "$BUILD/deqp/deqp-gles2" ] || { echo "DEQPLINUX: no dEQP build in $BUILD"; exit 1; }
-cp -al "$FXROOT" "$T/root" && cp -a --remove-destination "$PKG/root/." "$T/root/" && cp -r "$BUILD/deqp" "$T/root/deqp" || { echo "DEQPLINUX: staging failed"; exit 1; }
+link_tree "$FXROOT" "$T/root" && cp -a --remove-destination "$PKG/root/." "$T/root/" && cp -r "$BUILD/deqp" "$T/root/deqp" || { echo "DEQPLINUX: staging failed"; exit 1; }
 cp "$GROUPS_FILE" "$T/root/etc/deqp-groups.txt"
 cp "${GUEST_SCRIPT:-tools/mesa/guest-deqp.sh}" "$T/root/etc/fx-deqp.sh"
 mke2fs -q -t ext4 -d "$T/root" -L fxroot "$T/fx.ext4" ${DEQP_LINUX_IMAGE_MB:-1400}M || { echo "DEQPLINUX: mke2fs failed"; exit 1; }

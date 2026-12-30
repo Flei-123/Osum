@@ -80,11 +80,12 @@ static void bind_new_memory(VkImage i)
     vkBindImageMemory(dev, i, m, 0);
 }
 static int g_samples = 1; // per pixel of the next images
+static VkImageTiling g_tiling = VK_IMAGE_TILING_OPTIMAL; // of the next images
 static Img mkimg(VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImageAspectFlags aspect)
 {
     Img r = {0};
     VkImageCreateInfo ii = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f, .extent = { w, h, 1 }, .mipLevels = 1, .arrayLayers = 1,
-        .samples = g_samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+        .samples = g_samples, .tiling = g_tiling, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     vkCreateImage(dev, &ii, 0, &r.i);
     bind_new_memory(r.i);
     VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = r.i, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = f, .subresourceRange = { aspect, 0, 1, 0, 1 } };
@@ -890,6 +891,9 @@ int main(int argc, char **argv)
     case_tri("tri", VK_FORMAT_R8G8B8A8_UNORM, 0);
     case_tri("tri_bgra", VK_FORMAT_B8G8R8A8_UNORM, 0);
     case_tri("tri_view", VK_FORMAT_R8G8B8A8_UNORM, 1);
+    g_tiling = VK_IMAGE_TILING_LINEAR;
+    case_tri("tri_rows", VK_FORMAT_R8G8B8A8_UNORM, 0);
+    g_tiling = VK_IMAGE_TILING_OPTIMAL;
     case_push();
     case_quad("quad", VK_FORMAT_R8G8B8A8_UNORM, 8, 8, 1.0f);
     case_quad("quad_bgra", VK_FORMAT_B8G8R8A8_UNORM, 8, 8, 1.0f);

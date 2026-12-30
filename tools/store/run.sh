@@ -614,7 +614,7 @@ QPID=$!; SRVPIDS="$SRVPIDS $QPID"
 if waitfor "==S-WAIT==" 150; then
     ok "the script reached the window part"
     MARK=1; i=0; while [ $i -lt 60 ]; do sawt "Alle" && break; sleep 1; i=$((i + 1)); done
-    sawt "Alle" && ok "the window opened" || bad "no window"
+    waitt "Alle" 20 && ok "the window opened" || bad "no window"
     MARK=1
     i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 2 ]; do sleep 1; i=$((i + 1)); done
     { [ "$(lastn)" = 2 ] || { [ -n "${STORE_FIT:-}" ] && [ "$(lastn)" -ge 1 ]; }; } && ok "the window fetched the signed catalog by itself (first start): two tiles (the two packages; entries without a package stay hidden)" || bad "no catalog tiles after the first start"
@@ -633,7 +633,7 @@ if waitfor "==S-WAIT==" 150; then
         echo "STORE: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit
     fi
     MARK=1
-    for t in "Updates" "Installiert" "Installieren" "Aktualisieren"; do sawt "$t" && ok "the window shows '$t'" || bad "no '$t'"; done
+    for t in "Updates" "Installiert" "Installieren" "Aktualisieren"; do waitt "$t" 20 && ok "the window shows '$t'" || bad "no '$t'"; done
     [ "$(lastn)" = 2 ] && ok "two tiles (gruss, hallo): the entries without a package (Weinprogramm, Feuerfuchs) are not shown" || bad "tiles: '$(lastn)'"
     sawt "Weinprogramm" && bad "the entry without a package is shown as a card" || ok "no card for an entry without a package"
     mark
@@ -656,11 +656,11 @@ if waitfor "==S-WAIT==" 150; then
     key esc; sleep 2
     echo "  -- catalog 2 in the list: badges, the filter 'Nur einwandfreie', entries without a package"
     MARK=1
-    sawt "Einwandfrei" && ok "a card carries the badge 'Einwandfrei'" || bad "no badge 'Einwandfrei'"
+    waitt "Einwandfrei" 20 && ok "a card carries the badge 'Einwandfrei'" || bad "no badge 'Einwandfrei'"
     sawt "Teilweise" && bad "a card for an entry without a package carries the badge 'Teilweise'" || ok "no 'Teilweise' badge: the entry without a package is hidden"
     sawt "Startet nicht" && bad "a card carries the badge 'Startet nicht'" || ok "no 'Startet nicht' badge: the entry without a package is hidden"
-    sawt "Nur einwandfreie" && ok "the filter chip 'Nur einwandfreie' is there" || bad "no filter chip"
-    sawt "Internet" && ok "the category chips come from the catalog ('Internet')" || bad "no category chip from the catalog"
+    waitt "Nur einwandfreie" 20 && ok "the filter chip 'Nur einwandfreie' is there" || bad "no filter chip"
+    waitt "Internet" 20 && ok "the category chips come from the catalog ('Internet')" || bad "no category chip from the catalog"
     mark; tapt "Nur einwandfreie" || bad "filter chip not found"; sleep 2
     [ "$(lastn)" = 2 ] && ok "'Nur einwandfreie': two tiles (hallo, gruss), nothing broken or partial" || bad "filter: tiles '$(lastn)'"
     shot s2b-works
@@ -673,8 +673,8 @@ if waitfor "==S-WAIT==" 150; then
     mark
     echo "  -- detail page of the first tile, by keys"
     mark; key ctrl-f down ret; sleep 2; shot s3-detail
-    sawt "Version: " && ok "Enter on a tile opens the detail page (Version line)" || bad "no detail page"
-    sawt "Prüfung: Katalog und Paket" && ok "the detail page says what is checked (signature + hash)" || bad "no check line"
+    waitt "Version: " 20 && ok "Enter on a tile opens the detail page (Version line)" || bad "no detail page"
+    waitt "Prüfung: Katalog und Paket" 20 && ok "the detail page says what is checked (signature + hash)" || bad "no check line"
     echo "  -- 'Abbrechen' installs nothing"
     mark; tapt "Installieren" || bad "no 'Installieren' button"
     sleep 1.5; shot s4-ask
@@ -698,7 +698,7 @@ if waitfor "==S-WAIT==" 150; then
     key esc; sleep 1
     mark; tapt "Updates" || bad "no 'Updates' in the navigation"
     sleep 2; shot s7-updates
-    sawt "Alle aktualisieren" && ok "the updates page offers 'Alle aktualisieren'" || bad "no 'Alle aktualisieren'"
+    waitt "Alle aktualisieren" 20 && ok "the updates page offers 'Alle aktualisieren'" || bad "no 'Alle aktualisieren'"
     key ctrl-f; typetext gru; sleep 2
     [ "$(lastn)" = 0 ] && ok "search 'gru' on the updates page: no tile (the search stays inside the updates)" || bad "search on the updates page leaks other tiles: '$(lastn)'"
     key esc; sleep 1
@@ -721,13 +721,13 @@ if waitfor "==S-WAIT==" 150; then
     key esc; sleep 2
     mark; tapt "Updates" || bad "no 'Updates' in the navigation"; sleep 2
     shot s10-auto-off
-    sawt "Apps automatisch aktualisieren" && ok "the updates page shows the global switch" || bad "no global switch"
+    waitt "Apps automatisch aktualisieren" 20 && ok "the updates page shows the global switch" || bad "no global switch"
     mark; tapt "Apps automatisch aktualisieren" || bad "global switch not found"; sleep 3
     shot s10b-auto-on
     differs s10-auto-off s10b-auto-on 30 && ok "clicking the global switch changes the picture" || bad "global switch click changed nothing"
     mark; tapt "Alle" || bad "no 'Alle' in the navigation"; sleep 2
     key ctrl-f down right ret; sleep 2
-    sawt "Automatisch aktualisieren" && ok "the detail page of an installed program shows its own switch" || bad "no per-program switch"
+    waitt "Automatisch aktualisieren" 20 && ok "the detail page of an installed program shows its own switch" || bad "no per-program switch"
     shot s11-app-on
     mark; tapt "Automatisch aktualisieren" || bad "per-program switch not found"; sleep 3
     shot s11b-app-off
@@ -881,9 +881,9 @@ if waitfor "==S-WAIT==" 150; then
     MARK=1; i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 4 ]; do sleep 1; i=$((i + 1)); done
     [ "$(lastn)" = 4 ] && ok "start page is the Apps tab: four tiles (Gruss, Tabnativ, Weinapp and the installed Hallo), no system or runtime tools" || bad "apps tab tiles: '$(lastn)' (want 4)"
     sleep 3; shot t1-apps
-    for t in "Tabnativ" "Weinapp" "Hallo"; do sawt "$t" && ok "Apps tab shows '$t'" || bad "Apps tab misses '$t'"; done
+    for t in "Tabnativ" "Weinapp" "Hallo"; do waitt "$t" 20 && ok "Apps tab shows '$t'" || bad "Apps tab misses '$t'"; done
     for t in "Sysbox" "Weinlauf" "Klitool"; do sawt "$t" && bad "Apps tab shows '$t' and should not" || ok "Apps tab hides '$t'"; done
-    for t in "System" "Laufzeiten" "Installierte zeigen"; do sawt "$t" && ok "the window offers '$t'" || bad "no '$t'"; done
+    for t in "System" "Laufzeiten" "Installierte zeigen"; do waitt "$t" 20 && ok "the window offers '$t'" || bad "no '$t'"; done
     mark
     tapt "Installierte zeigen"
     waitn 3 20 && ok "switching 'Installierte zeigen' off hides Hallo (three tiles)" || bad "show installed off: tiles '$(lastn)'"
@@ -910,12 +910,12 @@ if waitfor "==S-WAIT==" 150; then
     key esc; key ctrl-f; typetext sysb; sleep 3
     [ "$(lastn)" = 0 ] && ok "search from the Apps tab does not list system parts" || bad "search sysb: tiles '$(lastn)'"
     key esc; key ctrl-f; typetext hall; sleep 3
-    sawt "Hallo" && ok "search finds the installed app although the Apps tab hides it" || bad "search hall"
+    waitt "Hallo" 20 && ok "search finds the installed app although the Apps tab hides it" || bad "search hall"
     key esc; sleep 2
     mark
     key esc; key ctrl-f; typetext weinap; sleep 3
     key down; key ret; sleep 3
-    sawt "Benötigt: Weinlauf (wird mitinstalliert)" && ok "detail page says what is needed before installing: Weinlauf (wird mitinstalliert)" || bad "no requires line on the detail page"
+    waitt "Benötigt: Weinlauf (wird mitinstalliert)" 20 && ok "detail page says what is needed before installing: Weinlauf (wird mitinstalliert)" || bad "no requires line on the detail page"
     shot t6-detail
     sawt "store." && bad "raw locale keys painted" || ok "no raw locale keys"
 else

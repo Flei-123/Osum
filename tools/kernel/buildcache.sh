@@ -61,30 +61,50 @@ bc_common_key() {
 # bc_compile FIRNC WORK COMMONKEY ROOT_REL OUT [FLAGS...]   (the flags belong into COMMONKEY too)
 #   compiles WORK/ROOT_REL into OUT with cwd=WORK (relative path), or copies the cached object.
 bc_compile() {
-    local firnc=$1 work=$2 ck=$3 rel=$4 out=$5 dir key t0 t1 tmpo
+    local firnc=$1 work=$2 ck=$3 rel=$4 out=$5 dir key t0 lock rc
     shift 5
     t0=$(date +%s%N)
-    if dir=$(bc_dir) && [[ -n $ck ]]; then
-        key=$(printf '%s %s' "$ck" "$rel" | sha256sum | cut -c1-64)
-        if [[ -f $dir/$key.o ]] && cp -f "$dir/$key.o" "$out" 2>/dev/null; then
-            touch "$dir/$key.o"
-            if [[ ${OSUM_BUILD_CACHE_VERIFY:-0} == 1 ]]; then
-                (cd "$work" && "$firnc" "$@" -o "$out.verify" "$rel") || return 1
-                cmp -s "$out" "$out.verify" || { echo "buildcache: VERIFY FAILED for $rel (cached object differs from fresh compile)" >&2; return 1; }
-                rm -f "$out.verify"
-            fi
-            t1=$(date +%s%N)
-            echo "buildcache: hit  $rel key=${key:0:12} ($(( (t1 - t0) / 1000000 )) ms)" >&2
+    if ! dir=$(bc_dir) || [[ -z $ck ]] || ! mkdir -p "$dir/lock"; then
+        (cd "$work" && "$firnc" "$@" -o "$out" "$rel"); return
+    fi
+    key=$(printf '%s %s' "$ck" "$rel" | sha256sum | cut -c1-64)
+    if ! bc_kernel_hit "$dir/$key.o" "$out"; then
+        # Gates of one tree start together: without the lock each of them compiled the same kernel (2 GB of RAM each).
+        exec {lock}> "$dir/lock/$key"
+        flock -w 900 "$lock"
+        if ! bc_kernel_hit "$dir/$key.o" "$out"; then
+            (cd "$work" && "$firnc" "$@" -o "$out" "$rel") && bc_kernel_store "$dir" "$key" "$out"
+            rc=$?
+            exec {lock}>&-
+            [[ $rc -eq 0 ]] || return 1
+            bc_kernel_say miss "$rel" "$key" "$t0"
+            bc_prune "$dir"
             return 0
         fi
-        (cd "$work" && "$firnc" "$@" -o "$out" "$rel") || return 1
-        mkdir -p "$dir" && tmpo=$(mktemp "$dir/.put.XXXXXX") && cp -f "$out" "$tmpo" && mv -f "$tmpo" "$dir/$key.o"
-        t1=$(date +%s%N)
-        echo "buildcache: miss $rel key=${key:0:12} ($(( (t1 - t0) / 1000000 )) ms)" >&2
-        bc_prune "$dir"
-        return 0
+        exec {lock}>&-
     fi
-    (cd "$work" && "$firnc" "$@" -o "$out" "$rel")
+    if [[ ${OSUM_BUILD_CACHE_VERIFY:-0} == 1 ]]; then
+        (cd "$work" && "$firnc" "$@" -o "$out.verify" "$rel") || return 1
+        cmp -s "$out" "$out.verify" || { echo "buildcache: VERIFY FAILED for $rel (cached object differs from fresh compile)" >&2; return 1; }
+        rm -f "$out.verify"
+    fi
+    bc_kernel_say "hit " "$rel" "$key" "$t0"
+}
+
+bc_kernel_hit() { # OBJECT OUT
+    [[ -f $1 ]] && cp -f "$1" "$2" 2>/dev/null && touch -c "$1"
+}
+
+# A full disk must not fail the build: OUT is there already, only the copy for the others is missing.
+bc_kernel_store() { # DIR KEY OUT
+    local tmp
+    tmp=$(mktemp "$1/.put.XXXXXX") && cp -f "$3" "$tmp" && mv -f "$tmp" "$1/$2.o" && return 0
+    rm -f "$tmp"
+    echo "buildcache: could not store ${2:0:12}" >&2
+}
+
+bc_kernel_say() { # hit|miss ROOT_REL KEY START_NS
+    echo "buildcache: $1 $2 key=${3:0:12} ($(( ($(date +%s%N) - $4) / 1000000 )) ms)" >&2
 }
 
 # bc_prune DIR: drop the least recently used objects above the size limit.  One pruner at a time and at most every ten
@@ -96,10 +116,9 @@ bc_prune() {
     if flock -n "$lock"; then
         touch "$dir/.pruned"
         kb=$(du -sk "$dir" 2>/dev/null | cut -f1)
-        while [[ ${kb:-0} -gt $((max * 1024)) ]] && read -r size file; do
+        [[ ${kb:-0} -gt $((max * 1024)) ]] && while [[ $kb -gt $((max * 1024 * 8 / 10)) ]] && read -r size file; do
             rm -f "$file" "${file%.o}.log"
             kb=$((kb - size))
-            [[ $kb -le $((max * 1024 * 8 / 10)) ]] && break
         done < <(find "$dir" -maxdepth 2 -name '*.o' -printf '%T@ %k %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
         find "$dir/p" \( -name '*.deps' -o -name '*.log' \) -mtime +7 -delete 2>/dev/null
         find "$dir/lock" -type f -mtime +1 -delete 2>/dev/null

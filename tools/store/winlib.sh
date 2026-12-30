@@ -23,6 +23,7 @@ sawlog() { [ "$(wclean | tail -n +"$MARK" | grep -acF -- "store: status $1")" -g
 waitlog() { local i=0; while [ $i -lt $2 ]; do sawlog "$1" && return 0; sleep 1; i=$((i + 1)); done; return 1; }
 sawjob() { [ "$(wclean | tail -n +"$MARK" | grep -acE 't=[0-9]+ %$')" -gt 0 ]; }
 sawt() { [ "$(wclean | tail -n +"$MARK" | grep -acF -- "t=$1")" -gt 0 ]; }
+# WAITT for a text that has to appear (a loaded host paints seconds later), SAWT for one that must not be there.
 waitt() { local i=0; while [ $i -lt $2 ]; do sawt "$1" && return 0; sleep 1; i=$((i + 1)); done; return 1; }
 # click the label of the LAST text of that name the window painted (the trace gives its place: x, base line, width)
 tapt() {

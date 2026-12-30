@@ -60,6 +60,7 @@ SPEC="$SPEC /bin/jarvisd=$BUILD/jarvisd.elf /etc/jarvis/permissions.conf=$W/perm
 SPEC="$SPEC /etc/ssl/roots.pem=$W/certs/ca.pem /etc/resolv.conf=$W/resolv.conf"
 bash tools/mkfsfi/mkfs.sh build "$W/live.img" 16384 $SPEC >"$W/mkfs.txt" 2>&1 || { echo "mkfs failed"; tail -4 "$W/mkfs.txt"; exit 1; }
 
+# keylog: the typed letters reach the console and so keep the picture changing.
 # The guest reaches the server through QEMU's user network inside a namespace of its own.
 ip netns add "$NS" 2>/dev/null || { echo "LIVEPICTURE: skipped, no network namespaces"; exit 0; }
 ip -n "$NS" link set lo up
@@ -70,7 +71,7 @@ LIVE_OUT=$W LIVE_SECONDS=$SECONDS_LIVE ip netns exec "$NS" python3 tools/livepic
     --job-kind stream --job "evil.example /x 30 4000" --job "jarvis.test /osum-stream?token=t0 30 4000" >"$W/peer.out" 2>&1 & PEER=$!
 ACC=(); [ -w /dev/kvm ] && ACC=(-accel kvm -cpu host)
 ip netns exec "$NS" timeout 200 qemu-system-x86_64 "${ACC[@]}" -smp 4 -kernel "$BUILD/k.mb" -m 512 \
-    -append "osum vfs nokbd smpfrueh gfx fbres=1280x800 nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 script=jarvisd -v -t 60000;exit" \
+    -append "osum vfs nokbd keylog smpfrueh gfx fbres=1280x800 nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 script=jarvisd -v -t 60000;exit" \
     -serial "file:$W/serial.txt" -display none -no-reboot -monitor "unix:$W/mon,server,nowait" \
     -drive "file=$W/live.img,format=raw,if=ide,index=0" \
     -netdev user,id=n0 -device e1000,netdev=n0 -vga std \
