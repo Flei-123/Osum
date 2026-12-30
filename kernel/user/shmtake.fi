@@ -8,11 +8,12 @@ import fuiapp.hostwinp
 import ulib
 import uikit.uisys
 
-export { run, R_REFUSED, R_ATTACH, R_RECT, R_IDLE, R_OWNED_FD, R_OWNED_ATTACH, RESULTS }
+export { run, R_REFUSED, R_ATTACH, R_RECT, R_IDLE, R_OWNED_FD, R_OWNED_ATTACH, R_COPY_RO, R_OWN_RW, R_OWN_LEFT, RESULTS }
 
 const WM_COMP: u64 = 2144
 const CP_ATTACH: u64 = 0
 const CP_DETACH: u64 = 4
+const CP_F_OWN: u64 = 1
 const CP_TAKE: u64 = 11
 const WM_BUFFD: u64 = 2143
 
@@ -26,9 +27,13 @@ const R_RECT: u64 = 2
 const R_IDLE: u64 = 3
 const R_OWNED_FD: u64 = 4
 const R_OWNED_ATTACH: u64 = 5
-const RESULTS: u64 = 6
+const R_COPY_RO: u64 = 6
+const R_OWN_RW: u64 = 7
+const R_OWN_LEFT: u64 = 8
+const RESULTS: u64 = 9
 
 // the rectangle damaged below, packed the way the table page carries it
+const PROBE_BYTES: u64 = 4096
 const BOX: u64 = 10 | (20 << 16) | (40 << 32) | (60 << 48)
 
 fn word(t: u64, k: u64) -> u64 {
@@ -76,6 +81,32 @@ fn owned_window(h: u64, out: u64) {
     let _c: u64 = uisys.sys3w(hostwinp.WM_CLOSE, o, 0, 0)
 }
 
+// 1 when the window's picture, handed out by WM_BUFFD now, can be mapped writable.
+fn writable(id: u64) -> u64 {
+    let fd: u64 = uisys.sys3w(WM_BUFFD, id, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let at: u64 = hostwin.shm_map(fd, PROBE_BYTES)
+    hostwin.shm_close(fd)
+    if ulib.bad(at) || at == 0 {
+        return 0
+    }
+    hostwin.shm_unmap(at, PROBE_BYTES)
+    return 1
+}
+
+// The compositor that shows the picture itself (CP_F_OWN) gets window pictures writable; nobody else does.
+fn own_rights(id: u64, out: u64) {
+    __mmio_write64((out + R_COPY_RO * 8) as *mut u64, flag(writable(id) == 0))
+    if uisys.sys3w(WM_COMP, CP_ATTACH, CP_F_OWN, 0) != 0 {
+        return
+    }
+    __mmio_write64((out + R_OWN_RW * 8) as *mut u64, writable(id))
+    let _x: u64 = uisys.sys3w(WM_COMP, CP_DETACH, 0, 0)
+    __mmio_write64((out + R_OWN_LEFT * 8) as *mut u64, flag(writable(id) == 0))
+}
+
 // `h` / `id`: a window with a client buffer at least 40 x 60; `t`: the mapped table page; `out`: RESULTS words.
 fn run(h: u64, id: u64, t: u64, out: u64) {
     __mmio_write64((out + R_REFUSED * 8) as *mut u64, flag(ulib.bad(take())))
@@ -91,5 +122,6 @@ fn run(h: u64, id: u64, t: u64, out: u64) {
     let _i: u64 = take()
     __mmio_write64((out + R_IDLE * 8) as *mut u64, flag(damage_of(t, id) == 0))
     owned_window(h, out)
+    own_rights(id, out)
     let _x: u64 = uisys.sys3w(WM_COMP, CP_DETACH, 0, 0)
 }

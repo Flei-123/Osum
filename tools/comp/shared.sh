@@ -60,6 +60,9 @@ took() { awk -v k="$1" '$1=="shmtest:" && $2=="take" && $3==k {print $4}' "$S" |
 [ "$(took 3)" = 1 ] && ok "a second CP_TAKE without a change names no damage" || bad "stale damage: '$(took 3)'"
 [ "$(took 4)" = 1 ] && ok "a window without a client buffer has a picture descriptor too" || bad "no descriptor for a window of the window manager: '$(took 4)'"
 [ "$(took 5)" = 1 ] && ok "COUNTER-PROOF: that picture cannot be attached as another window's buffer" || bad "a window picture was attached as a client buffer: '$(took 5)'"
+[ "$(took 6)" = 1 ] && ok "COUNTER-PROOF: a root task that is not the compositor gets the picture read-only" || bad "writable picture without attaching: '$(took 6)'"
+[ "$(took 7)" = 1 ] && ok "the compositor that shows the picture itself (CP_F_OWN) gets it writable, for the dma-buf export" || bad "no writable picture for the owning compositor: '$(took 7)'"
+[ "$(took 8)" = 1 ] && ok "after CP_DETACH it is read-only again" || bad "still writable after detach: '$(took 8)'"
 [ "$(val "$S" done 3)" = 1 ] && ok "shmtest ran to the end" || bad "shmtest did not finish"
 
 # the screenshot: the gradient is on the screen where the client area begins

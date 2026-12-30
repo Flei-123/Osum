@@ -41,6 +41,7 @@ import ui.wm.wmpanes
 import libc.cpuid
 import libc.numeric
 import ui.wm.wmmag
+import ui.wm.wmown
 import ui.wmplug
 import ui.wm.wmpresent
 import ui.wm.wmresize
@@ -419,7 +420,10 @@ fn cp_flush_locked(state: u64, by_comp: bool) -> u64 {
     if wmlayout.gs(state, wmlayout.S_PL_ON) != 0 {
         pl_t0 = time.tsc()
     }
-    if x1 > x0 && y1 > y0 {
+    if wmown.active() {
+        // the compositor showed it itself; the kernel's back buffer is stale and must not reach the screen
+        area = (x1 - x0) * (y1 - y0)
+    } else if x1 > x0 && y1 > y0 {
         if wmlayout.gs(state, wmlayout.S_VSYNC) != 0 {
 
             if fb.flip_on(state) {
@@ -467,6 +471,10 @@ fn cp_detach_locked(state: u64, why: u64) {
     serial.nl()
 
     let _px: u64 = cp_flush_locked(state, false)
+    if wmown.active() {
+        wmown.set(false)
+        wmbase.damage_all(state)
+    }
     wmlayout.ss(state, wmlayout.S_CP_TASK, 0)
     wmlayout.ss(state, wmlayout.S_CP_PID, 0)
     wmlayout.ss(state, wmlayout.S_CP_NDET, wmlayout.gs(state, wmlayout.S_CP_NDET) + 1)
@@ -484,6 +492,10 @@ fn cp_watch(state: u64) {
         cp_detach_locked(state, 1)
         return
     }
+    if wmown.active() && !wmown.allowed(state) {
+        cp_detach_locked(state, 4)
+        return
+    }
     if fb.nowatch_an(state) {
         return
     }
@@ -494,7 +506,12 @@ fn cp_watch(state: u64) {
     let t0: u64 = wmlayout.gs(state, wmlayout.S_CP_T0)
     let now: u64 = time.tsc()
     if kh >= 1000 && t0 != 0 && now > t0 && tscdelta.between(t0, now) / kh >= CP_LIMIT_MS {
-        let _px: u64 = cp_flush_locked(state, false)
+        if wmown.active() {
+            // nothing to flush for it: give it another period before the next miss is counted
+            wmlayout.ss(state, wmlayout.S_CP_T0, now)
+        } else {
+            let _px: u64 = cp_flush_locked(state, false)
+        }
         wmlayout.ss(state, wmlayout.S_CP_NMISS, wmlayout.gs(state, wmlayout.S_CP_NMISS) + 1)
         wmlayout.ss(state, wmlayout.S_CP_MISS, wmlayout.gs(state, wmlayout.S_CP_MISS) + 1)
         if wmlayout.gs(state, wmlayout.S_CP_MISS) >= CP_MAXMISS {
@@ -1193,6 +1210,13 @@ fn compose_one(state: u64) -> u64 {
     wmlayout.ss(state, wmlayout.S_FRAME, wmlayout.gs(state, wmlayout.S_FRAME) + 1)
 
     wmplug.sweep(state)
+
+    if wmown.active() {
+        var taken: [u64; 64] = [0 as u64; 64]
+        let _n: u64 = rgn_take(state, (&taken[0]) as u64, x0, y0, x1, y1)
+        cp_hand(state, x0, y0, x1, y1)
+        return (x1 - x0) * (y1 - y0)
+    }
 
     let t_start: u64 = time.tsc()
 
