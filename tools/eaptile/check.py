@@ -19,8 +19,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from ocrfaint import brought_out
 
 OCR_ZOOM = 3
-# Sparse text without a layout pass (11) skips the word on a white button beside a coloured one.
-OCR_LAYOUT = "4"
+# Neither layout pass reads every button: a column of text (4) drops a word on a neutral button beside the accent
+# one, sparse text (11) drops it on a white button. The judge takes both.
+OCR_LAYOUTS = ("4", "11")
 WHITE_INK_THRESHOLD = 170
 # Regexes are loose on purpose: Tesseract drops spaces and splits words at the small flyout font sizes.
 STAGES = {
@@ -62,8 +63,9 @@ def ocr(path):
         for idx, variant in enumerate(variants):
             png = Path(tmp) / ("shot_%d.png" % idx)
             variant.resize((variant.width * OCR_ZOOM, variant.height * OCR_ZOOM), Image.LANCZOS).save(png)
-            run = subprocess.run(["tesseract", str(png), "-", "--psm", OCR_LAYOUT], capture_output=True, text=True, check=False)
-            out.append(run.stdout)
+            for layout in OCR_LAYOUTS:
+                run = subprocess.run(["tesseract", str(png), "-", "--psm", layout], capture_output=True, text=True, check=False)
+                out.append(run.stdout)
     return "\n".join(out)
 
 
