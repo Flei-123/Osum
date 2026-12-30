@@ -5,17 +5,21 @@ import std.rt
 import vulkan.vkdesc
 import vulkan.vklayout
 import vulkan.vkobj
+import vulkan.vkpush
 import vulkan.vkslots
 
-export { vkCreateDescriptorUpdateTemplate, vkDestroyDescriptorUpdateTemplate, vkUpdateDescriptorSetWithTemplate }
+export { vkCreateDescriptorUpdateTemplate, vkDestroyDescriptorUpdateTemplate, vkUpdateDescriptorSetWithTemplate, vkCmdPushDescriptorSetWithTemplateKHR }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const SOURCE_BYTES: u64 = 32 // VkDescriptorUpdateTemplateEntry: binding, element, count, type, offset, stride
 // fields of the object
 const LIST: usize = 0
 const COUNT: usize = 1
+const POINT: usize = 2 // where the pushes go
+const FOR_PUSHES: u32 = 1 // VkDescriptorUpdateTemplateType
 
-struct Entry { at: u64, kind: u64, slot: usize, takes_sampler: bool } // at: place in the data of the application
+struct Entry { at: u64, kind: u64, place: vklayout.Place, row: usize }
+// at: in the data of the application; row: how many entries from here on have slots that follow one another
 
 fn list_bytes(n: u64) -> usize { return (n as usize) * size_of[Entry]() }
 
@@ -29,30 +33,47 @@ fn count(entries: u64, n: u32) -> u64 {
     return sum
 }
 
+// info: VkDescriptorUpdateTemplateCreateInfo
+fn place(info: u64, binding: u32, element: u32) -> vklayout.Place {
+    if rt.ld32(info, 8) == FOR_PUSHES { return vklayout.place_in(rt.ld64(info, 7), rt.ld32(info, 16), binding, element) }
+    let l: *mut vklayout.Layout = vklayout.layout_of(rt.ld64(info, 5))
+    if l as u64 == 0 { return vklayout.Place { slot: vklayout.SLOT_COUNT, sampler: 0 } }
+    return vklayout.place_of(l, binding, element)
+}
+
 // one entry of the application -> as many of ours; returns the place behind them
-fn expand(e: u64, l: *mut vklayout.Layout, to: u64) -> u64 {
-    let slot: usize = vklayout.slot_of(l, rt.ld32(e, 0), rt.ld32(e, 1))
+fn expand(e: u64, info: u64, to: u64) -> u64 {
     let n: usize = rt.ld32(e, 2) as usize
     var i: usize = 0
     while i < n {
         let own: *mut Entry = (to + ((i * size_of[Entry]()) as u64)) as *mut Entry
-        *own = Entry { at: rt.ld64(e, 2) + (i as u64) * rt.ld64(e, 3), kind: vkdesc.slot_type(rt.ld32(e, 3)), slot: slot + i, takes_sampler: false }
-        if slot + i < vklayout.SLOT_COUNT { (*own).takes_sampler = (*l).sampler[slot + i] == 0 }
+        *own = Entry { at: rt.ld64(e, 2) + (i as u64) * rt.ld64(e, 3), kind: vkdesc.slot_type(rt.ld32(e, 3)), place: place(info, rt.ld32(e, 0), rt.ld32(e, 1) + i as u32), row: 1 }
         i = i + 1
     }
     return to + ((n * size_of[Entry]()) as u64)
 }
 
+fn entry(list: u64, i: usize) -> *mut Entry { return (list + ((i * size_of[Entry]()) as u64)) as *mut Entry }
+
+fn find_rows(list: u64, n: usize) {
+    var i: usize = n
+    while i > 1 {
+        i = i - 1
+        let x: *mut Entry = entry(list, i)
+        let before: *mut Entry = entry(list, i - 1)
+        if (*before).place.slot + 1 == (*x).place.slot && (*x).place.slot < vklayout.SLOT_COUNT { (*before).row = (*x).row + 1 }
+    }
+}
+
 #[export_c]
 fn vkCreateDescriptorUpdateTemplate(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     let entries: u64 = rt.ld64(info, 3)
-    let l: *mut vklayout.Layout = vklayout.layout_of(rt.ld64(info, 5))
     let given: u32 = rt.ld32(info, 5)
     let n: u64 = count(entries, given)
     let h: u64 = vkobj.obj_new(vkobj.K_TEMPLATE)
     if h == 0 { return VK_OUT_OF_HOST_MEMORY }
     rt.st64(out, 0, h)
-    if l as u64 == 0 || n == 0 { return 0 }
+    if n == 0 { return 0 }
     let list: u64 = rt.heap_alloc(list_bytes(n))
     if list == 0 {
         vkobj.obj_free(h, vkobj.K_TEMPLATE)
@@ -61,11 +82,13 @@ fn vkCreateDescriptorUpdateTemplate(dev: u64, info: u64, alloc: u64, out: u64) -
     var to: u64 = list
     var i: u32 = 0
     while i < given {
-        to = expand(entries + (i as u64) * SOURCE_BYTES, l, to)
+        to = expand(entries + (i as u64) * SOURCE_BYTES, info, to)
         i = i + 1
     }
+    find_rows(list, n as usize)
     vkobj.obj_set(h, vkobj.K_TEMPLATE, LIST, list)
     vkobj.obj_set(h, vkobj.K_TEMPLATE, COUNT, n)
+    vkobj.obj_set(h, vkobj.K_TEMPLATE, POINT, rt.ld32(info, 12) as u64)
     return 0
 }
 
@@ -82,12 +105,41 @@ fn vkUpdateDescriptorSetWithTemplate(dev: u64, set: u64, template: u64, data: u6
     let block: u64 = vkdesc.set_slot(set, 0)
     if own == 0 || block == 0 { return }
     let slots: usize = vkdesc.slots(set)
+    var known: vkdesc.Known = vkdesc.known_new()
     var e: u64 = rt.ld64(own, LIST)
     let end: u64 = e + (list_bytes(rt.ld64(own, COUNT)) as u64)
     while e < end {
         let x: *mut Entry = e as *mut Entry
         let at: u64 = data + (*x).at
-        if (*x).slot < slots { vkdesc.put(block + (((*x).slot * vkslots.SLOT_BYTES) as u64), (*x).kind, (*x).takes_sampler, at, at, at) }
+        let slot: usize = (*x).place.slot
+        if slot < slots { vkdesc.put(block + ((slot * vkslots.SLOT_BYTES) as u64), (*x).kind, (*x).place.sampler == 0, at, at, at, &known) }
         e = e + (size_of[Entry]() as u64)
+    }
+}
+
+fn push_row(to: *mut vkpush.Target, first: *mut Entry, data: u64) {
+    let d: u64 = vkpush.room(to, (*first).place.slot, (*first).row)
+    if d == 0 { return }
+    var i: usize = 0
+    while i < (*first).row {
+        let x: *mut Entry = entry(first as u64, i)
+        let at: u64 = data + (*x).at
+        vkpush.fill(to, d + ((i * vkslots.SLOT_BYTES) as u64), (*x).place.sampler, (*x).kind, at, at, at)
+        i = i + 1
+    }
+}
+
+#[export_c]
+fn vkCmdPushDescriptorSetWithTemplateKHR(cb: u64, template: u64, layout: u64, set: u32, data: u64) {
+    let own: u64 = vkobj.fields(template, vkobj.K_TEMPLATE)
+    if own == 0 { return }
+    let list: u64 = rt.ld64(own, LIST)
+    let n: usize = rt.ld64(own, COUNT) as usize
+    var to: vkpush.Target = vkpush.Target { cb: cb, point: rt.ld64(own, POINT) as u32, set: set, known: vkdesc.known_new() }
+    var i: usize = 0
+    while i < n {
+        let row: usize = (*entry(list, i)).row
+        if (*entry(list, i)).place.slot < vklayout.SLOT_COUNT { push_row(&to, entry(list, i), data) }
+        i = i + row
     }
 }

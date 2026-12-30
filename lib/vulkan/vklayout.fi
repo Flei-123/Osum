@@ -6,7 +6,7 @@ import vulkan.vkobj
 
 export {
     vkCreateDescriptorSetLayout, vkDestroyDescriptorSetLayout, vkGetDescriptorSetLayoutSupport, vkCreatePipelineLayout, vkDestroyPipelineLayout, Layout, layout_of,
-    slot_of, table, SLOT_COUNT, MAX_DYNAMIC, SETS,
+    slot_of, table, Place, place_of, place_in, SLOT_COUNT, MAX_DYNAMIC, SETS,
 }
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
@@ -141,7 +141,10 @@ fn vkGetDescriptorSetLayoutSupport(dev: u64, info: u64, out: u64) {
 
 const ENTRY_WORDS: usize = 3
 
-fn table_bytes() -> usize { return (1 + SETS * SLOT_COUNT * ENTRY_WORDS) * 4 }
+// the samplers of the layouts stand behind the table, one word of 64 bits for every slot of every set
+fn samplers_at() -> usize { return (2 + SETS * SLOT_COUNT * ENTRY_WORDS) / 2 }
+
+fn table_bytes() -> usize { return (samplers_at() + SETS * SLOT_COUNT) * 8 }
 
 // set, binding, first slot in the set
 fn list_bindings(table: u64, set: u32, l: *mut Layout) {
@@ -154,6 +157,33 @@ fn list_bindings(table: u64, set: u32, l: *mut Layout) {
         rt.st32(table, 0, n as u32 + 1)
         i = i + 1
     }
+    rt.mem_copy(table + ((samplers_at() + (set as usize) * SLOT_COUNT) * 8) as u64, (&(*l).sampler[0]) as u64, SLOT_COUNT * 8)
+}
+
+// where a descriptor is kept; sampler: given by the layout, 0 = none
+struct Place { slot: usize, sampler: u64 }
+
+// in a set of this layout; slot >= SLOT_COUNT: no such binding
+fn place_of(l: *mut Layout, binding: u32, element: u32) -> Place {
+    let slot: usize = slot_of(l, binding, element)
+    if slot >= SLOT_COUNT { return Place { slot: SLOT_COUNT, sampler: 0 } }
+    return Place { slot: slot, sampler: (*l).sampler[slot] }
+}
+
+// in a set of a pipeline layout; the layouts of its sets may be gone by now
+fn place_in(h: u64, set: u32, binding: u32, element: u32) -> Place {
+    let at: u64 = table(h)
+    var n: usize = 0
+    while at != 0 && n < rt.ld32(at, 0) as usize {
+        let e: u64 = at + ((1 + n * ENTRY_WORDS) * 4) as u64
+        if rt.ld32(e, 0) == set && rt.ld32(e, 1) == binding {
+            let slot: usize = (rt.ld32(e, 2) as usize) + element as usize
+            if slot >= SLOT_COUNT { break }
+            return Place { slot: slot, sampler: rt.ld64(at, samplers_at() + (set as usize) * SLOT_COUNT + slot) }
+        }
+        n = n + 1
+    }
+    return Place { slot: SLOT_COUNT, sampler: 0 }
 }
 
 fn table(h: u64) -> u64 { return vkobj.obj_get(h, vkobj.K_PLAYOUT, LAYOUT) }

@@ -6,9 +6,9 @@ export {
     vkCreateCommandPool, vkDestroyCommandPool, vkResetCommandPool, vkAllocateCommandBuffers, vkFreeCommandBuffers, vkBeginCommandBuffer, vkEndCommandBuffer,
     vkResetCommandBuffer, vkCmdCopyBuffer, vkCmdFillBuffer, vkCmdPipelineBarrier,
     OP_CLEAR, OP_COPY_BUFFER, OP_IMAGE_TO_BUFFER, OP_BUFFER_TO_IMAGE, OP_FILL, OP_STATE, OP_EXECUTE, OP_DRAW_INDIRECT, OP_QUERY, OP_COPY_RESULTS, OP_EVENT, OP_UPDATE, OP_COPY_IMAGE,
-    OP_BEGIN_RENDERING, OP_END_RENDERING, OP_BIND_PIPELINE, OP_BIND_VERTEX, OP_BIND_INDEX, OP_BIND_SET, OP_PUSH, OP_VIEWPORT,
+    OP_BEGIN_RENDERING, OP_END_RENDERING, OP_BIND_PIPELINE, OP_BIND_VERTEX, OP_BIND_INDEX, OP_BIND_SET, OP_PUSH, OP_PUSH_DESCRIPTOR, OP_VIEWPORT,
     OP_SCISSOR, OP_DRAW, OP_DRAW_INDEXED, OP_ATTACH, OP_PASS_ATTACHMENT, OP_BEGIN_PASS, OP_NEXT_SUBPASS,
-    OP_CLEAR_ATT, OP_BLIT, OP_RESOLVE, OP_DISPATCH, OP_BARRIER, OP_FEEDBACK, OP_DRAW_WRITTEN, CMD_WORDS, F_LIST, F_COUNT, F_CAP, F_OVERFLOW,
+    OP_CLEAR_ATT, OP_BLIT, OP_RESOLVE, OP_DISPATCH, OP_BARRIER, OP_FEEDBACK, OP_DRAW_WRITTEN, CMD_WORDS, RECORD_BYTES, rec_long, op_of, next, F_LIST, F_COUNT, F_CAP, F_OVERFLOW,
     rec_new,
 }
 
@@ -43,12 +43,15 @@ const OP_BEGIN_PASS: u64 = 27
 const OP_NEXT_SUBPASS: u64 = 28
 const OP_FEEDBACK: u64 = 29
 const OP_DRAW_WRITTEN: u64 = 30
-const OP_EVENT: u64 = 31 // from here on everything touches memory with the CPU
-const OP_UPDATE: u64 = 32
-const OP_COPY_IMAGE: u64 = 33
-const OP_COPY_RESULTS: u64 = 34
-const OP_RESOLVE: u64 = 35
+const OP_PUSH_DESCRIPTOR: u64 = 31
+const OP_EVENT: u64 = 32 // from here on everything touches memory with the CPU
+const OP_UPDATE: u64 = 33
+const OP_COPY_IMAGE: u64 = 34
+const OP_COPY_RESULTS: u64 = 35
+const OP_RESOLVE: u64 = 36
 const CMD_WORDS: usize = 8
+const RECORD_BYTES: u64 = 64
+const MORE_SHIFT: u64 = 32 // in the first word, above the command: how many places the record takes besides its own
 const CMD_START: usize = 1024
 const CMD_LIMIT: usize = 1048576
 const F_LIST: usize = 0
@@ -187,23 +190,42 @@ fn grow(cb: u64, list: u64, cap: u64) -> u64 {
     return fresh
 }
 
-fn rec_new(cb: u64, op: u64) -> u64 {
+// room for so many records in a row, not cleared
+fn take(cb: u64, records: u64) -> u64 {
     let at: u64 = vkobj.fields(cb, vkobj.K_CMDBUF)
     if at == 0 { return 0 }
     var list: u64 = rt.ld64(at, F_LIST)
     let n: u64 = rt.ld64(at, F_COUNT)
     if list == 0 { return 0 }
     let cap: u64 = rt.ld64(at, F_CAP)
-    if n >= cap {
+    if n + records > cap {
         list = grow(cb, list, cap)
         if list == 0 { return 0 }
     }
-    rt.st64(at, F_COUNT, n + 1)
-    let r: u64 = list + n * (CMD_WORDS as u64) * 8 as u64
-    rt.mem_set(r, 0 as u8, CMD_WORDS * 8)
+    rt.st64(at, F_COUNT, n + records)
+    return list + n * RECORD_BYTES
+}
+
+fn rec_new(cb: u64, op: u64) -> u64 {
+    let r: u64 = take(cb, 1)
+    if r == 0 { return 0 }
+    rt.mem_set(r, 0 as u8, RECORD_BYTES as usize)
     rt.st64(r, 0, op)
     return r
 }
+
+// A record with more words than others goes on in the places behind it, at most CMD_START of them. The caller writes all words but the first.
+fn rec_long(cb: u64, op: u64, bytes: u64) -> u64 {
+    let more: u64 = (bytes - 1) / RECORD_BYTES
+    let r: u64 = take(cb, 1 + more)
+    if r != 0 { rt.st64(r, 0, op | (more << MORE_SHIFT)) }
+    return r
+}
+
+fn op_of(rec: u64) -> u64 { return rt.ld64(rec, 0) & 0xFFFFFFFF }
+
+// the record behind this one
+fn next(rec: u64) -> u64 { return rec + (1 + (rt.ld64(rec, 0) >> MORE_SHIFT)) * RECORD_BYTES }
 
 #[export_c]
 fn vkCmdCopyBuffer(cb: u64, src: u64, dst: u64, count: u32, regions: u64) {

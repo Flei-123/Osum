@@ -7,7 +7,7 @@ import vulkan.vkres
 import vulkan.vkslots
 
 export {
-    vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, slot_type, put,
+    vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, slot_type, put, Known, known_new, Write, write_at,
     set_slot, slots, dynamic, T_SAMPLER, T_COMBINED, T_SAMPLED, T_UNIFORM, T_STORAGE, T_TEXELS, T_PICTURE,
 }
 
@@ -174,18 +174,27 @@ fn slot_type(vk_type: u32) -> u64 {
 // where the data of one descriptor stands, in the structures of vkUpdateDescriptorSets; only the one of its kind is read
 struct Write { binding: u32, element: u32, kind: u32, image: u64, buffer: u64, view: u64 }
 
+// The buffer looked up last. The descriptors of one call often show parts of the same one, and every search may miss the cache twice.
+struct Known { buffer: u64, all: vkres.Range }
+
+fn known_new() -> Known { return Known { buffer: 0, all: vkres.Range { at: 0, bytes: 0 } } }
+
 // A buffer has its memory by now and keeps it, so its address is looked up here and not for every draw.
-fn write_buffer(s: u64, info: u64) {
-    let rest: vkres.Range = vkres.range(rt.ld64(info, 0), rt.ld64(info, 1), WHOLE)
+fn write_buffer(s: u64, info: u64, k: *mut Known) {
+    if rt.ld64(info, 0) != (*k).buffer {
+        (*k).buffer = rt.ld64(info, 0)
+        (*k).all = vkres.whole((*k).buffer)
+    }
+    let rest: vkres.Range = vkres.part(&(*k).all, rt.ld64(info, 1), WHOLE)
     rt.st64(s, 1, rest.at)
     rt.st64(s, 2, rt.ld64(info, 2))
     rt.st64(s, 3, rest.bytes)
 }
 
 // Fills a slot. takes_sampler: the layout has none of its own for it
-fn put(s: u64, t: u64, takes_sampler: bool, image: u64, buffer: u64, view: u64) {
+fn put(s: u64, t: u64, takes_sampler: bool, image: u64, buffer: u64, view: u64, k: *mut Known) {
     rt.st64(s, 0, t)
-    if t == T_UNIFORM || t == T_STORAGE { write_buffer(s, buffer) }
+    if t == T_UNIFORM || t == T_STORAGE { write_buffer(s, buffer, k) }
     else if t == T_TEXELS { rt.st64(s, 1, rt.ld64(view, 0)) }
     else {
         if t != T_SAMPLER { rt.st64(s, 1, rt.ld64(image, 1)) }
@@ -194,14 +203,14 @@ fn put(s: u64, t: u64, takes_sampler: bool, image: u64, buffer: u64, view: u64) 
 }
 
 // a set that several writes go to
-struct Set { block: u64, slots: usize, layout: *mut vklayout.Layout }
+struct Set { block: u64, slots: usize, layout: *mut vklayout.Layout, known: Known }
 
 fn open(set: u64) -> Set {
     let own: u64 = vkobj.fields(set, vkobj.K_DSET)
-    if own == 0 { return Set { block: 0, slots: 0, layout: 0 as *mut vklayout.Layout } }
+    if own == 0 { return Set { block: 0, slots: 0, layout: 0 as *mut vklayout.Layout, known: known_new() } }
     let l: *mut vklayout.Layout = vklayout.layout_of(rt.ld64(own, SET_LAYOUT))
-    if l as u64 == 0 { return Set { block: 0, slots: 0, layout: l } }
-    return Set { block: rt.ld64(own, SET_BLOCK), slots: rt.ld64(own, SET_SLOTS) as usize, layout: l }
+    if l as u64 == 0 { return Set { block: 0, slots: 0, layout: l, known: known_new() } }
+    return Set { block: rt.ld64(own, SET_BLOCK), slots: rt.ld64(own, SET_SLOTS) as usize, layout: l, known: known_new() }
 }
 
 // SLOT_COUNT = there is none
@@ -216,17 +225,22 @@ fn write_descriptor(set: *mut Set, w: Write) {
     let slot: usize = find(set, w.binding, w.element)
     if slot == vklayout.SLOT_COUNT { return }
     let s: u64 = (*set).block + (slot * vkslots.SLOT_BYTES) as u64
-    put(s, slot_type(w.kind), (*(*set).layout).sampler[slot] == 0, w.image, w.buffer, w.view)
+    put(s, slot_type(w.kind), (*(*set).layout).sampler[slot] == 0, w.image, w.buffer, w.view, &(*set).known)
+}
+
+// descriptor i of a VkWriteDescriptorSet
+fn write_at(w: u64, i: u64) -> Write {
+    return Write {
+        binding: rt.ld32(w, 6), element: rt.ld32(w, 7) + i as u32, kind: rt.ld32(w, 9), image: rt.ld64(w, 5) + i * 24,
+        buffer: rt.ld64(w, 6) + i * 24, view: rt.ld64(w, 7) + i * 8,
+    }
 }
 
 fn write_list(w: u64) {
     var set: Set = open(rt.ld64(w, 2))
     var i: u64 = 0
     while i < rt.ld32(w, 8) as u64 {
-        write_descriptor(&set, Write {
-            binding: rt.ld32(w, 6), element: rt.ld32(w, 7) + i as u32, kind: rt.ld32(w, 9), image: rt.ld64(w, 5) + i * 24,
-            buffer: rt.ld64(w, 6) + i * 24, view: rt.ld64(w, 7) + i * 8,
-        })
+        write_descriptor(&set, write_at(w, i))
         i = i + 1
     }
 }

@@ -15,7 +15,7 @@ import vulkan.vktexel
 import spirv.ir.mem
 
 export {
-    Bindings, bindings_new, bindings_free, bind_set, push, refresh, describe_units, view_at, texels_at, sampler_of_slot, sampler_at, frozen, SLOTS, is_private,
+    Bindings, bindings_new, bindings_free, bind_set, push, push_descriptor, refresh, describe_units, view_at, texels_at, sampler_of_slot, sampler_at, frozen, SLOTS, is_private,
     SETS, PUSH_BYTES,
 }
 
@@ -27,7 +27,10 @@ const PUSH_BYTES: u64 = 128
 
 struct Bindings {
     table: u64, // u64 pairs (address, bytes)
-    set: [u64; 7],
+    block: [u64; 7], // descriptors of the bound sets, 0 = nothing bound
+    slots: [usize; 7],
+    own: [u64; 128], // descriptors that came without a set
+    own_set: usize, // the number they are for
     offset: [u64; 224], // dynamic offset per set and binding
     dynamic: [u64; 7], // which of them the bound set has, one bit each; the others are 0
     filled: [usize; 7], // places of the table that a set may have written
@@ -61,14 +64,44 @@ fn put_buffer(b: *mut Bindings, slot: u32, address: u64, bytes: u64) {
     rt.st64((*b).table, (slot as usize) * 2 + 1, bytes)
 }
 
+fn show(b: *mut Bindings, number: usize, block: u64, slots: usize) {
+    (*b).block[number] = block
+    (*b).slots[number] = slots
+    (*b).stale = (*b).stale | (1 as u32) << (number as u32)
+    (*b).version = (*b).version + 1
+}
+
+// record: see vkpush.fi. What was pushed before stays, unless a set was bound in between.
+fn push_descriptor(b: *mut Bindings, rec: u64) {
+    let number: usize = (rt.ld64(rec, 1) & 0xFFFFFFFF) as usize
+    let slot: usize = rt.ld64(rec, 2) as usize
+    let count: usize = rt.ld64(rec, 3) as usize
+    if number >= SETS { return }
+    let own: u64 = (&(*b).own[0]) as u64
+    if (*b).block[number] != own || (*b).own_set != number {
+        rt.mem_set(own, 0 as u8, PER_SET * vkslots.SLOT_BYTES)
+        if (*b).block[(*b).own_set] == own { (*b).block[(*b).own_set] = 0 }
+        (*b).own_set = number
+        (*b).slots[number] = 0
+        take_offsets(b, number, 0, 0)
+    }
+    rt.mem_copy(own + (slot * vkslots.SLOT_BYTES) as u64, rec + 32, count * vkslots.SLOT_BYTES)
+    var slots: usize = (*b).slots[number]
+    if slot + count > slots { slots = slot + count }
+    show(b, number, own, slots)
+}
+
 // record: set number (upper half: bind point), set, mask of the bindings with a dynamic offset, the offsets in binding order, 32 bits each
 fn bind_set(b: *mut Bindings, rec: u64) {
     let number: usize = (rt.ld64(rec, 1) & 0xFFFFFFFF) as usize
     if number >= SETS { return }
-    (*b).set[number] = rt.ld64(rec, 2)
-    (*b).stale = (*b).stale | (1 as u32) << (number as u32)
-    (*b).version = (*b).version + 1
-    let mask: u64 = rt.ld64(rec, 3)
+    let set: u64 = rt.ld64(rec, 2)
+    show(b, number, vkdesc.set_slot(set, 0), vkdesc.slots(set))
+    take_offsets(b, number, rt.ld64(rec, 3), rec + 32)
+}
+
+// offsets: 32 bits for each bit of the mask
+fn take_offsets(b: *mut Bindings, number: usize, mask: u64, offsets: u64) {
     let before: u64 = (*b).dynamic[number]
     (*b).dynamic[number] = mask
     var used: usize = 0
@@ -76,7 +109,7 @@ fn bind_set(b: *mut Bindings, rec: u64) {
     while (mask | before) >> (k as u64) != 0 {
         var offset: u64 = 0
         if (mask >> (k as u64)) & 1 != 0 && used < vklayout.MAX_DYNAMIC {
-            offset = rt.ld32(rec + 32, used) as u64
+            offset = rt.ld32(offsets, used) as u64
             used = used + 1
         }
         (*b).offset[number * PER_SET + k] = offset
@@ -126,9 +159,9 @@ fn put_picture(b: *mut Bindings, slot: usize, handle: u64) {
 }
 
 fn refresh_set(b: *mut Bindings, number: usize) {
-    let first: u64 = vkdesc.set_slot((*b).set[number], 0)
+    let first: u64 = (*b).block[number]
     var n: usize = 0
-    if first != 0 { n = vkdesc.slots((*b).set[number]) }
+    if first != 0 { n = (*b).slots[number] }
     rt.mem_set((*b).table + (number * PER_SET * 16) as u64, 0 as u8, (*b).filled[number] * 16)
     (*b).filled[number] = n
     var binding: usize = 0
@@ -158,8 +191,9 @@ fn refresh(b: *mut Bindings) {
 
 fn descriptor(b: *mut Bindings, slot: u32) -> u64 {
     let number: usize = (slot as usize) / PER_SET
-    if number >= SETS { return 0 }
-    return vkdesc.set_slot((*b).set[number], (slot as usize) % PER_SET)
+    let place: usize = (slot as usize) % PER_SET
+    if number >= SETS || (*b).block[number] == 0 || place >= (*b).slots[number] { return 0 }
+    return (*b).block[number] + (place * vkslots.SLOT_BYTES) as u64
 }
 
 // what a slot of the shader shows; image = 0: nothing, or something without memory

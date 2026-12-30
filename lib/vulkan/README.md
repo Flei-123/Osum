@@ -22,6 +22,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vktexel.fi` | buffer views |
 | `vklayout.fi` | slot of every binding, for sets and shaders alike |
 | `vkdesc.fi` `vktemplate.fi` `vkbind.fi` | descriptor sets, and what the shaders see of them; `vkslots.fi` is their memory |
+| `vkpush.fi` | descriptors that stand in the command buffer instead of a set |
 | `vkcpudraw.fi` `vkscene.fi` | a draw for the CPU: finds its programs, copies its state and lets it wait for the rest of the pass |
 | `vkunit.fi` `vktextured.fi` | textures as the programs of the CPU see them; vertex and compute shaders that read some |
 | `vkpass.fi` `vksubpass.fi` `vkrendering.fi` | render passes and their subpasses, drawing without a pass object |
@@ -54,6 +55,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 - Draws behind one another share what did not change. `settle()` in `vkrender.fi` gives the state a number (`look`, and `input` for the vertex
   buffers); a draw with the number of the one before writes neither state nor tables again. Every command that is not in `is_watched()`
   starts a new number, so a new command is safe until it is put in there.
+- A record of a command buffer has eight words. `vkcmd.rec_long()` gives one that needs more; walk the list with `vkcmd.next()`.
 - A submission returns while the GPU still works. `vksync.fi` waits for the signal of a job (`lib/gpu/i915/signal.fi`), never for a buffer:
   every job lists all buffers, so waiting for one would include all jobs behind it.
 - With a GPU all device memory is GPU memory, so the CPU renderer can take over at any draw.

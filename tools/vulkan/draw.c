@@ -24,7 +24,8 @@ typedef uint64_t (VKAPI_PTR *PFN_vkOsumGetPresentCountOSUM)(VkSurfaceKHR);
     X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) \
     X(vkCmdSetDepthCompareOp) X(vkCmdSetDepthBiasEnable) X(vkCmdSetDepthBias) X(vkCmdSetRasterizerDiscardEnable) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
     X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetBlendConstants) X(vkCmdBindVertexBuffers2) X(vkCmdExecuteCommands) \
-    X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirect) X(vkCmdUpdateBuffer) X(vkCmdCopyImage) X(vkCmdCopyImage2) X(vkCreateDescriptorUpdateTemplate) X(vkUpdateDescriptorSetWithTemplate)
+    X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirect) X(vkCmdUpdateBuffer) X(vkCmdCopyImage) X(vkCmdCopyImage2) X(vkCreateDescriptorUpdateTemplate) X(vkUpdateDescriptorSetWithTemplate) \
+    X(vkCmdPushDescriptorSetKHR) X(vkCmdPushDescriptorSetWithTemplateKHR)
 #define DECL(n) static PFN_##n n;
 FNS(DECL)
 
@@ -826,6 +827,7 @@ static void case_wsi(void)
 #include "samples.h"
 #include "legacy.h"
 #include "cleared.h"
+#include "pushed.h"
 #endif
 
 int main(int argc, char **argv)
@@ -878,8 +880,8 @@ int main(int argc, char **argv)
     VkPhysicalDeviceFeatures can;
     ((PFN_vkGetPhysicalDeviceFeatures)gipa(inst, "vkGetPhysicalDeviceFeatures"))(pd, &can);
     f10.shaderSampledImageArrayDynamicIndexing = can.shaderSampledImageArrayDynamicIndexing; // lavapipe computes such numbers, but does not say so
-    const char *dexts[5] = { "VK_EXT_provoking_vertex", "VK_EXT_vertex_attribute_divisor", "VK_EXT_index_type_uint8", "VK_EXT_custom_border_color", "VK_KHR_swapchain" };
-    VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f12, .pEnabledFeatures = &f10, .queueCreateInfoCount = 1, .pQueueCreateInfos = &dq, .enabledExtensionCount = g_wsi ? 5 : 4, .ppEnabledExtensionNames = dexts };
+    const char *dexts[6] = { "VK_EXT_provoking_vertex", "VK_EXT_vertex_attribute_divisor", "VK_EXT_index_type_uint8", "VK_EXT_custom_border_color", "VK_KHR_push_descriptor", "VK_KHR_swapchain" };
+    VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f12, .pEnabledFeatures = &f10, .queueCreateInfoCount = 1, .pQueueCreateInfos = &dq, .enabledExtensionCount = g_wsi ? 6 : 5, .ppEnabledExtensionNames = dexts };
     check("vkCreateDevice", createdev(pd, &dci, 0, &dev) == VK_SUCCESS && dev);
 #define LOADFN(n) n = (PFN_##n)gdpa(dev, #n); if (!n) { printf("VK FAIL missing " #n "\n"); bad++; }
     FNS(LOADFN)
@@ -935,6 +937,7 @@ int main(int argc, char **argv)
     case_samples();
     case_legacy();
     case_cleared();
+    case_pushed();
 #endif
     printf("VK DONE bad=%d\n", bad);
     return bad ? 1 : 0;

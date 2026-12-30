@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkpush.fi -- descriptors that stand in the command buffer instead of a set. A program that changes one for every draw needs no
+// set for each of them, and nobody has to look for it in memory.
+import std.rt
+import vulkan.vkcmd
+import vulkan.vkdesc
+import vulkan.vklayout
+import vulkan.vkslots
+
+export { Target, room, fill, vkCmdPushDescriptorSetKHR }
+
+const HEAD: u64 = 32
+
+struct Target { cb: u64, point: u32, set: u32, known: vkdesc.Known }
+
+// Room for descriptors of slots that follow one another, 0 = out of memory. record: set number (upper half: bind point), first slot, how
+// many, then the descriptors as vkslots.fi describes them
+fn room(to: *mut Target, slot: usize, n: usize) -> u64 {
+    let r: u64 = vkcmd.rec_long((*to).cb, vkcmd.OP_PUSH_DESCRIPTOR, HEAD + (n * vkslots.SLOT_BYTES) as u64)
+    if r == 0 { return 0 }
+    rt.st64(r, 1, ((*to).set as u64) | (((*to).point as u64) << 32))
+    rt.st64(r, 2, slot as u64)
+    rt.st64(r, 3, n as u64)
+    return r + HEAD
+}
+
+fn fill(to: *mut Target, d: u64, sampler: u64, kind: u64, image: u64, buffer: u64, view: u64) {
+    rt.st64(d, 1, 0)
+    rt.st64(d, 2, sampler)
+    rt.st64(d, 3, 0)
+    vkdesc.put(d, kind, sampler == 0, image, buffer, view, &(*to).known)
+}
+
+fn push_list(to: *mut Target, layout: u64, w: u64) {
+    var i: u64 = 0
+    while i < rt.ld32(w, 8) as u64 {
+        let d: vkdesc.Write = vkdesc.write_at(w, i)
+        let place: vklayout.Place = vklayout.place_in(layout, (*to).set, d.binding, d.element)
+        var at: u64 = 0
+        if place.slot < vklayout.SLOT_COUNT { at = room(to, place.slot, 1) }
+        if at != 0 { fill(to, at, place.sampler, vkdesc.slot_type(d.kind), d.image, d.buffer, d.view) }
+        i = i + 1
+    }
+}
+
+#[export_c]
+fn vkCmdPushDescriptorSetKHR(cb: u64, point: u32, layout: u64, set: u32, count: u32, writes: u64) {
+    var to: Target = Target { cb: cb, point: point, set: set, known: vkdesc.known_new() }
+    var i: u32 = 0
+    while i < count {
+        push_list(&to, layout, writes + (i as u64) * 64)
+        i = i + 1
+    }
+}
