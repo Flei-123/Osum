@@ -5,9 +5,10 @@ import std.rt
 import std.math
 import gpu.cpu.clip
 import gpu.cpu.link
+import gpu.cpu.raster
 import gpu.cpu.words
 
-export { View, Sample, Spots, Cull, Bias, Tri, bias_none, MANY, every_sample, one_sample, shift, setup, attributes, Planes }
+export { View, Sample, Spots, Cull, Bias, Tri, bias_none, MANY, every_sample, one_sample, shift, setup, attributes, view_words, Planes }
 
 const SUBPIXEL: f64 = 256.0
 const ONE: i64 = 256
@@ -69,14 +70,26 @@ struct Planes { perspective: [f64; 9], linear: [f64; 9] }
 
 struct Corner { x: i64, y: i64, z: f64, back: f64, from: usize }
 
-fn snap(v: f64) -> i64 { return math.floor(v * SUBPIXEL + 0.5) as i64 }
+// |v| < LARGEST
+fn snap(v: f64) -> i64 {
+    let scaled: f64 = v * SUBPIXEL + 0.5
+    let whole: i64 = scaled as i64
+    if whole as f64 > scaled { return whole - 1 }
+    return whole
+}
 
-fn corner(v: *mut View, p: *mut clip.Vertex, from: usize) -> Corner {
+// false = too far away
+fn corner(v: *mut View, p: *mut clip.Vertex, from: usize, to: *mut Corner) -> bool {
     let back: f64 = 1.0 / (*p).w
     let x: f64 = (*v).x + ((*p).x * back + 1.0) * 0.5 * (*v).w
     let y: f64 = (*v).y + ((*p).y * back + 1.0) * 0.5 * (*v).h
-    if !(math.fabs(x) < LARGEST && math.fabs(y) < LARGEST) { return Corner { x: 0, y: 0, z: 0.0, back: 0.0, from: from } }
-    return Corner { x: snap(x), y: snap(y), z: (*v).near + (*p).z * back * ((*v).far - (*v).near), back: back, from: from }
+    if !(math.fabs(x) < LARGEST && math.fabs(y) < LARGEST) { return false }
+    (*to).x = snap(x)
+    (*to).y = snap(y)
+    (*to).z = (*v).near + (*p).z * back * ((*v).far - (*v).near)
+    (*to).back = back
+    (*to).from = from
+    return back != 0.0
 }
 
 fn smaller(a: i64, b: i64) -> i64 {
@@ -88,35 +101,38 @@ fn larger(a: i64, b: i64) -> i64 {
     return b
 }
 
-fn bounds(r: *mut Tri, c: *mut [Corner; 3]) {
+fn bounds(r: *mut Tri, limit: *mut raster.Rect, c: *mut [Corner; 3]) {
     let low_x: i64 = smaller((*c)[0].x, smaller((*c)[1].x, (*c)[2].x))
     let low_y: i64 = smaller((*c)[0].y, smaller((*c)[1].y, (*c)[2].y))
     let high_x: i64 = larger((*c)[0].x, larger((*c)[1].x, (*c)[2].x))
     let high_y: i64 = larger((*c)[0].y, larger((*c)[1].y, (*c)[2].y))
-    (*r).x0 = larger((*r).x0, low_x >> 8)
-    (*r).y0 = larger((*r).y0, low_y >> 8)
-    (*r).x1 = smaller((*r).x1, high_x >> 8)
-    (*r).y1 = smaller((*r).y1, high_y >> 8)
+    (*r).x0 = larger((*limit).x0, low_x >> 8)
+    (*r).y0 = larger((*limit).y0, low_y >> 8)
+    (*r).x1 = smaller((*limit).x1, high_x >> 8)
+    (*r).y1 = smaller((*limit).y1, high_y >> 8)
 }
 
-// edge opposite of corner k; a pixel centre exactly on a top or left edge counts as inside
-fn edge(r: *mut Tri, k: usize, a: Corner, b: Corner) {
-    let dx: i64 = b.x - a.x
-    let dy: i64 = b.y - a.y
+// edge opposite of corner k
+fn edge(r: *mut Tri, k: usize, a: *mut Corner, b: *mut Corner) {
+    let dx: i64 = (*b).x - (*a).x
+    let dy: i64 = (*b).y - (*a).y
     (*r).s[k] = 0 - dy * ONE
     (*r).t[k] = dx * ONE
-    (*r).e[k] = dx * (HALF - a.y) - dy * (HALF - a.x)
+    (*r).e[k] = dx * (HALF - (*a).y) - dy * (HALF - (*a).x)
 }
 
+// a pixel centre exactly on a top or left edge counts as inside
 fn top_left(r: *mut Tri, k: usize) -> i64 {
     if (*r).s[k] > 0 || ((*r).s[k] == 0 && (*r).t[k] > 0) { return 1 }
     return 0
 }
 
+fn store(tri: u64, word: u32, v: f64) { *((tri + (word as u64) * 4) as *mut f32) = v as f32 }
+
 fn store_plane(tri: u64, word: u32, a: f64, b: f64, c: f64) {
-    rt.st32(tri, word as usize, bits(a))
-    rt.st32(tri, word as usize + 1, bits(b))
-    rt.st32(tri, word as usize + 2, bits(c))
+    store(tri, word, a)
+    store(tri, word + 1, b)
+    store(tri, word + 2, c)
 }
 
 fn bits(v: f64) -> u32 {
@@ -127,15 +143,43 @@ fn bits(v: f64) -> u32 {
 struct Plane { a: f64, b: f64, c: f64 }
 
 // weight of corner k as a plane relative to the triangle origin (ox, oy)
-fn weight(r: *mut Tri, k: usize, area: f64, ox: i64, oy: i64) -> Plane {
+fn weight(r: *mut Tri, k: usize, share: f64, ox: i64, oy: i64, to: *mut Plane) {
     let at: i64 = (*r).e[k] + (*r).s[k] * ox + (*r).t[k] * oy
-    return Plane { a: (at as f64) / area, b: ((*r).s[k] as f64) / area, c: ((*r).t[k] as f64) / area }
+    (*to).a = (at as f64) * share
+    (*to).b = ((*r).s[k] as f64) * share
+    (*to).c = ((*r).t[k] as f64) * share
 }
 
-fn accumulate(m: *mut [f64; 9], j: usize, p: Plane, f: f64) {
-    (*m)[j * 3] = (*m)[j * 3] + p.a * f
-    (*m)[j * 3 + 1] = (*m)[j * 3 + 1] + p.b * f
-    (*m)[j * 3 + 2] = (*m)[j * 3 + 2] + p.c * f
+fn accumulate(m: *mut [f64; 9], j: usize, p: *mut Plane, f: f64) {
+    (*m)[j * 3] = (*m)[j * 3] + (*p).a * f
+    (*m)[j * 3 + 1] = (*m)[j * 3 + 1] + (*p).b * f
+    (*m)[j * 3 + 2] = (*m)[j * 3 + 2] + (*p).c * f
+}
+
+fn put(m: *mut [f64; 9], j: usize, p: *mut Plane, f: f64) {
+    (*m)[j * 3] = (*p).a * f
+    (*m)[j * 3 + 1] = (*p).b * f
+    (*m)[j * 3 + 2] = (*p).c * f
+}
+
+// the share of a corner, whose weight is the plane p, in the planes of the original vertices
+fn share_out(out: *mut Planes, poly: *mut clip.Polygon, c: *mut Corner, p: *mut Plane, first: bool) {
+    if (*poly).whole {
+        put(&(*out).perspective, (*c).from, p, (*c).back)
+        put(&(*out).linear, (*c).from, p, 1.0)
+        return
+    }
+    if first {
+        (*out).perspective = [0.0; 9]
+        (*out).linear = [0.0; 9]
+    }
+    var j: usize = 0
+    while j < 3 {
+        let part: f64 = (*poly).v[(*c).from].weight[j]
+        accumulate(&(*out).perspective, j, p, part * (*c).back)
+        accumulate(&(*out).linear, j, p, part)
+        j = j + 1
+    }
 }
 
 fn exponent(z: f64) -> i32 { return ((bits(z) >> 23) & 255) as i32 - 127 }
@@ -163,30 +207,24 @@ fn step_to(s: *mut Sample, across: f64, down: f64) -> f64 { return (across * ((*
 fn fill_planes(v: *mut View, r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.Polygon, area: f64, tri: u64, out: *mut Planes) {
     let ox: i64 = (*r).x0 & ~(3 as i64)
     let oy: i64 = (*r).y0 & ~(1 as i64)
-    rt.st32(tri, words.T_ORIGIN_X as usize, bits(ox as f64))
-    rt.st32(tri, words.T_ORIGIN_Y as usize, bits(oy as f64))
+    store(tri, words.T_ORIGIN_X, ox as f64)
+    store(tri, words.T_ORIGIN_Y, oy as f64)
     var own: [f64; 9] = [0.0; 9] // depth, 1 / w
-    (*out).perspective = [0.0; 9]
-    (*out).linear = [0.0; 9]
+    let share: f64 = 1.0 / area
+    var p: Plane = Plane { a: 0.0, b: 0.0, c: 0.0 }
     var k: usize = 0
     while k < 3 {
-        let p: Plane = weight(r, k, area, ox, oy)
-        accumulate(&own, 0, p, (*c)[k].z)
-        accumulate(&own, 1, p, (*c)[k].back)
-        var j: usize = 0
-        while j < 3 {
-            let part: f64 = (*poly).v[(*c)[k].from].weight[j]
-            accumulate(&(*out).perspective, j, p, part * (*c)[k].back)
-            accumulate(&(*out).linear, j, p, part)
-            j = j + 1
-        }
+        weight(r, k, share, ox, oy, &p)
+        accumulate(&own, 0, &p, (*c)[k].z)
+        accumulate(&own, 1, &p, (*c)[k].back)
+        share_out(out, poly, &(*c)[k], &p, k == 0)
         k = k + 1
     }
     // colors are those of the middle of the pixel, the depth is the one at the sample
     var depth: f64 = own[0] + offset_of(&(*v).bias, c, own[1], own[2])
     k = 0
     while k < (*v).spots.n {
-        rt.st32(tri, words.T_DEPTH as usize + k, bits(depth + step_to(&(*v).spots.sample[k], own[1], own[2])))
+        store(tri, words.T_DEPTH + k as u32, depth + step_to(&(*v).spots.sample[k], own[1], own[2]))
         k = k + 1
     }
     if (*v).spots.n == 1 { depth = depth + step_to(&(*v).spots.sample[0], own[1], own[2]) }
@@ -194,44 +232,49 @@ fn fill_planes(v: *mut View, r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.P
     store_plane(tri, words.T_W, own[3], own[4], own[5])
 }
 
-// r comes with the scissor rectangle in x0 .. y1 (inclusive). false = nothing to draw
-fn setup(v: *mut View, cull: *mut Cull, poly: *mut clip.Polygon, second: usize, r: *mut Tri, tri: u64, out: *mut Planes) -> bool {
-    var c: [Corner; 3] = [corner(v, &(*poly).v[0], 0), corner(v, &(*poly).v[second], second), corner(v, &(*poly).v[second + 1], second + 1)]
-    if c[0].back == 0.0 || c[1].back == 0.0 || c[2].back == 0.0 { return false }
-    var area: i64 = (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x)
+// limit: the scissor rectangle. false = nothing to draw
+fn setup(v: *mut View, cull: *mut Cull, limit: *mut raster.Rect, poly: *mut clip.Polygon, second: usize, r: *mut Tri, tri: u64, out: *mut Planes) -> bool {
+    var c: [Corner; 3] = [Corner { x: 0, y: 0, z: 0.0, back: 0.0, from: 0 }; 3]
+    if !corner(v, &(*poly).v[0], 0, &c[0]) || !corner(v, &(*poly).v[second], second, &c[1]) || !corner(v, &(*poly).v[second + 1], second + 1, &c[2]) { return false }
+    let area: i64 = (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x)
     if area == 0 { return false }
     let front: bool = (*cull).only_front || (area > 0) == (*cull).clockwise // y points down, so a positive area turns clockwise
     if front && (*cull).front || !front && (*cull).back { return false }
-    if area < 0 {
-        let t: Corner = c[1]
-        c[1] = c[2]
-        c[2] = t
-        area = 0 - area
+    if area < 0 { // the other way round
+        corner(v, &(*poly).v[second + 1], second + 1, &c[1])
+        corner(v, &(*poly).v[second], second, &c[2])
     }
-    bounds(r, &c)
+    bounds(r, limit, &c)
     if (*r).x0 > (*r).x1 || (*r).y0 > (*r).y1 { return false }
-    edge(r, 0, c[1], c[2])
-    edge(r, 1, c[2], c[0])
-    edge(r, 2, c[0], c[1])
-    fill_planes(v, r, &c, poly, area as f64, tri, out)
+    edge(r, 0, &c[1], &c[2])
+    edge(r, 1, &c[2], &c[0])
+    edge(r, 2, &c[0], &c[1])
+    fill_planes(v, r, &c, poly, math.fabs(area as f64), tri, out)
     var k: usize = 0
     while k < 3 {
         (*r).e[k] = (*r).e[k] + top_left(r, k)
-        if (*r).s[k] != 0 { (*r).inverse[k] = 1.0 / math.fabs((*r).s[k] as f64) }
+        (*r).inverse[k] = 1.0 / math.fabs((*r).s[k] as f64) // not used when s is 0
         k = k + 1
     }
     var facing: u32 = 0
     if front { facing = 0xFFFFFFFF }
     rt.st32(tri, words.T_FRONT as usize, facing)
-    rt.st32(tri, words.T_LOWEST as usize, bits(math.fmin((*v).near, (*v).far)))
-    rt.st32(tri, words.T_HIGHEST as usize, bits(math.fmax((*v).near, (*v).far)))
-    rt.st32(tri, words.T_SAMPLE_BIT as usize, (1 as u32) << (*v).spots.only)
-    rt.st32(tri, words.T_LEAST_ALPHA as usize, bits((((*v).spots.only as f64) + 0.5) / ((*v).spots.of as f64)))
     return true
 }
 
+// what all triangles of a draw have in common
+fn view_words(v: *mut View, tri: u64) {
+    store(tri, words.T_LOWEST, math.fmin((*v).near, (*v).far))
+    store(tri, words.T_HIGHEST, math.fmax((*v).near, (*v).far))
+    rt.st32(tri, words.T_SAMPLE_BIT as usize, (1 as u32) << (*v).spots.only)
+    store(tri, words.T_LEAST_ALPHA, (((*v).spots.only as f64) + 0.5) / ((*v).spots.of as f64))
+}
+
 // what edge k grows by from the middle of a pixel to the sample
-fn shift(r: *mut Tri, k: usize, s: *mut Sample) -> i64 { return ((*r).s[k] * (*s).x + (*r).t[k] * (*s).y) / ONE }
+fn shift(r: *mut Tri, k: usize, s: *mut Sample) -> i64 {
+    if (*s).x == 0 && (*s).y == 0 { return 0 }
+    return ((*r).s[k] * (*s).x + (*r).t[k] * (*s).y) / ONE
+}
 
 fn component(vertex: u64, k: usize) -> f64 {
     let v: f32 = *((vertex + (k as u64) * 4) as *mut f32)

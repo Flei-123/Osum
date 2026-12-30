@@ -28,7 +28,7 @@ struct Env {
     wait_ctx: u64,
     tex: u64, // fn(ctx, &TexCall), 0 = every texture reads (0, 0, 0, 1)
     tex_ctx: u64,
-    surfaces: u64, // u64 pairs (address, bytes per row) of the first block
+    surfaces: u64, // u64 pairs: the first pixel in the upper and in the lower row
     blocks: u32, // a program with SPAN runs this often behind it
     max_steps: u64,
     gpu_floats: bool, // see scalar.arith_gpu
@@ -94,11 +94,22 @@ fn buf_word(m: *mut Machine, slot: u32, k: usize) -> u64 {
 }
 
 // lane l of the current block: blocks are four pixels wide, a quad takes two of them in each of the two rows
-fn pixel(m: *mut Machine, surface: u32, l: usize) -> u64 {
-    let base: u64 = rt.ld64((*(*m).env).surfaces, (surface as usize) * 2)
-    let pitch: u64 = rt.ld64((*(*m).env).surfaces, (surface as usize) * 2 + 1)
+fn pixel(m: *mut Machine, at: u32, l: usize) -> u64 {
+    let row: u64 = rt.ld64((*(*m).env).surfaces, (prog.pixel_surface(at) as usize) * 2 + ((l >> 1) & 1))
     let x: u64 = ((*m).block as u64) * 4 + (((l & 1) + (l >> 2) * 2) as u64)
-    return base + (((l >> 1) & 1) as u64) * pitch + x * 4
+    return row + x * (prog.pixel_bytes(at) as u64) + (prog.pixel_word(at) as u64) * 4
+}
+
+fn load_pixel(from: u64, bytes: u32) -> u32 {
+    if bytes == 1 { return rt.ld8(from, 0) as u32 }
+    if bytes == 2 { return rt.ld16(from, 0) as u32 }
+    return rt.ld32(from, 0)
+}
+
+fn store_pixel(to: u64, bytes: u32, v: u32) {
+    if bytes == 1 { rt.st8(to, 0, (v & 0xFF) as u8) }
+    else if bytes == 2 { rt.st16(to, 0, (v & 0xFFFF) as u16) }
+    else { rt.st32(to, 0, v) }
 }
 
 fn load(m: *mut Machine, i: u32, l: usize) -> u32 {
@@ -106,8 +117,8 @@ fn load(m: *mut Machine, i: u32, l: usize) -> u32 {
     let imm: u32 = prog.ins_imm((*m).p, i)
     let e: *mut Env = (*m).env
     if code == op.OP_CONST { return imm }
-    if code == op.OP_BLOCK { return (*m).block }
-    if code == op.OP_LDPIX { return rt.ld32(pixel(m, imm, l), 0) }
+    if code == op.OP_BLOCK { return (*m).block * 4 }
+    if code == op.OP_LDPIX { return load_pixel(pixel(m, imm, l), prog.pixel_bytes(imm)) }
     if code == op.OP_LDIN { return rt.ld32((*e).inputs, cell(imm, l)) }
     if code == op.OP_VGET { return rt.ld32((*m).vars, cell(imm, l)) }
     let at: u32 = arg(m, i, 0, l)
@@ -124,7 +135,7 @@ fn store(m: *mut Machine, i: u32, l: usize) {
     let a: u32 = arg(m, i, 0, l)
     let b: u32 = arg(m, i, 1, l)
     if code == op.OP_STOUT { rt.st32((*e).outputs, cell(imm, l), a) }
-    else if code == op.OP_STPIX { rt.st32(pixel(m, imm, l), 0, a) }
+    else if code == op.OP_STPIX { store_pixel(pixel(m, imm, l), prog.pixel_bytes(imm), a) }
     else if code == op.OP_VSET { rt.st32((*m).vars, cell(imm, l), a) }
     else if code == op.OP_STBUF { mem_store(buf_word(m, imm, 0), buf_word(m, imm, 1), a, b) }
     else if code == op.OP_STSHR { mem_store((*e).shared, (*e).shared_len as u64, a, b) }

@@ -830,6 +830,7 @@ int main(int argc, char **argv)
     int mode = argc > 2 ? atoi(argv[2]) : 0;
     if (argc > 3) outdir = argv[3];
     if (argc > 4) spvdir = argv[4];
+    setvbuf(stdout, 0, _IOLBF, 0); // the log shows how far a client got that died
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     check("dlopen", h != 0);
     if (!h) { printf("VK DONE bad=%d\n", bad); return 1; }

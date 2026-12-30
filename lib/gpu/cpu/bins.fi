@@ -5,6 +5,7 @@
 
 import std.rt
 import gpu.cpu.arena
+import gpu.cpu.clip
 import gpu.cpu.raster
 import gpu.cpu.setup
 
@@ -26,7 +27,7 @@ struct Sink {
     grid: Grid,
     pieces: *mut arena.Arena,
     lists: u64, // first and last node of every tile
-    tri: u64, // room for the constants of one triangle
+    polygon: *mut clip.Polygon, // room for one
     work: u64, // about how many instructions its pixels take
 }
 
@@ -40,11 +41,11 @@ fn rect_of(g: *mut Grid, tile: u64) -> raster.Rect {
 }
 
 // lists == 0: out of memory
-fn open(g: *mut Grid, pieces: *mut arena.Arena, tri: u64) -> Sink {
+fn open(g: *mut Grid, pieces: *mut arena.Arena, polygon: *mut clip.Polygon) -> Sink {
     let bytes: usize = (tiles(g) * PAIR_BYTES) as usize
     let lists: u64 = arena.take(pieces, bytes)
     if lists != 0 { rt.mem_set(lists, 0 as u8, bytes) }
-    return Sink { grid: *g, pieces: pieces, lists: lists, tri: tri, work: 0 }
+    return Sink { grid: *g, pieces: pieces, lists: lists, polygon: polygon, work: 0 }
 }
 
 fn size_of_number(v: i64) -> i64 {
@@ -53,15 +54,15 @@ fn size_of_number(v: i64) -> i64 {
 }
 
 // false = the whole tile lies outside of an edge, at every place a sample can have
-fn reaches(t: *mut setup.Tri, r: *mut raster.Rect) -> bool {
+fn reaches(t: *mut setup.Tri, r: raster.Rect) -> bool {
     var k: usize = 0
     while k < 3 {
         let s: i64 = (*t).s[k]
         let down: i64 = (*t).t[k]
-        var x: i64 = (*r).x0
-        var y: i64 = (*r).y0
-        if s > 0 { x = (*r).x1 }
-        if down > 0 { y = (*r).y1 }
+        var x: i64 = r.x0
+        var y: i64 = r.y0
+        if s > 0 { x = r.x1 }
+        if down > 0 { y = r.y1 }
         if (*t).e[k] + s * x + down * y + (size_of_number(s) + size_of_number(down)) * HALF / 256 <= 0 { return false }
         k = k + 1
     }
@@ -92,8 +93,7 @@ fn add(k: *mut Sink, p: *mut raster.Piece) {
         var x: i64 = left
         while x <= right {
             let tile: u64 = (y * (*k).grid.across + x) as u64
-            var r: raster.Rect = rect_of(&(*k).grid, tile)
-            if alone || reaches(t, &r) { append(k, tile, p as u64) }
+            if alone || reaches(t, rect_of(&(*k).grid, tile)) { append(k, tile, p as u64) }
             x = x + 1
         }
         y = y + 1

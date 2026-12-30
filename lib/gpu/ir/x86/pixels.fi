@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/x86/pixels.fi -- LDPIX and STPIX: one word of the 4x2 pixels of the current block, for pixels of 1, 2, 4, 8 and 16 bytes.
+//
+// Memory holds a block as two rows of four pixels, the lanes are two 2x2 quads. Swapping the two middle pairs converts.
+// The surface table has the address of both rows, r15 counts the pixels in front of the block.
+
+import gpu.ir.prog
+import gpu.ir.x86.enc
+import gpu.ir.x86.gen
+
+export { load, store }
+
+const SWAP_MIDDLE: u32 = 0xD8 // quadwords 0 2 1 3
+const FIRST_OF_TWO: u32 = 0x88 // SHUFPS: dwords 0 and 2 of both operands
+const SECOND_OF_TWO: u32 = 0xDD
+const KEEP_SECOND: u32 = 0x55 // BLENDD: every other dword is new
+const KEEP_FIRST: u32 = 0xAA
+
+struct Rows { upper: enc.Opd, lower: enc.Opd }
+
+// rax and rdx = the rows; sixteen bytes are more than an index can scale
+fn rows(g: *mut gen.Gen, imm: u32) -> Rows {
+    let a: *mut enc.Asm = (*g).a
+    let at: u32 = prog.pixel_surface(imm) * 16
+    enc.mov_load(a, enc.RAX, enc.mem(enc.RBX, gen.env_offset(gen.E_SURFACES)))
+    enc.mov_load(a, enc.RDX, enc.mem(enc.RAX, at + 8))
+    enc.mov_load(a, enc.RAX, enc.mem(enc.RAX, at))
+    let bytes: u32 = prog.pixel_bytes(imm)
+    if bytes < 16 { return Rows { upper: enc.indexed(enc.RAX, enc.R15, bytes, 0), lower: enc.indexed(enc.RDX, enc.R15, bytes, 0) } }
+    enc.lea(a, enc.RCX, enc.indexed(enc.R15, enc.R15, 1, 0))
+    return Rows { upper: enc.indexed(enc.RAX, enc.RCX, 8, 0), lower: enc.indexed(enc.RDX, enc.RCX, 8, 0) }
+}
+
+fn further(o: enc.Opd, bytes: u32) -> enc.Opd {
+    var r: enc.Opd = o
+    r.disp = r.disp + bytes
+    return r
+}
+
+// ---- four bytes and less
+
+fn load_small(g: *mut gen.Gen, r: *mut Rows, bytes: u32, d: u32) {
+    let a: *mut enc.Asm = (*g).a
+    if bytes == 4 {
+        enc.vex(a, enc.LOADUPS_HALF, d, 0, (*r).upper)
+        enc.vex_imm(a, enc.INSERT_HALF, d, d, (*r).lower, 1)
+    }
+    if bytes == 2 {
+        enc.vex(a, enc.MOVQ, d, 0, (*r).upper)
+        enc.vex_imm(a, enc.INSERT_64, d, d, (*r).lower, 1)
+        enc.vex(a, enc.EXTEND_16, d, 0, enc.reg(d))
+    }
+    if bytes == 1 {
+        enc.vex(a, enc.MOVD, d, 0, (*r).upper)
+        enc.vex_imm(a, enc.INSERT_32, d, d, (*r).lower, 1)
+        enc.vex(a, enc.EXTEND_8, d, 0, enc.reg(d))
+    }
+    enc.vex_imm(a, enc.PERMQ, d, 0, enc.reg(d), SWAP_MIDDLE)
+}
+
+// v becomes scratch
+fn store_small(g: *mut gen.Gen, r: *mut Rows, bytes: u32, v: u32) {
+    let a: *mut enc.Asm = (*g).a
+    enc.vex_imm(a, enc.PERMQ, gen.S1, 0, enc.reg(v), SWAP_MIDDLE)
+    if bytes == 4 {
+        enc.vex(a, enc.STOREUPS_HALF, gen.S1, 0, (*r).upper)
+        enc.vex_imm(a, enc.EXTRACT_HALF, gen.S1, 0, (*r).lower, 1)
+        return
+    }
+    enc.vex(a, enc.PAND, gen.S1, gen.S1, gen.word(g, ((1 as u32) << (bytes * 8)) - 1)) // PACK saturates
+    enc.vex_imm(a, enc.EXTRACT_HALF, gen.S1, 0, enc.reg(gen.S2), 1)
+    enc.vex(a, enc.PACK_32, gen.S1, gen.S1, enc.reg(gen.S2))
+    if bytes == 2 {
+        enc.vex(a, enc.STOREQ, gen.S1, 0, (*r).upper)
+        enc.vex_imm(a, enc.EXTRACT_64, gen.S1, 0, (*r).lower, 1)
+        return
+    }
+    enc.vex(a, enc.PACK_16, gen.S1, gen.S1, enc.reg(gen.S1))
+    enc.vex(a, enc.STORED, gen.S1, 0, (*r).upper)
+    enc.vex_imm(a, enc.EXTRACT_32, gen.S1, 0, (*r).lower, 1)
+}
+
+// ---- two words
+
+fn load_two(g: *mut gen.Gen, r: *mut Rows, word: u32, d: u32) {
+    var which: u32 = FIRST_OF_TWO
+    if word == 1 { which = SECOND_OF_TWO }
+    enc.load((*g).a, d, (*r).upper)
+    enc.vex_imm((*g).a, enc.SHUFPS, d, d, (*r).lower, which)
+}
+
+fn store_two(g: *mut gen.Gen, r: *mut Rows, word: u32, v: u32) {
+    let a: *mut enc.Asm = (*g).a
+    var old: u32 = KEEP_FIRST
+    if word == 1 { old = KEEP_SECOND }
+    enc.vex(a, enc.UNPACK_LOW, gen.S2, v, enc.reg(v))
+    enc.vex_imm(a, enc.BLENDD, gen.S2, gen.S2, (*r).upper, old)
+    enc.store(a, (*r).upper, gen.S2)
+    enc.vex(a, enc.UNPACK_HIGH, gen.S2, v, enc.reg(v))
+    enc.vex_imm(a, enc.BLENDD, gen.S2, gen.S2, (*r).lower, old)
+    enc.store(a, (*r).lower, gen.S2)
+}
+
+// ---- four words
+
+// the word of pixel 0 1 | 2 3 of a row, in the order of the lanes; `to` and S2 change
+fn load_pairs(g: *mut gen.Gen, row: enc.Opd, word: u32, to: u32) {
+    let a: *mut enc.Asm = (*g).a
+    enc.vex(a, enc.LOADUPS_HALF, to, 0, row)
+    enc.vex_imm(a, enc.INSERT_HALF, to, to, further(row, 32), 1)
+    enc.vex(a, enc.LOADUPS_HALF, gen.S2, 0, further(row, 16))
+    enc.vex_imm(a, enc.INSERT_HALF, gen.S2, gen.S2, further(row, 48), 1)
+    if word < 2 { enc.vex(a, enc.UNPACK_LOW, to, to, enc.reg(gen.S2)) } else { enc.vex(a, enc.UNPACK_HIGH, to, to, enc.reg(gen.S2)) }
+}
+
+fn load_four(g: *mut gen.Gen, r: *mut Rows, word: u32, d: u32) {
+    load_pairs(g, (*r).upper, word, d)
+    load_pairs(g, (*r).lower, word, gen.S1)
+    if word & 1 == 0 { enc.vex((*g).a, enc.UNPACK_LOW_64, d, d, enc.reg(gen.S1)) } else { enc.vex((*g).a, enc.UNPACK_HIGH_64, d, d, enc.reg(gen.S1)) }
+}
+
+fn store_four(g: *mut gen.Gen, r: *mut Rows, word: u32, v: u32) {
+    let a: *mut enc.Asm = (*g).a
+    enc.vex_imm(a, enc.EXTRACT_HALF, v, 0, enc.reg(gen.S2), 1)
+    var k: u32 = 0
+    while k < 4 {
+        var row: enc.Opd = (*r).upper
+        if k >= 2 { row = (*r).lower }
+        let at: u32 = (k & 1) * 16 + word * 4
+        enc.vex_imm(a, enc.EXTRACT_32, v, 0, further(row, at), k)
+        enc.vex_imm(a, enc.EXTRACT_32, gen.S2, 0, further(row, at + 32), k)
+        k = k + 1
+    }
+}
+
+// ---- both instructions
+
+fn read(g: *mut gen.Gen, r: *mut Rows, imm: u32, d: u32) {
+    let bytes: u32 = prog.pixel_bytes(imm)
+    if bytes == 16 { load_four(g, r, prog.pixel_word(imm), d) }
+    else if bytes == 8 { load_two(g, r, prog.pixel_word(imm), d) }
+    else { load_small(g, r, bytes, d) }
+}
+
+fn load(g: *mut gen.Gen, i: u32) {
+    let d: u32 = gen.dst(g, i)
+    let imm: u32 = prog.ins_imm((*g).p, i)
+    var r: Rows = rows(g, imm)
+    // the result may live in memory, then d is S2 and in the way
+    if d == gen.S2 && prog.pixel_bytes(imm) == 16 {
+        read(g, &r, imm, gen.S0)
+        gen.put(g, i, gen.S0)
+        return
+    }
+    read(g, &r, imm, d)
+    gen.put(g, i, d)
+}
+
+// Lanes that are not running keep the pixel. A whole block always runs with all lanes, see SPAN.
+fn store(g: *mut gen.Gen, i: u32) {
+    let a: *mut enc.Asm = (*g).a
+    let imm: u32 = prog.ins_imm((*g).p, i)
+    let bytes: u32 = prog.pixel_bytes(imm)
+    var r: Rows = rows(g, imm)
+    var v: u32 = 0
+    if (*g).depth == 0 && !(*g).partial { v = gen.in_reg(g, prog.ins_arg((*g).p, i, 0), gen.S0) }
+    else {
+        read(g, &r, imm, gen.S0)
+        enc.vex_imm(a, enc.BLENDVPS, gen.S0, gen.S0, gen.opd(g, prog.ins_arg((*g).p, i, 0)), gen.EXEC << 4)
+        v = gen.S0
+    }
+    if bytes == 16 { store_four(g, &r, prog.pixel_word(imm), v) }
+    else if bytes == 8 { store_two(g, &r, prog.pixel_word(imm), v) }
+    else { store_small(g, &r, bytes, v) }
+}

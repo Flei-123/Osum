@@ -126,11 +126,31 @@ fn select(x: *mut Ins) {
     enc.vex_imm((*g).a, enc.BLENDVPS, (*x).d, no, gen.opd(g, (*x).b), cond << 4)
 }
 
+fn holds(g: *mut gen.Gen, v: u32, r: u32) -> bool {
+    let o: enc.Opd = gen.opd(g, v)
+    return enc.is_reg(o) && o.r == r
+}
+
+fn swap(x: *mut Ins) {
+    let t: u32 = (*x).a
+    (*x).a = (*x).b
+    (*x).b = t
+}
+
+// the instruction overwrites one of its operands
 fn multiply_add(x: *mut Ins) {
     let g: *mut gen.Gen = (*x).g
-    let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
-    enc.vex((*g).a, enc.MULPS, gen.S2, ra, gen.opd(g, (*x).b))
-    enc.vex((*g).a, enc.ADDPS, (*x).d, gen.S2, gen.opd(g, (*x).c))
+    let a: *mut enc.Asm = (*g).a
+    if holds(g, (*x).c, (*x).d) {
+        let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+        enc.vex(a, enc.FMADD_231, (*x).d, ra, gen.opd(g, (*x).b))
+        return
+    }
+    let in_memory: bool = !enc.is_reg(gen.opd(g, (*x).b)) && !holds(g, (*x).a, (*x).d)
+    if in_memory || holds(g, (*x).b, (*x).d) { swap(x) }
+    let rb: u32 = gen.in_reg(g, (*x).b, gen.S1)
+    enc.move(a, (*x).d, gen.opd(g, (*x).a))
+    enc.vex(a, enc.FMADD_213, (*x).d, rb, gen.opd(g, (*x).c))
 }
 
 // Values from 2^31 on are converted after taking 2^31 away, the top bit is put back afterwards. MAXPS turns NaN into its second operand, 0.
@@ -227,9 +247,7 @@ fn commutes(code: u32) -> bool {
 // only the second operand can be read from memory directly
 fn order(x: *mut Ins) {
     if !commutes((*x).code) || enc.is_reg(gen.opd((*x).g, (*x).a)) || !enc.is_reg(gen.opd((*x).g, (*x).b)) { return }
-    let t: u32 = (*x).a
-    (*x).a = (*x).b
-    (*x).b = t
+    swap(x)
 }
 
 // false = not an arithmetic instruction this file knows

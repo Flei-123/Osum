@@ -65,19 +65,19 @@ fn factor(p: *mut prog.Prog, code: u32, x: *mut Operands, k: usize) -> u32 {
     return prog.fconst(p, 1.0f)
 }
 
-fn mix(p: *mut prog.Prog, b: *mut state.Blend, x: *mut Operands, k: usize) -> u32 {
-    var fs: u32 = (*b).src
-    var fd: u32 = (*b).dst
-    var how: u32 = (*b).op
-    if k == ALPHA {
-        fs = (*b).src_alpha
-        fd = (*b).dst_alpha
-        how = (*b).op_alpha
-    }
+struct Rule { src: u32, dst: u32, how: u32 }
+
+fn rule_of(b: *mut state.Blend, k: usize) -> Rule {
+    if k == ALPHA { return Rule { src: (*b).src_alpha, dst: (*b).dst_alpha, how: (*b).op_alpha } }
+    return Rule { src: (*b).src, dst: (*b).dst, how: (*b).op }
+}
+
+fn mix(p: *mut prog.Prog, r: Rule, x: *mut Operands, k: usize) -> u32 {
+    let how: u32 = r.how
     if how == OP_MIN { return prog.bin(p, op.OP_FMIN, (*x).src.c[k], (*x).dst.c[k]) }
     if how > OP_MIN { return prog.bin(p, op.OP_FMAX, (*x).src.c[k], (*x).dst.c[k]) }
-    let from_src: u32 = prog.bin(p, op.OP_FMUL, (*x).src.c[k], factor(p, fs, x, k))
-    let from_dst: u32 = prog.bin(p, op.OP_FMUL, (*x).dst.c[k], factor(p, fd, x, k))
+    let from_src: u32 = prog.bin(p, op.OP_FMUL, (*x).src.c[k], factor(p, r.src, x, k))
+    let from_dst: u32 = prog.bin(p, op.OP_FMUL, (*x).dst.c[k], factor(p, r.dst, x, k))
     if how == OP_SUBTRACT { return prog.bin(p, op.OP_FSUB, from_src, from_dst) }
     if how == OP_REVERSE_SUBTRACT { return prog.bin(p, op.OP_FSUB, from_dst, from_src) }
     return prog.bin(p, op.OP_FADD, from_src, from_dst)
@@ -88,17 +88,31 @@ fn is_average(fs: u32, fd: u32) -> bool {
     return (fs == F_ONE && fd == F_ZERO) || (fs == F_ZERO && fd == F_ONE) || (fs >= F_SRC_COLOR && fs <= F_DST_ALPHA && fs & 1 == 0 && fd == fs + 1)
 }
 
-// back into 0..1. Both operands are in range already, so only the side that the operation can leave needs a limit
-fn limit(p: *mut prog.Prog, b: *mut state.Blend, k: usize, v: u32) -> u32 {
-    var how: u32 = (*b).op
-    var average: bool = is_average((*b).src, (*b).dst)
-    if k == ALPHA {
-        how = (*b).op_alpha
-        average = is_average((*b).src_alpha, (*b).dst_alpha)
-    }
-    if how == OP_ADD && !average { return prog.bin(p, op.OP_FMIN, v, prog.fconst(p, 1.0f)) }
-    if how == OP_SUBTRACT || how == OP_REVERSE_SUBTRACT { return prog.bin(p, op.OP_FMAX, v, prog.fconst(p, 0.0f)) }
+// back into 0..most. Both operands are in range already, so only the side that the operation can leave needs a limit
+fn limit(p: *mut prog.Prog, r: Rule, v: u32, most: f32) -> u32 {
+    if r.how == OP_ADD && !is_average(r.src, r.dst) { return prog.bin(p, op.OP_FMIN, v, prog.fconst(p, most)) }
+    if r.how == OP_SUBTRACT || r.how == OP_REVERSE_SUBTRACT { return prog.bin(p, op.OP_FMAX, v, prog.fconst(p, 0.0f)) }
     return v
+}
+
+fn negated(p: *mut prog.Prog, v: u32, on: bool) -> u32 {
+    if on { return prog.un(p, op.OP_FNEG, v) }
+    return v
+}
+
+// The new component of a normalized format as its largest number times the color plus 0.5. That takes the stored number as it is, instead
+// of dividing it and multiplying the result again.
+fn mix_rounded(p: *mut prog.Prog, f: *mut format.Format, r: Rule, x: *mut Operands, number: u32, k: usize) -> u32 {
+    let most: f32 = codec.largest(f, k)
+    var sum: u32 = prog.fconst(p, 0.5f)
+    if r.how >= OP_MIN { return prog.tri(p, op.OP_FMAD, mix(p, r, x, k), prog.fconst(p, most), sum) }
+    if r.dst == F_ONE && r.how != OP_SUBTRACT { sum = prog.bin(p, op.OP_FADD, number, sum) }
+    else if r.dst != F_ZERO { sum = prog.tri(p, op.OP_FMAD, number, negated(p, factor(p, r.dst, x, k), r.how == OP_SUBTRACT), sum) }
+    if r.src != F_ZERO {
+        let scale: u32 = prog.bin(p, op.OP_FMUL, factor(p, r.src, x, k), prog.fconst(p, most))
+        sum = prog.tri(p, op.OP_FMAD, (*x).src.c[k], negated(p, scale, r.how == OP_REVERSE_SUBTRACT), sum)
+    }
+    return limit(p, r, sum, most + 0.5f)
 }
 
 fn clamped(p: *mut prog.Prog, f: *mut format.Format, v: *mut codec.Color) -> codec.Color {
@@ -121,26 +135,30 @@ fn constant_of(p: *mut prog.Prog, s: *mut state.Pixel) -> codec.Color {
     return r
 }
 
-fn blended(p: *mut prog.Prog, s: *mut state.Pixel, b: *mut state.Blend, f: *mut format.Format, src: *mut codec.Color, second: *mut codec.Color, old: *mut codec.Raw) -> codec.Color {
+fn blended(p: *mut prog.Prog, s: *mut state.Pixel, b: *mut state.Blend, f: *mut format.Format, src: *mut codec.Color, second: *mut codec.Color, old: *mut codec.Raw) -> codec.Raw {
     var constant: codec.Color = constant_of(p, s)
     var x: Operands = Operands { src: clamped(p, f, src), second: clamped(p, f, second), dst: codec.decode(p, f, old), constant: clamped(p, f, &constant) }
     var r: codec.Color = x.src
-    let stays_in_range: bool = (*f).kind == format.UNORM || (*f).kind == format.SRGB
     var k: usize = 0
     while k < 4 {
-        r.c[k] = mix(p, b, &x, k)
-        if stays_in_range { r.c[k] = limit(p, b, k, r.c[k]) } else { r.c[k] = codec.clamp(p, f, r.c[k]) }
+        let rule: Rule = rule_of(b, k)
+        if (*f).kind != format.UNORM {
+            r.c[k] = mix(p, rule, &x, k)
+            if (*f).kind == format.SRGB { r.c[k] = limit(p, rule, r.c[k], 1.0f) } else { r.c[k] = codec.clamp(p, f, r.c[k]) }
+        }
+        else if format.has(f, k) { r.c[k] = mix_rounded(p, f, rule, &x, codec.number_of(p, f, old, k), k) }
         k = k + 1
     }
-    return r
+    if (*f).kind == format.UNORM { return codec.encode_rounded(p, f, &r) }
+    return codec.encode(p, f, &r)
 }
 
 // The new words of a pixel: the color of the shader over the stored words old.
 fn write(p: *mut prog.Prog, s: *mut state.Pixel, o: *mut state.Output, src: *mut codec.Color, second: *mut codec.Color, old: *mut codec.Raw) -> codec.Raw {
     var f: format.Format = format.of((*o).format)
-    var out: codec.Color = codec.Color { c: [0 as u32; 4] }
-    if (*o).blend.on { out = blended(p, s, &(*o).blend, &f, src, second, old) } else { out = clamped(p, &f, src) }
-    var fresh: codec.Raw = codec.encode(p, &f, &out)
+    var out: codec.Color = clamped(p, &f, src)
+    var fresh: codec.Raw = codec.Raw { w: [op.NONE; 4] }
+    if (*o).blend.on { fresh = blended(p, s, &(*o).blend, &f, src, second, old) } else { fresh = codec.encode(p, &f, &out) }
     var i: u32 = 0
     while i < codec.words(&f) {
         let all: u32 = codec.enabled_bits(&f, 15, i)

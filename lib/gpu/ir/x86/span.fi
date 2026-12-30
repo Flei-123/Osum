@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gpu/ir/x86/span.fi -- the loop over pixel blocks: SPAN is its head, end() its tail; and the pixels of the current block.
-//
-// Memory holds the 4x2 pixels of a block as two rows of four, the lanes are two 2x2 quads. Swapping the two middle pairs converts.
+// lib/gpu/ir/x86/span.fi -- the loop over pixel blocks: SPAN is its head, end() its tail. All lanes run at the start of every block.
 
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.ir.x86.enc
 import gpu.ir.x86.gen
+import gpu.ir.x86.pixels
 
 export { emit, end }
 
-const BLOCK_BYTES: u32 = 16
-const SWAP_MIDDLE: u32 = 0xD8 // quadwords 0 2 1 3
+const BLOCK_WIDTH: u32 = 4
 
 fn work(at: u32) -> enc.Opd { return enc.mem(enc.RBP, at) }
 
@@ -28,77 +26,44 @@ fn clear_arrays(g: *mut gen.Gen) {
 fn begin(g: *mut gen.Gen) {
     let a: *mut enc.Asm = (*g).a
     (*g).spanned = true
-    enc.store(a, work(gen.W_START), gen.EXEC)
-    enc.mov_imm(a, enc.RAX, 0)
-    enc.mov_store32(a, work(gen.W_BLOCK), enc.RAX)
-    enc.mov_store32(a, work(gen.W_OFFSET), enc.RAX)
+    enc.mov_load32(a, enc.RAX, enc.mem(enc.RBX, gen.env_offset(gen.E_BLOCKS)))
+    enc.lea(a, enc.RAX, enc.indexed(enc.RAX, enc.RAX, 1, 0))
+    enc.lea(a, enc.RAX, enc.indexed(enc.RAX, enc.RAX, 1, 0))
+    enc.mov_store32(a, work(gen.W_END), enc.RAX)
+    enc.mov_imm(a, enc.R15, 0)
     (*g).block_top = enc.label_new(a)
     enc.label_here(a, (*g).block_top)
-    enc.load(a, gen.EXEC, work(gen.W_START))
-    enc.vex(a, enc.PXOR, gen.S0, gen.S0, enc.reg(gen.S0))
-    enc.store(a, work(gen.W_GONE), gen.S0)
+    enc.vex(a, enc.PCMPEQD, gen.EXEC, gen.EXEC, enc.reg(gen.EXEC))
+    if prog.contains((*g).p, op.OP_KILL) || prog.contains((*g).p, op.OP_RET) {
+        enc.vex(a, enc.PXOR, gen.S0, gen.S0, enc.reg(gen.S0))
+        enc.store(a, work(gen.W_GONE), gen.S0)
+    }
     clear_arrays(g)
 }
 
 fn end(g: *mut gen.Gen) {
     if !(*g).spanned { return }
     let a: *mut enc.Asm = (*g).a
-    enc.mov_load32(a, enc.RAX, work(gen.W_OFFSET))
-    enc.lea(a, enc.RAX, enc.mem(enc.RAX, BLOCK_BYTES))
-    enc.mov_store32(a, work(gen.W_OFFSET), enc.RAX)
-    enc.mov_load32(a, enc.RAX, work(gen.W_BLOCK))
-    enc.lea(a, enc.RAX, enc.mem(enc.RAX, 1))
-    enc.mov_store32(a, work(gen.W_BLOCK), enc.RAX)
-    enc.compare_load32(a, enc.RAX, enc.mem(enc.RBX, gen.env_offset(gen.E_BLOCKS)))
+    enc.lea(a, enc.R15, enc.mem(enc.R15, BLOCK_WIDTH))
+    enc.compare_load32(a, enc.R15, work(gen.W_END))
     enc.jump_if(a, enc.CC_B, (*g).block_top)
 }
 
-// rax = upper row, rdx = lower row
-fn rows(g: *mut gen.Gen, i: u32) {
+// the first pixel of the block, counted from the start of the run
+fn first_pixel(g: *mut gen.Gen, i: u32) {
     let a: *mut enc.Asm = (*g).a
-    let at: u32 = prog.ins_imm((*g).p, i) * 16
-    enc.mov_load(a, enc.RAX, enc.mem(enc.RBX, gen.env_offset(gen.E_SURFACES)))
-    enc.mov_load(a, enc.RDX, enc.mem(enc.RAX, at + 8))
-    enc.mov_load(a, enc.RAX, enc.mem(enc.RAX, at))
-    enc.mov_load32(a, enc.RCX, work(gen.W_OFFSET))
-    enc.add_load(a, enc.RAX, enc.reg(enc.RCX))
-    enc.add_load(a, enc.RDX, enc.reg(enc.RAX))
-}
-
-fn load_pixels(g: *mut gen.Gen, i: u32, d: u32) {
-    let a: *mut enc.Asm = (*g).a
-    rows(g, i)
-    enc.vex(a, enc.LOADUPS_HALF, d, 0, enc.mem(enc.RAX, 0))
-    enc.vex_imm(a, enc.INSERT_HALF, d, d, enc.mem(enc.RDX, 0), 1)
-    enc.vex_imm(a, enc.PERMQ, d, 0, enc.reg(d), SWAP_MIDDLE)
-}
-
-// lanes that are not running keep the pixel; a blend is cheaper than two masked stores
-fn store_pixels(g: *mut gen.Gen, i: u32) {
-    let a: *mut enc.Asm = (*g).a
-    load_pixels(g, i, gen.S1)
-    enc.vex_imm(a, enc.BLENDVPS, gen.S1, gen.S1, gen.opd(g, prog.ins_arg((*g).p, i, 0)), gen.EXEC << 4)
-    enc.vex_imm(a, enc.PERMQ, gen.S1, 0, enc.reg(gen.S1), SWAP_MIDDLE)
-    enc.vex(a, enc.STOREUPS_HALF, gen.S1, 0, enc.mem(enc.RAX, 0))
-    enc.vex_imm(a, enc.EXTRACT_HALF, gen.S1, 0, enc.mem(enc.RDX, 0), 1)
-}
-
-fn block_number(g: *mut gen.Gen, i: u32) {
     let d: u32 = gen.dst(g, i)
-    enc.vex((*g).a, enc.BROADCASTD, d, 0, work(gen.W_BLOCK))
+    enc.vex(a, enc.MOVD, d, 0, enc.reg(enc.R15))
+    enc.vex(a, enc.BROADCASTD, d, 0, enc.reg(d))
     gen.put(g, i, d)
 }
 
 fn emit(g: *mut gen.Gen, i: u32) -> bool {
     let code: u32 = prog.ins_op((*g).p, i)
     if code == op.OP_SPAN { begin(g) }
-    else if code == op.OP_BLOCK { block_number(g, i) }
-    else if code == op.OP_LDPIX {
-        let d: u32 = gen.dst(g, i)
-        load_pixels(g, i, d)
-        gen.put(g, i, d)
-    }
-    else if code == op.OP_STPIX { store_pixels(g, i) }
+    else if code == op.OP_BLOCK { first_pixel(g, i) }
+    else if code == op.OP_LDPIX { pixels.load(g, i) }
+    else if code == op.OP_STPIX { pixels.store(g, i) }
     else { return false }
     return true
 }

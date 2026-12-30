@@ -35,7 +35,7 @@ struct Code {
     work: usize,
     buffers: u32, // Env must describe at least this many buffer slots
     shared: u32, // and have this many bytes of shared memory
-    arrays_at: usize,
+    arrays: usize, // bytes at the end of the work memory that have to be zero at the start
 }
 
 // ---- helpers called from generated code
@@ -109,6 +109,8 @@ fn prologue(g: *mut gen.Gen) {
     enc.push(a, enc.R12)
     enc.push(a, enc.R13)
     enc.push(a, enc.R14)
+    enc.push(a, enc.R15)
+    enc.push(a, enc.RAX) // calls need an even number of words on the stack
     enc.mov_reg(a, enc.RBX, enc.RDI)
     enc.mov_reg(a, enc.RBP, enc.RDX)
     enc.mov_load(a, enc.R12, enc.mem(enc.RBX, gen.env_offset(gen.E_INPUTS)))
@@ -133,6 +135,8 @@ fn epilogue(g: *mut gen.Gen) {
     enc.vex(a, enc.MOVMSKPS, enc.RAX, 0, enc.reg(gen.S0))
     enc.mov_store32(a, enc.mem(enc.RBX, gen.env_offset(gen.E_KILLED)), enc.RAX)
     enc.zero_upper(a)
+    enc.pop(a, enc.RCX)
+    enc.pop(a, enc.R15)
     enc.pop(a, enc.R14)
     enc.pop(a, enc.R13)
     enc.pop(a, enc.R12)
@@ -170,7 +174,8 @@ fn generate(p: *mut prog.Prog, a: *mut enc.Asm, s: *mut shape.Shape, r: *mut all
         depth: 0, partial: false, exit: enc.label_new(a), spanned: false, block_top: 0, at: [0 as u32; 64], on_mid: [0 as u32; 64], on_end: [0 as u32; 64],
         top: [0 as u32; 64], in_else: [false; 64],
     }
-    var c: Code = Code { entry: 0, bytes: 0, work: gen.work_bytes(&g) as usize, buffers: buffer_slots(p), shared: (*p).shared, arrays_at: gen.array_at(&g, 0) as usize }
+    var c: Code = Code { entry: 0, bytes: 0, work: gen.work_bytes(&g) as usize, buffers: buffer_slots(p), shared: (*p).shared, arrays: 0 }
+    if !prog.contains(p, op.OP_SPAN) { c.arrays = ((*p).scratch as usize) * gen.VEC as usize } // otherwise every block clears them
     prologue(&g)
     if !body(&g) { return c }
     epilogue(&g)
@@ -183,7 +188,7 @@ fn generate(p: *mut prog.Prog, a: *mut enc.Asm, s: *mut shape.Shape, r: *mut all
 fn compile(p: *mut prog.Prog) -> Code {
     var a: enc.Asm = enc.asm_new(((*p).n as usize) * BYTES_PER_INS + 4096)
     var s: shape.Shape = shape.shape_new(p)
-    var c: Code = Code { entry: 0, bytes: 0, work: 0, buffers: 0, shared: 0, arrays_at: 0 }
+    var c: Code = Code { entry: 0, bytes: 0, work: 0, buffers: 0, shared: 0, arrays: 0 }
     if s.t != 0 && !(*p).full {
         var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: gen.REGS, keep_inputs: false, fixed: 0 }, p, &s)
         if r.mem != 0 { c = generate(p, &a, &s, &r) }
@@ -199,11 +204,11 @@ fn release(c: *mut Code) {
     (*c).entry = 0
 }
 
-// lanes: bit set. 0 = ok, E_TOO_LONG = a loop did not end
+// lanes: bit set, all of them for a program with SPAN. 0 = ok, E_TOO_LONG = a loop did not end
 fn run(c: *mut Code, env: *mut eval.Env, lanes: u32, work: u64) -> u32 {
     if (*env).nbuffers < (*c).buffers || (*env).shared_len < (*c).shared || (*c).entry == 0 { return eval.E_OOM }
     if (*env).tex == 0 { (*env).tex = no_texture as u64 }
-    if (*c).work > (*c).arrays_at { rt.mem_set(work + ((*c).arrays_at as u64), 0 as u8, (*c).work - (*c).arrays_at) }
+    if (*c).arrays != 0 { rt.mem_set(work + ((*c).work - (*c).arrays) as u64, 0 as u8, (*c).arrays) }
     rt.st64(work + (gen.W_BUDGET as u64), 0, LOOP_BUDGET)
     // a Firn function value is the address of a record that starts with the code address
     var record: u64 = (*c).entry

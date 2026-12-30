@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/cpu/link.fi -- pixel shader + fixed-function state -> one gpu.ir program that draws a run of 4x2 pixel blocks of a triangle.
 //
-// Lanes 0..3 are the left 2x2 quad, 4..7 the right one. Per lane the program gets IN_*, per triangle the words T_* as shared memory, see words.fi
-// (planes are value, step in x, step in y; positions are relative to the triangle origin). The attachments are surfaces, one word per
-// pixel and surface.
+// Lanes 0..3 are the left 2x2 quad, 4..7 the right one. Per lane the program gets IN_*, the words T_* are its shared memory, see words.fi
+// (planes are value, step in x, step in y; positions are relative to the triangle origin). The attachments are surfaces.
+//
+// A solid program is for blocks whose pixels are all covered, it does not look at T_LIMITS. What it draws is the same.
 
 import std.rt
 import gpu.ir.op
@@ -20,7 +21,6 @@ import gpu.cpu.depthstencil
 export { Linked, link, uses, SLOT_SAMPLE_BIT, PERSPECTIVE, LINEAR, FLAT, VARYINGS }
 
 const VARYINGS: usize = 128
-const BLOCK_WIDTH: u32 = 4
 const PERSPECTIVE: u8 = 0
 const LINEAR: u8 = 1
 const FLAT: u8 = 2
@@ -53,13 +53,19 @@ struct Link {
     value: [u32; 256], // interface slot -> value
     out: [u32; 37], // variables: colors, depth, second color; NONE when the shader does not write them
     returned: u32, // variable, NONE when the shader has no early return
+    solid: bool,
     sample: u32, // that is tested or stored
     along: u32, // pixels from the start of the run to the block
     x: u32,
     y: u32,
 }
 
-fn surface_of(k: *mut Link, number: u32) -> u32 { return (*k).sample * words.SURFACES as u32 + number }
+// a word of the pixels of an attachment
+fn pixel_of(k: *mut Link, surface: u32, format_of: u32, word: u32) -> u32 {
+    return prog.pixel_at((*k).sample * words.SURFACES + surface, format.of(format_of).bytes, word)
+}
+fn stencil_at(k: *mut Link) -> u32 { return pixel_of(k, words.STENCIL, format.S8_UINT, 0) }
+fn depth_at(k: *mut Link) -> u32 { return pixel_of(k, words.DEPTH, (*(*k).s).depth_format, 0) }
 
 struct Tested { live: u32, depth: u32, stencil: u32 }
 
@@ -222,7 +228,7 @@ fn store_failed(k: *mut Link, cover: u32, pass: u32, near: u32, stored: u32) {
     let failed: u32 = stencil_after(k, (*s).front.fail, (*s).back.fail, stored)
     let hidden: u32 = stencil_after(k, (*s).front.depth_fail, (*s).back.depth_fail, stored)
     let after: u32 = prog.sel(p, pass, prog.sel(p, near, stored, hidden), failed)
-    prog.stpix(p, surface_of(k, words.STENCIL), prog.sel(p, cover, after, stored))
+    prog.stpix(p, stencil_at(k), prog.sel(p, cover, after, stored))
 }
 
 // what a depth buffer with 16 bits can tell apart
@@ -231,6 +237,20 @@ fn rounded(p: *mut prog.Prog, s: *mut state.Pixel, z: u32) -> u32 {
     var f: format.Format = format.of((*s).depth_format)
     let scaled: u32 = prog.bin(p, op.OP_FMUL, codec.clamp(p, &f, z), prog.fconst(p, 65535.0f))
     return prog.bin(p, op.OP_FDIV, prog.un(p, op.OP_FRINT, scaled), prog.fconst(p, 65535.0f))
+}
+
+fn stored_depth(k: *mut Link) -> u32 {
+    let p: *mut prog.Prog = (*k).p
+    if (*(*k).s).depth_format != format.D16_UNORM { return prog.ldpix(p, op.T_F, depth_at(k)) }
+    return prog.bin(p, op.OP_FDIV, prog.un(p, op.OP_I2F, prog.ldpix(p, op.T_I, depth_at(k))), prog.fconst(p, 65535.0f))
+}
+
+// z: rounded
+fn store_depth(k: *mut Link, z: u32) {
+    let p: *mut prog.Prog = (*k).p
+    var word: u32 = z
+    if (*(*k).s).depth_format == format.D16_UNORM { word = prog.un(p, op.OP_F2I, prog.un(p, op.OP_FRINT, prog.bin(p, op.OP_FMUL, z, prog.fconst(p, 65535.0f)))) }
+    prog.stpix(p, depth_at(k), word)
 }
 
 fn clamped(k: *mut Link, z: u32) -> u32 {
@@ -244,9 +264,9 @@ fn run_tests(k: *mut Link, cover: u32, exact: u32) -> Tested {
     let s: *mut state.Pixel = (*k).s
     let z: u32 = rounded(p, s, clamped(k, exact))
     var near: u32 = prog.bconst(p, true)
-    if (*s).depth { near = depthstencil.compare_float(p, (*s).depth_compare, z, prog.ldpix(p, op.T_F, surface_of(k, words.DEPTH))) }
+    if (*s).depth { near = depthstencil.compare_float(p, (*s).depth_compare, z, stored_depth(k)) }
     if !(*s).stencil { return Tested { live: prog.bin(p, op.OP_BAND, cover, near), depth: z, stencil: op.NONE } }
-    let stored: u32 = prog.ldpix(p, op.T_I, surface_of(k, words.STENCIL))
+    let stored: u32 = prog.ldpix(p, op.T_I, stencil_at(k))
     let pass: u32 = by_face(k, depthstencil.stencil_passes(p, &(*s).front, stored), depthstencil.stencil_passes(p, &(*s).back, stored))
     store_failed(k, cover, pass, near, stored)
     return Tested {
@@ -285,8 +305,8 @@ fn store(k: *mut Link, t: *mut Tested) {
     let p: *mut prog.Prog = (*k).p
     let s: *mut state.Pixel = (*k).s
     if (*s).counts { prog.stout(p, words.OUT_SEEN, prog.iconst(p, 1)) }
-    if (*s).stencil { prog.stpix(p, surface_of(k, words.STENCIL), (*t).stencil) }
-    if (*s).depth && (*s).depth_write { prog.stpix(p, surface_of(k, words.DEPTH), (*t).depth) }
+    if (*s).stencil { prog.stpix(p, stencil_at(k), (*t).stencil) }
+    if (*s).depth && (*s).depth_write { store_depth(k, (*t).depth) }
     var target: u32 = 0
     while target < state.MAX_OUTPUTS as u32 {
         if (*s).output[target as usize].format != state.NO_FORMAT { store_color(k, target) }
@@ -312,7 +332,7 @@ fn store_color(k: *mut Link, target: u32) {
     var old: codec.Raw = codec.Raw { w: [op.NONE; 4] }
     var i: u32 = 0
     while i < codec.words(&f) {
-        old.w[i as usize] = prog.ldpix(p, op.T_I, surface_of(k, words.color_surface(target, i)))
+        old.w[i as usize] = prog.ldpix(p, op.T_I, pixel_of(k, words.color_surface(target), (*o).format, i))
         i = i + 1
     }
     var src: codec.Color = color_from(k, target * 4)
@@ -320,15 +340,26 @@ fn store_color(k: *mut Link, target: u32) {
     let fresh: codec.Raw = blend.write(p, (*k).s, o, &src, &second, &old)
     i = 0
     while i < codec.words(&f) {
-        prog.stpix(p, surface_of(k, words.color_surface(target, i)), fresh.w[i as usize])
+        prog.stpix(p, pixel_of(k, words.color_surface(target), (*o).format, i), fresh.w[i as usize])
         i = i + 1
     }
 }
 
 fn covered(k: *mut Link) -> u32 {
     let p: *mut prog.Prog = (*k).p
-    let begun: u32 = prog.bin(p, op.OP_ILE, prog.ldin(p, op.T_I, words.IN_FIRST + 2 * (*k).sample), (*k).along)
-    return prog.bin(p, op.OP_BAND, begun, prog.bin(p, op.OP_ILE, (*k).along, prog.ldin(p, op.T_I, words.IN_LAST + 2 * (*k).sample)))
+    if (*k).solid { return prog.bconst(p, true) }
+    let begun: u32 = prog.bin(p, op.OP_ILT, limit(k, 0), (*k).along)
+    return prog.bin(p, op.OP_BAND, begun, prog.bin(p, op.OP_ILT, (*k).along, limit(k, 1)))
+}
+
+// side: 0 the pixel in front of the covered ones, 1 the one behind them. As the lane compares it with the first pixel of its block
+fn limit(k: *mut Link, side: u32) -> u32 {
+    let p: *mut prog.Prog = (*k).p
+    let word: u32 = words.T_LIMITS + 4 * (*k).sample + side
+    let is_lower: u32 = prog.bin(p, op.OP_INE, prog.ldin(p, op.T_I, words.IN_LOWER), prog.iconst(p, 0))
+    let of_row: u32 = prog.sel(p, is_lower, constant(k, op.T_I, word + 2), constant(k, op.T_I, word))
+    let place: u32 = prog.bin(p, op.OP_IADD, constant(k, op.T_I, words.T_START), prog.ldin(p, op.T_I, words.IN_LEFT))
+    return prog.bin(p, op.OP_ISUB, of_row, place)
 }
 
 // the alpha of the first target decides how many samples of a pixel are covered
@@ -371,27 +402,28 @@ fn assemble(k: *mut Link) -> bool {
         if running == op.NONE { running = t[i].live } else { running = prog.bin(p, op.OP_BOR, running, t[i].live) }
         (*k).sample = (*k).sample + 1
     }
-    let quads: bool = needs_quads((*k).src, (*k).units)
+    let all: bool = (*k).solid && (late || (!(*(*k).s).depth && !(*(*k).s).stencil))
+    let quads: bool = !all && needs_quads((*k).src, (*k).units)
     if quads { running = whole_quads(p, running) }
-    prog.begin_if(p, running)
+    if !all { prog.begin_if(p, running) }
     if !body(k) { return false }
     (*k).sample = 0
     while (*k).sample < samples {
         let i: usize = (*k).sample as usize
         if late { t[i] = late_tests(k, t[i].live, own_depth) }
-        let guarded: bool = quads || late || samples > 1
+        let guarded: bool = quads || late || (samples > 1 && !all)
         if guarded { prog.begin_if(p, t[i].live) }
         store(k, &t[i])
         if guarded { prog.ctl(p, op.OP_ENDIF) }
         (*k).sample = (*k).sample + 1
     }
-    prog.ctl(p, op.OP_ENDIF)
+    if !all { prog.ctl(p, op.OP_ENDIF) }
     return !(*p).full
 }
 
 fn position(k: *mut Link) {
     let p: *mut prog.Prog = (*k).p
-    (*k).along = prog.bin(p, op.OP_IMUL, prog.emit(p, op.OP_BLOCK, op.T_I, op.NONE, op.NONE, 0), prog.iconst(p, BLOCK_WIDTH))
+    (*k).along = prog.emit(p, op.OP_BLOCK, op.T_I, op.NONE, op.NONE, 0)
     let start: u32 = prog.bin(p, op.OP_FADD, prog.ldin(p, op.T_F, words.IN_X), constant(k, op.T_F, words.T_X))
     (*k).x = prog.bin(p, op.OP_FADD, start, prog.un(p, op.OP_I2F, (*k).along))
     (*k).y = prog.bin(p, op.OP_FADD, prog.ldin(p, op.T_F, words.IN_Y), constant(k, op.T_F, words.T_Y))
@@ -410,12 +442,12 @@ fn declare_outputs(k: *mut Link) {
 }
 
 // interpolation: one byte per interface slot (PERSPECTIVE, LINEAR, FLAT). The caller frees l.p, also after a failure.
-fn link(src: *mut prog.Prog, interpolation: u64, s: *mut state.Pixel, units: *mut lower.Units, l: *mut Linked) -> bool {
+fn link(src: *mut prog.Prog, interpolation: u64, s: *mut state.Pixel, units: *mut lower.Units, solid: bool, l: *mut Linked) -> bool {
     (*l).p = prog.prog_like(src)
     (*l).n = 0
-    (*l).p.shared = (words.TRI_WORDS * 4) as u32
+    (*l).p.shared = (words.WORDS * 4) as u32
     let p: *mut prog.Prog = &(*l).p
-    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, sample: 0, along: 0, x: 0, y: 0 }
+    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, solid: solid, sample: 0, along: 0, x: 0, y: 0 }
     declare_outputs(&k)
     if uses(src, op.OP_RET, op.NONE) { k.returned = prog.var_new(p, op.T_B) }
     prog.ctl(p, op.OP_SPAN) // the optimizer moves what is the same for every block in front of it

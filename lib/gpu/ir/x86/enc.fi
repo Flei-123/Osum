@@ -6,13 +6,14 @@
 import std.rt
 
 export {
-    Asm, asm_new, asm_free, finish, Opd, reg, mem, pool, pool_words, vex, vex_imm, load, store, label_new, label_here, jump, jump_if,
+    Asm, asm_new, asm_free, finish, Opd, reg, mem, indexed, pool, pool_words, vex, vex_imm, load, store, label_new, label_here, jump, jump_if,
     byte, word32, word64, mov_load, mov_load32, mov_store32, mov_reg, compare_mem, last_address, count_down, gather, lea, mov_imm, call_function, zero_upper, push, pop, move, is_reg,
-    CC_B, CC_Z, CC_NZ, CC_S, RAX, RCX, RDX, RBX, RBP, RSI, RDI, R8, R12, R13, R14,
+    CC_B, CC_Z, CC_NZ, CC_S, RAX, RCX, RDX, RBX, RBP, RSI, RDI, R8, R12, R13, R14, R15,
     ADDPS, SUBPS, MULPS, DIVPS, MINPS, MAXPS, SQRTPS, ANDPS, ANDNPS, ORPS, XORPS, CMPPS, ROUNDPS, BLENDVPS, LOADUPS, STOREUPS,
     CVTTPS2DQ, CVTDQ2PS, PADDD, PSUBD, PMULLD, PMINSD, PMINUD, PMAXSD, PMAXUD, PAND, POR, PXOR, PCMPEQD, PCMPGTD, PSLLVD, PSRLVD,
     PSRAVD, SHIFT_IMM, PERMILPS, TESTPS, MOVMSKPS, BROADCASTSS, GATHERDD, MASKSTORE, MOVD, BROADCASTD,
-    LOADUPS_HALF, STOREUPS_HALF, INSERT_HALF, EXTRACT_HALF, PERMQ, add_load, compare_load32, fill_bytes,
+    LOADUPS_HALF, STOREUPS_HALF, INSERT_HALF, EXTRACT_HALF, PERMQ, compare_load32, fill_bytes, FMADD_213, FMADD_231, SHUFPS, BLENDD,
+    UNPACK_LOW, UNPACK_HIGH, UNPACK_LOW_64, UNPACK_HIGH_64, MOVQ, STOREQ, STORED, INSERT_32, INSERT_64, EXTRACT_32, EXTRACT_64, EXTEND_8, EXTEND_16, PACK_32, PACK_16,
 }
 
 const RAX: u32 = 0
@@ -26,6 +27,7 @@ const R8: u32 = 8
 const R12: u32 = 12
 const R13: u32 = 13
 const R14: u32 = 14
+const R15: u32 = 15
 
 const CC_B: u32 = 2
 const CC_Z: u32 = 4
@@ -79,6 +81,26 @@ const STOREUPS_HALF: u32 = 0x01011
 const INSERT_HALF: u32 = 0x13118
 const EXTRACT_HALF: u32 = 0x13119
 const PERMQ: u32 = 0x113100
+const FMADD_213: u32 = 0x121A8 // r = v * r + o
+const FMADD_231: u32 = 0x121B8 // r = v * o + r
+const SHUFPS: u32 = 0x110C6
+const BLENDD: u32 = 0x13102
+const UNPACK_LOW: u32 = 0x11014
+const UNPACK_HIGH: u32 = 0x11015
+const UNPACK_LOW_64: u32 = 0x11114
+const UNPACK_HIGH_64: u32 = 0x11115
+// 128 bits, or less from and to memory
+const MOVQ: u32 = 0x0127E
+const STOREQ: u32 = 0x011D6
+const STORED: u32 = 0x0117E
+const INSERT_32: u32 = 0x03122
+const INSERT_64: u32 = 0x103122
+const EXTRACT_32: u32 = 0x03116
+const EXTRACT_64: u32 = 0x103116
+const EXTEND_8: u32 = 0x12131 // eight numbers from 128 bits
+const EXTEND_16: u32 = 0x12133
+const PACK_32: u32 = 0x0212B
+const PACK_16: u32 = 0x01167
 
 const MAX_LABELS: u32 = 16384
 const NOT_PLACED: u32 = 0xFFFFFFFF
@@ -143,11 +165,16 @@ fn word64(a: *mut Asm, v: u64) {
 const IN_REG: u32 = 0
 const IN_MEM: u32 = 1
 const IN_POOL: u32 = 2
+const IN_INDEXED: u32 = 3
 
-struct Opd { kind: u32, r: u32, disp: u32 } // register | base register and displacement | pool entry
+struct Opd { kind: u32, r: u32, disp: u32, index: u32, scale: u32 } // register | base register and displacement | pool entry | base + index * scale + displacement
 
-fn reg(r: u32) -> Opd { return Opd { kind: IN_REG, r: r, disp: 0 } }
-fn mem(base: u32, disp: u32) -> Opd { return Opd { kind: IN_MEM, r: base, disp: disp } }
+fn reg(r: u32) -> Opd { return Opd { kind: IN_REG, r: r, disp: 0, index: 0, scale: 0 } }
+fn mem(base: u32, disp: u32) -> Opd { return Opd { kind: IN_MEM, r: base, disp: disp, index: 0, scale: 0 } }
+// scale: 1, 2, 4 or 8
+fn indexed(base: u32, index: u32, scale: u32, disp: u32) -> Opd { return Opd { kind: IN_INDEXED, r: base, disp: disp, index: index, scale: scale } }
+
+fn pool_entry(n: u32) -> Opd { return Opd { kind: IN_POOL, r: 0, disp: n, index: 0, scale: 0 } }
 
 fn pool_words(a: *mut Asm, w: *mut u32) -> Opd {
     var n: u32 = 0
@@ -158,16 +185,16 @@ fn pool_words(a: *mut Asm, w: *mut u32) -> Opd {
             if rt.ld32((*a).pool, (n as usize) * 8 + k) != rt.ld32(w as u64, k) { same = false }
             k = k + 1
         }
-        if same { return Opd { kind: IN_POOL, r: 0, disp: n } }
+        if same { return pool_entry(n) }
         n = n + 1
     }
     if n == (*a).pool_cap || (*a).full {
         (*a).full = true
-        return Opd { kind: IN_POOL, r: 0, disp: 0 }
+        return pool_entry(0)
     }
     rt.mem_copy((*a).pool + (n as u64) * 32, w as u64, VECTOR)
     (*a).npool = n + 1
-    return Opd { kind: IN_POOL, r: 0, disp: n }
+    return pool_entry(n)
 }
 
 // the same word in all lanes
@@ -192,6 +219,11 @@ fn fixup(a: *mut Asm, target: u32, end: u32) {
 
 const POOL_TARGET: u32 = 0x80000000
 
+fn size_code(scale: u32) -> u32 {
+    if scale == 8 { return 3 }
+    return scale >> 1
+}
+
 // always disp32: the size of an instruction then does not depend on the frame layout
 fn modrm(a: *mut Asm, field: u32, o: Opd, tail: u32) {
     let r: u32 = (field & 7) << 3
@@ -203,6 +235,12 @@ fn modrm(a: *mut Asm, field: u32, o: Opd, tail: u32) {
         byte(a, 5 | r)
         fixup(a, POOL_TARGET | o.disp, ((*a).len as u32) + 4 + tail)
         word32(a, 0)
+        return
+    }
+    if o.kind == IN_INDEXED {
+        byte(a, 0x84 | r)
+        byte(a, (size_code(o.scale) << 6) | ((o.index & 7) << 3) | (o.r & 7))
+        word32(a, o.disp)
         return
     }
     byte(a, 0x80 | r | (o.r & 7))
@@ -224,11 +262,11 @@ fn base_of(o: Opd) -> u32 {
 
 // r = v op o; pass v = 0 for two-operand instructions
 fn vex(a: *mut Asm, ins: u32, r: u32, v: u32, o: Opd) {
-    vex_head(a, ins, r, v, 0, base_of(o))
+    vex_head(a, ins, r, v, o.index, base_of(o))
     modrm(a, r, o, 0)
 }
 fn vex_imm(a: *mut Asm, ins: u32, r: u32, v: u32, o: Opd, imm: u32) {
-    vex_head(a, ins, r, v, 0, base_of(o))
+    vex_head(a, ins, r, v, o.index, base_of(o))
     modrm(a, r, o, 1)
     byte(a, imm)
 }
@@ -250,7 +288,7 @@ fn mov_load(a: *mut Asm, r: u32, o: Opd) {
     modrm(a, r, o, 0)
 }
 fn lea(a: *mut Asm, r: u32, o: Opd) {
-    rex(a, r, o.r)
+    byte(a, 0x48 | ((r >> 3) << 2) | ((o.index >> 3) << 1) | (o.r >> 3))
     byte(a, 0x8D)
     modrm(a, r, o, 0)
 }
@@ -296,11 +334,6 @@ fn mov_store32(a: *mut Asm, o: Opd, r: u32) {
     byte(a, 0x89)
     modrm(a, r, o, 0)
 }
-fn add_load(a: *mut Asm, r: u32, o: Opd) {
-    rex(a, r, o.r)
-    byte(a, 0x03)
-    modrm(a, r, o, 0)
-}
 // flags of r - [o], 32 bits
 fn compare_load32(a: *mut Asm, r: u32, o: Opd) {
     byte(a, 0x40 | ((r >> 3) << 2) | (o.r >> 3))
@@ -343,11 +376,9 @@ fn count_down(a: *mut Asm, o: Opd) {
 }
 // r = words at base + index * scale where mask is set; the instruction clears the mask
 fn gather(a: *mut Asm, r: u32, base: u32, index: u32, scale: u32, mask: u32) {
-    var ss: u32 = 0
-    if scale == 4 { ss = 2 }
     vex_head(a, GATHERDD, r, mask, index, base)
     byte(a, 4 | ((r & 7) << 3))
-    byte(a, (ss << 6) | ((index & 7) << 3) | (base & 7))
+    byte(a, (size_code(scale) << 6) | ((index & 7) << 3) | (base & 7))
 }
 
 // ---- labels

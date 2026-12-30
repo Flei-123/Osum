@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/cpu/surface.fi -- attachments of a render pass and how a pixel program gets at them.
 //
-// Programs work on blocks of 4x2 pixels with one word per pixel and surface. Where pixels of four bytes lie completely inside the picture
-// they are used in place; everything else (edges, smaller and larger pixels) goes through a copy that is written back after the run.
+// Programs work on blocks of 4x2 pixels and get at them in place. Blocks that reach over the edge of the picture go through a copy that is
+// written back after the run.
 
 import std.rt
 import gpu.pixel.format
@@ -11,16 +11,11 @@ import gpu.cpu.state
 
 export { Attachment, Target, Plane, Planes, Window, WINDOW_BYTES, attachment_none, target_new, planes_of, add_planes, planes_bytes, window, table, open, close, lane_x, lane_y }
 
-const MOST_PLANES: usize = 136
-const COPY_BLOCKS: i64 = 64
-const COPY_PITCH: u64 = 64 * 16
-const COPY_BYTES: u64 = 2048 // two rows
-const WINDOW_BYTES: usize = 136 * 2048 // words.SURFACES for each of four samples
-
-const WORD: u32 = 0
-const BYTE: u32 = 1
-const HALF: u32 = 2
-const DEPTH_16: u32 = 3 // the program sees a float
+const MOST_PLANES: usize = 40
+const COPY_BLOCKS: i64 = 32
+const COPY_PITCH: u64 = 32 * 4 * 16 // of the largest pixels
+const COPY_BYTES: u64 = 2 * 32 * 4 * 16
+const WINDOW_BYTES: usize = 40 * 2 * 32 * 4 * 16 // words.SURFACES for each of four samples
 
 struct Attachment { at: u64, pitch: u64, format: u32 } // first pixel, 0 = none
 
@@ -32,15 +27,15 @@ struct Target {
     h: i64,
 }
 
-// one word of the pixels of an attachment
-struct Plane { surface: u32, at: u64, pitch: u64, step: u64, stored: u32 }
+// the pixels of one sample of an attachment
+struct Plane { surface: u32, at: u64, pitch: u64, bytes: u64 }
 
-struct Planes { n: usize, plane: [Plane; 136] }
+struct Planes { n: usize, plane: [Plane; 40] }
 
 struct Window {
     copies: u64, // COPY_BYTES per plane
-    entry: [u64; 272], // address, bytes per row
-    copied: [bool; 136],
+    entry: [u64; 80], // the first pixel in the upper and in the lower row
+    copied: bool,
     x: i64,
     y: i64,
     blocks: i64,
@@ -52,7 +47,7 @@ fn target_new(w: i64, h: i64) -> Target {
     return Target { color: [attachment_none(); 8], depth: attachment_none(), stencil: attachment_none(), w: w, h: h }
 }
 
-fn window(copies: u64) -> Window { return Window { copies: copies, entry: [0 as u64; 272], copied: [false; 136], x: 0, y: 0, blocks: 0 } }
+fn window(copies: u64) -> Window { return Window { copies: copies, entry: [0 as u64; 80], copied: false, x: 0, y: 0, blocks: 0 } }
 fn table(w: *mut Window) -> u64 { return (&(*w).entry[0]) as u64 }
 
 fn lane_x(l: usize) -> i64 { return ((l & 1) + (l >> 2) * 2) as i64 }
@@ -60,34 +55,25 @@ fn lane_y(l: usize) -> i64 { return ((l >> 1) & 1) as i64 }
 
 // ---- which surfaces a program uses
 
-fn add(p: *mut Planes, a: *mut Attachment, first: u32) {
-    let bytes: u32 = format.of((*a).format).bytes
-    var stored: u32 = WORD
-    if bytes == 1 { stored = BYTE }
-    if bytes == 2 { stored = HALF }
-    if (*a).format == format.D16_UNORM { stored = DEPTH_16 }
-    var i: u32 = 0
-    while i < (bytes + 3) / 4 {
-        (*p).plane[(*p).n] = Plane { surface: first + i, at: (*a).at + (i as u64) * 4, pitch: (*a).pitch, step: bytes as u64, stored: stored }
-        (*p).n = (*p).n + 1
-        i = i + 1
-    }
+fn add(p: *mut Planes, a: *mut Attachment, surface: u32) {
+    (*p).plane[(*p).n] = Plane { surface: surface, at: (*a).at, pitch: (*a).pitch, bytes: format.of((*a).format).bytes as u64 }
+    (*p).n = (*p).n + 1
 }
 
 // of the first sample
 fn planes_of(t: *mut Target, s: *mut state.Pixel) -> Planes {
-    var p: Planes = Planes { n: 0, plane: [Plane { surface: 0, at: 0, pitch: 0, step: 0, stored: WORD }; 136] }
+    var p: Planes = Planes { n: 0, plane: [Plane { surface: 0, at: 0, pitch: 0, bytes: 0 }; 40] }
     add_planes(&p, t, s, 0)
     return p
 }
 
 fn add_planes(p: *mut Planes, t: *mut Target, s: *mut state.Pixel, sample: u32) {
-    let first: u32 = sample * words.SURFACES as u32
+    let first: u32 = sample * words.SURFACES
     if (*s).depth { add(p, &(*t).depth, first + words.DEPTH) }
     if (*s).stencil { add(p, &(*t).stencil, first + words.STENCIL) }
     var i: u32 = 0
     while i < state.MAX_OUTPUTS as u32 {
-        if (*s).output[i as usize].format != state.NO_FORMAT { add(p, &(*t).color[i as usize], first + words.color_surface(i, 0)) }
+        if (*s).output[i as usize].format != state.NO_FORMAT { add(p, &(*t).color[i as usize], first + words.color_surface(i)) }
         i = i + 1
     }
 }
@@ -95,91 +81,59 @@ fn add_planes(p: *mut Planes, t: *mut Target, s: *mut state.Pixel, sample: u32) 
 // of the part that is in use
 fn planes_bytes(p: *mut Planes) -> usize { return size_of[Planes]() - (MOST_PLANES - (*p).n) * size_of[Plane]() }
 
-// ---- copies
+// ---- the part of the picture a run works on
 
-fn copy_in(from: u64, to: u64, stored: u32) {
-    if stored == WORD { rt.st32(to, 0, rt.ld32(from, 0)) }
-    else if stored == BYTE { rt.st32(to, 0, rt.ld8(from, 0) as u32) }
-    else if stored == HALF { rt.st32(to, 0, rt.ld16(from, 0) as u32) }
-    else { *(to as *mut f32) = (rt.ld16(from, 0) as f32) / 65535.0f }
-}
-
-fn copy_out(from: u64, to: u64, stored: u32) {
-    if stored == WORD { rt.st32(to, 0, rt.ld32(from, 0)) }
-    else if stored == BYTE { rt.st8(to, 0, (rt.ld32(from, 0) & 255) as u8) }
-    else if stored == HALF { rt.st16(to, 0, (rt.ld32(from, 0) & 0xFFFF) as u16) }
-    else { rt.st16(to, 0, unorm_16(*(from as *mut f32))) }
-}
-
-fn unorm_16(v: f32) -> u16 {
-    if !(v > 0.0f) { return 0 }
-    if v >= 1.0f { return 0xFFFF }
-    return (v * 65535.0f + 0.5f) as u32 as u16
-}
+fn row_of(p: *mut Plane, x: i64, y: i64) -> u64 { return (*p).at + y as u64 * (*p).pitch + x as u64 * (*p).bytes }
 
 // between the copy of plane k and the part of the attachment that exists
 fn transfer(w: *mut Window, t: *mut Target, p: *mut Plane, k: usize, back: bool) {
     var wide: i64 = (*w).blocks * 4
     if (*w).x + wide > (*t).w { wide = (*t).w - (*w).x }
-    var py: i64 = 0
-    while py < 2 && (*w).y + py < (*t).h {
-        let copy: u64 = (*w).copies + (k as u64) * COPY_BYTES + (py as u64) * COPY_PITCH
-        let row: u64 = (*p).at + ((*w).y + py) as u64 * (*p).pitch + (*w).x as u64 * (*p).step
-        var px: u64 = 0
-        while px < wide as u64 {
-            if back { copy_out(copy + px * 4, row + px * (*p).step, (*p).stored) } else { copy_in(row + px * (*p).step, copy + px * 4, (*p).stored) }
-            px = px + 1
-        }
-        py = py + 1
+    let bytes: usize = wide as usize * (*p).bytes as usize
+    var y: i64 = 0
+    while y < 2 && (*w).y + y < (*t).h {
+        let copy: u64 = (*w).copies + (k as u64) * COPY_BYTES + (y as u64) * COPY_PITCH
+        let row: u64 = row_of(p, (*w).x, (*w).y + y)
+        if back { rt.mem_copy(row, copy, bytes) } else { rt.mem_copy(copy, row, bytes) }
+        y = y + 1
     }
 }
 
-fn in_place(p: *mut Plane) -> bool { return (*p).stored == WORD && (*p).step == 4 }
-
-fn place(w: *mut Window, t: *mut Target, p: *mut Plane, k: usize, inside: bool) {
+fn place(w: *mut Window, t: *mut Target, p: *mut Plane, k: usize) {
     let s: usize = (*p).surface as usize
-    (*w).copied[k] = !inside || !in_place(p)
-    if (*w).copied[k] {
+    if (*w).copied {
         (*w).entry[s * 2] = (*w).copies + (k as u64) * COPY_BYTES
-        (*w).entry[s * 2 + 1] = COPY_PITCH
+        (*w).entry[s * 2 + 1] = (*w).entry[s * 2] + COPY_PITCH
         transfer(w, t, p, k, false)
         return
     }
-    (*w).entry[s * 2] = (*p).at + (*w).y as u64 * (*p).pitch + (*w).x as u64 * 4
-    (*w).entry[s * 2 + 1] = (*p).pitch
-}
-
-fn all_in_place(p: *mut Planes) -> bool {
-    var k: usize = 0
-    while k < (*p).n {
-        if !in_place(&(*p).plane[k]) { return false }
-        k = k + 1
-    }
-    return true
+    (*w).entry[s * 2] = row_of(p, (*w).x, (*w).y)
+    (*w).entry[s * 2 + 1] = (*w).entry[s * 2] + (*p).pitch
 }
 
 // makes up to `want` blocks from (x, y) on available, returns how many
 fn open(w: *mut Window, t: *mut Target, p: *mut Planes, x: i64, y: i64, want: i64) -> i64 {
     let whole: i64 = ((*t).w - x) / 4
-    let inside: bool = whole > 0 && y + 2 <= (*t).h
     var n: i64 = want
-    if inside && n > whole { n = whole }
-    if n > COPY_BLOCKS && (!inside || !all_in_place(p)) { n = COPY_BLOCKS }
+    (*w).copied = whole <= 0 || y + 2 > (*t).h
+    if !(*w).copied && n > whole { n = whole }
+    if (*w).copied && n > COPY_BLOCKS { n = COPY_BLOCKS }
     (*w).x = x
     (*w).y = y
     (*w).blocks = n
     var k: usize = 0
     while k < (*p).n {
-        place(w, t, &(*p).plane[k], k, inside)
+        place(w, t, &(*p).plane[k], k)
         k = k + 1
     }
     return n
 }
 
 fn close(w: *mut Window, t: *mut Target, p: *mut Planes) {
+    if !(*w).copied { return }
     var k: usize = 0
     while k < (*p).n {
-        if (*w).copied[k] { transfer(w, t, &(*p).plane[k], k, true) }
+        transfer(w, t, &(*p).plane[k], k, true)
         k = k + 1
     }
 }
