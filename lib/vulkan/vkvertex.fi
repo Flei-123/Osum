@@ -6,11 +6,13 @@ import std.rt
 import gpu.ir.eval
 import gpu.cpu.exec
 import gpu.cpu.link
+import vulkan.vkattribute
 import vulkan.vkobj
 import vulkan.vkres
 import vulkan.vkpipe
+import vulkan.vkstate
 
-export { Source, Buffer, Indices, Batch, batch_new, batch_free, batch_start, source_new, indices_of, index_at, place, shade, MAX_VERTICES }
+export { Source, Buffer, Indices, Batch, batch_new, batch_free, batch_start, source_new, indices_of, index_at, is_cut, place, shade, MAX_VERTICES }
 
 const MAX_VERTICES: usize = 1024
 const MASK: usize = 4095 // entries of the vertex map - 1
@@ -20,7 +22,6 @@ const VECTOR: usize = 32
 const SLOT_POSITION: usize = 128
 const SLOT_VERTEX_INDEX: usize = 144
 const SLOT_INSTANCE_INDEX: usize = 145
-const ONE: u32 = 0x3F800000
 
 struct Buffer { base: u64, size: u64, stride: u64, per_instance: bool }
 
@@ -84,16 +85,16 @@ fn place(b: *mut Batch, number: u32) -> u64 {
 }
 
 // bound: pairs (buffer, offset) per binding
-fn source_new(p: *mut vkpipe.Pipe, bound: u64) -> Source {
+fn source_new(p: *mut vkpipe.Pipe, stride: *mut [u32; 8], bound: u64) -> Source {
     var s: Source = Source { pipe: p, buffer: [Buffer { base: 0, size: 0, stride: 0, per_instance: false }; 8] }
     var k: usize = 0
-    while k < vkpipe.MAX_BINDINGS {
+    while k < vkstate.MAX_BINDINGS {
         let h: u64 = rt.ld64(bound, k * 2)
         let offset: u64 = rt.ld64(bound, k * 2 + 1)
-        let base: u64 = vkres.res_addr(vkobj.K_BUFFER, h)
+        let base: u64 = vkres.buffer_at(h)
         let size: u64 = vkobj.obj_get(h, vkobj.K_BUFFER, 2)
         if base != 0 && offset < size {
-            s.buffer[k] = Buffer { base: base + offset, size: size - offset, stride: (*p).stride[k] as u64, per_instance: (*p).per_instance[k] }
+            s.buffer[k] = Buffer { base: base + offset, size: size - offset, stride: (*stride)[k] as u64, per_instance: (*p).per_instance[k] }
         }
         k = k + 1
     }
@@ -102,7 +103,7 @@ fn source_new(p: *mut vkpipe.Pipe, bound: u64) -> Source {
 
 // a draw without an index buffer counts from first
 fn indices_of(buffer: u64, offset: u64, wide: bool, on: bool, first: u64, add: i64) -> Indices {
-    var r: Indices = Indices { on: on, base: vkres.res_addr(vkobj.K_BUFFER, buffer), count: 0, wide: wide, first: first, offset: add }
+    var r: Indices = Indices { on: on, base: vkres.buffer_at(buffer), count: 0, wide: wide, first: first, offset: add }
     let size: u64 = vkobj.obj_get(buffer, vkobj.K_BUFFER, 2)
     var width: u64 = 2
     if wide { width = 4 }
@@ -111,6 +112,14 @@ fn indices_of(buffer: u64, offset: u64, wide: bool, on: bool, first: u64, add: i
         r.count = (size - offset) / width
     }
     return r
+}
+
+// does the strip end here
+fn is_cut(x: *mut Indices, k: u64) -> bool {
+    let i: usize = ((*x).first + k) as usize
+    if i as u64 >= (*x).count { return false }
+    if (*x).wide { return rt.ld32((*x).base, i) == 0xFFFFFFFF }
+    return rt.ld16((*x).base, i) == 0xFFFF
 }
 
 fn index_at(x: *mut Indices, k: u64) -> u32 {
@@ -122,49 +131,18 @@ fn index_at(x: *mut Indices, k: u64) -> u32 {
     return v +% (((*x).offset & 0xFFFFFFFF) as u32)
 }
 
-struct Format { components: usize, bytes: u64, integer: bool, swap: bool }
-
-fn format_of(vk: u32) -> Format {
-    if vk == 37 || vk == 44 { return Format { components: 4, bytes: 1, integer: false, swap: vk == 44 } } // R8G8B8A8 / B8G8R8A8 UNORM
-    if vk >= 98 && vk <= 109 { return Format { components: (vk - 98) as usize / 3 + 1, bytes: 4, integer: vk % 3 != 1, swap: false } } // 32 bit
-    return Format { components: 0, bytes: 0, integer: false, swap: false }
-}
-
-fn unorm_bits(v: u8) -> u32 {
-    var f: f32 = (v as f32) / 255.0f
-    return rt.ld32((&f) as u64, 0)
-}
-
-fn component(at: u64, f: *mut Format, c: usize) -> u32 {
-    if (*f).bytes == 4 { return rt.ld32(at, c) }
-    var from: usize = c
-    if (*f).swap && c != 3 { from = 2 - c }
-    return unorm_bits(rt.ld8(at, from))
-}
-
-// missing components read (0, 0, 0, 1)
 fn load_attribute(b: *mut Batch, s: *mut Source, a: *mut vkpipe.Attribute, from: usize, count: usize, instance: u32) {
-    var f: Format = format_of((*a).format)
     let v: *mut Buffer = &(*s).buffer[(*a).binding as usize]
-    let bytes: u64 = (f.components as u64) * f.bytes
-    var one: u32 = ONE
-    if f.integer { one = 1 }
+    var at: [u64; 8] = [vkattribute.MISSING; 8]
     var l: usize = 0
     while l < count {
         var number: u64 = (*b).number[from + l] as u64
         if (*v).per_instance { number = instance as u64 }
-        let at: u64 = number * (*v).stride + ((*a).offset as u64)
-        let inside: bool = at + bytes <= (*v).size
-        var c: usize = 0
-        while c < 4 {
-            var word: u32 = 0
-            if c == 3 { word = one }
-            if inside && c < f.components { word = component((*v).base + at, &f, c) }
-            rt.st32((*b).inputs, (((*a).location as usize) * 4 + c) * eval.LANES + l, word)
-            c = c + 1
-        }
+        let offset: u64 = number * (*v).stride + ((*a).offset as u64)
+        if offset + ((*a).loader.bytes as u64) <= (*v).size { at[l] = (*v).base + offset }
         l = l + 1
     }
+    vkattribute.load(&(*a).loader, &at, (*b).inputs + ((*a).location as u64) * 4 * (VECTOR as u64))
 }
 
 fn load_numbers(b: *mut Batch, from: usize, count: usize, instance: u32) {
@@ -198,7 +176,7 @@ fn collect(b: *mut Batch, l: *mut link.Linked, from: usize, count: usize) {
 }
 
 // runs the vertex shader for every vertex of the batch
-fn shade(b: *mut Batch, s: *mut Source, l: *mut link.Linked, env: *mut eval.Env, instance: u32) {
+fn shade(b: *mut Batch, s: *mut Source, code: *mut exec.Exec, l: *mut link.Linked, env: *mut eval.Env, instance: u32) {
     (*env).inputs = (*b).inputs
     (*env).outputs = (*b).outputs
     var from: usize = 0
@@ -211,7 +189,7 @@ fn shade(b: *mut Batch, s: *mut Source, l: *mut link.Linked, env: *mut eval.Env,
             a = a + 1
         }
         load_numbers(b, from, count, instance)
-        exec.run(&(*(*s).pipe).vertex, env, ((1 as u32) << (count as u32)) - 1)
+        exec.run(code, env, ((1 as u32) << (count as u32)) - 1)
         collect(b, l, from, count)
         from = from + count
     }

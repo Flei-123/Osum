@@ -9,6 +9,7 @@
 //   function bodies: ids defined before use, labels, one terminator per block, merge instructions, structured control flow
 //           (ways back only to a loop header, unique merge blocks), result and operand types of the
 //           arithmetic / relational / conversion / composite / memory / GLSL.std.450 / image-sample instructions, OpPhi
+// OpExtension is only a name: what an extension brings along are capabilities and instructions, and those are checked.
 // It is a SUBSET validator, not a replacement for spirv-val: tools/spirv/run.sh cross-checks it against spirv-val on glslang output.
 
 import std.rt
@@ -16,12 +17,31 @@ import spirv.spv
 import spirv.parse
 import spirv.check
 import spirv.globals
+import spirv.images
 import spirv.operands
 import spirv.cycles
 
 export { validate }
 
-const CAP_DERIVATIVE_CONTROL: u32 = 51
+static CAPABILITIES: [u32; 10] = [
+    0, 1, // matrix, shader
+    25, // more ways to gather
+    40, // subpass inputs
+    43, 44, // rows of pixels
+    45, // arrays of cubes
+    46, // buffer views
+    50, // size of images
+    51, // coarse and fine derivatives
+]
+
+fn is_known(capability: u32) -> bool {
+    var i: usize = 0
+    while i < 10 {
+        if CAPABILITIES[i] == capability { return true }
+        i = i + 1
+    }
+    return false
+}
 
 // ------------------------------------------------------------------------------------------ module level
 
@@ -41,14 +61,12 @@ fn check_entries(m: *mut parse.Module) -> u32 {
         if !check.is_op(m, ft, spv.OP_TYPEFUNCTION) || parse.wc_at(m, parse.def_pos(m, ft)) != 3 { return check.bad(m, parse.E_ENTRY, p) }
         if parse.def_op(m, parse.w32(m, parse.def_pos(m, ft) + 2)) != spv.OP_TYPEVOID { return check.bad(m, parse.E_ENTRY, p) }
         if model == spv.EM_FRAGMENT && (parse.flags_of(m, fid) & (parse.F_ORIGIN_UL | parse.F_ORIGIN_LL)) == 0 { return check.bad(m, parse.E_ENTRY, p) }
-        // interface: ids after the name must be Input/Output variables
+        // interface: Input and Output variables, from SPIR-V 1.4 on all variables the entry point uses
         let sl: usize = parse.str_len_words(m, p + 3, p + wc)
         var k: usize = p + 3 + sl
         while k < p + wc {
             let vid: u32 = parse.w32(m, k)
             if !check.is_id(m, vid) || !check.is_op(m, vid, spv.OP_VARIABLE) { return check.bad(m, parse.E_ENTRY, p) }
-            let sc: u32 = parse.w32(m, parse.def_pos(m, vid) + 3)
-            if sc != spv.SC_INPUT && sc != spv.SC_OUTPUT { return check.bad(m, parse.E_ENTRY, p) }
             k = k + 1
         }
         i = i + 1
@@ -58,21 +76,19 @@ fn check_entries(m: *mut parse.Module) -> u32 {
 
 // ------------------------------------------------------------------------------------------ function bodies
 
-fn is_terminator(op: u32) -> bool { return op >= 249 && op <= 255 }
-
 // ops allowed inside a block besides OpPhi / OpVariable / terminators / merges
 fn body_op_ok(op: u32) -> bool {
     if op == 0 || op == 1 || op == 8 || op == 317 { return true } // Nop, Undef, Line, NoLine
     if op == 77 || op == 78 || op == 84 || (op >= 143 && op <= 147) || (op >= 200 && op <= 205) || (op >= 207 && op <= 215) { return true }
-    if op == 12 || op == 57 || op == 61 || op == 62 || op == 65 || op == 66 { return true }
+    if op == 12 || op == 57 || (op >= 61 && op <= 63) || op == 65 || op == 66 || op == spv.OP_ARRAYLENGTH || op == spv.OP_COPYLOGICAL { return true }
     if op >= 79 && op <= 83 { return true }
-    if op == 86 || op == 87 || op == 88 { return true }
+    if op == 86 || images.is_read(op) || images.is_query(op) { return true }
     if op >= 109 && op <= 112 { return true }
     if op == 124 { return true }
     if op >= 126 && op <= 142 { return true }
-    if op == 148 || op == 154 || op == 155 || op == 156 || op == 157 { return true }
+    if (op >= 148 && op <= 152) || op == 154 || op == 155 || op == 156 || op == 157 { return true }
     if op >= 164 && op <= 191 { return true }
-    if op == 95 || op == 100 || (op >= 194 && op <= 199) { return true }
+    if op == 100 || (op >= 194 && op <= 199) { return true }
     return false
 }
 
@@ -131,8 +147,9 @@ fn check_function(m: *mut parse.Module, i0: usize, i1: usize, fseq: u32, lblfn: 
             i = i + 1
             continue
         }
+        if op == spv.OP_LINE || op == spv.OP_NOLINE { i = i + 1; continue }
         if !in_block { return check.bad(m, parse.E_BLOCK, pos) }
-        if op == spv.OP_LINE || op == spv.OP_NOLINE || op == spv.OP_NOP { i = i + 1; continue }
+        if op == spv.OP_NOP { i = i + 1; continue }
         // generic operand rule
         var k: usize = 1
         while k < wc {
@@ -190,7 +207,7 @@ fn check_function(m: *mut parse.Module, i0: usize, i1: usize, fseq: u32, lblfn: 
             i = i + 1
             continue
         }
-        if is_terminator(op) {
+        if parse.ends_block(op) {
             if op == spv.OP_BRANCH || op == spv.OP_BRANCHCONDITIONAL {
                 let t1: u32 = parse.w32(m, pos + 1)
                 if op == spv.OP_BRANCHCONDITIONAL {
@@ -215,12 +232,12 @@ fn check_function(m: *mut parse.Module, i0: usize, i1: usize, fseq: u32, lblfn: 
             if !check.is_type(m, t) && op != spv.OP_UNDEF { return check.bad(m, parse.E_TYPE, pos) }
             if op == spv.OP_UNDEF || op == spv.OP_EXTINST || op == spv.OP_FUNCTIONCALL || op == spv.OP_LOAD || op == spv.OP_STORE
                 || op == spv.OP_ACCESSCHAIN || op == spv.OP_INBOUNDSACCESSCHAIN || op == spv.OP_COMPOSITECONSTRUCT || op == spv.OP_COMPOSITEEXTRACT || op == spv.OP_COMPOSITEINSERT
-                || op == spv.OP_VECTORSHUFFLE || op == spv.OP_SAMPLEDIMAGE || op == spv.OP_IMAGESAMPLEIMPLICITLOD || op == spv.OP_IMAGESAMPLEEXPLICITLOD || op == spv.OP_IMAGEFETCH || op == spv.OP_IMAGE {
+                || op == spv.OP_VECTORSHUFFLE || op == spv.OP_SAMPLEDIMAGE || op == spv.OP_IMAGE || images.is_read(op) || images.is_query(op) {
                 if operands.special(m, pos, op, wc) != 0 { return (*m).err }
             } else {
                 if operands.plain(m, pos, op, wc) != 0 { return (*m).err }
             }
-        } else if op == spv.OP_STORE {
+        } else if op == spv.OP_STORE || op == spv.OP_COPYMEMORY {
             if operands.special(m, pos, op, wc) != 0 { return (*m).err }
         } else { return check.bad(m, parse.E_UNKNOWNOP, pos) }
         i = i + 1
@@ -243,7 +260,7 @@ fn validate(m: *mut parse.Module) -> u32 {
         if op == spv.OP_CAPABILITY {
             if seen_other { return check.bad(m, parse.E_ORDER, pos) }
             let c: u32 = parse.w32(m, pos + 1)
-            if c != spv.CAP_MATRIX && c != spv.CAP_SHADER && c != CAP_DERIVATIVE_CONTROL { return check.bad(m, parse.E_CAP, pos) }
+            if !is_known(c) { return check.bad(m, parse.E_CAP, pos) }
         }
         else {
             seen_other = true
@@ -255,9 +272,9 @@ fn validate(m: *mut parse.Module) -> u32 {
             else if op == spv.OP_LINE || op == spv.OP_NOLINE || op == spv.OP_MODULEPROCESSED { }
             else if op == spv.OP_SOURCECONTINUED || op == spv.OP_SOURCE || op == spv.OP_SOURCEEXTENSION || op == spv.OP_NAME
                 || op == spv.OP_MEMBERNAME || op == spv.OP_STRING || op == spv.OP_EXTENSION || op == spv.OP_EXTINSTIMPORT || op == spv.OP_ENTRYPOINT
-                || op == spv.OP_EXECUTIONMODE || op == spv.OP_DECORATE || op == spv.OP_MEMBERDECORATE {
+                || op == spv.OP_EXECUTIONMODE || op == spv.OP_DECORATE || op == spv.OP_MEMBERDECORATE
+                || op == spv.OP_DECORATEID || op == spv.OP_DECORATESTRING || op == spv.OP_MEMBERDECORATESTRING {
                 if stage != 0 && op != spv.OP_NAME && op != spv.OP_MEMBERNAME && op != spv.OP_STRING { return check.bad(m, parse.E_ORDER, pos) }
-                if op == spv.OP_EXTENSION { return check.bad(m, parse.E_UNSUPPORTED, pos) }
                 if op == spv.OP_EXTINSTIMPORT && (*m).glsl_id != parse.w32(m, pos + 1) { return check.bad(m, parse.E_UNSUPPORTED, pos) }
             }
             else if (op >= 19 && op <= 34) || (op >= 41 && op <= 52) || op == spv.OP_VARIABLE || op == spv.OP_UNDEF {

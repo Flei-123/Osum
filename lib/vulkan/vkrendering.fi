@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkrendering.fi -- drawing without a render pass object, and clearing attachments while drawing.
+import std.rt
+import vulkan.vkattach
+import vulkan.vkcmd
+
+export { vkCmdBeginRendering, vkCmdEndRendering, vkCmdClearAttachments }
+
+const ATTACHMENT_BYTES: u64 = 72 // VkRenderingAttachmentInfo
+const CLEAR_BYTES: u64 = 24 // VkClearAttachment and VkClearRect
+const RESUMING: u32 = 4
+
+// info: VkRenderingAttachmentInfo, 0 = none
+fn attach(cb: u64, place: usize, info: u64, resumed: bool) {
+    if info == 0 || rt.ld64(info, 2) == 0 { return }
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_ATTACH)
+    if r == 0 { return }
+    var load: u64 = 0
+    if !resumed { load = rt.ld32(info, 11) as u64 }
+    rt.st64(r, 1, place as u64 | (load << 32))
+    rt.st64(r, 2, rt.ld64(info, 2))
+    if place == vkattach.PLACE_STENCIL { rt.st32(r + 24, 0, rt.ld32(info, 14)) } else { rt.mem_copy(r + 24, info + 52, 16) }
+}
+
+#[export_c]
+fn vkCmdBeginRendering(cb: u64, info: u64) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_BEGIN_RENDERING)
+    if r == 0 { return }
+    rt.mem_copy(r + 8, info + 20, 16)
+    rt.st64(r, 3, rt.ld32(info, 9) as u64)
+    let resumed: bool = rt.ld32(info, 4) & RESUMING != 0
+    var i: u32 = 0
+    while i < rt.ld32(info, 11) {
+        attach(cb, i as usize, rt.ld64(info, 6) + (i as u64) * ATTACHMENT_BYTES, resumed)
+        i = i + 1
+    }
+    attach(cb, vkattach.PLACE_DEPTH, rt.ld64(info, 7), resumed)
+    attach(cb, vkattach.PLACE_STENCIL, rt.ld64(info, 8), resumed)
+}
+
+#[export_c]
+fn vkCmdEndRendering(cb: u64) { vkcmd.rec_new(cb, vkcmd.OP_END_RENDERING) }
+
+fn clear_one(cb: u64, what: u64, place: u64) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_CLEAR_ATT)
+    if r == 0 { return }
+    rt.mem_copy(r + 8, what, 24)
+    rt.mem_copy(r + 32, place, 24)
+}
+
+#[export_c]
+fn vkCmdClearAttachments(cb: u64, count: u32, attachments: u64, nrects: u32, rects: u64) {
+    var i: u32 = 0
+    while i < count * nrects {
+        clear_one(cb, attachments + (i / nrects) as u64 * CLEAR_BYTES, rects + (i % nrects) as u64 * CLEAR_BYTES)
+        i = i + 1
+    }
+}

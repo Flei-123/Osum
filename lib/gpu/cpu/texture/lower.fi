@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/lower.fi -- replaces the texture instructions of a shader by programs for the units that are bound.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.codec
+import gpu.cpu.state
+import gpu.cpu.texture.texel
+import gpu.cpu.texture.read
+
+export { Units, units_none, collect, find, instruction, whole }
+
+// pairs of image and sampler the shader uses
+struct Units {
+    first: u32, // record of the first one in the buffer; the shaders of a draw share it
+    n: usize,
+    image: [u32; 16],
+    sampler: [u32; 16],
+    unit: [state.Unit; 16],
+}
+
+fn units_none() -> Units { return Units { first: 0, n: 0, image: [0 as u32; 16], sampler: [0 as u32; 16], unit: [state.unit_new(); 16] } }
+
+// n = not there
+fn find(u: *mut Units, imm: u32) -> usize {
+    var k: usize = 0
+    while k < (*u).n && ((*u).image[k] != imm & 255 || (*u).sampler[k] != (imm >> 8) & 255) { k = k + 1 }
+    return k
+}
+
+// false = the shader needs more units than there are
+fn collect(p: *mut prog.Prog, u: *mut Units) -> bool {
+    var i: u32 = 0
+    while i < (*p).n {
+        if prog.ins_op(p, i) == op.OP_TEX {
+            let imm: u32 = prog.ins_imm(p, i)
+            let k: usize = find(u, imm)
+            if k == state.MAX_UNITS { return false }
+            if k == (*u).n {
+                (*u).image[k] = imm & 255
+                (*u).sampler[k] = (imm >> 8) & 255
+                (*u).n = k + 1
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn mapped(src: *mut prog.Prog, i: u32, k: u32, map: u64) -> u32 {
+    let v: u32 = prog.ins_arg(src, i, k)
+    if v == op.NONE { return op.NONE }
+    return rt.ld32(map, v as usize)
+}
+
+// instruction i of src is a texture read; map: value of src -> value of p
+fn instruction(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) {
+    let imm: u32 = prog.ins_imm(src, i)
+    let n: usize = find(u, imm)
+    var t: state.Unit = state.unit_new()
+    if n < (*u).n { t = (*u).unit[n] }
+    var c: texel.Call = texel.Call {
+        image: imm & 255, unit: (*u).first + n as u32, mode: prog.tex_mode(imm), offset: [prog.tex_offset(imm, 0), prog.tex_offset(imm, 1), prog.tex_offset(imm, 2)],
+        at: [mapped(src, i, 0, map), mapped(src, i, 1, map), mapped(src, i, 2, map), mapped(src, i + 1, 1, map)], lod: mapped(src, i, 3, map),
+        reference: mapped(src, i + 1, 0, map),
+    }
+    let r: codec.Color = read.read(p, &t, &c)
+    var k: usize = 0
+    while k < 4 {
+        rt.st32(map, (i as usize) + k, r.c[k])
+        k = k + 1
+    }
+}
+
+// For shaders that are not linked into a pixel program. The caller frees the result, also when it is marked as full.
+fn whole(src: *mut prog.Prog, u: *mut Units) -> prog.Prog {
+    var p: prog.Prog = prog.prog_like(src)
+    let bytes: usize = ((*src).n as usize + 4) * 4
+    let map: u64 = rt.heap_alloc(bytes)
+    if map == 0 {
+        p.full = true
+        return p
+    }
+    var i: u32 = 0
+    while i < (*src).n {
+        let code: u32 = prog.ins_op(src, i)
+        if code == op.OP_TEX { instruction(&p, src, i, u, map) }
+        else if code != op.OP_TEXC { rt.st32(map, i as usize, prog.copy_ins(&p, src, i, map)) }
+        i = i + 1
+    }
+    rt.heap_free(map, bytes)
+    return p
+}

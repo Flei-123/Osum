@@ -8,6 +8,7 @@ import std.rt
 import std.io
 import spirv.parse
 import spirv.validate
+import spirv.ir.specialize
 import spirv.ir.translate
 import gpu.ir.prog
 import gpu.ir.opt.optimize
@@ -79,11 +80,13 @@ fn next(seed: *mut u32) -> u32 {
 }
 
 // everything the driver does with a module; true = it came out as machine code
+// changes the words, as the driver does with its copy
 fn whole_way(code: u64, n: usize) -> bool {
+    specialize.apply(code, n, 0)
     var m: parse.Module = parse.module_zero()
     var p: prog.Prog = prog.prog_new()
     var ok: bool = parse.module_open(&m, code, n) == 0 && validate.validate(&m) == 0
-    if ok { ok = translate.translate(&m, translate.FRAGMENT, &p).code == 0 }
+    if ok { ok = translate.translate(&m, translate.FRAGMENT, 0, &p).code == 0 }
     if ok { ok = optimize.optimize(&p).code == 0 }
     if ok {
         var c: compile.Code = compile.compile(&p)
@@ -93,6 +96,14 @@ fn whole_way(code: u64, n: usize) -> bool {
     prog.prog_free(&p)
     parse.module_close(&m)
     return ok
+}
+
+fn copy_accepted(code: u64, n: usize) -> bool {
+    let copy: u64 = rt.heap_alloc(n * 4 + 16)
+    rt.mem_copy(copy, code, n * 4)
+    let fine: bool = whole_way(copy, n)
+    rt.heap_free(copy, n * 4 + 16)
+    return fine
 }
 
 // one word replaced, one bit flipped, a wrong instruction length, or cut off; returns the new length
@@ -158,7 +169,7 @@ fn test_file(path: u64, seed: u32) {
     let read: bool = rt.read_file(path, &b)
     let code: u64 = rt.buf_ptr(&b)
     let n: usize = rt.buf_len(&b) / 4
-    if !read || n < 6 || !whole_way(code, n) {
+    if !read || n < 6 || !copy_accepted(code, n) {
         check("a valid module is accepted", false)
         io.fmt_print(f"      {parse.err_name(val_words(code, n))}\n")
         return

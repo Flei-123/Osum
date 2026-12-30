@@ -9,10 +9,11 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpueu/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in random stages device triangles precision; do
+for t in random stages tiles device triangles precision; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -A4 '^error' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/stages" || rc=1
+"$T/tiles" || rc=1
 "$T/random" "${RANDOM_PROGRAMS:-3000}" 1 60 | tail -12 || rc=1
 "$T/random" 600 100000 200 | tail -12 || rc=1
 if tools/gpuref/run.sh "$T" true 2> "$T/skip"; then
@@ -48,11 +49,17 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant stages group compute.fi 's/\[4, 24, 28\]/[4, 20, 24]/' &
     mutant stages entry vertex.fi 's/send_pair(g, 2 + (n as u32)/send_pair(g, 1 + (n as u32)/' &
     wait
+    mutant random uniformword uniform.fi 's/^const COUNT_UP: u32 = 0x76543210/const COUNT_UP: u32 = 0x67543210/' &
+    mutant random uniformwritten uniform.fi 's/= !prog.writes_buffers((\*g).p)/= true/' &
+    mutant random flatplace pixel.fi 's/(slot \& 1) \* 16 + 12/(slot \& 1) * 16 + 8/' &
+    wait
     mutant random unsure lower.fi 's/(depth != 0 || returned)/returned/' &
     mutant random weights16 pixel.fi 's/weights + k \* 2 + 1/weights + 1/' &
     mutant random quads16 arith.fi 's/(\*x).first = quad \* 4/(*x).first = (quad % 2) * 4/' &
     mutant random span16 inst.fi 's/return (r.sub + (last + 1).*$/return 1/' &
     mutant random divide16 arith.fi 's/gen.eight(math(\(.*\)), k)$/math(\1)/' &
+    mutant tiles column ../gfx/tile.fi 's/^const COLUMN_BYTES: u64 = 512/const COLUMN_BYTES: u64 = 256/' &
+    mutant tiles bitorder ../gfx/tile.fi 's/((y \& 56) << 3) | ((x \& 56) << 6)/((x \& 56) << 3) | ((y \& 56) << 6)/' &
     mutant stages place16 pixel.fi 's/QUADS + k \* 8/QUADS/' &
     wait
 } > "$T/mutants"

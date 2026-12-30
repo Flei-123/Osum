@@ -14,6 +14,7 @@ import gpu.i915.trace
 import gpu.gfx.stream
 import gpu.gfx.base
 import gpu.gfx.surface
+import gpu.gfx.tile
 import gpu.gfx.program
 import gpu.gfx.draw.types
 import gpu.gfx.draw.pen
@@ -30,7 +31,9 @@ const PATIENCE: i64 = 5000000000 // ns
 const IMAGE_BYTES: u64 = 262144
 const CORNERS_AT: u64 = 262144
 const INDICES_AT: u64 = 327680
-const DATA_BYTES: u64 = 393216
+const DEPTH_AT: u64 = 393216
+const STENCIL_AT: u64 = 655360
+const DATA_BYTES: u64 = 720896
 const CORNERS_BYTES: u64 = 65536
 const INDEX_LEAD: u32 = 5 // unused indices in front
 
@@ -46,7 +49,10 @@ struct Rig {
     d: *mut device.Device,
     s: *mut stream.Stream,
     data: memory.Buffer,
+    tiles: u32, // how the picture lies in memory
+    rows: u64, // the finished picture for the comparison
     want: u64,
+    cleared: clear.Clear,
     vertex: [program.Program; 2], // pulled, fetched
     pixel: [program.Program; 2], // smooth, flat
     pixel_wide: [program.Program; 2], // the same for sixteen pixels
@@ -140,9 +146,12 @@ fn table(r: *mut Rig, p: *mut program.Program, scale: u32, target: u32) -> u32 {
 }
 
 fn image(r: *mut Rig) -> surface.Image {
-    return surface.Image {
-        at: (*r).data.at, width: scene.SIZE, height: scene.SIZE, pitch: scene.SIZE * 4, format: surface.RGBA8_UNORM, shared: false,
-    }
+    return surface.flat((*r).data.at, scene.SIZE, scene.SIZE, scene.SIZE * 4, (*r).tiles, surface.RGBA8_UNORM)
+}
+
+fn part_image(r: *mut Rig, at: u64, tiles: u32, bytes: u64) -> surface.Image {
+    let l: tile.Layout = tile.layout(tiles, (scene.SIZE as u64) * bytes, scene.SIZE as u64)
+    return surface.flat((*r).data.at + at, scene.SIZE, scene.SIZE, l.pitch, tiles, surface.RGBA8_UNORM)
 }
 
 fn target(r: *mut Rig) -> u32 {
@@ -160,8 +169,15 @@ fn clear_somewhere(r: *mut Rig, p: *mut pen.Pen) {
         share[c] = (color[c] as f32) / 255.0f
         c = c + 1
     }
-    var i: surface.Image = image(r)
-    clear.clear(p, &(*r).clearing, &i, area, share)
+    var x: clear.Clear = clear.clear_new(scene.SIZE, scene.SIZE, area)
+    x.color = image(r)
+    x.share = share
+    x.depth = part_image(r, DEPTH_AT, tile.Y, 4)
+    x.stencil = part_image(r, STENCIL_AT, tile.stencil_mode((*(*r).d).chip.gen), 1)
+    x.distance = (scene.below(&(*r).random, 257) as f32) / 256.0f
+    x.mark = scene.below(&(*r).random, 256)
+    (*r).cleared = x
+    clear.clear(p, &(*r).clearing, &x)
     scene.fill((*r).want, &area, color)
 }
 
@@ -182,10 +198,12 @@ fn add(r: *mut Rig, p: *mut pen.Pen, number: u32) {
     let vertex: *mut program.Program = &(*r).vertex[(!pulled) as usize]
     let pixel: *mut program.Program = &(*r).pixel[look.flat as usize]
     let start: u32 = number * PER_DRAW
+    var targets: [types.Target; 8] = types.targets_none()
+    targets[0].write_mask = 15
     var d: types.Draw = types.Draw {
-        vertex: vertex, pixel: pixel, pixel_wide: wide(r, look.flat, number), vertex_table: table(r, vertex, scale.offset, 0), pixel_table: table(r, pixel, 0, target(r)), fetch: &f,
-        topology: types.LIST, cull: look.cull, clockwise: look.clockwise, viewport: viewport, area: look.area, write_mask: 15, indexed: false,
-        indices: source(r, 0, 0, 0), count: PER_DRAW * 3, first: start * 3, base: 0, instances: 1, first_instance: 0,
+        vertex: vertex, pixel: pixel, pixel_wide: wide(r, look.flat, number), vertex_table: table(r, vertex, scale.offset, 0), pixel_table: table(r, pixel, 0, target(r)),
+        vertex_samplers: 0, pixel_samplers: 0, fetch: &f, topology: types.LIST, cull: look.cull, clockwise: look.clockwise, bias: types.bias_none(), counted: true, restart: false, viewport: viewport, area: look.area, target: targets, blend_constant: [0.0f; 4],
+        tests: types.tests_none(), indexed: false, indices: source(r, 0, 0, 0), count: PER_DRAW * 3, first: start * 3, base: 0, instances: 1, first_instance: 0,
     }
     if !pulled { attributes(r, &f, way == PER_INSTANCE) }
     if way == INDEXED { write_indices(r, &d, number) }
@@ -220,9 +238,12 @@ fn paint(r: *mut Rig, start: u32, count: u32, look: *mut scene.Look) {
 
 fn job(r: *mut Rig, picture: u32) -> bool {
     (*r).random = scene.Random { seed: seed_of(picture) }
+    (*r).tiles = tile.LINEAR
+    if picture % 2 == 0 { (*r).tiles = tile.Y }
     let ground: u32 = scene.below(&(*r).random, 0xFAFAFA)
     scene.reset((*r).want, ground)
     scene.reset((*r).data.map, ground)
+    rt.mem_set((*r).data.map + DEPTH_AT, 0 as u8, (DATA_BYTES - DEPTH_AT) as usize)
     if !stream.rewind((*r).s) { return false }
     var p: pen.Pen = pen.start((*r).s)
     clear_somewhere(r, &p)
@@ -232,7 +253,40 @@ fn job(r: *mut Rig, picture: u32) -> bool {
         k = k + 1
     }
     base.flush((*r).s)
-    return stream.submit((*r).s) && stream.wait((*r).s, PATIENCE)
+    if !stream.submit((*r).s) || !stream.wait((*r).s, PATIENCE) { return false }
+    fetch_rows(r)
+    return true
+}
+
+fn fetch_rows(r: *mut Rig) {
+    let row: u64 = (scene.SIZE as u64) * 4
+    var l: tile.Layout = tile.layout((*r).tiles, row, scene.SIZE as u64)
+    tile.copy(&l, (*r).data.map, tile.Part { x: 0, y: 0, w: row, h: scene.SIZE as u64 }, (*r).rows, row, false)
+}
+
+fn is_inside(a: *mut types.Area, x: i64, y: i64) -> bool { return x >= (*a).x0 && x <= (*a).x1 && y >= (*a).y0 && y <= (*a).y1 }
+
+// the first draw also cleared a part of a depth and of a stencil image, nobody else touched them
+fn extras_agree(r: *mut Rig) -> bool {
+    let size: u64 = scene.SIZE as u64
+    let c: *mut clear.Clear = &(*r).cleared
+    var depth: tile.Layout = tile.layout(tile.Y, size * 4, size)
+    var stencil: tile.Layout = tile.layout((*c).stencil.tiles, size, size)
+    let distance: u32 = rt.ld32((&(*c).distance) as u64, 0)
+    var i: u64 = 0
+    while i < size * size {
+        var word: u32 = 0
+        var mark: u8 = 0
+        tile.copy(&depth, (*r).data.map + DEPTH_AT, tile.Part { x: i % size * 4, y: i / size, w: 4, h: 1 }, (&word) as u64, 4, false)
+        tile.copy(&stencil, (*r).data.map + STENCIL_AT, tile.Part { x: i % size, y: i / size, w: 1, h: 1 }, (&mark) as u64, 1, false)
+        let inside: bool = is_inside(&(*c).area, (i % size) as i64, (i / size) as i64)
+        if (inside && (word != distance || mark as u32 != (*c).mark)) || (!inside && (word != 0 || mark != 0)) {
+            io.fmt_print(f"      x {i % size}, y {i / size}: depth {word:x}, stencil {mark as u32:x}, cleared to {distance:x}, {(*c).mark:x}\n")
+            return false
+        }
+        i = i + 1
+    }
+    return true
 }
 
 fn run(r: *mut Rig, start: u64) -> i32 {
@@ -245,9 +299,13 @@ fn run(r: *mut Rig, start: u64) -> i32 {
             io.fmt_print(f"FAIL  the GPU did not finish picture {i}\n")
             return 1
         }
-        let at: usize = scene.compare((*r).want, (*r).data.map, &checked)
+        let at: usize = scene.compare((*r).want, (*r).rows, &checked)
         if at < 65536 {
-            io.fmt_print(f"FAIL  picture {i}, x {at as u64 % 256}, y {at as u64 / 256}: want {rt.ld32((*r).want, at):x} got {rt.ld32((*r).data.map, at):x}\n")
+            io.fmt_print(f"FAIL  picture {i}, x {at as u64 % 256}, y {at as u64 / 256}: want {rt.ld32((*r).want, at):x} got {rt.ld32((*r).rows, at):x}\n")
+            return 1
+        }
+        if !extras_agree(r) {
+            io.fmt_print(f"FAIL  picture {i}: depth or stencil of the clear\n")
             return 1
         }
         i = i + 1
@@ -282,7 +340,8 @@ fn main(start: u64) -> i32 {
     var s: stream.Stream = stream.stream_new(&d)
     let generation: u32 = d.chip.gen
     var r: Rig = Rig {
-        d: &d, s: &s, data: memory.make(&d, DATA_BYTES, memory.DATA), want: rt.heap_alloc(IMAGE_BYTES as usize),
+        d: &d, s: &s, data: memory.make(&d, DATA_BYTES, memory.DATA), tiles: tile.LINEAR, rows: rt.heap_alloc(IMAGE_BYTES as usize),
+        want: rt.heap_alloc(IMAGE_BYTES as usize), cleared: clear.clear_new(1, 1, types.Area { x0: 0, y0: 0, x1: 0, y1: 0 }),
         vertex: [load(&code, paintshaders.vertex(generation, false)), load(&code, paintshaders.vertex(generation, true))],
         pixel: [load(&code, paintshaders.pixel(generation, false, 8)), load(&code, paintshaders.pixel(generation, true, 8))],
         pixel_wide: [load(&code, paintshaders.pixel(generation, false, 16)), load(&code, paintshaders.pixel(generation, true, 16))],

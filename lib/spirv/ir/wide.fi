@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/wide.fi -- integer operations with two results: the low word, and what did not fit into it.
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { is_wide, low, high }
+
+const OP_IADDCARRY: u32 = 149
+const OP_ISUBBORROW: u32 = 150
+const OP_UMULEXTENDED: u32 = 151
+const OP_SMULEXTENDED: u32 = 152
+
+fn is_wide(o: u32) -> bool { return o >= OP_IADDCARRY && o <= OP_SMULEXTENDED }
+
+fn low(p: *mut prog.Prog, o: u32, a: u32, b: u32) -> u32 {
+    if o == OP_IADDCARRY { return prog.bin(p, op.OP_IADD, a, b) }
+    if o == OP_ISUBBORROW { return prog.bin(p, op.OP_ISUB, a, b) }
+    return prog.bin(p, op.OP_IMUL, a, b)
+}
+
+fn high(p: *mut prog.Prog, o: u32, a: u32, b: u32) -> u32 {
+    if o == OP_IADDCARRY { return prog.un(p, op.OP_B2I, prog.bin(p, op.OP_ULT, prog.bin(p, op.OP_IADD, a, b), a)) }
+    if o == OP_ISUBBORROW { return prog.un(p, op.OP_B2I, prog.bin(p, op.OP_ULT, a, b)) }
+    let unsigned: u32 = high_product(p, a, b)
+    if o == OP_UMULEXTENDED { return unsigned }
+    // a negative factor read as unsigned is 2^32 too large, which adds the other factor to the high word
+    let less: u32 = prog.bin(p, op.OP_ISUB, unsigned, if_negative(p, a, b))
+    return prog.bin(p, op.OP_ISUB, less, if_negative(p, b, a))
+}
+
+fn if_negative(p: *mut prog.Prog, a: u32, v: u32) -> u32 {
+    let sign: u32 = prog.bin(p, op.OP_SAR, a, prog.iconst(p, 31))
+    return prog.bin(p, op.OP_AND, sign, v)
+}
+
+fn lower_half(p: *mut prog.Prog, v: u32) -> u32 { return prog.bin(p, op.OP_AND, v, prog.iconst(p, 0xFFFF)) }
+fn upper_half(p: *mut prog.Prog, v: u32) -> u32 { return prog.bin(p, op.OP_SHR, v, prog.iconst(p, 16)) }
+
+// long multiplication in halves; no sum in between can overflow
+fn high_product(p: *mut prog.Prog, a: u32, b: u32) -> u32 {
+    let a0: u32 = lower_half(p, a)
+    let a1: u32 = upper_half(p, a)
+    let b0: u32 = lower_half(p, b)
+    let b1: u32 = upper_half(p, b)
+    let carry: u32 = upper_half(p, prog.bin(p, op.OP_IMUL, a0, b0))
+    let first: u32 = prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_IMUL, a1, b0), carry)
+    let second: u32 = prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_IMUL, a0, b1), lower_half(p, first))
+    let top: u32 = prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_IMUL, a1, b1), upper_half(p, first))
+    return prog.bin(p, op.OP_IADD, top, upper_half(p, second))
+}

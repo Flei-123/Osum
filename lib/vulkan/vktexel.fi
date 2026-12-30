@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vktexel.fi -- buffer views: buffers that a shader reads like a row of pixels (texelFetch). To the renderer they are a picture with
+// one row.
+import std.rt
+import gpu.pixel.format
+import gpu.cpu.state
+import gpu.cpu.texture.unit
+import vulkan.vkobj
+import vulkan.vkres
+import vulkan.vkunit
+
+export { vkCreateBufferView, vkDestroyBufferView, reads, number_of, texels_of, count, record_of, unit_of }
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const VK_FORMAT_NOT_SUPPORTED: i32 = -11
+
+const BUFFER: usize = 0
+const OFFSET: usize = 1
+const BYTES: usize = 2
+const FORMAT: usize = 3
+
+fn reads(number: u32) -> bool {
+    var f: format.Format = format.of(number)
+    return format.is_picture(&f) && format.pixels_across(number) == 1 && !format.is_depth(number) && f.kind != format.SRGB
+}
+
+#[export_c]
+fn vkCreateBufferView(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    rt.st64(out, 0, 0 as u64)
+    let number: u32 = rt.ld32(info + 32, 0)
+    if !reads(number) { return VK_FORMAT_NOT_SUPPORTED }
+    let h: u64 = vkobj.obj_new(vkobj.K_BVIEW)
+    if h == 0 { return VK_OUT_OF_HOST_MEMORY }
+    vkobj.obj_set(h, vkobj.K_BVIEW, BUFFER, rt.ld64(info + 24, 0))
+    vkobj.obj_set(h, vkobj.K_BVIEW, OFFSET, rt.ld64(info + 40, 0))
+    vkobj.obj_set(h, vkobj.K_BVIEW, BYTES, rt.ld64(info + 48, 0))
+    vkobj.obj_set(h, vkobj.K_BVIEW, FORMAT, number as u64)
+    rt.st64(out, 0, h)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyBufferView(dev: u64, view: u64, alloc: u64) { vkobj.obj_free(view, vkobj.K_BVIEW) }
+
+fn number_of(view: u64) -> u32 { return vkobj.obj_get(view, vkobj.K_BVIEW, FORMAT) as u32 }
+
+// address 0: nothing is bound
+fn texels_of(view: u64) -> vkunit.Texels {
+    let part: vkres.Range = vkres.range(vkobj.obj_get(view, vkobj.K_BVIEW, BUFFER), vkobj.obj_get(view, vkobj.K_BVIEW, OFFSET), vkobj.obj_get(view, vkobj.K_BVIEW, BYTES))
+    return vkunit.Texels { at: part.at, bytes: part.bytes }
+}
+
+fn count(view: u64) -> u32 {
+    let t: vkunit.Texels = texels_of(view)
+    if t.at == 0 { return 0 }
+    return (t.bytes / (format.of(number_of(view)).bytes as u64)) as u32
+}
+
+fn record_of(view: u64) -> unit.Record {
+    var r: unit.Record = unit.record_new()
+    r.size[0] = [count(view), 1, 1, 0]
+    return r
+}
+
+fn unit_of(view: u64) -> state.Unit {
+    var t: state.Unit = state.unit_new()
+    t.bound = true
+    t.format = number_of(view)
+    return t
+}

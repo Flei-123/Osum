@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkindirect.fi -- draws whose numbers stand in a buffer.
+import std.rt
+import vulkan.vkcmd
+import vulkan.vkobj
+import vulkan.vkres
+import vulkan.intel.engine
+
+export { vkCmdDrawIndirect, vkCmdDrawIndexedIndirect, vkCmdDrawIndirectCount, vkCmdDrawIndexedIndirectCount, Commands, commands }
+
+const PLAIN_BYTES: u64 = 16
+const INDEXED_BYTES: u64 = 20
+
+struct Commands { at: u64, count: u64, stride: u64, indexed: bool }
+
+// record: buffer, offset, most draws and their stride, buffer with the count (0 = the most), its offset, indexed
+fn put(cb: u64, buffer: u64, offset: u64, most: u32, stride: u32, counter: u64, counter_offset: u64, indexed: bool) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_DRAW_INDIRECT)
+    if r == 0 { return }
+    let words: [u64; 6] = [buffer, offset, most as u64 | ((stride as u64) << 32), counter, counter_offset, indexed as u64]
+    rt.mem_copy(r + 8, (&words[0]) as u64, 48)
+}
+
+#[export_c]
+fn vkCmdDrawIndirect(cb: u64, buffer: u64, offset: u64, count: u32, stride: u32) { put(cb, buffer, offset, count, stride, 0, 0, false) }
+
+#[export_c]
+fn vkCmdDrawIndexedIndirect(cb: u64, buffer: u64, offset: u64, count: u32, stride: u32) { put(cb, buffer, offset, count, stride, 0, 0, true) }
+
+#[export_c]
+fn vkCmdDrawIndirectCount(cb: u64, buffer: u64, offset: u64, counter: u64, counter_offset: u64, most: u32, stride: u32) {
+    put(cb, buffer, offset, most, stride, counter, counter_offset, false)
+}
+
+#[export_c]
+fn vkCmdDrawIndexedIndirectCount(cb: u64, buffer: u64, offset: u64, counter: u64, counter_offset: u64, most: u32, stride: u32) {
+    put(cb, buffer, offset, most, stride, counter, counter_offset, true)
+}
+
+fn room(buffer: u64, offset: u64) -> u64 {
+    let size: u64 = vkobj.obj_get(buffer, vkobj.K_BUFFER, 2)
+    if vkres.buffer_at(buffer) == 0 || offset >= size { return 0 }
+    return size - offset
+}
+
+// as many as really stand in the buffer
+fn commands(rec: u64) -> Commands {
+    engine.finish() // the GPU may still be writing the numbers
+    let buffer: u64 = rt.ld64(rec, 1)
+    let offset: u64 = rt.ld64(rec, 2)
+    var r: Commands = Commands { at: vkres.buffer_at(buffer) + offset, count: rt.ld64(rec, 3) & 0xFFFFFFFF, stride: rt.ld64(rec, 3) >> 32, indexed: rt.ld64(rec, 6) != 0 }
+    let counter: u64 = rt.ld64(rec, 4)
+    if counter != 0 {
+        var said: u64 = 0
+        if room(counter, rt.ld64(rec, 5)) >= 4 { said = rt.ld32(vkres.buffer_at(counter) + rt.ld64(rec, 5), 0) as u64 }
+        if said < r.count { r.count = said }
+    }
+    var bytes: u64 = PLAIN_BYTES
+    if r.indexed { bytes = INDEXED_BYTES }
+    let left: u64 = room(buffer, offset)
+    while r.count != 0 && (r.count - 1) * r.stride + bytes > left { r.count = r.count - 1 }
+    return r
+}

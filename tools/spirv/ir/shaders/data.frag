@@ -36,6 +36,7 @@ void main() {
     check(v[x & 3] == ((x & 3) == 0 ? v.x : (x & 3) == 1 ? v.y : (x & 3) == 2 ? 1.0 : v.w));
     bvec3 b = lessThan(ivec3(x), ivec3(2, 4, 6));
     check(b[1] == (x < 4) && any(b) == (x < 6) && all(b) == (x < 2));
+    check(s.tail.length() == 128);
     s.tail[x] = x * 7;
     check(s.tail[x] == x * 7);
     done();

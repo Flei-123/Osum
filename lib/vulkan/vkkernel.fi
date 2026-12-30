@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkkernel.fi -- compute pipelines. Offsets are those of the 64-bit C structs of the Vulkan headers.
+import std.rt
+import gpu.ir.prog
+import gpu.gfx.program
+import vulkan.vklayout
+import vulkan.vkobj
+import vulkan.vkshader
+import vulkan.vktextured
+import vulkan.intel.kernels
+
+export { vkCreateComputePipelines, Kernel, kernel_of, free }
+
+const VK_SUCCESS: i32 = 0
+const VK_INITIALIZATION_FAILED: i32 = -3
+const INFO_BYTES: u64 = 96
+const STAGE: u64 = 24
+const FIELD: usize = 1 // of the pipeline object; field 0 is a graphics pipeline
+
+struct Kernel {
+    cpu: vktextured.Shader,
+    on_cpu: bool, // false = only the GPU can run it
+    gpu: program.Program,
+    on_gpu: bool,
+    local: [u32; 3],
+}
+
+fn kernel_of(pipeline: u64) -> *mut Kernel { return vkobj.obj_get(pipeline, vkobj.K_PIPELINE, FIELD) as *mut Kernel }
+
+fn free(k: *mut Kernel) {
+    if k as u64 == 0 { return }
+    if (*k).on_cpu { vktextured.close(&(*k).cpu) }
+    if (*k).on_gpu { kernels.free(&(*k).gpu) }
+    rt.heap_free(k as u64, size_of[Kernel]())
+}
+
+// 0 = nobody can run it
+fn build(stage: u64) -> u64 {
+    var source: prog.Prog = prog.prog_new()
+    var local: [u32; 3] = [0, 0, 0]
+    let at: u64 = rt.heap_alloc(size_of[Kernel]())
+    if at == 0 || !vkshader.translate_kernel(rt.ld64(stage + 24, 0), rt.ld64(stage + 40, 0), vklayout.table(rt.ld64(stage + 48, 0)), &source, &local) {
+        prog.prog_free(&source)
+        if at != 0 { rt.heap_free(at, size_of[Kernel]()) }
+        return 0
+    }
+    rt.mem_set(at, 0 as u8, size_of[Kernel]())
+    let k: *mut Kernel = at as *mut Kernel
+    (*k).local = local
+    (*k).on_gpu = kernels.build(&(*k).gpu, &source, &local)
+    (*k).on_cpu = vktextured.open(&(*k).cpu, source)
+    if !(*k).on_cpu { vktextured.close(&(*k).cpu) }
+    if (*k).on_gpu || (*k).on_cpu { return at }
+    free(k)
+    return 0
+}
+
+fn create(info: u64) -> u64 {
+    let k: u64 = build(info + STAGE)
+    if k == 0 { return 0 }
+    let h: u64 = vkobj.obj_new(vkobj.K_PIPELINE)
+    if h == 0 { free(k as *mut Kernel) } else { vkobj.obj_set(h, vkobj.K_PIPELINE, FIELD, k) }
+    return h
+}
+
+#[export_c]
+fn vkCreateComputePipelines(dev: u64, cache: u64, count: u32, infos: u64, alloc: u64, out: u64) -> i32 {
+    var rc: i32 = VK_SUCCESS
+    var i: u32 = 0
+    while i < count {
+        let h: u64 = create(infos + (i as u64) * INFO_BYTES)
+        rt.st64(out, i as usize, h)
+        if h == 0 { rc = VK_INITIALIZATION_FAILED }
+        i = i + 1
+    }
+    return rc
+}

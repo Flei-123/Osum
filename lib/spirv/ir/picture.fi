@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/picture.fi -- what shaders ask about the size of an image, and the level that fits to given gradients. The numbers come from
+// the hidden buffer SLOT_PICTURES, because only the driver knows them.
+
+import spirv.parse
+import spirv.images
+import spirv.ir.state
+import spirv.ir.mem
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.cpu.texture.cube
+
+export { translate, word, level_for, layer_at }
+
+const DIM_CUBE: u32 = 3
+const QUERY_SIZE_LOD: u32 = 103
+const QUERY_LEVELS: u32 = 106
+// words per picture
+const LAYERS: u32 = 2 // or the depth of a volume
+const LEVELS: u32 = 3
+
+// coordinate behind the last one of the picture, see prog.Texture
+fn layer_at(dim: u32) -> u32 {
+    if dim == DIM_CUBE { return 3 }
+    return 2
+}
+
+fn word(f: *mut state.Fe, slot: u32, k: u32) -> u32 {
+    return prog.ldbuf((*f).p, op.T_I, mem.SLOT_PICTURES, prog.iconst((*f).p, (slot * mem.PICTURE_WORDS + k) * 4))
+}
+
+fn at_level(f: *mut state.Fe, size: u32, level: u32) -> u32 {
+    if level == op.NONE { return size }
+    return prog.bin((*f).p, op.OP_UMAX, prog.bin((*f).p, op.OP_SHR, size, level), prog.iconst((*f).p, 1))
+}
+
+// OpImageQuerySize, OpImageQuerySizeLod, OpImageQueryLevels
+fn translate(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = parse.w32(m, pos + 2)
+    let image: u32 = parse.w32(m, pos + 3)
+    let slot: u32 = mem.handle(f, image).image
+    let t: images.Type = images.type_of(m, state.type_id(f, image))
+    if (*f).err != 0 { return }
+    if parse.op_at(m, pos) == QUERY_LEVELS {
+        state.set(f, id, 0, word(f, slot, LEVELS))
+        state.bind(f, id)
+        return
+    }
+    var level: u32 = op.NONE
+    if parse.op_at(m, pos) == QUERY_SIZE_LOD { level = state.get(f, parse.w32(m, pos + 4), 0) }
+    var c: u32 = 0
+    let n: u32 = state.leaves(f, state.type_id(f, id))
+    while c < n {
+        let is_layer: bool = t.arrayed && c + 1 == n
+        if is_layer { state.set(f, id, c, word(f, slot, LAYERS)) } else { state.set(f, id, c, at_level(f, word(f, slot, c), level)) }
+        c = c + 1
+    }
+    state.bind(f, id)
+}
+
+fn square(f: *mut state.Fe, slot: u32, step: *mut [u32; 3], n: u32) -> u32 {
+    let p: *mut prog.Prog = (*f).p
+    var sum: u32 = prog.fconst(p, 0.0f)
+    var c: u32 = 0
+    while c < n {
+        let texels: u32 = prog.bin(p, op.OP_FMUL, (*step)[c as usize], prog.un(p, op.OP_I2F, word(f, slot, c)))
+        sum = prog.tri(p, op.OP_FMAD, texels, texels, sum)
+        c = c + 1
+    }
+    return sum
+}
+
+// dx, dy: ids of the changes per pixel, one number per coordinate
+fn level_for(f: *mut state.Fe, t: *mut images.Type, x: *mut prog.Texture, dx: u32, dy: u32) -> u32 {
+    let p: *mut prog.Prog = (*f).p
+    let ids: [u32; 2] = [dx, dy]
+    var squares: [u32; 2] = [0; 2]
+    var k: usize = 0
+    while k < 2 {
+        var n: u32 = images.axes((*t).dim)
+        var step: [u32; 3] = [op.NONE; 3]
+        var c: u32 = 0
+        while c < n {
+            step[c as usize] = state.get(f, ids[k], c)
+            c = c + 1
+        }
+        if (*t).dim == DIM_CUBE {
+            var direction: [u32; 3] = [(*x).at[0], (*x).at[1], (*x).at[2]]
+            var hit: cube.Hit = cube.project(p, &direction)
+            let flat: [u32; 2] = cube.slopes(p, &hit, &step)
+            step = [flat[0], flat[1], op.NONE]
+            n = 2
+        }
+        squares[k] = square(f, (*x).image, &step, n)
+        k = k + 1
+    }
+    let longest: u32 = prog.un(p, op.OP_FLOG2, prog.bin(p, op.OP_FMAX, squares[0], squares[1]))
+    return prog.bin(p, op.OP_FMUL, longest, prog.fconst(p, 0.5f))
+}

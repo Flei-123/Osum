@@ -10,6 +10,8 @@ import gpu.ir.op
 import gpu.ir.prog
 import gpu.ir.eval
 import gpu.cpu.state
+import gpu.cpu.texture.lower
+import gpu.pixel.format
 import gpu.cpu.link
 import gpu.cpu.exec
 import gpu.cpu.setup
@@ -21,6 +23,7 @@ const UNTOUCHED: u32 = 0xA5A5A5A5
 const CELLS: usize = 7
 const POINTS: usize = 64 // (CELLS + 1) squared
 const TEST_LESS: u32 = 1
+const TEST_LESS_OR_EQUAL: u32 = 3
 const STENCIL_INCREMENT: u32 = 3
 const STENCIL_INVERT: u32 = 5
 
@@ -38,7 +41,7 @@ struct Scene {
     depth: u64,
     stencil: u64,
     linked: link.Linked,
-    units: link.Units,
+    units: lower.Units,
     shader: exec.Exec,
     memory: raster.Memory,
     table: u64,
@@ -92,8 +95,8 @@ fn counting_shader() -> prog.Prog {
 
 fn adding() -> state.Pixel {
     var s: state.Pixel = state.pixel_new()
-    s.color = state.FORMAT_RGBA8
-    s.blend = state.Blend { on: true, src: 1, dst: 1, op: 0, src_alpha: 1, dst_alpha: 1, op_alpha: 0 }
+    s.output[0].format = format.RGBA8_UNORM
+    s.output[0].blend = state.Blend { on: true, src: 1, dst: 1, op: 0, src_alpha: 1, dst_alpha: 1, op_alpha: 0 }
     return s
 }
 
@@ -126,13 +129,18 @@ fn scene_new(w: usize, h: usize, pixel: state.Pixel) -> *mut Scene {
 fn raster_of(s: *mut Scene) -> raster.Raster {
     let w: i64 = (*s).w as i64
     let h: i64 = (*s).h as i64
+    let row: u64 = ((*s).w as u64) * 4
+    var target: surface.Target = surface.target_new(w, h)
+    target.color[0] = surface.Attachment { at: inside((*s).color), pitch: row, format: format.RGBA8_UNORM }
+    target.depth = surface.Attachment { at: inside((*s).depth), pitch: row, format: format.D32_SFLOAT }
+    target.stencil = surface.Attachment { at: inside((*s).stencil), pitch: row / 4, format: format.S8_UINT }
     return raster.Raster {
-        target: surface.Target { color: inside((*s).color), depth: inside((*s).depth), stencil: inside((*s).stencil), w: w, h: h },
+        target: target,
         rect: raster.Rect { x0: 0, y0: 0, x1: w - 1, y1: h - 1 },
-        view: setup.View { x: 0.0, y: 0.0, w: w as f64, h: h as f64, near: 0.0, far: 1.0 },
-        cull: setup.Cull { front: false, back: false, clockwise: false },
+        view: setup.View { x: 0.0, y: 0.0, w: w as f64, h: h as f64, near: 0.0, far: 1.0, bias: setup.bias_none() },
+        cull: setup.Cull { front: false, back: false, clockwise: false, only_front: false },
         linked: &(*s).linked, shader: &(*s).shader, env: &(*s).env, m: &(*s).memory,
-        uses: [true, (*s).pixel.depth, (*s).pixel.stencil],
+        planes: surface.planes_of(&target, &(*s).pixel),
     }
 }
 
@@ -303,6 +311,28 @@ fn test_depth_range() {
     check("what lies behind the far plane is cut off", slope(s, 1.0f) == 20 * 30)
 }
 
+// a triangle over the whole picture on the far plane, into a depth buffer of 16 bits that is as far away everywhere
+fn test_depth_16() {
+    var p: state.Pixel = adding()
+    p.depth = true
+    p.depth_write = true
+    p.depth_format = format.D16_UNORM
+    p.depth_compare = TEST_LESS_OR_EQUAL
+    p.counts = true
+    let s: *mut Scene = scene_new(40, 30, p)
+    clear(s)
+    rt.mem_set(inside((*s).depth), 255 as u8, 40 * 30 * 2)
+    var r: raster.Raster = raster_of(s)
+    r.target.depth = surface.Attachment { at: inside((*s).depth), pitch: 80, format: format.D16_UNORM }
+    r.planes = surface.planes_of(&r.target, &(*s).pixel)
+    var v: [f32; 15] = [-9.0f, -9.0f, 1.0f, 1.0f, 0.0f, 9.0f, -9.0f, 1.0f, 1.0f, 0.0f, 0.0f, 9.0f, 1.0f, 1.0f, 0.0f]
+    let first: u64 = (&v[0]) as u64
+    var t: [u64; 3] = [first, first + 20, first + 40]
+    raster.triangle(&r, &t)
+    check("a depth buffer of 16 bits knows that 1 is 1", count_red(s, 1) == 40 * 30)
+    check("a program that counts says that it drew", raster.take_seen(&(*s).memory) && !raster.take_seen(&(*s).memory))
+}
+
 fn everything() -> state.Pixel {
     var s: state.Pixel = adding()
     s.depth = true
@@ -348,6 +378,7 @@ fn main() -> i32 {
     test_floor()
     test_scissor()
     test_depth_range()
+    test_depth_16()
     test_evaluator(64, 48)
     test_evaluator(293, 7)
     if failed == 0 { return 0 }

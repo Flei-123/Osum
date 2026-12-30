@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/texel.fi -- one texel: its address, its color, the border around the picture, and the depth comparison.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.format
+import gpu.pixel.codec
+import gpu.cpu.state
+import gpu.cpu.depthstencil
+import gpu.cpu.texture.unit
+
+export { Call, Spot, read, nothing, ordered }
+
+const ZERO: u32 = 4 // in Unit.order
+const ONE: u32 = 5
+
+struct Call {
+    image: u32, // buffer slot
+    unit: u32,
+    mode: u32, // prog.TEX_*
+    offset: [i32; 3],
+    at: [u32; 4],
+    lod: u32,
+    reference: u32,
+}
+
+struct Spot { x: u32, y: u32, slice: u32, inside: u32 } // inside: condition, NONE = always
+
+fn nothing(p: *mut prog.Prog) -> codec.Color {
+    let zero: u32 = prog.fconst(p, 0.0f)
+    return codec.Color { c: [zero, zero, zero, prog.fconst(p, 1.0f)] }
+}
+
+fn times(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_IMUL, a, b) }
+fn plus(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_IADD, a, b) }
+
+fn address(p: *mut prog.Prog, c: *mut Call, l: *mut unit.Level, s: *mut Spot, bytes: u32) -> u32 {
+    let row: u32 = plus(p, times(p, (*s).y, unit.whole(p, (*c).unit, unit.ROW_BYTES)), times(p, (*s).x, prog.iconst(p, bytes)))
+    let at: u32 = plus(p, (*l).first, row)
+    if (*s).slice == op.NONE { return at }
+    return plus(p, at, times(p, (*s).slice, unit.whole(p, (*c).unit, unit.SLICE_BYTES)))
+}
+
+// memory is read in words of 32 bits
+fn load(p: *mut prog.Prog, slot: u32, bytes: u32, at: u32) -> codec.Raw {
+    var r: codec.Raw = codec.Raw { w: [op.NONE; 4] }
+    if bytes < 4 {
+        let word: u32 = prog.ldbuf(p, op.T_I, slot, prog.bin(p, op.OP_AND, at, prog.iconst(p, 0xFFFFFFFC)))
+        let bits: u32 = prog.bin(p, op.OP_SHL, prog.bin(p, op.OP_AND, at, prog.iconst(p, 3)), prog.iconst(p, 3))
+        r.w[0] = prog.bin(p, op.OP_SHR, word, bits)
+        return r
+    }
+    var i: u32 = 0
+    while i < bytes / 4 {
+        r.w[i as usize] = prog.ldbuf(p, op.T_I, slot, plus(p, at, prog.iconst(p, i * 4)))
+        i = i + 1
+    }
+    return r
+}
+
+fn compared(p: *mut prog.Prog, t: *mut state.Unit, f: *mut format.Format, reference: u32, depth: u32) -> u32 {
+    let passes: u32 = depthstencil.compare_float(p, (*t).compare, codec.clamp(p, f, reference), depth)
+    return prog.sel(p, passes, prog.fconst(p, 1.0f), prog.fconst(p, 0.0f))
+}
+
+// the border replaces only components the format has
+fn framed(p: *mut prog.Prog, t: *mut state.Unit, f: *mut format.Format, inside: u32, v: *mut codec.Color) -> codec.Color {
+    var r: codec.Color = *v
+    var k: usize = 0
+    while k < 4 && inside != op.NONE {
+        let edge: u32 = prog.emit(p, op.OP_CONST, op.T_F, op.NONE, op.NONE, (*t).border[k])
+        if format.has(f, k) { r.c[k] = prog.sel(p, inside, r.c[k], edge) }
+        k = k + 1
+    }
+    return r
+}
+
+fn read(p: *mut prog.Prog, t: *mut state.Unit, c: *mut Call, l: *mut unit.Level, s: *mut Spot) -> codec.Color {
+    var f: format.Format = format.of((*t).format)
+    var raw: codec.Raw = load(p, (*c).image, f.bytes, address(p, c, l, s, f.bytes))
+    var v: codec.Color = codec.decode(p, &f, &raw)
+    v = framed(p, t, &f, (*s).inside, &v)
+    if (*c).reference != op.NONE { v.c[0] = compared(p, t, &f, (*c).reference, v.c[0]) }
+    return v
+}
+
+// component k as the view wants it
+fn ordered(p: *mut prog.Prog, t: *mut state.Unit, v: *mut codec.Color, k: u32) -> u32 {
+    let from: u32 = ((*t).order >> (k * 4)) & 15
+    if from < ZERO { return (*v).c[from as usize] }
+    if from == ZERO { return prog.fconst(p, 0.0f) }
+    if from == ONE && format.is_integer((*t).format) { return prog.emit(p, op.OP_CONST, op.T_F, op.NONE, op.NONE, 1) }
+    return prog.fconst(p, 1.0f)
+}

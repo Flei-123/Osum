@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
+# tools/mesa/deqp-build.sh OUT [gl|vk] -- builds the conformance tests of Khronos for musl: OpenGL ES 2 and 3, or Vulkan.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=tools/mesa
 OUT=${1:?output directory}
+API=${2:-gl}
 SOURCES=${MESA_SOURCES:-/root/fremdquellen}
 CTS_TAG=vulkan-cts-1.4.7.1
 CTS_COMMIT=0d18b347943e5e843529a05c95220e27fe30c538
@@ -23,9 +25,9 @@ install -m 644 "$HERE/glprobe.c" "$W/root/build/glprobe.c"
 install -m 644 "$HERE/fbprobe.c" "$W/root/build/fbprobe.c"
 bwrap --bind "$W/root" / --dev /dev --proc /proc --unshare-pid --die-with-parent \
     --setenv HOME /root --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin --chdir /build \
-    /bin/sh /build/inner.sh "$CTS_TAG" "$CTS_COMMIT" "${DEQP_JOBS:-8}" || fail "inner build failed"
+    /bin/sh /build/inner.sh "$CTS_TAG" "$CTS_COMMIT" "${DEQP_JOBS:-8}" "$API" || fail "inner build failed"
 rm -rf "$OUT/deqp" && mkdir -p "$OUT/deqp"
 cp "$W/root/build/out/"* "$OUT/deqp/" 2>/dev/null
-cp -r "$W/root/build/out/gles2" "$W/root/build/out/gles3" "$OUT/deqp/" || fail "data directories missing"
+for data in "$W"/root/build/out/*/; do cp -r "$data" "$OUT/deqp/" || fail "data directories missing"; done
 printf 'cts %s commit %s\nrootfs %s sha256 %s\n' "$CTS_TAG" "$CTS_COMMIT" "$ROOTFS" "$ROOTFS_SHA256" > "$OUT/deqp/SOURCES.txt"
 echo "DEQPBUILD: $OUT/deqp"

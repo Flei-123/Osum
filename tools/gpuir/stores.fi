@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpuir/stores.fi -- small programs with one trap each that random programs hardly ever set: what a variable holds and for how long.
+
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.verify
+import gpu.ir.eval
+import gpu.ir.opt.dead
+import gpu.ir.opt.optimize
+import gpu.ir.x86.compile
+
+const LANES: usize = 8
+const SLOTS: usize = 2
+const LONG_BRANCH: u32 = 8
+
+struct Run { inputs: [u32; 16], outputs: [u32; 16] }
+
+fn environment(r: *mut Run) -> eval.Env {
+    var k: usize = 0
+    while k < LANES {
+        (*r).inputs[k] = k as u32
+        (*r).inputs[LANES + k] = (k as u32) & 1
+        k = k + 1
+    }
+    return eval.env_new((&(*r).inputs[0]) as u64, (&(*r).outputs[0]) as u64)
+}
+
+fn blank() -> Run { return Run { inputs: [0 as u32; 16], outputs: [0xEEEEEEEE; 16] } }
+
+fn reference(p: *mut prog.Prog) -> Run {
+    var r: Run = blank()
+    var e: eval.Env = environment(&r)
+    if verify.verify(p).code != 0 || eval.run(p, &e, 255) != 0 { r.outputs[0] = 0xDEAD }
+    return r
+}
+
+fn native(p: *mut prog.Prog) -> Run {
+    var r: Run = blank()
+    var e: eval.Env = environment(&r)
+    var c: compile.Code = compile.compile(p)
+    if c.entry == 0 { return r }
+    let mem: u64 = rt.heap_alloc(c.work + 32)
+    compile.run(&c, &e, 255, (mem + 31) & ~(31 as u64))
+    rt.heap_free(mem, c.work + 32)
+    compile.release(&c)
+    return r
+}
+
+fn same(name: str, want: Run, got: Run) -> bool {
+    var k: usize = 0
+    while k < LANES * SLOTS {
+        if want.outputs[k] != got.outputs[k] {
+            io.fmt_print(f"FAIL  {name}: output {(k / LANES) as u64} lane {(k % LANES) as u64} is {got.outputs[k]}, not {want.outputs[k]}\n")
+            return false
+        }
+        k = k + 1
+    }
+    io.fmt_print(f"OK    {name}\n")
+    return true
+}
+
+fn drop_dead(p: *mut prog.Prog) -> prog.Prog {
+    let map: u64 = rt.heap_alloc(((*p).n as usize) * 4)
+    var out: prog.Prog = prog.prog_like(p)
+    dead.run(&out, p, map)
+    rt.heap_free(map, ((*p).n as usize) * 4)
+    return out
+}
+
+// Every lane leaves in another round and keeps what it found, while the last one goes on for a while and uses registers for other things. The
+// branch is long enough to be skipped then, so nothing computes the lost values once more by accident.
+fn leave_one_by_one() -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let lane: u32 = prog.ldin(&p, op.T_I, 0)
+    let round: u32 = prog.var_new(&p, op.T_I)
+    let found: u32 = prog.var_new(&p, op.T_I)
+    let one: u32 = prog.iconst(&p, 1)
+    prog.ctl(&p, op.OP_LOOP)
+    let i: u32 = prog.vget(&p, round)
+    let a: u32 = prog.bin(&p, op.OP_IMUL, i, prog.iconst(&p, 1000))
+    let b: u32 = prog.bin(&p, op.OP_IADD, a, lane)
+    let c: u32 = prog.bin(&p, op.OP_XOR, b, a)
+    let not_last: u32 = prog.bin(&p, op.OP_INE, lane, prog.iconst(&p, 7))
+    prog.begin_if(&p, prog.bin(&p, op.OP_BAND, prog.bin(&p, op.OP_IEQ, i, lane), not_last))
+    var sum: u32 = prog.bin(&p, op.OP_IADD, c, b)
+    var k: u32 = 0
+    while k < LONG_BRANCH {
+        sum = prog.bin(&p, op.OP_IADD, prog.bin(&p, op.OP_IMUL, sum, sum), one)
+        k = k + 1
+    }
+    prog.vset(&p, found, sum)
+    prog.ctl(&p, op.OP_BREAK)
+    prog.ctl(&p, op.OP_ENDIF)
+    prog.begin_if(&p, prog.bin(&p, op.OP_IEQ, i, prog.iconst(&p, 20)))
+    prog.vset(&p, found, lane)
+    prog.ctl(&p, op.OP_BREAK)
+    prog.ctl(&p, op.OP_ENDIF)
+    prog.ctl(&p, op.OP_CONTINUING)
+    prog.vset(&p, round, prog.bin(&p, op.OP_IADD, prog.vget(&p, round), one))
+    prog.ctl(&p, op.OP_ENDLOOP)
+    prog.stout(&p, 0, prog.vget(&p, found))
+    prog.stout(&p, 1, prog.vget(&p, round))
+    let fine: bool = same("lanes that left a loop keep their variables", reference(&p), native(&p))
+    prog.prog_free(&p)
+    return fine
+}
+
+fn read_between_stores() -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let lane: u32 = prog.ldin(&p, op.T_I, 0)
+    let v: u32 = prog.var_new(&p, op.T_I)
+    prog.vset(&p, v, lane)
+    let first: u32 = prog.vget(&p, v)
+    prog.vset(&p, v, prog.bin(&p, op.OP_IADD, lane, prog.iconst(&p, 100)))
+    prog.stout(&p, 0, first)
+    prog.stout(&p, 1, prog.vget(&p, v))
+    var less: prog.Prog = drop_dead(&p)
+    let fine: bool = same("a store that is read before the next one stays", reference(&p), reference(&less))
+    prog.prog_free(&less)
+    prog.prog_free(&p)
+    return fine
+}
+
+fn overwritten_store() -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let lane: u32 = prog.ldin(&p, op.T_I, 0)
+    let v: u32 = prog.var_new(&p, op.T_I)
+    prog.vset(&p, v, lane)
+    prog.vset(&p, v, prog.bin(&p, op.OP_IADD, lane, prog.iconst(&p, 100)))
+    prog.stout(&p, 0, prog.vget(&p, v))
+    prog.stout(&p, 1, lane)
+    var less: prog.Prog = drop_dead(&p)
+    let gone: bool = less.n + 1 == p.n
+    if !gone { io.print("FAIL  a store that is overwritten is still there\n") }
+    let fine: bool = same("a store that is overwritten goes away", reference(&p), reference(&less))
+    prog.prog_free(&less)
+    prog.prog_free(&p)
+    return fine && gone
+}
+
+// SEL inside of SEL with the same condition, on either side
+fn nested_choices() -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let lane: u32 = prog.ldin(&p, op.T_I, 0)
+    let yes: u32 = prog.bin(&p, op.OP_INE, prog.ldin(&p, op.T_I, 1), prog.iconst(&p, 0))
+    let x: u32 = prog.bin(&p, op.OP_IADD, lane, prog.iconst(&p, 10))
+    let y: u32 = prog.bin(&p, op.OP_IADD, lane, prog.iconst(&p, 20))
+    let z: u32 = prog.bin(&p, op.OP_IADD, lane, prog.iconst(&p, 30))
+    prog.stout(&p, 0, prog.sel(&p, yes, x, prog.sel(&p, yes, y, z)))
+    prog.stout(&p, 1, prog.sel(&p, yes, prog.sel(&p, yes, x, y), z))
+    let want: Run = reference(&p)
+    optimize.optimize(&p)
+    var choices: u32 = 0
+    var i: u32 = 0
+    while i < p.n {
+        if prog.ins_op(&p, i) == op.OP_SEL { choices = choices + 1 }
+        i = i + 1
+    }
+    if choices != 1 { io.fmt_print(f"FAIL  {choices} choices left, one is enough\n") }
+    let fine: bool = same("a choice inside of the same choice", want, reference(&p))
+    prog.prog_free(&p)
+    return fine && choices == 1
+}
+
+fn main(start: u64) -> i32 {
+    var fine: bool = leave_one_by_one()
+    fine = read_between_stores() && fine
+    fine = overwritten_store() && fine
+    fine = nested_choices() && fine
+    if fine { return 0 }
+    return 1
+}

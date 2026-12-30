@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkattribute.fi -- one vertex attribute on the CPU: its bytes -> four numbers per vertex.
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.pixel.format
+import gpu.pixel.codec
+import gpu.cpu.exec
+
+export { Loader, open, close, load, reads, MISSING }
+
+const MISSING: u64 = 0 // address of a vertex behind the end of its buffer
+const ONE: u32 = 0x3F800000
+const COMPONENTS: usize = 4
+const SMALLEST_BITS: u32 = 8
+
+struct Loader {
+    bytes: u32,
+    plain: usize, // components of 32 bits, which need no program; 0 = the program is there
+    one: u32, // what a missing last component reads
+    code: exec.Exec,
+}
+
+fn is_plain(f: *mut format.Format) -> bool { return (*f).bits[0] == 32 }
+
+// The kinds with scaled whole numbers are optional; the hardware cannot fetch colors of less than eight bits.
+fn reads(number: u32) -> bool {
+    let f: format.Format = format.of(number)
+    return f.bytes != 0 && f.hardware != format.NO_HARDWARE && f.kind <= format.FLOAT && f.bits[0] >= SMALLEST_BITS && !f.swapped && !format.is_depth(number)
+}
+
+fn open(a: *mut Loader, number: u32) -> bool {
+    var f: format.Format = format.of(number)
+    *a = Loader { bytes: f.bytes, plain: 0, one: ONE, code: exec.nothing() }
+    if !reads(number) { return false }
+    if format.is_integer(number) { (*a).one = 1 }
+    if is_plain(&f) {
+        (*a).plain = (f.bytes / 4) as usize
+        return true
+    }
+    var p: prog.Prog = prog.prog_new()
+    var raw: codec.Raw = codec.Raw { w: [op.NONE; 4] }
+    var k: usize = 0
+    while k < codec.words(&f) as usize {
+        raw.w[k] = prog.ldin(&p, op.T_I, k as u32)
+        k = k + 1
+    }
+    let c: codec.Color = codec.decode(&p, &f, &raw)
+    k = 0
+    while k < COMPONENTS {
+        prog.stout(&p, k as u32, c.c[k])
+        k = k + 1
+    }
+    return exec.build(&(*a).code, p)
+}
+
+fn close(a: *mut Loader) { exec.free(&(*a).code) }
+
+// at: an address per vertex. to: components of eight vertices each; those of missing vertices read (0, 0, 0, 1).
+fn load(a: *mut Loader, at: *mut [u64; 8], to: u64) {
+    var raw: [u32; 32] = [0; 32]
+    var l: usize = 0
+    while l < eval.LANES {
+        var pixel: [u32; 4] = [0; 4]
+        if (*a).plain != 0 { pixel[3] = (*a).one }
+        if (*at)[l] != MISSING { rt.mem_copy((&pixel[0]) as u64, (*at)[l], (*a).bytes as usize) }
+        var k: usize = 0
+        while k < COMPONENTS {
+            raw[k * eval.LANES + l] = pixel[k]
+            k = k + 1
+        }
+        l = l + 1
+    }
+    if (*a).plain != 0 {
+        rt.mem_copy(to, (&raw[0]) as u64, 128)
+        return
+    }
+    var env: eval.Env = eval.env_new((&raw[0]) as u64, to)
+    exec.run(&(*a).code, &env, exec.ALL_LANES)
+}

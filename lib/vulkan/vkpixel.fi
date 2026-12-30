@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkpixel.fi -- single pixels: a color as an application gives it -> the bytes an image stores, and rectangles full of them.
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.pixel.format
+import gpu.pixel.codec
+import vulkan.vkimage
+
+export { Pixel, encode, fill }
+
+const LANES: usize = 8
+
+struct Pixel { word: [u32; 4] }
+
+// color: four floats, or whole numbers for integer formats
+fn encode(number: u32, color: *mut [u32; 4]) -> Pixel {
+    var f: format.Format = format.of(number)
+    var p: prog.Prog = prog.prog_new()
+    var c: codec.Color = codec.Color { c: [0 as u32; 4] }
+    var k: usize = 0
+    while k < 4 {
+        c.c[k] = codec.clamp(&p, &f, prog.ldin(&p, op.T_F, k as u32))
+        k = k + 1
+    }
+    let raw: codec.Raw = codec.encode(&p, &f, &c)
+    k = 0
+    while k < codec.words(&f) as usize {
+        prog.stout(&p, k as u32, raw.w[k])
+        k = k + 1
+    }
+    var lanes: [u32; 32] = [0 as u32; 32]
+    var out: [u32; 32] = [0 as u32; 32]
+    k = 0
+    while k < 4 {
+        lanes[k * LANES] = (*color)[k]
+        k = k + 1
+    }
+    var env: eval.Env = eval.env_new((&lanes[0]) as u64, (&out[0]) as u64)
+    eval.run(&p, &env, 1)
+    prog.prog_free(&p)
+    return Pixel { word: [out[0], out[LANES], out[2 * LANES], out[3 * LANES]] }
+}
+
+fn copy_pixel(to: u64, x: *mut Pixel, bytes: u64) {
+    if bytes == 1 { rt.st8(to, 0, ((*x).word[0] & 255) as u8) }
+    else if bytes == 2 { rt.st16(to, 0, ((*x).word[0] & 0xFFFF) as u16) }
+    else { rt.mem_copy(to, (&(*x).word[0]) as u64, bytes as usize) }
+}
+
+// row: one pixel after the other
+fn fill_row(row: u64, x: *mut Pixel, n: u64, bytes: u64) {
+    copy_pixel(row, x, bytes)
+    var done: u64 = 1
+    while done < n {
+        var more: u64 = done
+        if more > n - done { more = n - done }
+        rt.mem_copy(row + done * bytes, row, (more * bytes) as usize)
+        done = done + more
+    }
+}
+
+fn fill(image: u64, part: *mut vkimage.Part, x: *mut Pixel) {
+    let bytes: u64 = vkimage.bytes_per_unit(image)
+    let size: usize = ((*part).w as u64 * bytes) as usize
+    if size == 0 || (*part).h == 0 { return }
+    let row: u64 = rt.heap_alloc(size)
+    if row == 0 { return }
+    fill_row(row, x, (*part).w as u64, bytes)
+    vkimage.transfer(image, part, row, 0, true) // the same row again and again
+    rt.heap_free(row, size)
+}

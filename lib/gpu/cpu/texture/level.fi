@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/texture/level.fi -- which levels of a texture a read uses: how fast the coordinates change from pixel to pixel, then the
+// shifts and limits of the sampler.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.cpu.state
+import gpu.cpu.texture.unit
+import gpu.cpu.texture.texel
+import gpu.cpu.texture.cube
+
+export { Choice, choose, query, matters, needs_derivatives }
+
+struct Choice {
+    level: [u32; 2], // numbers, NONE = the first one
+    weight: u32, // of the second one
+    shrinks: u32, // condition: more than one texel per pixel
+}
+
+// does the size of the picture on the screen count at all?
+fn matters(t: *mut state.Unit) -> bool { return (*t).levels || (*t).mag_linear != (*t).min_linear }
+
+fn needs_derivatives(t: *mut state.Unit, mode: u32) -> bool { return (*t).bound && (mode == prog.TEX_QUERY || (matters(t) && mode <= prog.TEX_BIAS)) }
+
+fn mul(p: *mut prog.Prog, a: u32, b: u32) -> u32 { return prog.bin(p, op.OP_FMUL, a, b) }
+
+// square of the length in texels of one step on the screen
+fn square(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, h: *mut cube.Hit, first: *mut unit.Level, code: u32) -> u32 {
+    var step: [u32; 3] = [op.NONE; 3]
+    var n: usize = 2
+    if (*t).kind != state.KIND_2D { n = 3 }
+    var k: usize = 0
+    while k < n {
+        step[k] = prog.un(p, code, (*c).at[k])
+        k = k + 1
+    }
+    if (*t).kind == state.KIND_CUBE {
+        let flat: [u32; 2] = cube.slopes(p, h, &step)
+        step = [flat[0], flat[1], op.NONE]
+        n = 2
+    }
+    var sum: u32 = op.NONE
+    k = 0
+    while k < n {
+        let texels: u32 = mul(p, step[k], prog.un(p, op.OP_I2F, (*first).size[k]))
+        if sum == op.NONE { sum = mul(p, texels, texels) } else { sum = prog.tri(p, op.OP_FMAD, texels, texels, sum) }
+        k = k + 1
+    }
+    return sum
+}
+
+fn steepest(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, h: *mut cube.Hit) -> u32 {
+    var first: unit.Level = unit.level(p, (*c).unit, op.NONE)
+    return prog.bin(p, op.OP_FMAX, square(p, t, c, h, &first, op.OP_DDX), square(p, t, c, h, &first, op.OP_DDY))
+}
+
+fn limited(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, lod: u32) -> u32 {
+    if !(*t).limited { return lod }
+    let moved: u32 = prog.bin(p, op.OP_FADD, lod, unit.number(p, (*c).unit, unit.BIAS))
+    return prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, moved, unit.number(p, (*c).unit, unit.LOWEST)), unit.number(p, (*c).unit, unit.HIGHEST))
+}
+
+fn inside(p: *mut prog.Prog, c: *mut texel.Call, number: u32) -> u32 {
+    let last: u32 = prog.bin(p, op.OP_ISUB, unit.whole(p, (*c).unit, unit.LEVELS), prog.iconst(p, 1))
+    return prog.bin(p, op.OP_SMAX, prog.bin(p, op.OP_SMIN, number, last), prog.iconst(p, 0))
+}
+
+fn levels_for(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, lod: u32) -> Choice {
+    var r: Choice = Choice { level: [op.NONE; 2], weight: op.NONE, shrinks: prog.bin(p, op.OP_FLT, prog.fconst(p, 0.0f), lod) }
+    if !(*t).levels { return r }
+    let highest: u32 = prog.un(p, op.OP_I2F, prog.bin(p, op.OP_ISUB, unit.whole(p, (*c).unit, unit.LEVELS), prog.iconst(p, 1)))
+    let level: u32 = prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, lod, prog.fconst(p, 0.0f)), highest)
+    if !(*t).between_levels {
+        r.level[0] = inside(p, c, prog.un(p, op.OP_F2I, nearest(p, level)))
+        return r
+    }
+    let low: u32 = prog.un(p, op.OP_FFLOOR, level)
+    r.level[0] = inside(p, c, prog.un(p, op.OP_F2I, low))
+    r.level[1] = inside(p, c, prog.bin(p, op.OP_IADD, r.level[0], prog.iconst(p, 1)))
+    r.weight = prog.bin(p, op.OP_FSUB, level, low)
+    return r
+}
+
+fn half_log(p: *mut prog.Prog, square_steps: u32) -> u32 { return mul(p, prog.un(p, op.OP_FLOG2, square_steps), prog.fconst(p, 0.5f)) }
+
+// the level a read would use, and the level of detail before the sampler limits it
+fn query(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, h: *mut cube.Hit) -> [u32; 2] {
+    var lod: u32 = half_log(p, steepest(p, t, c, h))
+    var used: u32 = limited(p, t, c, lod)
+    if (*t).limited { lod = prog.bin(p, op.OP_FADD, lod, unit.number(p, (*c).unit, unit.BIAS)) }
+    let highest: u32 = prog.un(p, op.OP_I2F, prog.bin(p, op.OP_ISUB, unit.whole(p, (*c).unit, unit.LEVELS), prog.iconst(p, 1)))
+    used = prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, used, prog.fconst(p, 0.0f)), highest)
+    if !(*t).between_levels { used = nearest(p, used) }
+    return [used, lod]
+}
+
+// exactly in the middle the larger picture wins
+fn nearest(p: *mut prog.Prog, level: u32) -> u32 { return prog.un(p, op.OP_FCEIL, prog.bin(p, op.OP_FSUB, level, prog.fconst(p, 0.5f))) }
+
+// h: only for cubes
+fn choose(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, h: *mut cube.Hit) -> Choice {
+    if (*c).mode == prog.TEX_LOD { return levels_for(p, t, c, limited(p, t, c, (*c).lod)) }
+    let square_steps: u32 = steepest(p, t, c, h)
+    if !(*t).levels && !(*t).limited && (*c).mode == prog.TEX_IMPLICIT {
+        return Choice { level: [op.NONE; 2], weight: op.NONE, shrinks: prog.bin(p, op.OP_FLT, prog.fconst(p, 1.0f), square_steps) }
+    }
+    var lod: u32 = half_log(p, square_steps)
+    if (*c).mode == prog.TEX_BIAS { lod = prog.bin(p, op.OP_FADD, lod, (*c).lod) }
+    return levels_for(p, t, c, limited(p, t, c, lod))
+}

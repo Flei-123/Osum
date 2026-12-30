@@ -3,55 +3,176 @@
 
 import spirv.spv
 import spirv.parse
+import spirv.images
 import spirv.ir.state
 import spirv.ir.mem
+import spirv.ir.picture
 import gpu.ir.op
 import gpu.ir.prog
 
-export { is_read, translate }
+export { translate }
 
-const OP_IMAGEFETCH: u32 = 95
-const MASK_BIAS: u32 = 1
-const MASK_LOD: u32 = 2
+const DIM_CUBE: u32 = 3
+const DIM_SUBPASS: u32 = 6
+const SLOT_FRAG_COORD: u32 = 148
+const CORNER: u32 = 3 // of a gather: the texel left of and above the others
 
-fn is_read(o: u32) -> bool {
-    return o == spv.OP_IMAGESAMPLEIMPLICITLOD || o == spv.OP_IMAGESAMPLEEXPLICITLOD || o == OP_IMAGEFETCH
+struct Reader { f: *mut state.Fe, o: u32, r: images.Read, t: images.Type, h: mem.Handle }
+
+fn as_float(f: *mut state.Fe, v: u32) -> u32 {
+    if prog.ins_ty((*f).p, v) == op.T_F { return v }
+    return prog.un((*f).p, op.OP_I2F, v)
 }
 
-fn coordinate(f: *mut state.Fe, id: u32, c: u32) -> u32 {
-    if c >= state.leaves(f, state.type_id(f, id)) { return op.NONE }
-    let v: u32 = state.get(f, id, c)
-    if prog.ins_ty((*f).p, v) == op.T_I { return prog.un((*f).p, op.OP_I2F, v) }
-    return v
+fn component(q: *mut Reader, id: u32, c: u32) -> u32 { return as_float((*q).f, state.get((*q).f, id, c)) }
+
+fn projected(q: *mut Reader, v: u32) -> u32 {
+    if !images.is_projected((*q).o) { return v }
+    return prog.bin((*(*q).f).p, op.OP_FDIV, v, component(q, (*q).r.coordinate, images.axes((*q).t.dim)))
 }
 
-// result components beyond the first come from the three instructions after TEX
-fn translate(f: *mut state.Fe, pos: usize) {
-    let m: *mut parse.Module = (*f).m
-    let id: u32 = parse.w32(m, pos + 2)
-    let coord: u32 = parse.w32(m, pos + 4)
-    var mask: u32 = 0
-    if parse.wc_at(m, pos) > 5 { mask = parse.w32(m, pos + 5) }
-    if mask != 0 && mask != MASK_BIAS && mask != MASK_LOD {
-        state.fail(f, state.F_UNSUPPORTED) // gradients, offsets, multisampling
+// where the read looks, in the order of prog.Texture
+fn place(q: *mut Reader) -> [u32; 4] {
+    let p: *mut prog.Prog = (*(*q).f).p
+    let n: u32 = images.axes((*q).t.dim)
+    var at: [u32; 4] = [op.NONE; 4]
+    var c: u32 = 0
+    while c < n {
+        at[c as usize] = projected(q, component(q, (*q).r.coordinate, c))
+        if (*q).t.dim == DIM_SUBPASS { at[c as usize] = prog.bin(p, op.OP_FADD, at[c as usize], prog.un(p, op.OP_FFLOOR, prog.ldin(p, op.T_F, SLOT_FRAG_COORD + c))) }
+        c = c + 1
+    }
+    // one row of pixels is a picture of height 1
+    if n == 1 && images.is_whole((*q).o) { at[1] = prog.fconst(p, 0.0f) }
+    if n == 1 && !images.is_whole((*q).o) { at[1] = prog.fconst(p, 0.5f) }
+    if (*q).t.dim == DIM_CUBE { at[3] = prog.fconst(p, 0.0f) } // tells a cube from other pictures with three coordinates
+    if (*q).t.arrayed { at[picture.layer_at((*q).t.dim) as usize] = component(q, (*q).r.coordinate, n) }
+    return at
+}
+
+fn is_constant(q: *mut Reader, id: u32, n: u32) -> bool {
+    var c: u32 = 0
+    while c < n {
+        if prog.ins_op((*(*q).f).p, state.get((*q).f, id, c)) != op.OP_CONST { return false }
+        c = c + 1
+    }
+    return true
+}
+
+// list: id of the offsets; first: component where the one that is meant starts
+fn shift(q: *mut Reader, x: *mut prog.Texture, list: u32, first: u32) {
+    let f: *mut state.Fe = (*q).f
+    let n: u32 = images.axes((*q).t.dim)
+    if is_constant(q, list, state.leaves(f, state.type_id(f, list))) {
+        var c: u32 = 0
+        while c < n {
+            (*x).offset[c as usize] = prog.ins_imm((*f).p, state.get(f, list, first + c)) as% i32
+            c = c + 1
+        }
         return
     }
-    var mode: u32 = prog.TEX_IMPLICIT
-    var lod: u32 = op.NONE
-    if mask != 0 { lod = coordinate(f, parse.w32(m, pos + 6), 0) }
-    if mask == MASK_BIAS { mode = prog.TEX_BIAS }
-    if mask == MASK_LOD { mode = prog.TEX_LOD }
-    if parse.op_at(m, pos) == OP_IMAGEFETCH { mode = prog.TEX_FETCH }
-    let h: mem.Handle = mem.handle(f, parse.w32(m, pos + 3))
-    let u: u32 = coordinate(f, coord, 0)
-    var v: u32 = coordinate(f, coord, 1)
-    if v == op.NONE { v = prog.fconst((*f).p, 0.0f) }
-    let layer: u32 = coordinate(f, coord, 2)
-    let r: u32 = prog.tex((*f).p, prog.tex_imm(h.image, h.sampler, mode), u, v, layer, lod)
+    // The hardware only knows fixed offsets for whole draws; a texel is 1 / size of the picture.
     var c: u32 = 0
-    while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
-        state.set(f, id, c, r + c)
+    while c < n {
+        let part: u32 = prog.bin((*f).p, op.OP_FDIV, as_float(f, state.get(f, list, first + c)), prog.un((*f).p, op.OP_I2F, picture.word(f, (*x).image, c)))
+        (*x).at[c as usize] = prog.bin((*f).p, op.OP_FADD, (*x).at[c as usize], part)
         c = c + 1
+    }
+}
+
+fn level(q: *mut Reader, x: *mut prog.Texture) {
+    let m: *mut parse.Module = (*(*q).f).m
+    let mask: u32 = (*q).r.mask
+    if mask & images.BIAS != 0 {
+        (*x).mode = prog.TEX_BIAS
+        (*x).lod = component(q, images.operand(m, &(*q).r, images.BIAS, 0), 0)
+    }
+    if mask & images.LOD != 0 {
+        (*x).mode = prog.TEX_LOD
+        (*x).lod = component(q, images.operand(m, &(*q).r, images.LOD, 0), 0)
+    }
+    if mask & images.GRAD != 0 {
+        (*x).mode = prog.TEX_LOD
+        (*x).lod = picture.level_for((*q).f, &(*q).t, x, images.operand(m, &(*q).r, images.GRAD, 0), images.operand(m, &(*q).r, images.GRAD, 1))
+    }
+    if images.is_whole((*q).o) {
+        (*x).mode = prog.TEX_FETCH
+        if (*x).lod == op.NONE { (*x).lod = prog.fconst((*(*q).f).p, 0.0f) }
+    }
+}
+
+fn describe(q: *mut Reader) -> prog.Texture {
+    let f: *mut state.Fe = (*q).f
+    var x: prog.Texture = prog.texture_new((*q).h.image, (*q).h.sampler, prog.TEX_IMPLICIT)
+    x.at = place(q)
+    level(q, &x)
+    if images.is_dref((*q).o) { x.reference = projected(q, component(q, (*q).r.extra, 0)) }
+    if images.is_gather((*q).o) {
+        x.mode = prog.TEX_GATHER
+        x.lod = op.NONE
+        if (*q).r.extra != 0 && !images.is_dref((*q).o) { x.mode = prog.TEX_GATHER + (parse.const_word((*f).m, (*q).r.extra) & 3) }
+    }
+    let one: u32 = (*q).r.mask & (images.CONST_OFFSET | images.OFFSET)
+    if one != 0 { shift(q, &x, images.operand((*f).m, &(*q).r, one, 0), 0) }
+    return x
+}
+
+fn set_result(q: *mut Reader, id: u32, c: u32, v: u32) {
+    let f: *mut state.Fe = (*q).f
+    // the bits of whole numbers travel as they are
+    if state.kind_of(f, state.type_id(f, id), c) == op.T_F { state.set(f, id, c, v) } else { state.set(f, id, c, prog.un((*f).p, op.OP_BITI, v)) }
+}
+
+// every texel of the result has its own offset
+fn gather_apart(q: *mut Reader, id: u32) {
+    let f: *mut state.Fe = (*q).f
+    let list: u32 = images.operand((*f).m, &(*q).r, images.CONST_OFFSETS, 0)
+    var c: u32 = 0
+    while c < 4 && (*f).err == 0 {
+        var x: prog.Texture = describe(q)
+        shift(q, &x, list, c * 2)
+        set_result(q, id, c, prog.texture((*f).p, &x) + CORNER)
+        c = c + 1
+    }
+}
+
+// OpImageQueryLod: the level of an array does not depend on the layer, so none is given
+fn query_level(f: *mut state.Fe, pos: usize) {
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = parse.w32(m, pos + 2)
+    let r: images.Read = images.Read { image: parse.w32(m, pos + 3), coordinate: parse.w32(m, pos + 4), extra: 0, mask: 0, first: 0 }
+    var t: images.Type = images.type_of(m, state.type_id(f, r.image))
+    t.arrayed = false
+    var q: Reader = Reader { f: f, o: images.QUERY_LOD, r: r, t: t, h: mem.handle(f, r.image) }
+    if (*f).err != 0 { return }
+    var x: prog.Texture = prog.texture_new(q.h.image, q.h.sampler, prog.TEX_QUERY)
+    x.at = place(&q)
+    let first: u32 = prog.texture((*f).p, &x)
+    state.set(f, id, 0, first)
+    state.set(f, id, 1, first + 1)
+    state.bind(f, id)
+}
+
+fn translate(f: *mut state.Fe, pos: usize) {
+    if parse.op_at((*f).m, pos) == images.QUERY_LOD {
+        query_level(f, pos)
+        return
+    }
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = parse.w32(m, pos + 2)
+    let r: images.Read = images.decode(m, pos)
+    let h: mem.Handle = mem.handle(f, r.image)
+    if (*f).err != 0 { return }
+    var q: Reader = Reader { f: f, o: parse.op_at(m, pos), r: r, t: images.type_of(m, state.type_id(f, r.image)), h: h }
+    if r.mask & images.CONST_OFFSETS != 0 { gather_apart(&q, id) }
+    else {
+        var x: prog.Texture = describe(&q)
+        let first: u32 = prog.texture((*f).p, &x)
+        var c: u32 = 0
+        while c < state.leaves(f, state.type_id(f, id)) && (*f).err == 0 {
+            set_result(&q, id, c, first + c)
+            c = c + 1
+        }
     }
     state.bind(f, id)
 }

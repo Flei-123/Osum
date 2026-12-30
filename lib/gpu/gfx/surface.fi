@@ -3,13 +3,20 @@
 
 import std.rt
 import gpu.i915.chip
+import gpu.pixel.format
+import gpu.pixel.sheet
 import gpu.gfx.stream
 import gpu.gfx.base
+import gpu.gfx.tile
 
-export { Image, buffer, image, empty, TARGET, SAMPLED, RGBA32_FLOAT, BGRA8_UNORM, RGBA8_UNORM }
+export {
+    Image, none, flat, of_sheet, channels, buffer, texels, image, empty, TARGET, SAMPLED, TYPE_2D, TYPE_3D, TYPE_CUBE, RGBA32_FLOAT, BGRA8_UNORM, RGBA8_UNORM,
+}
 
 const BYTES: u32 = 64
 const TYPE_2D: u32 = 1
+const TYPE_3D: u32 = 2
+const TYPE_CUBE: u32 = 3
 const TYPE_BUFFER: u32 = 4
 const TYPE_NULL: u32 = 7
 const FORMAT_RAW: u32 = 511
@@ -19,28 +26,89 @@ const BGRA8_UNORM: u32 = 192
 const RGBA8_UNORM: u32 = 199
 const ALIGN_4: u32 = 1 // rows and columns of the smallest block
 const CHANNELS_RGBA: u32 = (4 << 25) | (5 << 22) | (6 << 19) | (7 << 16)
-const COLOR_UNORM_PATH: u32 = 1 << 31 // Gen12: 8 bit colors do not take the way through floats
-const TILE_Y: u32 = 3 // for the null surface, see empty()
+const UNORM_PATH: u32 = 1 << 31 // Gen12: 8 bit colors do not take the way through floats, must always be set
+const ARRAY: u32 = 1 << 28
+const ALL_FACES: u32 = 0x3F
+const PACKED_SHIFT: u32 = 8 // levels from this one on would share a tile; behind the last one: none do
 const MAX_BUFFER: u64 = 1 << 31
 
 const TARGET: u32 = 1
 const SAMPLED: u32 = 0
 
 struct Image {
-    at: u64,
-    width: u32,
+    at: u64, // of level 0 of the first slice, 0 = no image
+    width: u32, // of level 0
     height: u32,
     pitch: u32, // bytes per row
+    tiles: u32, // tile.LINEAR or tile.Y
     format: u32, // SURFACE_FORMAT of the hardware
     shared: bool, // the display or another process may look at it
+    kind: u32,
+    depth: u32, // slices of a volume at level 0
+    level: u32, // the first one that is used, and how many
+    levels: u32,
+    all_levels: u32, // of the image
+    slice: u32, // the same for layers, faces of cubes or slices of a volume
+    slices: u32,
+    slice_rows: u32, // from one slice to the next
+    align_x: u32, // of the levels: 4, 8 or 16 pixels
+    align_y: u32,
+    channels: u32, // CHANNELS_RGBA, or where red, green, blue and alpha come from
 }
 
-fn begin(s: *mut stream.Stream, kind: u32, format: u32) -> stream.State {
+// a picture without levels and layers
+fn flat(at: u64, width: u32, height: u32, pitch: u32, tiles: u32, format: u32) -> Image {
+    return Image {
+        at: at, width: width, height: height, pitch: pitch, tiles: tiles, format: format, shared: false, kind: TYPE_2D, depth: 1, level: 0, levels: 1, all_levels: 1,
+        slice: 0, slices: 1, slice_rows: height, align_x: 4, align_y: 4, channels: CHANNELS_RGBA,
+    }
+}
+
+fn none() -> Image { return flat(0, 0, 0, 0, tile.LINEAR, RGBA8_UNORM) }
+
+// An image that lies as a sheet. Without neighbours the distances do not count, and the smallest ones are always allowed.
+fn of_sheet(at: u64, s: *mut sheet.Sheet, l: *mut tile.Layout, format_number: u32) -> Image {
+    var i: Image = flat(at, (*s).width, (*s).height, (*l).pitch, (*l).mode, format.of(format_number).hardware)
+    i.all_levels = (*s).levels
+    if (*s).levels == 1 && (*s).slices == 1 { return i }
+    i.slice_rows = (*s).slice_rows
+    i.align_x = (*s).align_x
+    i.align_y = (*s).align_y
+    return i
+}
+
+// order: where red, green, blue and alpha come from, four bits each. 0 to 3 = components of the memory, 4 = zero, 5 = one
+fn channels(format_number: u32, order: u32) -> u32 {
+    var f: format.Format = format.of(format_number)
+    var r: u32 = 0
+    var k: u32 = 0
+    while k < 4 {
+        var from: u32 = (order >> (k * 4)) & 15
+        if from < 4 && !format.has(&f, from as usize) { from = 4 + (from == 3) as u32 }
+        if f.swapped && (from == 0 || from == 2) { from = 2 - from } // red and blue lie the other way round in memory
+        if from < 4 { from = from + 4 } else { from = from - 4 }
+        r = r | (from << (25 - 3 * k))
+        k = k + 1
+    }
+    return r
+}
+
+fn begin(s: *mut stream.Stream, kind: u32, hardware: u32) -> stream.State {
     let r: stream.State = stream.state(s, BYTES, BYTES)
-    rt.st32(r.map, 0, (kind << 29) | (format << 18) | (ALIGN_4 << 16) | (ALIGN_4 << 14))
+    rt.st32(r.map, 0, (kind << 29) | (hardware << 18) | (ALIGN_4 << 16) | (ALIGN_4 << 14))
     rt.st32(r.map, 1, (*(*s).d).chip.cached << 24)
     rt.st32(r.map, 7, CHANNELS_RGBA)
     return r
+}
+
+// elements of `stride` bytes: their number is split over three fields
+fn elements(s: *mut stream.Stream, hardware: u32, at: u64, count: u64, stride: u32) -> u32 {
+    let last: u32 = (count - 1) as u32
+    let r: stream.State = begin(s, TYPE_BUFFER, hardware)
+    rt.st32(r.map, 2, (last & 0x7F) | (((last >> 7) & 0x3FFF) << 16))
+    rt.st32(r.map, 3, (((last >> 21) & 0x7FF) << 21) | (stride - 1))
+    base.address(r.map, 8, at)
+    return r.offset
 }
 
 // raw bytes; reads behind the end give zero, writes there are dropped
@@ -48,27 +116,54 @@ fn buffer(s: *mut stream.Stream, at: u64, bytes: u64) -> u32 {
     if bytes == 0 { return empty(s, 1, 1) }
     var n: u64 = bytes
     if n > MAX_BUFFER { n = MAX_BUFFER }
-    // the length is counted in bytes and split over three fields
-    let last: u32 = (((n + 3) & ~(3 as u64)) - 1) as u32
-    let r: stream.State = begin(s, TYPE_BUFFER, FORMAT_RAW)
-    rt.st32(r.map, 2, (last & 0x7F) | (((last >> 7) & 0x3FFF) << 16))
-    rt.st32(r.map, 3, ((last >> 21) & 0x7FF) << 21)
-    base.address(r.map, 8, at)
-    return r.offset
+    return elements(s, FORMAT_RAW, at, (n + 3) & ~(3 as u64), 1)
 }
 
-// rows one after the other in memory
+// the same as a row of pixels
+fn texels(s: *mut stream.Stream, hardware: u32, at: u64, count: u32, stride: u32) -> u32 {
+    if count == 0 { return empty(s, 1, 1) }
+    return elements(s, hardware, at, count as u64, stride)
+}
+
+fn alignment(pixels: u32) -> u32 {
+    if pixels == 16 { return 3 }
+    return pixels / 4
+}
+
+// Volumes count their depth, cubes six slices as one, everything else its slices.
+fn thickness(i: *mut Image) -> u32 {
+    if (*i).kind == TYPE_3D { return (*i).depth }
+    if (*i).kind == TYPE_CUBE { return (*i).slices / 6 }
+    return (*i).slices
+}
+
 fn image(s: *mut stream.Stream, i: *mut Image, use: u32) -> u32 {
-    let r: stream.State = begin(s, TYPE_2D, (*i).format)
+    let r: stream.State = begin(s, (*i).kind, (*i).format)
     let c: *mut chip.Chip = &(*(*s).d).chip
     var attributes: u32 = (*c).cached
     if (*i).shared { attributes = (*c).shared }
     var first: u32 = attributes << 24
-    if (*c).gen == chip.GEN12 && use == TARGET { first = first | COLOR_UNORM_PATH }
-    rt.st32(r.map, 1, first | ((*i).height + 3) / 4)
+    if (*c).gen == chip.GEN12 { first = first | UNORM_PATH }
+    let deep: u32 = thickness(i)
+    var kind: u32 = ((*i).kind << 29) | ((*i).format << 18) | (alignment((*i).align_y) << 16) | (alignment((*i).align_x) << 14) | ((*i).tiles << 12)
+    if (*i).kind == TYPE_CUBE { kind = kind | ALL_FACES }
+    // Gen12 is slower with this bit, so only images that have layers get it
+    if (*i).kind != TYPE_3D && ((*i).slices > 1 || (*c).gen != chip.GEN12) { kind = kind | ARRAY }
+    // A target is one level, and `slices` of it are drawn to. Textures count levels from the first one.
+    var levels: u32 = ((*i).level << 4) | (*i).level
+    var place: u32 = ((*i).slice << 18) | (((*i).slices - 1) << 7)
+    if use == SAMPLED {
+        levels = ((*i).level << 4) | ((*i).levels - 1)
+        place = (*i).slice << 18
+        if (*i).kind == TYPE_3D { place = (deep - 1) << 7 }
+    }
+    rt.st32(r.map, 0, kind)
+    rt.st32(r.map, 1, first | (*i).slice_rows / 4)
     rt.st32(r.map, 2, ((*i).width - 1) | (((*i).height - 1) << 16))
-    rt.st32(r.map, 3, (*i).pitch - 1)
-    rt.st32(r.map, 5, 1 << 8) // the packed small levels would start behind level 0
+    rt.st32(r.map, 3, ((*i).pitch - 1) | ((deep - 1) << 21))
+    rt.st32(r.map, 4, place)
+    rt.st32(r.map, 5, ((*i).all_levels << PACKED_SHIFT) | levels)
+    if use == SAMPLED { rt.st32(r.map, 7, (*i).channels) }
     base.address(r.map, 8, (*i).at)
     return r.offset
 }
@@ -76,7 +171,7 @@ fn image(s: *mut stream.Stream, i: *mut Image, use: u32) -> u32 {
 // reads give zero, writes are dropped; as a target it still limits the area that is drawn
 fn empty(s: *mut stream.Stream, width: u32, height: u32) -> u32 {
     let r: stream.State = begin(s, TYPE_NULL, FORMAT_R32_UINT)
-    rt.st32(r.map, 0, rt.ld32(r.map, 0) | (TILE_Y << 12)) // a linear null target hangs older chips
+    rt.st32(r.map, 0, rt.ld32(r.map, 0) | (tile.Y << 12)) // a linear null target hangs older chips
     rt.st32(r.map, 2, (width - 1) | ((height - 1) << 16))
     return r.offset
 }

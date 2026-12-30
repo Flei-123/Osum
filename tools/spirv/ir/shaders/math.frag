@@ -37,6 +37,7 @@ void main() {
     check(packHalf2x16(vec2(1.0, -2.0)) == 0xC0003C00u && packHalf2x16(vec2(65504.0, 1e6)) == 0x7C007BFFu && packHalf2x16(vec2(5.9604645e-8, 0.0)) == 1u && packHalf2x16(vec2(1.00048828125, 1.00146484375)) == 0x3C023C00u);
     check(unpackHalf2x16(0xC0003C01u) == vec2(1.0009765625, -2.0) && unpackHalf2x16(0x7C000001u).x == 5.960464477539063e-8 && isinf(unpackHalf2x16(0x7C000001u).y));
     int e; float s = frexp(f * 3.0, e);
+    check(ldexp(v.z * 8.0, -400 + k.x) == 0.0 && ldexp(ldexp(v.z, -120), 240) == ldexp(1.0, 120));
     check(ldexp(s, e) == f * 3.0 && (k.x == 0 || s >= 0.5 && s < 1.0));
     float w; float fr = modf(-v.x, w);
     check(fr == -0.5 && w == -f);

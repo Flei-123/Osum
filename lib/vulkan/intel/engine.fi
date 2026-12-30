@@ -5,18 +5,17 @@
 // OSUM_VULKAN=cpu keeps everything on the CPU; OSUM_VULKAN=gpu forbids it to draw: a submission the GPU cannot draw alone reports a lost device.
 import std.rt
 import std.env
+import std.io
 import gpu.i915.device
 import gpu.i915.memory
 import gpu.i915.pool
 import gpu.gfx.stream
 import gpu.gfx.base
 import gpu.gfx.program
-import gpu.gfx.surface
 import gpu.gfx.draw.pen
-import gpu.gfx.draw.types
 import gpu.gfx.draw.clear
 
-export { present, chip_id, generation, device_of, code_of, stream_of, pen_of, clears_on_cpu, clear_part, barrier, finish, complete, cpu_may_draw }
+export { present, chip_id, generation, device_of, code_of, compute_stream, pen_of, clear_images, count_pixels, barrier, finish, complete, cpu_may_draw }
 
 const PATIENCE: i64 = 5000000000 // ns
 const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
@@ -38,6 +37,7 @@ struct Engine {
 static mut ASKED: bool = false
 static mut ENGINE: u64 = 0
 static mut WHO: u32 = 0
+static mut REPORTED: bool = false // a lost GPU stays lost, once is enough
 static mut REFUSED: bool = false // a draw of this submission was left out
 
 // Not env.get(): its string needs the garbage collector, which a C program that loads this library never starts.
@@ -90,10 +90,9 @@ fn chip_id() -> u32 { return (*get()).d.chip.id }
 fn generation() -> u32 { return (*get()).d.chip.gen }
 fn device_of() -> *mut device.Device { return &(*get()).d }
 fn code_of() -> *mut pool.Pool { return &(*get()).code }
-fn stream_of() -> *mut stream.Stream { return &(*get()).s }
 
-// where the next draw goes, ready for its tables; 0 = the GPU cannot take it
-fn pen_of() -> *mut pen.Pen {
+// the open job with room for another draw; 0 = the GPU cannot take it
+fn job() -> *mut pen.Pen {
     let e: *mut Engine = get()
     if (*e).drawing && (*e).s.used > MOST_BUFFERS { finish() }
     if !(*e).drawing {
@@ -105,24 +104,50 @@ fn pen_of() -> *mut pen.Pen {
     return &(*e).p
 }
 
-// the CPU is the faster one, and there is no job it would have to wait for
-fn clears_on_cpu() -> bool { return !present() || ((*get()).d.chip.slow_rows && !(*get()).drawing) }
+// where the next draw goes, ready for its tables; 0 = the GPU cannot take it
+fn pen_of() -> *mut pen.Pen {
+    let p: *mut pen.Pen = job()
+    if p as u64 != 0 && (*(*p).s).computes { pen.resume(p) }
+    return p
+}
+
+// the same for a compute shader
+fn compute_stream() -> *mut stream.Stream {
+    if !present() { return 0 as *mut stream.Stream }
+    let p: *mut pen.Pen = job()
+    if p as u64 == 0 { return 0 as *mut stream.Stream }
+    if !(*(*p).s).computes { base.use_compute((*p).s) }
+    return (*p).s
+}
 
 // false = the CPU has to do it
-fn clear_part(i: *mut surface.Image, area: types.Area, color: [f32; 4]) -> bool {
+fn clear_images(c: *mut clear.Clear) -> bool {
     if !present() || !(*get()).clearing.ready { return false }
     let p: *mut pen.Pen = pen_of()
     if p as u64 == 0 { return false }
-    clear.clear(p, &(*get()).clearing, i, area, color)
+    clear.clear(p, &(*get()).clearing, c)
     return true
 }
 
-// between render passes: a pass may use what the one before it wrote
+// writes the pixel counter to address; without a GPU nothing counts
+fn count_pixels(at: u64) {
+    if !present() { return }
+    let p: *mut pen.Pen = pen_of()
+    if p as u64 != 0 { base.write_pixel_count((*p).s, at) }
+}
+
+// what comes next may use what was written so far
 fn barrier() { if ENGINE != 0 && (*get()).drawing { pen.barrier(&(*get()).p) } }
 
 // Tests ask for the GPU alone: a silent change to the CPU would draw the right picture and prove nothing.
-fn cpu_may_draw() -> bool {
-    if WHO == GPU_ONLY { REFUSED = true }
+fn cpu_may_draw(part: str) -> bool {
+    if WHO == GPU_ONLY {
+        if !REFUSED {
+            io.eprint("nunatak: left out, the GPU cannot do it: ")
+            io.eprint_line(part)
+        }
+        REFUSED = true
+    }
     return !REFUSED
 }
 
@@ -133,6 +158,13 @@ fn complete() -> bool {
     return finish() && whole
 }
 
+fn report_loss(e: *mut Engine, sent: bool) {
+    REPORTED = true
+    if !stream.ok(&(*e).s) { io.eprint("nunatak: a job had no memory for its commands\n") }
+    else if sent { io.eprint("nunatak: the GPU did not finish a job\n") }
+    else { io.eprint("nunatak: the kernel refused a job\n") }
+}
+
 // false = a job was lost
 fn finish() -> bool {
     if ENGINE == 0 { return true }
@@ -140,7 +172,9 @@ fn finish() -> bool {
     if !(*e).drawing { return !(*e).d.lost }
     (*e).drawing = false
     base.flush(&(*e).s)
-    if stream.submit(&(*e).s) && stream.wait(&(*e).s, PATIENCE) { return true }
+    let sent: bool = stream.submit(&(*e).s)
+    if sent && stream.wait(&(*e).s, PATIENCE) { return true }
+    if !(*e).d.lost || !REPORTED { report_loss(e, sent) }
     (*e).d.lost = true
     return false
 }

@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/textures.fi -- the images and samplers of a draw as the GPU sees them.
+import gpu.pixel.format
+import gpu.cpu.state
+import gpu.gfx.stream
+import gpu.gfx.surface
+import gpu.gfx.sampler
+import gpu.gfx.program
+import vulkan.vkbind
+import vulkan.vksampler
+import vulkan.vktexel
+import vulkan.vkunit
+import vulkan.vkview
+import vulkan.intel.targets
+
+export { image, samplers }
+
+// slot: of the descriptor; nothing bound reads as zero
+fn image(s: *mut stream.Stream, b: *mut vkbind.Bindings, slot: u32) -> u32 {
+    let row: u64 = vkbind.texels_at(b, slot)
+    if row != 0 {
+        let f: format.Format = format.of(vktexel.number_of(row))
+        return surface.texels(s, f.hardware, vktexel.texels_of(row).at, vktexel.count(row), f.bytes)
+    }
+    var v: vkview.View = vkbind.view_at(b, slot)
+    if v.image == 0 { return surface.empty(s, 1, 1) }
+    var i: surface.Image = targets.texture(&v)
+    return surface.image(s, &i, surface.SAMPLED)
+}
+
+fn wrap(vk: u32) -> u32 {
+    if vk == state.WRAP_REPEAT { return sampler.WRAP }
+    if vk == state.WRAP_MIRROR { return sampler.MIRROR }
+    if vk == state.WRAP_BORDER { return sampler.BORDER }
+    if vk == state.WRAP_MIRROR_ONCE { return sampler.MIRROR_ONCE }
+    return sampler.CLAMP
+}
+
+// The hardware compares the texel with the reference, Vulkan the other way round, and it counts the texels that fail.
+fn comparison(vk: u32) -> u32 {
+    let table: [u32; 8] = [0, 4, 6, 2, 7, 3, 5, 1]
+    return table[(vk & 7) as usize]
+}
+
+fn sampler_of(b: *mut vkbind.Bindings, slot: u32) -> sampler.Sampler {
+    var u: vksampler.Sampler = vkbind.sampler_at(b, slot)
+    var r: sampler.Sampler = sampler.sampler_new()
+    r.mag_linear = u.mag_linear
+    r.min_linear = u.min_linear
+    r.wrap = [wrap(u.wrap[0]), wrap(u.wrap[1]), wrap(u.wrap[2])]
+    r.border = vkunit.border_of(u.border, u.border & 1 != 0) // VkBorderColor: every second one is for whole numbers
+    r.bias = u.bias
+    r.lowest = u.lowest
+    r.highest = u.highest
+    r.whole_pixels = u.whole_pixels
+    if u.between_levels { r.levels = sampler.TWO_LEVELS }
+    if u.compares { r.compare = comparison(u.compare) }
+    return r
+}
+
+// offset of the list for a shader
+fn samplers(s: *mut stream.Stream, b: *mut vkbind.Bindings, p: *mut program.Program) -> u32 {
+    let n: usize = (*p).shader.nsamplers
+    var list: stream.State = sampler.reserve(s, n as u32)
+    var i: usize = 0
+    while i < n {
+        var x: sampler.Sampler = sampler_of(b, (*p).shader.sampler[i])
+        sampler.write(s, &list, i, &x)
+        i = i + 1
+    }
+    return list.offset
+}

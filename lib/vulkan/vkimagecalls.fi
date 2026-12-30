@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkimagecalls.fi -- the functions of Vulkan that create images and give them memory.
+import std.rt
+import gpu.pixel.sheet
+import vulkan.vkobj
+import vulkan.vkformats
+import vulkan.vkimage
+
+export { vkCreateImage, vkDestroyImage, vkGetImageMemoryRequirements, vkBindImageMemory, vkGetImageSubresourceLayout }
+
+const VK_OUT_OF_HOST_MEMORY: i32 = -1
+const TILING_OPTIMAL: u32 = 0
+const TYPE_3D: u32 = 2
+const EXTERNAL_MEMORY_IMAGE: u32 = 1000072001 // VkStructureType
+
+fn is_exported(info: u64) -> bool {
+    var next: u64 = rt.ld64(info + 8, 0)
+    while next != 0 {
+        if rt.ld32(next, 0) == EXTERNAL_MEMORY_IMAGE { return true }
+        next = rt.ld64(next + 8, 0)
+    }
+    return false
+}
+
+#[export_c]
+fn vkCreateImage(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
+    var limits: vkformats.Limits = vkformats.limits_none()
+    let refused: i32 = vkformats.examine(rt.ld32(info, 6), rt.ld32(info, 5), rt.ld32(info, 13), rt.ld32(info, 14), rt.ld32(info, 4), &limits)
+    if refused != 0 { return refused }
+    let volume: bool = rt.ld32(info, 5) == TYPE_3D
+    var slices: u32 = rt.ld32(info, 11)
+    if volume { slices = rt.ld32(info, 9) }
+    var s: vkimage.Shape = vkimage.Shape {
+        width: rt.ld32(info, 7), height: rt.ld32(info, 8), levels: rt.ld32(info, 10), slices: slices, volume: volume, format: rt.ld32(info, 6),
+        // whoever gets the memory from another process does not know about tiles
+        tiles: rt.ld32(info, 13) == TILING_OPTIMAL && !is_exported(info),
+    }
+    if !vkformats.allows(&limits, &s, rt.ld32(info, 12)) { return VK_OUT_OF_HOST_MEMORY }
+    let image: u64 = vkimage.create(&s)
+    if image == 0 { return VK_OUT_OF_HOST_MEMORY }
+    rt.st64(out, 0, image)
+    return 0
+}
+
+#[export_c]
+fn vkDestroyImage(dev: u64, image: u64, alloc: u64) { vkimage.destroy(image) }
+
+#[export_c]
+fn vkGetImageMemoryRequirements(dev: u64, image: u64, out: u64) {
+    rt.st64(out, 0, vkimage.required_bytes(image))
+    rt.st64(out, 1, vkimage.alignment(image))
+    rt.st32(out + 16, 0, 1)
+}
+
+// result: offset, size, row pitch, array pitch, depth pitch
+#[export_c]
+fn vkGetImageSubresourceLayout(dev: u64, image: u64, which: u64, out: u64) {
+    var s: sheet.Sheet = vkimage.sheet_of(image)
+    let p: sheet.Place = sheet.place(&s, rt.ld32(which, 1), rt.ld32(which, 2))
+    let slice: u64 = sheet.row_bytes(&s) * (s.slice_rows as u64)
+    rt.st64(out, 0, sheet.row_bytes(&s) * (p.y as u64) + (p.x as u64) * vkimage.bytes_per_unit(image))
+    rt.st64(out, 1, sheet.row_bytes(&s) * (p.height as u64))
+    rt.st64(out, 2, sheet.row_bytes(&s))
+    rt.st64(out, 3, slice)
+    rt.st64(out, 4, slice)
+}
+
+#[export_c]
+fn vkBindImageMemory(dev: u64, image: u64, mem: u64, offset: u64) -> i32 {
+    let bytes: u64 = vkobj.obj_get(mem, vkobj.K_MEMORY, 1)
+    if bytes == 0 || offset % vkimage.alignment(image) != 0 || offset + vkimage.required_bytes(image) > bytes { return VK_OUT_OF_HOST_MEMORY }
+    vkimage.bind(image, mem, offset)
+    return 0
+}

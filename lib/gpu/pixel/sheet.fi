@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/sheet.fi -- where the levels and slices of an image lie. All of them share one large rectangle, the sheet, in the order the
+// hardware expects: level 1 below level 0, level 2 to the right of level 1 and the rest below that; the next slice follows underneath.
+//
+// Lengths on the sheet count units: pixels, or blocks of compressed pixels.
+
+import gpu.pixel.format
+
+export { Sheet, Place, sheet_new, place, level_size, units, row_bytes, rows, align_x, align_y, MAX_LEVELS }
+
+const MAX_LEVELS: u32 = 14
+
+struct Sheet {
+    format: u32,
+    width: u32, // pixels of level 0
+    height: u32,
+    levels: u32,
+    slices: u32, // layers, or the depth of a volume
+    volume: bool, // smaller levels have fewer slices
+    align_x: u32,
+    align_y: u32,
+    across: u32, // units per row
+    slice_rows: u32, // from one slice to the next
+}
+
+struct Place { x: u32, y: u32, width: u32, height: u32 }
+
+fn up(n: u32, step: u32) -> u32 { return (n + step - 1) / step * step }
+
+fn level_size(size: u32, level: u32) -> u32 {
+    if size >> level == 0 { return 1 }
+    return size >> level
+}
+
+fn units(pixels: u32, format_number: u32) -> u32 {
+    let side: u32 = format.pixels_across(format_number)
+    return (pixels + side - 1) / side
+}
+
+// Fixed by the hardware for depth and stencil; for colors 8 x 4 is allowed on every generation and free of its pixel errors at 4.
+fn align_x(format_number: u32, gen12: bool) -> u32 {
+    if format_number == format.S8_UINT && gen12 { return 16 }
+    if format_number == format.D32_SFLOAT && !gen12 { return 4 }
+    if format.pixels_across(format_number) != 1 { return 4 }
+    return 8
+}
+
+fn align_y(format_number: u32, gen12: bool) -> u32 {
+    if format_number == format.S8_UINT || (format_number == format.D16_UNORM && gen12) { return 8 }
+    return 4
+}
+
+fn largest(a: u32, b: u32) -> u32 {
+    if a > b { return a }
+    return b
+}
+
+fn sheet_new(format_number: u32, width: u32, height: u32, levels: u32, slices: u32, volume: bool, gen12: bool) -> Sheet {
+    var s: Sheet = Sheet {
+        format: format_number, width: width, height: height, levels: levels, slices: slices, volume: volume, align_x: align_x(format_number, gen12),
+        align_y: align_y(format_number, gen12), across: units(width, format_number), slice_rows: units(height, format_number),
+    }
+    if levels == 1 && slices == 1 { return s } // no padding, so that everybody can find the next row
+    var level: u32 = 0
+    while level < levels {
+        let p: Place = place(&s, level, 0)
+        s.across = largest(s.across, p.x + p.width)
+        s.slice_rows = largest(s.slice_rows, up(p.y + p.height, s.align_y))
+        level = level + 1
+    }
+    return s
+}
+
+fn place(s: *mut Sheet, level: u32, slice: u32) -> Place {
+    var x: u32 = 0
+    var y: u32 = slice * (*s).slice_rows
+    var l: u32 = 0
+    while l < level {
+        if l == 1 { x = up(units(level_size((*s).width, 1), (*s).format), (*s).align_x) }
+        else { y = y + up(units(level_size((*s).height, l), (*s).format), (*s).align_y) }
+        l = l + 1
+    }
+    return Place { x: x, y: y, width: units(level_size((*s).width, level), (*s).format), height: units(level_size((*s).height, level), (*s).format) }
+}
+
+fn row_bytes(s: *mut Sheet) -> u64 { return ((*s).across as u64) * (format.of((*s).format).bytes as u64) }
+fn rows(s: *mut Sheet) -> u64 { return ((*s).slice_rows as u64) * ((*s).slices as u64) }

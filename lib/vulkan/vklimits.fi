@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vklimits.fi -- VkPhysicalDeviceLimits. Every number is what this driver really does; what it cannot do at all stays 0.
+import std.rt
+import vulkan.vkbind
+import vulkan.vklayout
+import vulkan.vkobj
+import vulkan.vkpipe
+import vulkan.vkstate
+
+export { fill }
+
+const BYTES: usize = 504
+const MAX_SIZE: u32 = 8192 // of a picture
+const MAX_BUFFER: u32 = 0x40000000
+const KIB: u32 = 1024
+const EACH: u32 = 16 // samplers and textures of one stage
+const INVOCATIONS: u32 = 448 // 56 threads with 8 lanes, the smallest GPU this runs on
+const ONE_SAMPLE: u32 = 1
+const MINUS_8: u32 = 0xFFFFFFF8
+const COLORS: u32 = 8 // targets of one draw
+
+fn put_float(at: u64, word: usize, x: f32) { *((at + (word as u64) * 4) as *mut f32) = x }
+
+fn put_all(at: u64, first: usize, last: usize, x: u32) {
+    var i: usize = first
+    while i <= last {
+        rt.st32(at, i, x)
+        i = i + 1
+    }
+}
+
+// words 0 to 13
+fn sizes(at: u64) {
+    put_all(at, 0, 4, MAX_SIZE) // 1D, 2D, 3D, cube, layers
+    rt.st32(at, 2, 2 * KIB)
+    rt.st32(at, 4, 2 * KIB)
+    rt.st32(at, 5, 64 * KIB) // texels of a buffer view
+    rt.st32(at, 6, MAX_BUFFER) // uniform buffer
+    rt.st32(at, 7, MAX_BUFFER) // storage buffer
+    rt.st32(at, 8, vkbind.PUSH_BYTES as u32)
+    rt.st32(at, 9, vkobj.MAX_OBJ as u32 / 2) // allocations
+    rt.st32(at, 10, 4000) // samplers
+    rt.st64(at + 48, 0, 1) // buffers and pictures may touch
+}
+
+// words 16 to 31: per set and per stage
+fn descriptors(at: u64) {
+    rt.st32(at, 16, vkbind.SETS as u32)
+    put_all(at, 17, 22, EACH)
+    rt.st32(at, 23, 4 * EACH) // everything of one stage together
+    put_all(at, 24, 31, vklayout.SLOT_COUNT as u32)
+    rt.st32(at, 26, vklayout.MAX_DYNAMIC as u32)
+    rt.st32(at, 28, vklayout.MAX_DYNAMIC as u32)
+}
+
+fn stages(at: u64) {
+    rt.st32(at, 32, vkpipe.MAX_ATTRIBUTES as u32)
+    rt.st32(at, 33, vkstate.MAX_BINDINGS as u32)
+    rt.st32(at, 34, 2 * KIB - 1) // offset of an attribute
+    rt.st32(at, 35, 2 * KIB) // stride
+    rt.st32(at, 36, 64) // numbers a vertex shader hands on
+    rt.st32(at, 50, 64) // numbers a pixel shader receives
+    rt.st32(at, 51, COLORS)
+    rt.st32(at, 53, 2 * EACH) // everything a pixel shader writes
+    rt.st32(at, 54, 32 * KIB) // shared memory
+    put_all(at, 55, 57, 64 * KIB - 1) // workgroups in each direction
+    put_all(at, 58, 61, INVOCATIONS) // of a workgroup, then in each direction
+}
+
+fn drawing(at: u64) {
+    put_all(at, 62, 64, 8) // sub-pixel, sub-texel and mipmap bits
+    rt.st32(at, 65, 0xFFFFFFFF) // index
+    rt.st32(at, 66, 0xFFFFFFFF) // draws of one indirect call
+    put_float(at, 67, 2.0f) // level of detail bias
+    put_float(at, 68, 1.0f) // anisotropy
+    rt.st32(at, 69, 1) // viewports
+    put_all(at, 70, 71, MAX_SIZE)
+    put_float(at, 72, -2.0f * (MAX_SIZE as f32))
+    put_float(at, 73, 2.0f * (MAX_SIZE as f32) - 1.0f)
+    rt.st32(at, 74, 8)
+    put_all(at, 84, 87, 7) // offsets of a read and of a gather, from -8 on
+    rt.st32(at, 84, MINUS_8)
+    rt.st32(at, 86, MINUS_8)
+    put_all(at, 91, 92, MAX_SIZE) // framebuffer
+    rt.st32(at, 93, 2 * KIB) // its layers
+    put_all(at, 94, 97, ONE_SAMPLE)
+    rt.st32(at, 98, COLORS)
+    put_all(at, 99, 103, ONE_SAMPLE)
+    rt.st32(at, 104, 1) // words of a sample mask
+    rt.st32(at, 105, 1) // every queue knows the time
+    put_float(at, 106, 1.0f) // in nanoseconds
+}
+
+// 64 bit numbers, then the ranges of points and lines
+fn alignments(at: u64) {
+    rt.st64(at + 304, 0, 4096) // of vkMapMemory
+    rt.st64(at + 312, 0, 16) // texel buffer
+    rt.st64(at + 320, 0, 16) // uniform buffer
+    rt.st64(at + 328, 0, 4) // storage buffer
+    rt.st32(at, 110, 2) // queue priorities
+    put_all(at, 111, 114, 0x3F800000) // points and lines are one pixel wide
+    rt.st32(at, 118, 1) // standard sample places
+    rt.st64(at + 480, 0, 4) // copies: offset, row, cache line
+    rt.st64(at + 488, 0, 4)
+    rt.st64(at + 496, 0, 64)
+}
+
+fn fill(at: u64) {
+    rt.mem_set(at, 0 as u8, BYTES)
+    sizes(at)
+    descriptors(at)
+    stages(at)
+    drawing(at)
+    alignments(at)
+}

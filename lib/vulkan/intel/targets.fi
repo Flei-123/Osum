@@ -1,32 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/intel/targets.fi -- the color target of a render pass as the GPU sees it, and clears of it.
-import gpu.cpu.raster
-import gpu.cpu.state
+// lib/vulkan/intel/targets.fi -- images as the GPU sees them, to draw to or to read from.
+import gpu.pixel.format
+import gpu.pixel.sheet
 import gpu.gfx.surface
-import gpu.gfx.draw.types
-import vulkan.intel.engine
+import gpu.gfx.tile
+import vulkan.vkimage
+import vulkan.vkview
 
-export { image, clear }
+export { target, texture, is_supported }
 
-const BYTES_PER_PIXEL: u32 = 4
+fn is_supported(v: *mut vkview.View) -> bool {
+    var f: format.Format = format.of((*v).format)
+    return format.is_picture(&f)
+}
 
-// format: state.FORMAT_*
-fn image(at: u64, w: i64, h: i64, format: u32) -> surface.Image {
-    var i: surface.Image = surface.Image {
-        at: at, width: w as u32, height: h as u32, pitch: w as u32 * BYTES_PER_PIXEL, format: surface.RGBA8_UNORM, shared: false,
-    }
-    if format == state.FORMAT_BGRA8 { i.format = surface.BGRA8_UNORM }
+// writes: the GPU is going to change it
+fn image(v: *mut vkview.View, writes: bool) -> surface.Image {
+    let h: u64 = (*v).image
+    var l: tile.Layout = vkimage.layout_of(h)
+    var s: sheet.Sheet = vkimage.sheet_of(h)
+    var i: surface.Image = surface.of_sheet(vkimage.memory_for_gpu(h, writes), &s, &l, (*v).format)
+    i.level = (*v).level
     return i
 }
 
-// color: red, green, blue, alpha from 0 to 255. false = the CPU has to do it
-fn clear(i0: surface.Image, r: raster.Rect, color: [u32; 4]) -> bool {
-    var i: surface.Image = i0
-    var share: [f32; 4] = [0.0f; 4]
-    var c: usize = 0
-    while c < 4 {
-        share[c] = (color[c] as f32) / 255.0f
-        c = c + 1
-    }
-    return engine.clear_part(&i, types.Area { x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 }, share)
+// One level of one slice. The slices of a volume lie like layers, so they are drawn to as such.
+fn target(v: *mut vkview.View, layer: u32, writes: bool) -> surface.Image {
+    var i: surface.Image = image(v, writes)
+    i.slice = (*v).slice + layer
+    return i
+}
+
+fn texture(v: *mut vkview.View) -> surface.Image {
+    var i: surface.Image = image(v, false)
+    i.kind = (*v).kind // the same numbers
+    i.depth = (*v).slices
+    i.levels = (*v).levels
+    i.slice = (*v).slice
+    i.slices = (*v).slices
+    i.channels = surface.channels((*v).format, (*v).order)
+    return i
 }

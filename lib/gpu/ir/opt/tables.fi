@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/tables.fi -- an array that only holds constants, like `const int order[4] = int[](0, 2, 3, 1)`, needs no memory: every
+// read becomes a tree of SEL over the bits of the index. The writes are left behind for dead.fi.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { run }
+
+const MAX_LEN: u32 = 32 // longer trees cost more than the memory they save
+const DEPTH: usize = 64
+
+const WRITTEN: u32 = 1
+const READ: u32 = 2
+const REFUSED: u32 = 4
+
+struct Finder {
+    src: *mut prog.Prog,
+    state: u64, // flags per array
+    home: u64, // block per array that holds all its writes
+    content: u64, // constant per array element
+    open: [u32; 64], // serial numbers of the blocks around the current instruction
+    depth: usize,
+    blocks: u32,
+}
+
+// ---- which arrays
+
+fn flag(f: *mut Finder, array: u32, bits: u32) { rt.st32((*f).state, array as usize, rt.ld32((*f).state, array as usize) | bits) }
+fn is_const(p: *mut prog.Prog, v: u32) -> bool { return prog.ins_op(p, v) == op.OP_CONST }
+
+fn enter(f: *mut Finder) {
+    (*f).blocks = (*f).blocks + 1
+    (*f).open[(*f).depth] = (*f).blocks
+}
+
+fn follow_blocks(f: *mut Finder, code: u32) {
+    if code == op.OP_IF || code == op.OP_LOOP {
+        (*f).depth = (*f).depth + 1
+        enter(f)
+    }
+    // not every lane that gets here has passed the block before
+    if code == op.OP_ELSE || code == op.OP_CONTINUING { enter(f) }
+    if code == op.OP_ENDIF || code == op.OP_ENDLOOP { (*f).depth = (*f).depth - 1 }
+}
+
+fn is_open(f: *mut Finder, block: u32) -> bool {
+    var d: usize = 0
+    while d <= (*f).depth {
+        if (*f).open[d] == block { return true }
+        d = d + 1
+    }
+    return false
+}
+
+fn note_write(f: *mut Finder, n: u32) {
+    let array: u32 = prog.ins_imm((*f).src, n)
+    let index: u32 = prog.ins_arg((*f).src, n, 0)
+    let v: u32 = prog.ins_arg((*f).src, n, 1)
+    let state: u32 = rt.ld32((*f).state, array as usize)
+    let here: u32 = (*f).open[(*f).depth]
+    let moved: bool = state & WRITTEN != 0 && rt.ld32((*f).home, array as usize) != here
+    if state & READ != 0 || moved || !is_const((*f).src, index) || !is_const((*f).src, v) {
+        flag(f, array, REFUSED)
+        return
+    }
+    flag(f, array, WRITTEN)
+    rt.st32((*f).home, array as usize, here)
+    let at: u32 = prog.ins_imm((*f).src, index)
+    if at < prog.array_len((*f).src, array) { rt.st32((*f).content, (prog.array_base((*f).src, array) + at) as usize, prog.ins_imm((*f).src, v)) }
+}
+
+// a lane that reads must have run every write
+fn note_read(f: *mut Finder, n: u32) {
+    let array: u32 = prog.ins_imm((*f).src, n)
+    let written: bool = rt.ld32((*f).state, array as usize) & WRITTEN != 0
+    flag(f, array, READ)
+    if written && !is_open(f, rt.ld32((*f).home, array as usize)) { flag(f, array, REFUSED) }
+}
+
+fn find(f: *mut Finder) {
+    var n: u32 = 0
+    while n < (*(*f).src).n {
+        let code: u32 = prog.ins_op((*f).src, n)
+        follow_blocks(f, code)
+        if code == op.OP_ASET { note_write(f, n) }
+        if code == op.OP_AGET { note_read(f, n) }
+        n = n + 1
+    }
+}
+
+fn is_table(f: *mut Finder, array: u32) -> bool {
+    return rt.ld32((*f).state, array as usize) & REFUSED == 0 && prog.array_len((*f).src, array) <= MAX_LEN
+}
+
+// ---- reads
+
+fn element(f: *mut Finder, dst: *mut prog.Prog, array: u32, k: u32) -> u32 {
+    var bits: u32 = 0
+    if k < prog.array_len((*f).src, array) { bits = rt.ld32((*f).content, (prog.array_base((*f).src, array) + k) as usize) }
+    return prog.emit(dst, op.OP_CONST, prog.array_ty((*f).src, array), op.NONE, op.NONE, bits)
+}
+
+fn bit_is_set(dst: *mut prog.Prog, index: u32, bit: u32) -> u32 {
+    let b: u32 = prog.bin(dst, op.OP_AND, index, prog.iconst(dst, bit))
+    return prog.bin(dst, op.OP_INE, b, prog.iconst(dst, 0))
+}
+
+// all choices by the lowest bit first, so that every condition is computed once
+fn lookup(f: *mut Finder, dst: *mut prog.Prog, array: u32, index: u32) -> u32 {
+    var row: [u32; 32] = [0 as u32; 32]
+    let len: u32 = prog.array_len((*f).src, array)
+    var n: u32 = 1
+    while n < len { n = n * 2 }
+    var k: u32 = 0
+    while k < n {
+        row[k as usize] = element(f, dst, array, k)
+        k = k + 1
+    }
+    var bit: u32 = 1
+    while n > 1 {
+        let odd: u32 = bit_is_set(dst, index, bit)
+        n = n / 2
+        k = 0
+        while k < n {
+            row[k as usize] = prog.sel(dst, odd, row[(k * 2 + 1) as usize], row[(k * 2) as usize])
+            k = k + 1
+        }
+        bit = bit * 2
+    }
+    let inside: u32 = prog.bin(dst, op.OP_ULT, index, prog.iconst(dst, len))
+    return prog.sel(dst, inside, row[0], element(f, dst, array, len))
+}
+
+fn rewrite(f: *mut Finder, dst: *mut prog.Prog, map: u64) {
+    let src: *mut prog.Prog = (*f).src
+    var n: u32 = 0
+    while n < (*src).n {
+        var v: u32 = 0
+        if prog.ins_op(src, n) == op.OP_AGET && is_table(f, prog.ins_imm(src, n)) {
+            v = lookup(f, dst, prog.ins_imm(src, n), rt.ld32(map, prog.ins_arg(src, n, 0) as usize))
+        }
+        else { v = prog.copy_ins(dst, src, n, map) }
+        rt.st32(map, n as usize, v)
+        n = n + 1
+    }
+}
+
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
+    let arrays: u64 = (*src).narrays as u64
+    let bytes: usize = (arrays * 8 + ((*src).scratch as u64) * 4 + 4) as usize
+    let mem: u64 = rt.heap_alloc(bytes)
+    if mem == 0 { return false }
+    rt.mem_set(mem, 0 as u8, bytes)
+    var f: Finder = Finder { src: src, state: mem, home: mem + arrays * 4, content: mem + arrays * 8, open: [0 as u32; DEPTH], depth: 0, blocks: 0 }
+    find(&f)
+    rewrite(&f, dst, map)
+    rt.heap_free(mem, bytes)
+    return true
+}

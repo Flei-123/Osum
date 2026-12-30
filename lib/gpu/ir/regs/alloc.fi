@@ -8,8 +8,9 @@ import std.rt
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.ir.regs.shape
+import gpu.ir.regs.live
 
-export { Alloc, alloc_new, alloc_free, unit_of, place, start_of, end_of, var_unit, first_unit, next_unit, is_var, Machine, NOWHERE }
+export { Alloc, alloc_new, alloc_free, unit_of, place, start_of, end_of, var_unit, first_unit, next_unit, needs_zero, Machine, NOWHERE }
 
 const MAX_REGS: usize = 128
 const NOWHERE: u32 = 0xFFFFFFFF // place: 0..regs-1 register, from regs on spill slot, NOWHERE = never used
@@ -20,6 +21,7 @@ const MAX_LOOK_AHEAD: u32 = 256
 struct Machine {
     regs: u32, // at most 128
     keep_inputs: bool, // inputs take a register; otherwise the generator reads them where they arrive
+    fixed: u64, // 0 or a u32 per instruction: not zero = the generator has a place for this value
 }
 
 struct Alloc {
@@ -36,6 +38,7 @@ struct Alloc {
     where: u64,
     by_start: u64, // units chained by their first instruction: head per instruction, next per unit
     chain: u64,
+    zero: u64, // 1 = a variable that has to start as zero
     nslots: u32,
     span: u32, // index of SPAN, 0 = none
 }
@@ -99,20 +102,6 @@ fn use_value(a: *mut Alloc, v: u32, i: u32) {
     }
 }
 
-// a variable keeps its value from round to round and has to be zeroed where no branch can skip it: its life covers the outermost
-// construct on the left, and every loop that touches it on the right
-fn use_var(a: *mut Alloc, v: u32, i: u32) {
-    let u: u32 = var_unit(a, v)
-    stretch(a, u, i)
-    add_weight(a, u, weight_at(a, i))
-    if shape.outermost((*a).s, i) != 0 { stretch(a, u, shape.outermost((*a).s, i) - 1) }
-    var l: u32 = shape.parent_loop((*a).s, i)
-    while l != 0 {
-        stretch(a, u, shape.end((*a).s, l - 1))
-        l = shape.parent_loop((*a).s, l - 1)
-    }
-}
-
 fn scan(a: *mut Alloc, i: u32) {
     let p: *mut prog.Prog = (*a).p
     let code: u32 = prog.ins_op(p, i)
@@ -123,7 +112,20 @@ fn scan(a: *mut Alloc, i: u32) {
         k = k + 1
     }
     if !op.has_effect(code) { stretch(a, i, i) }
-    if code == op.OP_VGET || code == op.OP_VSET { use_var(a, prog.ins_imm(p, i), i) }
+    if code == op.OP_VGET || code == op.OP_VSET { add_weight(a, var_unit(a, prog.ins_imm(p, i)), weight_at(a, i)) }
+}
+
+fn variables(a: *mut Alloc, l: *mut live.Live) {
+    var v: u32 = 0
+    while v < (*(*a).p).nvars {
+        if live.is_touched(l, v) {
+            let u: u32 = var_unit(a, v)
+            stretch(a, u, live.first(l, v))
+            stretch(a, u, live.last(l, v))
+            if live.needs_zero(l, v) { put((*a).zero, u, 1) }
+        }
+        v = v + 1
+    }
 }
 
 // ---- shared places
@@ -151,8 +153,13 @@ fn join(a: *mut Alloc, i: u32, other: u32) {
 }
 
 fn is_var(a: *mut Alloc, u: u32) -> bool { return u >= (*(*a).p).n }
+fn needs_zero(a: *mut Alloc, u: u32) -> bool { return get((*a).zero, u) != 0 }
 
-fn needs_no_place(a: *mut Alloc, code: u32) -> bool { return code == op.OP_CONST || (code == op.OP_LDIN && !(*a).m.keep_inputs) }
+fn needs_no_place(a: *mut Alloc, i: u32) -> bool {
+    if (*a).m.fixed != 0 && get((*a).m.fixed, i) != 0 { return true }
+    let code: u32 = prog.ins_op((*a).p, i)
+    return code == op.OP_CONST || (code == op.OP_LDIN && !(*a).m.keep_inputs)
+}
 
 fn share(a: *mut Alloc, i: u32) {
     let p: *mut prog.Prog = (*a).p
@@ -220,7 +227,7 @@ fn chain_units(a: *mut Alloc) {
     while u > 0 {
         u = u - 1
         let from: u32 = get((*a).first, u)
-        let skip: bool = u < (*(*a).p).n && needs_no_place(a, prog.ins_op((*a).p, u))
+        let skip: bool = u < (*(*a).p).n && needs_no_place(a, u)
         if from != NOWHERE && get((*a).alias, u) == u && !skip {
             put((*a).chain, u, get((*a).by_start, from))
             put((*a).by_start, from, u + 1)
@@ -228,10 +235,10 @@ fn chain_units(a: *mut Alloc) {
     }
 }
 
-fn assign_starting(a: *mut Alloc, act: *mut Active, i: u32, vars: bool) {
+fn assign_starting(a: *mut Alloc, act: *mut Active, i: u32, zeroed: bool) {
     var u: u32 = get((*a).by_start, i)
     while u != 0 {
-        if is_var(a, u - 1) == vars { assign(a, act, u - 1) }
+        if needs_zero(a, u - 1) == zeroed { assign(a, act, u - 1) }
         u = get((*a).chain, u - 1)
     }
 }
@@ -242,21 +249,32 @@ fn distribute(a: *mut Alloc) {
     while i < (*(*a).p).n {
         expire(a, &act, i)
         assign_starting(a, &act, i, true)
-        // an instruction writes its result last, so the result may take the register of an operand that ends here
+        // an instruction writes its result or variable last, so that may take the register of an operand that ends here
         expire(a, &act, i + 1)
         assign_starting(a, &act, i, false)
         i = i + 1
     }
 }
 
+fn fill(a: *mut Alloc, l: *mut live.Live) {
+    let p: *mut prog.Prog = (*a).p
+    var i: u32 = 0
+    while i < (*p).n { scan(a, i); i = i + 1 }
+    variables(a, l)
+    i = 0
+    while i < (*p).n { share(a, i); i = i + 1 }
+    chain_units(a)
+    distribute(a)
+}
+
 fn alloc_new(m0: Machine, p: *mut prog.Prog, s: *mut shape.Shape) -> Alloc {
     let units: u32 = (*p).n + (*p).nvars
     let row: u64 = (units as u64) * 4 + 4
-    let bytes: usize = (row as usize) * 7
+    let bytes: usize = (row as usize) * 8
     let m: u64 = rt.heap_alloc(bytes)
     var a: Alloc = Alloc {
         m: m0, p: p, s: s, units: units, mem: m, bytes: bytes, alias: m, first: m + row, last: m + row * 2, weight: m + row * 3, where: m + row * 4,
-        by_start: m + row * 5, chain: m + row * 6, nslots: 0, span: 0,
+        by_start: m + row * 5, chain: m + row * 6, zero: m + row * 7, nslots: 0, span: 0,
     }
     if m == 0 { return a }
     rt.mem_set(m, 0 as u8, bytes)
@@ -272,12 +290,12 @@ fn alloc_new(m0: Machine, p: *mut prog.Prog, s: *mut shape.Shape) -> Alloc {
         if prog.ins_op(p, i) == op.OP_SPAN { a.span = i }
         i = i + 1
     }
-    i = 0
-    while i < (*p).n { scan(&a, i); i = i + 1 }
-    i = 0
-    while i < (*p).n { share(&a, i); i = i + 1 }
-    chain_units(&a)
-    distribute(&a)
+    var l: live.Live = live.live_new(p, s)
+    if l.mem == 0 { alloc_free(&a) } else { fill(&a, &l) }
+    live.live_free(&l)
     return a
 }
-fn alloc_free(a: *mut Alloc) { if (*a).mem != 0 { rt.heap_free((*a).mem, (*a).bytes) } }
+fn alloc_free(a: *mut Alloc) {
+    if (*a).mem != 0 { rt.heap_free((*a).mem, (*a).bytes) }
+    (*a).mem = 0
+}

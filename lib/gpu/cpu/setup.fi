@@ -6,19 +6,25 @@ import std.math
 import gpu.cpu.clip
 import gpu.cpu.link
 
-export { View, Cull, Tri, setup, attributes, Planes }
+export { View, Cull, Bias, Tri, bias_none, setup, attributes, Planes }
 
 const SUBPIXEL: f64 = 256.0
 const ONE: i64 = 256
 const HALF: i64 = 128
 const LARGEST: f64 = 4194304.0 // pixels; keeps the products of two edges far inside 64 bits
 
-struct View { x: f64, y: f64, w: f64, h: f64, near: f64, far: f64 }
+// moves the depth of a triangle: constant in steps of the depth format, slope in steps of its steepest pixel; a clamp of 0 is none
+struct Bias { on: bool, constant: f32, clamp: f32, slope: f32 }
+
+struct View { x: f64, y: f64, w: f64, h: f64, near: f64, far: f64, bias: Bias }
+
+fn bias_none() -> Bias { return Bias { on: false, constant: 0.0f, clamp: 0.0f, slope: 0.0f } }
 
 struct Cull {
     front: bool,
     back: bool,
     clockwise: bool, // which winding is the front
+    only_front: bool, // points and lines have no back
 }
 
 // a pixel is covered when all three e + s * x + t * y are positive
@@ -68,7 +74,7 @@ fn edge(r: *mut Tri, k: usize, a: Corner, b: Corner) {
     (*r).e[k] = dx * (HALF - a.y) - dy * (HALF - a.x)
 }
 
-fn bias(r: *mut Tri, k: usize) -> i64 {
+fn top_left(r: *mut Tri, k: usize) -> i64 {
     if (*r).s[k] > 0 || ((*r).s[k] == 0 && (*r).t[k] > 0) { return 1 }
     return 0
 }
@@ -98,7 +104,25 @@ fn accumulate(m: *mut [f64; 9], j: usize, p: Plane, f: f64) {
     (*m)[j * 3 + 2] = (*m)[j * 3 + 2] + p.c * f
 }
 
-fn fill_planes(r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.Polygon, area: f64, tri: u64, out: *mut Planes) {
+fn exponent(z: f64) -> i32 { return ((bits(z) >> 23) & 255) as i32 - 127 }
+
+fn power_of_two(n: i32) -> f64 {
+    if n < -126 { return 0.0 }
+    var x: u32 = ((n + 127) as u32) << 23
+    return (*((&x) as *mut f32)) as f64
+}
+
+fn offset_of(b: *mut Bias, c: *mut [Corner; 3], across: f64, down: f64) -> f64 {
+    if !(*b).on { return 0.0 }
+    let highest: f64 = math.fmax((*c)[0].z, math.fmax((*c)[1].z, (*c)[2].z))
+    let step: f64 = power_of_two(exponent(highest) - 23) // the format is D32_SFLOAT
+    let offset: f64 = (*b).constant as f64 * step + (*b).slope as f64 * math.fmax(math.fabs(across), math.fabs(down))
+    let limit: f64 = (*b).clamp as f64
+    if limit > 0.0 && offset > limit || limit < 0.0 && offset < limit { return limit }
+    return offset
+}
+
+fn fill_planes(v: *mut View, r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.Polygon, area: f64, tri: u64, out: *mut Planes) {
     let ox: i64 = (*r).x0 & ~(3 as i64)
     let oy: i64 = (*r).y0 & ~(1 as i64)
     rt.st32(tri, link.T_ORIGIN_X as usize, bits(ox as f64))
@@ -120,7 +144,7 @@ fn fill_planes(r: *mut Tri, c: *mut [Corner; 3], poly: *mut clip.Polygon, area: 
         }
         k = k + 1
     }
-    store_plane(tri, link.T_Z, own[0], own[1], own[2])
+    store_plane(tri, link.T_Z, own[0] + offset_of(&(*v).bias, c, own[1], own[2]), own[1], own[2])
     store_plane(tri, link.T_W, own[3], own[4], own[5])
 }
 
@@ -130,7 +154,7 @@ fn setup(v: *mut View, cull: *mut Cull, poly: *mut clip.Polygon, second: usize, 
     if c[0].back == 0.0 || c[1].back == 0.0 || c[2].back == 0.0 { return false }
     var area: i64 = (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x)
     if area == 0 { return false }
-    let front: bool = (area > 0) == (*cull).clockwise // y points down, so a positive area turns clockwise
+    let front: bool = (*cull).only_front || (area > 0) == (*cull).clockwise // y points down, so a positive area turns clockwise
     if front && (*cull).front || !front && (*cull).back { return false }
     if area < 0 {
         let t: Corner = c[1]
@@ -143,10 +167,10 @@ fn setup(v: *mut View, cull: *mut Cull, poly: *mut clip.Polygon, second: usize, 
     edge(r, 0, c[1], c[2])
     edge(r, 1, c[2], c[0])
     edge(r, 2, c[0], c[1])
-    fill_planes(r, &c, poly, area as f64, tri, out)
+    fill_planes(v, r, &c, poly, area as f64, tri, out)
     var k: usize = 0
     while k < 3 {
-        (*r).e[k] = (*r).e[k] + bias(r, k)
+        (*r).e[k] = (*r).e[k] + top_left(r, k)
         k = k + 1
     }
     var facing: u32 = 0

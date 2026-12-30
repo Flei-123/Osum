@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkimagecopy.fi -- copies between images and buffers and among images, and clearing whole images. One record per slice.
+import std.rt
+import gpu.pixel.format
+import gpu.pixel.sheet
+import vulkan.vkcmd
+import vulkan.vkimage
+import vulkan.vkobj
+import vulkan.vkpixel
+import vulkan.vkres
+
+export {
+    vkCmdCopyBufferToImage, vkCmdCopyImageToBuffer, vkCmdCopyImage, vkCmdResolveImage, vkCmdClearColorImage, vkCmdClearDepthStencilImage, exec_buffer_copy,
+    exec_image_copy, exec_clear, slices_of, Slices,
+}
+
+const BUFFER_REGION: u64 = 56 // VkBufferImageCopy
+const IMAGE_REGION: u64 = 68 // VkImageCopy and VkImageResolve
+const RANGE: u64 = 20 // VkImageSubresourceRange
+const REMAINING: u32 = 0xFFFFFFFF
+
+fn pair(a: u32, b: u32) -> u64 { return a as u64 | ((b as u64) << 32) }
+fn low(x: u64) -> u32 { return (x & 0xFFFFFFFF) as u32 }
+fn high(x: u64) -> u32 { return (x >> 32) as u32 }
+
+struct Slices { first: u32, count: u32 }
+
+// layers: VkImageSubresourceLayers; z, depth: the part of a volume
+fn slices_of(image: u64, layers: u64, z: u32, depth: u32) -> Slices {
+    if vkimage.is_volume(image) { return Slices { first: z, count: depth } }
+    let first: u32 = rt.ld32(layers, 2)
+    var count: u32 = rt.ld32(layers, 3)
+    if count == REMAINING { count = vkimage.slices(image) - first }
+    return Slices { first: first, count: count }
+}
+
+// ---- buffers
+
+// record: image, buffer, offset, bytes per row in the buffer, level and slice, corner, size
+fn record_slice(cb: u64, op: u64, image: u64, buffer: u64, g: u64, slice: u32, offset: u64, pitch: u64) {
+    let f: u32 = vkimage.format_of(image)
+    let across: u32 = format.pixels_across(f)
+    let r: u64 = vkcmd.rec_new(cb, op)
+    if r == 0 { return }
+    rt.st64(r, 1, image)
+    rt.st64(r, 2, buffer)
+    rt.st64(r, 3, offset)
+    rt.st64(r, 4, pitch)
+    rt.st64(r, 5, pair(rt.ld32(g, 5), slice))
+    rt.st64(r, 6, pair(rt.ld32(g, 8) / across, rt.ld32(g, 9) / across))
+    rt.st64(r, 7, pair(sheet.units(rt.ld32(g, 11), f), sheet.units(rt.ld32(g, 12), f)))
+}
+
+fn record_regions(cb: u64, op: u64, whole: u64, buffer: u64, count: u32, regions: u64) {
+    var i: u32 = 0
+    while i < count {
+        let g: u64 = regions + (i as u64) * BUFFER_REGION
+        let image: u64 = vkimage.plane(whole, rt.ld32(g, 4))
+        let f: u32 = vkimage.format_of(image)
+        var across: u32 = rt.ld32(g, 2)
+        var down: u32 = rt.ld32(g, 3)
+        if across == 0 { across = rt.ld32(g, 11) }
+        if down == 0 { down = rt.ld32(g, 12) }
+        let pitch: u64 = sheet.units(across, f) as u64 * vkimage.bytes_per_unit(image)
+        let s: Slices = slices_of(image, g + 16, rt.ld32(g, 10), rt.ld32(g, 13))
+        var k: u32 = 0
+        while k < s.count {
+            record_slice(cb, op, image, buffer, g, s.first + k, rt.ld64(g, 0) + (k as u64) * pitch * (sheet.units(down, f) as u64), pitch)
+            k = k + 1
+        }
+        i = i + 1
+    }
+}
+
+#[export_c]
+fn vkCmdCopyImageToBuffer(cb: u64, image: u64, layout: u32, buffer: u64, count: u32, regions: u64) {
+    record_regions(cb, vkcmd.OP_IMAGE_TO_BUFFER, image, buffer, count, regions)
+}
+
+#[export_c]
+fn vkCmdCopyBufferToImage(cb: u64, buffer: u64, image: u64, layout: u32, count: u32, regions: u64) {
+    record_regions(cb, vkcmd.OP_BUFFER_TO_IMAGE, image, buffer, count, regions)
+}
+
+fn exec_buffer_copy(rec: u64, to_buffer: bool) {
+    let image: u64 = rt.ld64(rec, 1)
+    let base: u64 = vkres.buffer_at(rt.ld64(rec, 2))
+    let bytes: u64 = vkobj.obj_get(rt.ld64(rec, 2), vkobj.K_BUFFER, 2)
+    let offset: u64 = rt.ld64(rec, 3)
+    let pitch: u64 = rt.ld64(rec, 4)
+    var p: vkimage.Part = vkimage.Part {
+        level: low(rt.ld64(rec, 5)), slice: high(rt.ld64(rec, 5)), x: low(rt.ld64(rec, 6)), y: high(rt.ld64(rec, 6)), w: low(rt.ld64(rec, 7)),
+        h: high(rt.ld64(rec, 7)),
+    }
+    if base == 0 || p.w == 0 || p.h == 0 { return }
+    let used: u64 = (p.h as u64 - 1) * pitch + p.w as u64 * vkimage.bytes_per_unit(image)
+    if offset > bytes || used > bytes - offset { return }
+    vkimage.transfer(image, &p, base + offset, pitch, !to_buffer)
+}
+
+// ---- image to image
+
+fn copy_region(cb: u64, from: u64, to: u64, g: u64) {
+    let a: Slices = slices_of(from, g, rt.ld32(g, 6), rt.ld32(g, 16))
+    let b: Slices = slices_of(to, g + 28, rt.ld32(g, 13), rt.ld32(g, 16))
+    let across_from: u32 = format.pixels_across(vkimage.format_of(from))
+    let across_to: u32 = format.pixels_across(vkimage.format_of(to))
+    var n: u32 = a.count
+    if vkimage.is_volume(to) { n = b.count } // layers may become slices
+    var k: u32 = 0
+    while k < n {
+        let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_COPY_IMAGE)
+        if r == 0 { return }
+        rt.st64(r, 1, from)
+        rt.st64(r, 2, to)
+        rt.st64(r, 3, pair(rt.ld32(g, 1), a.first + k))
+        rt.st64(r, 4, pair(rt.ld32(g, 8), b.first + k))
+        rt.st64(r, 5, pair(rt.ld32(g, 4) / across_from, rt.ld32(g, 5) / across_from))
+        rt.st64(r, 6, pair(rt.ld32(g, 11) / across_to, rt.ld32(g, 12) / across_to))
+        rt.st64(r, 7, pair(sheet.units(rt.ld32(g, 14), vkimage.format_of(from)), sheet.units(rt.ld32(g, 15), vkimage.format_of(from))))
+        k = k + 1
+    }
+}
+
+// record: source, target, level and slice of both, corners of both, size
+#[export_c]
+fn vkCmdCopyImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32, count: u32, regions: u64) {
+    var i: u32 = 0
+    while i < count {
+        let g: u64 = regions + (i as u64) * IMAGE_REGION
+        let aspects: u32 = rt.ld32(g, 0)
+        if aspects & ~vkimage.STENCIL != 0 { copy_region(cb, vkimage.plane(src, vkimage.COLOR), vkimage.plane(dst, vkimage.COLOR), g) }
+        if aspects & vkimage.STENCIL != 0 { copy_region(cb, vkimage.plane(src, vkimage.STENCIL), vkimage.plane(dst, vkimage.STENCIL), g) }
+        i = i + 1
+    }
+}
+
+// every image has one sample
+#[export_c]
+fn vkCmdResolveImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32, count: u32, regions: u64) {
+    vkCmdCopyImage(cb, src, src_layout, dst, dst_layout, count, regions)
+}
+
+fn part_of(place: u64, corner: u64, size: u64) -> vkimage.Part {
+    return vkimage.Part { level: low(place), slice: high(place), x: low(corner), y: high(corner), w: low(size), h: high(size) }
+}
+
+fn exec_image_copy(rec: u64) {
+    let src: u64 = rt.ld64(rec, 1)
+    let dst: u64 = rt.ld64(rec, 2)
+    let size: u64 = rt.ld64(rec, 7)
+    let pitch: u64 = low(size) as u64 * vkimage.bytes_per_unit(src)
+    if pitch == 0 || high(size) == 0 || vkimage.bytes_per_unit(dst) != vkimage.bytes_per_unit(src) { return }
+    var from: vkimage.Part = part_of(rt.ld64(rec, 3), rt.ld64(rec, 5), size)
+    var to: vkimage.Part = part_of(rt.ld64(rec, 4), rt.ld64(rec, 6), size)
+    let bytes: usize = (pitch * high(size) as u64) as usize
+    let rows: u64 = rt.heap_alloc(bytes)
+    if rows == 0 { return }
+    if vkimage.transfer(src, &from, rows, pitch, false) { vkimage.transfer(dst, &to, rows, pitch, true) }
+    rt.heap_free(rows, bytes)
+}
+
+// ---- clears
+
+// record: image, value (16 bytes), first level and number of levels, first slice and number of slices
+fn record_clear(cb: u64, image: u64, value: u64, bytes: usize, range: u64) {
+    let r: u64 = vkcmd.rec_new(cb, vkcmd.OP_CLEAR)
+    if r == 0 { return }
+    rt.st64(r, 1, image)
+    rt.mem_copy(r + 16, value, bytes)
+    rt.st64(r, 4, rt.ld64(range + 4, 0))
+    rt.st64(r, 5, rt.ld64(range + 12, 0))
+}
+
+#[export_c]
+fn vkCmdClearColorImage(cb: u64, image: u64, layout: u32, color: u64, count: u32, ranges: u64) {
+    var i: u32 = 0
+    while i < count {
+        record_clear(cb, image, color, 16, ranges + (i as u64) * RANGE)
+        i = i + 1
+    }
+}
+
+#[export_c]
+fn vkCmdClearDepthStencilImage(cb: u64, image: u64, layout: u32, value: u64, count: u32, ranges: u64) {
+    var i: u32 = 0
+    while i < count {
+        let range: u64 = ranges + (i as u64) * RANGE
+        if rt.ld32(range, 0) & vkimage.DEPTH != 0 { record_clear(cb, vkimage.plane(image, vkimage.DEPTH), value, 4, range) }
+        if rt.ld32(range, 0) & vkimage.STENCIL != 0 { record_clear(cb, vkimage.plane(image, vkimage.STENCIL), value + 4, 4, range) }
+        i = i + 1
+    }
+}
+
+// a volume has one layer, which is all of its slices
+fn clear_level(image: u64, level: u32, first: u32, count: u32, x: *mut vkpixel.Pixel) {
+    var s: sheet.Sheet = vkimage.sheet_of(image)
+    let at: sheet.Place = sheet.place(&s, level, 0)
+    var end: u32 = s.slices
+    if s.volume { end = sheet.level_size(s.slices, level) } else if count < end - first { end = first + count }
+    var slice: u32 = first
+    while slice < end {
+        var p: vkimage.Part = vkimage.Part { level: level, slice: slice, x: 0, y: 0, w: at.width, h: at.height }
+        vkpixel.fill(image, &p, x)
+        slice = slice + 1
+    }
+}
+
+fn exec_clear(rec: u64) {
+    let image: u64 = rt.ld64(rec, 1)
+    if !vkimage.has_memory(image) { return }
+    var value: [u32; 4] = [0; 4]
+    rt.mem_copy((&value[0]) as u64, rec + 16, 16)
+    var x: vkpixel.Pixel = vkpixel.encode(vkimage.format_of(image), &value)
+    let s: sheet.Sheet = vkimage.sheet_of(image)
+    var level: u32 = low(rt.ld64(rec, 4))
+    var end: u32 = s.levels
+    if high(rt.ld64(rec, 4)) < s.levels - level { end = level + high(rt.ld64(rec, 4)) }
+    while level < end {
+        clear_level(image, level, low(rt.ld64(rec, 5)), high(rt.ld64(rec, 5)), &x)
+        level = level + 1
+    }
+}

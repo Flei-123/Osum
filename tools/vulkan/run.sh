@@ -19,6 +19,7 @@ VK_DRIVER_FILES=$LVP "$D/client" libvulkan.so.1 1 > "$D/lvp.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/lvp.txt" && ck "reference lavapipe: client passes" ok || ck "reference lavapipe: client passes" no
 stdbuf -o0 "$D/client" "$D/libvulkan.so.1" > "$D/ours.txt" 2>&1
 grep -q "^VK DONE bad=0" "$D/ours.txt" && ck "OrientOS ICD: client passes" ok || { ck "OrientOS ICD: client passes" no; grep FAIL "$D/ours.txt" | head; }
+grep -q "^VK info device=Nunatak" "$D/ours.txt" && ck "the driver reports its name" ok || ck "the driver reports its name" no
 c=$(grep -c "^VK ok" "$D/ours.txt"); [ "$c" -ge 25 ] && ck "at least 25 client checks ok ($c)" ok || ck "at least 25 client checks ok ($c)" no
 grep "^VK case" "$D/lvp.txt" > "$D/lvp.cases"; grep "^VK case" "$D/ours.txt" > "$D/ours.cases"
 [ "$(wc -l < "$D/ours.cases")" -ge 5 ] && cmp -s "$D/lvp.cases" "$D/ours.cases" && ck "readback hashes == lavapipe (5 cases, byte identical)" ok || { ck "readback hashes == lavapipe (5 cases, byte identical)" no; diff "$D/lvp.cases" "$D/ours.cases" | head -6; }
@@ -34,15 +35,14 @@ mutate() {
     grep "^VK case" "$D/m/out.txt" > "$D/m/cases"
     cmp -s "$D/lvp.cases" "$D/m/cases" && ck "counter-proof $name: mutant must differ from lavapipe" no || ck "counter-proof $name: mutant differs from lavapipe" ok
 }
-mutate "no rounding" vkres.fi 's/v \* 255.0f + 0.5f/v * 255.0f/'
-mutate "no BGRA swizzle" vkexec.fi 's/if format == 44 as u32 { return b/if format == 99 as u32 { return b/'
-mutate "ignored row length" vkexec.fi 's/if rowlen == 0 as u64 { rowlen = w }/rowlen = w/'
+mutate "no BGRA swizzle" ../gpu/pixel/format.fi 's/if family == 5 { return blue_first(\(.*\)) }$/if family == 5 { return \1 }/'
+mutate "ignored row length" vkimagecopy.fi 's/var across: u32 = rt.ld32(g, 2)/var across: u32 = 0/'
 mutate "wrong copy offset" vkexec.fi 's/rt.mem_copy(dp + d_o, sp + so, n as usize)/rt.mem_copy(dp + d_o, sp, n as usize)/'
 mutate "fill skipped" vkexec.fi 's/if op == vkcmd.OP_FILL { exec_fill(rec) }//'
 gcc -O1 -Wall -o "$D/draw" tools/vulkan/draw.c -ldl && ck "draw client builds" ok || { ck "draw client builds" no; exit 1; }
 mkdir -p "$D/lvpd" "$D/oursd"
 bash tools/vulkan/shaders.sh "$D/spv" && ck "shaders compile" ok || { ck "shaders compile" no; exit 1; }
-CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit"
+CASES="tri tri_bgra tri_view push quad depth fui cull cullfront dops dnowrite stencil quad_bgra quad_npot inst many dubo area rpass blit blends stencil_ops grid blur verts texels dynamic dynamic_stencil lines indirect arrays mips mips_srgb layers cube volume smaller inside shadow shadow16 subpasses"
 for s in tools/spirv/shaders/*.frag; do CASES="$CASES $(basename "$s" .frag)"; done
 for k in $(seq 0 17); do CASES="$CASES fuikind$k"; done
 WSI_CASES="wsi wsi1 wsi2"
@@ -82,7 +82,7 @@ mutate_wsi() {
     timeout 120 stdbuf -o0 "$D/draw" "$D/m/libvulkan.so.1" 0 "$D/m/out" "$D/spv" > "$D/m/out.txt" 2>&1
     if grep -q "^VK FAIL $pat" "$D/m/out.txt"; then ck "wsi counter-proof $name: client reports FAIL $pat" ok; else ck "wsi counter-proof $name: mutant must fail $pat" no; fi
 }
-mutate_wsi "sink stride ignored" vkwsi.fi 's/let d: u64 = dst + y \* stride/let d: u64 = dst + y * w * 4 as u64/' "sink rows"
+mutate_wsi "sink stride ignored" vkwsi.fi 's/&whole, dst, stride, false/\&whole, dst, w * 4, false/' "sink rows"
 mutate_wsi "present skips sink" vkwsi.fi 's/if dst == 0 as u64 { return }/return/' "sink rows"
 mutate_wsi "acquire does not advance" vkwsi.fi 's/(i + 1 as u64) % n)/i)/' "acquire cycles"
 mutate_wsi "present counter dropped" vkwsi.fi 's/S_PRESENTS) + 1 as u64)/S_PRESENTS))/' "present counter"
@@ -104,34 +104,59 @@ mutate_draw() { # <name> <file below lib> <sed expression>
     while [ "$(jobs -rp | wc -l)" -ge "$MUTANT_JOBS" ]; do wait -n; done
     { mutant_verdict "$1" "$d" "$2" "$3" > "$D/verdict$mutants"; rm -rf "$d"; } &
 }
-mutate_draw "render pass load op dropped" vulkan/vkpass.fi 's/rt.st64(r, 4, (rt.ld64(ptab, cidx as usize) >> 32 as u64) \& 0xFF as u64)/rt.st64(r, 4, 0 as u64)/'
+mutate_draw "render pass load op dropped" vulkan/vksubpass.fi 's/ == vkattach.LOAD_CLEAR { clear = / == 99 { clear = /'
+mutate_draw "first workgroup ignored" vulkan/vkdispatch.fi 's/ +% (\*first)\[1\]//'
+mutate_draw "format of a buffer view ignored" vulkan/vktexel.fi 's/t.format = number_of(view)/t.format = 100/'
+mutate_draw "offset of a buffer view ignored" vulkan/vktexel.fi 's/vkobj.obj_get(view, vkobj.K_BVIEW, OFFSET)/0/'
+mutate_draw "specialization constants ignored" spirv/ir/specialize.fi 's/if number == 0 || .*/if true { return usual }/'
 mutate_draw "clear attachments ignored" vulkan/vkrender.fi 's/if op == vkcmd.OP_CLEAR_ATT .*//'
-mutate_draw "blit flip ignored" vulkan/vkblit.fi 's/if dx1 < dx0 { tx = dx0 - 1 as i64 - x }//'
+mutate_draw "blit flip ignored" vulkan/vkblit.fi 's/if dst.to < dst.from { at = 1.0f - at }//'
 mutate_draw "viewport y flipped" gpu/cpu/setup.fi 's/((\*p).y \* back + 1.0)/(1.0 - (*p).y * back)/'
 mutate_draw "push constants dropped" vulkan/vkrender.fi 's/if op == vkcmd.OP_PUSH .*//'
-mutate_draw "blend ignored" vulkan/vkpipe.fi 's/on: rt.ld32(a, 0) != 0/on: false/'
+mutate_draw "blend ignored" vulkan/vkpipe.fi 's/on: rt.ld32(at, 0) != 0/on: false/'
 mutate_draw "depth test ignored" vulkan/vkpipe.fi 's/(\*s).depth = .*/(*s).depth = false/'
 mutate_draw "depth write ignored" vulkan/vkpipe.fi 's/(\*s).depth_write = .*/(*s).depth_write = true/'
 mutate_draw "depth compare op ignored" vulkan/vkpipe.fi 's/(\*s).depth_compare = .*/(*s).depth_compare = 1/'
 mutate_draw "stencil ignored" vulkan/vkpipe.fi 's/(\*s).stencil = .*/(*s).stencil = false/'
-mutate_draw "cull ignored" vulkan/vkpipe.fi 's/front: mode & 1 != 0, back: mode & 2 != 0/front: false, back: false/'
-mutate_draw "front face ignored" vulkan/vkpipe.fi 's/clockwise: rt.ld32(raster + 36, 0) == 1/clockwise: false/'
+mutate_draw "alpha blend factors swapped" vulkan/vkpipe.fi 's/src_alpha: rt.ld32(at, 4), dst_alpha: rt.ld32(at, 5)/src_alpha: rt.ld32(at, 5), dst_alpha: rt.ld32(at, 4)/'
+mutate_draw "back of the stencil ignored" vulkan/vkpipe.fi 's/read_face(ds + 68)/read_face(ds + 40)/'
+mutate_draw "cull ignored" vulkan/vkpipe.fi 's/vkstate.cull_mode(&(\*p).fixed.cull, .*//'
+mutate_draw "front face ignored" vulkan/vkpipe.fi 's/cull.clockwise = rt.ld32(raster + 36, 0) == 1/cull.clockwise = false/'
 mutate_draw "command buffer capped at 2048 commands" vulkan/vkcmd.fi 's/const CMD_LIMIT: usize = 1048576/const CMD_LIMIT: usize = 2048/'
-mutate_draw "BGRA target ignored" vulkan/vkattach.fi 's/{ (\*a).color_format = state.FORMAT_BGRA8 }/{ }/'
-mutate_draw "BGRA texture ignored" vulkan/vkbind.fi 's/(\*t).bgra = .*/(*t).bgra = false/'
+mutate_draw "colors cut instead of rounded" gpu/pixel/pack.fi 's/prog.un(p, op.OP_FRINT, \(prog.bin(p, op.OP_FMUL, cut, prog.fconst(p, scale))\))/\1/'
+mutate_draw "order of the colors ignored" gpu/pixel/format.fi 's/if family == 5 { return blue_first(\(.*\)) }$/if family == 5 { return \1 }/'
 mutate_draw "index buffer offset ignored" vulkan/vkvertex.fi 's/r.base = r.base + offset/r.base = r.base/'
 mutate_draw "vertex attribute offset ignored" vulkan/vkvertex.fi 's/ + ((\*a).offset as u64)$//'
-mutate_draw "texture slot shifted" vulkan/vkbind.fi 's/put_image(b, slot, /put_image(b, slot + 1, /'
+mutate_draw "texture slot shifted" vulkan/vkbind.fi 's/put_buffer(b, (\*u).image\[k\], /put_buffer(b, (*u).image[k] + 1, /'
 mutate_draw "scissor ignored" vulkan/vkrender.fi 's/if !(\*s).has_scissor { return r }/if true { return r }/'
 mutate_draw "viewport ignored" vulkan/vkrender.fi 's/if !(\*s).has_viewport {/if true {/'
-mutate_draw "uniform buffer offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + dynamic/dynamic/'
-mutate_draw "dynamic uniform offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + dynamic/rt.ld64(d, 2)/'
-mutate_draw "render area ignored" vulkan/vkattach.fi 's/if area >> 32 == 0 { return r }/if true { return r }/'
+mutate_draw "uniform buffer offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + (\*b).offset\[slot\]/(*b).offset[slot]/'
+mutate_draw "dynamic uniform offset ignored" vulkan/vkbind.fi 's/rt.ld64(d, 2) + (\*b).offset\[slot\]/rt.ld64(d, 2)/'
+mutate_draw "render area ignored" vulkan/vkattach.fi 's/(\*a).area = common(&(\*a).area, &all)/(*a).area = all/'
 mutate_draw "first instance ignored" vulkan/vkrender.fi 's/((\*r).instance + i) as u32/i as u32/'
 mutate_draw "instance rate ignored" vulkan/vkvertex.fi 's/if (\*v).per_instance {/if false {/'
-mutate_draw "repeat wrap ignored" gpu/cpu/sample.fi 's/if wrap == state.WRAP_REPEAT { return .*/if wrap == state.WRAP_REPEAT { return t }/;s/prog.bin(p, op.OP_ISUB, up, count)/up/'
-mutate_draw "texel centre ignored" gpu/cpu/sample.fi 's/if linear { x = .*//'
+mutate_draw "repeat wrap ignored" gpu/cpu/texture/axis.fi 's/{ return prog.bin(p, op.OP_FSUB, t, prog.un(p, op.OP_FFLOOR, t)) }/{ return t }/;s/if wrap != state.WRAP_REPEAT { return clamped/if wrap != 99 { return clamped/'
+mutate_draw "texel centre ignored" gpu/cpu/texture/axis.fi 's/if (\*q).linear { x = .*//'
 mutate_draw "flat varyings interpolated" gpu/cpu/setup.fi 's/if (\*l).mode\[k\] == link.FLAT/if (*l).mode[k] == 99/'
+mutate_draw "state set by commands ignored" vulkan/vkstate.fi 's/if open == 0 { return }/if true { return }/'
+mutate_draw "stride set by a command ignored" vulkan/vkstate.fi 's/if is_open(open, STRIDE) .*//'
+mutate_draw "stencil commands mix up the sides" vulkan/vkstate.fi 's/if faces & FACE_BACK != 0/if faces \& FACE_FRONT != 0/'
+mutate_draw "constant depth bias ignored" gpu/cpu/setup.fi 's/(\*b).constant as f64 \* step/0.0/'
+mutate_draw "depth bias by slope ignored" gpu/cpu/setup.fi 's/ + (\*b).slope as f64 .*//'
+mutate_draw "end of a strip ignored" vulkan/vkassembly.fi 's/if !restart || /if true || /'
+mutate_draw "points are lost" gpu/cpu/raster.fi 's/if !clip.in_view(&middle) { return }/return/'
+mutate_draw "lines lose their direction" gpu/cpu/raster.fi 's/if math.fabs(across) >= math.fabs(down)/if true/'
+mutate_draw "secondary command buffers skipped" vulkan/vkexec.fi 's/{ exec_list(rt.ld64(rec, 1), rs) }/{ }/'
+mutate_draw "count of indirect draws ignored" vulkan/vkindirect.fi 's/if said < r.count/if false/'
+mutate_draw "copies between images lose their place" vulkan/vkimagecopy.fi 's/pair(rt.ld32(g, 11) \/ across_to, rt.ld32(g, 12) \/ across_to)/0/'
+mutate_draw "level of a target ignored" vulkan/vkattach.fi 's/(\*v).level, (\*v).slice)/0, (*v).slice)/'
+mutate_draw "layer of a target ignored" vulkan/vkattach.fi 's/(\*v).level, (\*v).slice)/(*v).level, 0)/'
+mutate_draw "second target is lost" vulkan/vkattach.fi 's/while k < state.MAX_OUTPUTS {/while k < 1 {/'
+mutate_draw "comparison of a sampler ignored" gpu/cpu/texture/texel.fi 's/if (\*c).reference != op.NONE { v.c.*//'
+mutate_draw "corners of a cube not found" gpu/cpu/texture/cube.fi 's/let turned_s: u32 = .*/let turned_s: u32 = s/'
+mutate_draw "element of a buffer array ignored" spirv/ir/mem.fi 's/(\*r).element = inside(m, t, parse.const_word(m, ix))/(*r).element = 0/'
+mutate_draw "slots of a layout ignored" spirv/ir/translate.fi 's/f.slots = slots//'
+mutate_draw "offset in an update template ignored" vulkan/vktemplate.fi 's/data + rt.ld64(e, 2)/data/'
 mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, t.live) }//'
 wait
 for i in $(seq "$mutants"); do

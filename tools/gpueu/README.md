@@ -13,6 +13,7 @@ On a device with an Intel GPU (build, `tools/qa/hw_walk/push.py`, run; exit 2 = 
 
 - `device.fi`: random programs as compute shaders, bit for bit against the evaluator.
 - `triangles.fi` (`scene.fi`, `paintshaders.fi`): random triangles in every way a draw knows, every pixel computed again.
+- `tiles.fi`: images in tiles against the address bits of the manual.
 - `precision.fi`: approximated functions against the limits of the Vulkan specification.
 
 The Mesa parts need the reference build of `tools/gpuref` and are skipped without it.

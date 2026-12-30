@@ -17,6 +17,7 @@ import gpu.eu.lower
 import gpu.eu.arith
 import gpu.eu.flow
 import gpu.eu.memory
+import gpu.eu.uniform
 import gpu.eu.texture
 import gpu.eu.vertex
 import gpu.eu.pixel
@@ -56,6 +57,7 @@ fn prolog(g: *mut gen.Gen) {
         gen.once(gen.one(g, inst.MOV, inst.scalar(gen.POOL + n / 8, (n % 8) * 4, inst.UD), inst.imm(inst.UD, (*g).pool[n as usize])))
         n = n + 1
     }
+    uniform.load(g)
     memory.zero_arrays(g)
 }
 
@@ -115,27 +117,46 @@ fn both_passes(g: *mut gen.Gen, tail: u32) {
 fn state(l: *mut inst.List, p: *mut prog.Prog, s: *mut shape.Shape, r: *mut alloc.Alloc, out: *mut gen.Shader, o: gen.Options) -> gen.Gen {
     let none: gen.Scope = gen.Scope { is_loop: false, top: 0, mid: 0, behind_mid: 0, end: 0, join: 0, in_else: false }
     return gen.Gen {
-        l: l, p: p, s: s, r: r, out: out, gen: o.gen, stage: o.stage, o: o, wide: o.lanes / 8, values: 0, arrays: 0, pool: [0 as u32; 64], npool: 0, spare: 0,
+        l: l, p: p, s: s, r: r, out: out, gen: o.gen, stage: o.stage, o: o, wide: o.lanes / 8, values: 0, arrays: 0,
+        fixed: 0, blocks: 0, nblocks: 0, block_slot: [0 as u32; 16], block_at: [0 as u32; 16], pool: [0 as u32; 64], npool: 0, spare: 0,
         condition: gen.KEEP, scope: [none; 64], depth: 0, exit: 0, behind_exit: 0, halts: flow.uses_halt(p), weights: 0, weights_linear: 0,
-        depth_reg: 0, w_reg: 0, position: 0, reads_place: false, result: [op.NONE; 192],
+        depth_reg: 0, w_reg: 0, position: 0, reads_place: false, targets: 0, result: [op.NONE; 192],
     }
 }
 
+// what the hardware and uniform.fi fill decides where the values start, so the layout comes before the registers
+fn place(g: *mut gen.Gen, o: gen.Options) {
+    (*g).arrays = uniform.plan(g, layout(g))
+    (*g).values = (*g).arrays + (*(*g).p).scratch * (*g).wide
+    if o.lanes != 8 && (o.lanes != 16 || o.stage != gen.PIXEL) { gen.refuse(g, gen.E_UNSUPPORTED) }
+    if (*g).values >= gen.POOL { gen.refuse(g, gen.E_REGISTERS) }
+}
+
+fn registers(g: *mut gen.Gen) -> u32 {
+    if (*(*g).out).fault != 0 { return 0 }
+    return (gen.POOL - (*g).values) / (*g).wide
+}
+
 fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape, o: gen.Options, out: *mut gen.Shader) {
-    // the inputs decide where the values start, so the layout comes before the registers
     var g: gen.Gen = state(l, p, s, 0 as *mut alloc.Alloc, out, o)
-    g.arrays = layout(&g)
-    g.values = g.arrays + (*p).scratch * g.wide
-    if o.lanes != 8 && (o.lanes != 16 || o.stage != gen.PIXEL) { gen.refuse(&g, gen.E_UNSUPPORTED) }
-    if g.values >= gen.POOL { gen.refuse(&g, gen.E_REGISTERS) }
-    if (*out).fault != 0 { return }
-    var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: (gen.POOL - g.values) / g.wide, keep_inputs: true }, p, s)
+    let bytes: usize = ((*p).n as usize) * 4 + 4
+    let fixed: u64 = rt.heap_alloc(bytes)
+    if fixed == 0 {
+        gen.refuse(&g, gen.E_MEMORY)
+        return
+    }
+    rt.mem_set(fixed, 0 as u8, bytes)
+    g.fixed = fixed
+    place(&g, o)
+    var r: alloc.Alloc = alloc.alloc_new(alloc.Machine { regs: registers(&g), keep_inputs: true, fixed: fixed }, p, s)
     g.r = &r
-    if r.mem == 0 { gen.refuse(&g, gen.E_MEMORY) } else {
+    if r.mem == 0 { gen.refuse(&g, gen.E_MEMORY) }
+    if (*out).fault == 0 {
         note_results(&g, tail)
         both_passes(&g, tail)
     }
     alloc.alloc_free(&r)
+    rt.heap_free(fixed, bytes)
 }
 
 // instructions without dependency annotations; the simulator in tools/gpueu runs these

@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/codec.fi -- stored pixels <-> four numbers, as gpu.ir. Everything that reads or writes images on the CPU goes through here.
+//
+// Colors are floats; the bits of integer formats travel in values of the same type, as shaders expect them.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.format
+import gpu.pixel.pack
+
+export { Color, Raw, words, decode, encode, enabled_bits, clamp }
+
+const ALPHA: usize = 3
+const ONE: u32 = 0x3F800000
+const EXPONENT_AT: u32 = 27 // of the shared one, in front of 9 bit mantissas
+const EXPONENT_BIAS: u32 = 127 - 15 - 9
+const LARGEST_SHARED: f32 = 65408.0f
+
+struct Color { c: [u32; 4] } // four values, r g b a
+struct Raw { w: [u32; 4] } // the pixel as words, small ones in the low bits of the first
+
+fn words(f: *mut format.Format) -> u32 { return ((*f).bytes + 3) / 4 }
+
+fn fbin(p: *mut prog.Prog, code: u32, a: u32, b: f32) -> u32 { return prog.bin(p, code, a, prog.fconst(p, b)) }
+fn ibin(p: *mut prog.Prog, code: u32, a: u32, b: u32) -> u32 { return prog.bin(p, code, a, prog.iconst(p, b)) }
+
+// ---- reading
+
+fn unsigned_bits(p: *mut prog.Prog, word: u32, bits: u32, at: u32) -> u32 {
+    if bits == 32 { return word }
+    return ibin(p, op.OP_AND, ibin(p, op.OP_SHR, word, at), ((1 as u32) << bits) - 1)
+}
+
+fn signed_bits(p: *mut prog.Prog, word: u32, bits: u32, at: u32) -> u32 {
+    if bits == 32 { return word }
+    return ibin(p, op.OP_SAR, ibin(p, op.OP_SHL, word, 32 - bits - at), 32 - bits)
+}
+
+fn unorm(p: *mut prog.Prog, word: u32, bits: u32, at: u32) -> u32 {
+    let n: u32 = prog.un(p, op.OP_I2F, unsigned_bits(p, word, bits, at))
+    return fbin(p, op.OP_FMUL, n, 1.0f / ((((1 as u32) << bits) - 1) as f32))
+}
+
+// the exact curve; a table would need a buffer in every program that touches such a pixel
+fn linear_of_srgb(p: *mut prog.Prog, v: u32) -> u32 {
+    let low: u32 = fbin(p, op.OP_FMUL, v, 1.0f / 12.92f)
+    let base: u32 = fbin(p, op.OP_FMUL, fbin(p, op.OP_FADD, v, 0.055f), 1.0f / 1.055f)
+    let high: u32 = prog.un(p, op.OP_FEXP2, fbin(p, op.OP_FMUL, prog.un(p, op.OP_FLOG2, base), 2.4f))
+    return prog.sel(p, fbin(p, op.OP_FLE, v, 0.04045f), low, high)
+}
+
+fn srgb_of_linear(p: *mut prog.Prog, v: u32) -> u32 {
+    let low: u32 = fbin(p, op.OP_FMUL, v, 12.92f)
+    let power: u32 = prog.un(p, op.OP_FEXP2, fbin(p, op.OP_FMUL, prog.un(p, op.OP_FLOG2, v), 1.0f / 2.4f))
+    let high: u32 = fbin(p, op.OP_FSUB, fbin(p, op.OP_FMUL, power, 1.055f), 0.055f)
+    return prog.sel(p, fbin(p, op.OP_FLE, v, 0.0031308f), low, high)
+}
+
+// 11 and 10 bit floats are halves without a sign and with a shorter mantissa
+fn small_float(p: *mut prog.Prog, word: u32, bits: u32, at: u32) -> u32 {
+    if bits == 32 { return prog.un(p, op.OP_BITF, word) }
+    if bits == 16 { return pack.unpack_half(p, word, at) }
+    return pack.unpack_half(p, ibin(p, op.OP_SHL, unsigned_bits(p, word, bits, at), 15 - bits), 0)
+}
+
+fn shared_exponent(p: *mut prog.Prog, word: u32, at: u32) -> u32 {
+    let exponent: u32 = ibin(p, op.OP_IADD, ibin(p, op.OP_SHR, word, EXPONENT_AT), EXPONENT_BIAS)
+    let scale: u32 = prog.un(p, op.OP_BITF, ibin(p, op.OP_SHL, exponent, 23))
+    return prog.bin(p, op.OP_FMUL, prog.un(p, op.OP_I2F, unsigned_bits(p, word, 9, at)), scale)
+}
+
+fn component(p: *mut prog.Prog, f: *mut format.Format, raw: *mut Raw, k: usize) -> u32 {
+    let word: u32 = (*raw).w[((*f).shift[k] / 32) as usize]
+    let at: u32 = (*f).shift[k] % 32
+    let bits: u32 = (*f).bits[k]
+    let kind: u32 = (*f).kind
+    if kind == format.UNORM || (kind == format.SRGB && k == ALPHA) { return unorm(p, word, bits, at) }
+    if kind == format.SRGB { return linear_of_srgb(p, unorm(p, word, bits, at)) }
+    if kind == format.SNORM { return pack.unpack_norm(p, word, true, bits, at) }
+    if kind == format.USCALED { return prog.un(p, op.OP_U2F, unsigned_bits(p, word, bits, at)) }
+    if kind == format.SSCALED { return prog.un(p, op.OP_I2F, signed_bits(p, word, bits, at)) }
+    if kind == format.UINT { return prog.un(p, op.OP_BITF, unsigned_bits(p, word, bits, at)) }
+    if kind == format.SINT { return prog.un(p, op.OP_BITF, signed_bits(p, word, bits, at)) }
+    if kind == format.SHARED_EXPONENT { return shared_exponent(p, word, at) }
+    return small_float(p, word, bits, at)
+}
+
+fn whole(f: *mut format.Format) -> bool { return (*f).kind == format.UINT || (*f).kind == format.SINT }
+
+fn missing(p: *mut prog.Prog, f: *mut format.Format, k: usize) -> u32 {
+    if k != ALPHA { return prog.fconst(p, 0.0f) }
+    if whole(f) { return prog.un(p, op.OP_BITF, prog.iconst(p, 1)) }
+    return prog.fconst(p, 1.0f)
+}
+
+fn decode(p: *mut prog.Prog, f: *mut format.Format, raw: *mut Raw) -> Color {
+    var r: Color = Color { c: [0 as u32; 4] }
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) { r.c[k] = component(p, f, raw, k) } else { r.c[k] = missing(p, f, k) }
+        k = k + 1
+    }
+    return r
+}
+
+// ---- writing
+
+// into the range the format can hold; NaN becomes the lower end
+fn clamp(p: *mut prog.Prog, f: *mut format.Format, v: u32) -> u32 {
+    if (*f).kind == format.UNORM || (*f).kind == format.SRGB { return fbin(p, op.OP_FMIN, fbin(p, op.OP_FMAX, v, 0.0f), 1.0f) }
+    if (*f).kind == format.SNORM { return fbin(p, op.OP_FMIN, fbin(p, op.OP_FMAX, v, -1.0f), 1.0f) }
+    return v
+}
+
+fn stored_float(p: *mut prog.Prog, v: u32, bits: u32) -> u32 {
+    if bits == 32 { return prog.un(p, op.OP_BITI, v) }
+    if bits == 16 { return pack.pack_half(p, v) }
+    return ibin(p, op.OP_SHR, pack.pack_half(p, fbin(p, op.OP_FMAX, v, 0.0f)), 15 - bits)
+}
+
+// the nearest number the format can hold
+fn stored_whole(p: *mut prog.Prog, v: u32, bits: u32, signed: bool) -> u32 {
+    if bits == 32 { return v }
+    if !signed { return ibin(p, op.OP_UMIN, v, ((1 as u32) << bits) - 1) }
+    let most: u32 = ((1 as u32) << (bits - 1)) - 1
+    return unsigned_bits(p, ibin(p, op.OP_SMAX, ibin(p, op.OP_SMIN, v, most), ~most), bits, 0)
+}
+
+// v: clamped
+fn stored(p: *mut prog.Prog, f: *mut format.Format, v: u32, k: usize) -> u32 {
+    let bits: u32 = (*f).bits[k]
+    let kind: u32 = (*f).kind
+    if kind == format.SNORM { return pack.pack_norm(p, v, true, bits, 0) }
+    if kind == format.FLOAT { return stored_float(p, v, bits) }
+    if whole(f) { return stored_whole(p, prog.un(p, op.OP_BITI, v), bits, kind == format.SINT) }
+    var x: u32 = v
+    if kind == format.SRGB && k != ALPHA { x = srgb_of_linear(p, v) }
+    let scaled: u32 = fbin(p, op.OP_FMUL, x, (((1 as u32) << bits) - 1) as f32)
+    return prog.un(p, op.OP_F2I, fbin(p, op.OP_FADD, scaled, 0.5f))
+}
+
+fn rounded_up(p: *mut prog.Prog, v: u32, scale: u32) -> u32 {
+    return prog.un(p, op.OP_F2I, fbin(p, op.OP_FADD, prog.bin(p, op.OP_FMUL, v, scale), 0.5f))
+}
+
+// three mantissas and the exponent of the largest one, as the Vulkan specification calculates them
+fn shared(p: *mut prog.Prog, v: *mut Color) -> u32 {
+    var c: [u32; 3] = [0 as u32; 3]
+    var k: usize = 0
+    while k < 3 {
+        c[k] = fbin(p, op.OP_FMIN, fbin(p, op.OP_FMAX, (*v).c[k], 0.0f), LARGEST_SHARED)
+        k = k + 1
+    }
+    let most: u32 = prog.bin(p, op.OP_FMAX, prog.bin(p, op.OP_FMAX, c[0], c[1]), c[2])
+    let own: u32 = ibin(p, op.OP_SHR, prog.un(p, op.OP_BITI, most), 23)
+    let exponent: u32 = ibin(p, op.OP_ISUB, ibin(p, op.OP_SMAX, own, 127 - 16), 127 - 16)
+    let scale: u32 = prog.un(p, op.OP_BITF, ibin(p, op.OP_SHL, prog.bin(p, op.OP_ISUB, prog.iconst(p, 127 + 24), exponent), 23))
+    let carry: u32 = ibin(p, op.OP_IEQ, rounded_up(p, most, scale), 512)
+    let fine: u32 = prog.sel(p, carry, fbin(p, op.OP_FMUL, scale, 0.5f), scale)
+    var word: u32 = ibin(p, op.OP_SHL, prog.bin(p, op.OP_IADD, exponent, prog.un(p, op.OP_B2I, carry)), EXPONENT_AT)
+    k = 0
+    while k < 3 {
+        word = prog.bin(p, op.OP_OR, word, ibin(p, op.OP_SHL, rounded_up(p, c[k], fine), 9 * (k as u32)))
+        k = k + 1
+    }
+    return word
+}
+
+fn encode(p: *mut prog.Prog, f: *mut format.Format, v: *mut Color) -> Raw {
+    var r: Raw = Raw { w: [op.NONE; 4] }
+    if (*f).kind == format.SHARED_EXPONENT {
+        r.w[0] = shared(p, v)
+        return r
+    }
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) {
+            let bits: u32 = stored(p, f, (*v).c[k], k)
+            let i: usize = ((*f).shift[k] / 32) as usize
+            var moved: u32 = bits
+            if (*f).shift[k] % 32 != 0 { moved = ibin(p, op.OP_SHL, bits, (*f).shift[k] % 32) }
+            if r.w[i] == op.NONE { r.w[i] = moved } else { r.w[i] = prog.bin(p, op.OP_OR, r.w[i], moved) }
+        }
+        k = k + 1
+    }
+    return r
+}
+
+// bits of word i that belong to the components in the mask r g b a
+fn enabled_bits(f: *mut format.Format, mask: u32, i: u32) -> u32 {
+    var bits: u32 = 0
+    var k: usize = 0
+    while k < 4 {
+        if format.has(f, k) && (*f).shift[k] / 32 == i && (mask >> (k as u32)) & 1 != 0 {
+            if (*f).bits[k] == 32 { return 0xFFFFFFFF }
+            bits = bits | ((((1 as u32) << (*f).bits[k]) - 1) << ((*f).shift[k] % 32))
+        }
+        k = k + 1
+    }
+    return bits
+}
