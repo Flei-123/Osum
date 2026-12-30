@@ -37,7 +37,16 @@ struct State {
     last: vkcpudraw.Last,
     pipe: *mut vkpipe.Pipe,
     chosen: vkstate.Fixed, // by commands; counts where the pipeline leaves it open
-    fixed: vkstate.Fixed, // of the draw at hand
+    // of the draw at hand; as long as it is settled the next one has the same
+    settled: bool,
+    look: u64,
+    fixed: vkstate.Fixed,
+    view: setup.View,
+    rect: raster.Rect,
+    fetching: bool, // the same for the vertex input
+    input: u64,
+    source: vkvertex.Source,
+    kept: draws.Kept,
     running: vkquery.Running,
     feedback: vkcapture.Feedback,
     kernel: *mut vkkernel.Kernel,
@@ -59,6 +68,7 @@ fn rs_new() -> u64 {
     (*s).attachments = vkattach.attachments_none()
     (*s).chosen = vkstate.fixed_new()
     (*s).last = vkcpudraw.last_none()
+    draws.kept_new(&(*s).kept)
     let ready: bool = vkbind.bindings_new(&(*s).bindings) && vkbind.bindings_new(&(*s).kernel_bindings)
     if ready { return at }
     rs_free(at)
@@ -81,6 +91,8 @@ fn bind_pipeline(s: *mut State, rec: u64) {
         return
     }
     let p: *mut vkpipe.Pipe = vkpipe.pipe_of(rt.ld64(rec, 1))
+    if p == (*s).pipe && (*s).settled { return }
+    (*s).settled = false
     (*s).pipe = p
     if p as u64 == 0 { return }
     if (*p).has_viewport {
@@ -105,12 +117,20 @@ fn push(s: *mut State, rec: u64) {
 fn bind_vertex(s: *mut State, rec: u64) {
     let k: usize = rt.ld64(rec, 1) as usize
     if k >= vkstate.MAX_BINDINGS { return }
-    if rt.ld64(rec, 4) != 0 { (*s).chosen.stride[k] = rt.ld64(rec, 5) as u32 }
+    let stride: u32 = rt.ld64(rec, 5) as u32
+    if rt.ld64(rec, 4) != 0 && (*s).chosen.stride[k] != stride {
+        (*s).chosen.stride[k] = stride
+        (*s).settled = false
+    }
+    (*s).fetching = false
     (*s).vertex_buffer[k * 2] = rt.ld64(rec, 2)
     (*s).vertex_buffer[k * 2 + 1] = rt.ld64(rec, 3)
 }
 
-fn bind_index(s: *mut State, rec: u64) { rt.mem_copy((&(*s).index_buffer[0]) as u64, rec + 8, 24) }
+fn bind_index(s: *mut State, rec: u64) {
+    rt.mem_copy((&(*s).index_buffer[0]) as u64, rec + 8, 24)
+    (*s).fetching = false
+}
 
 fn set_viewport(s: *mut State, rec: u64) {
     rt.mem_copy((&(*s).viewport[0]) as u64, rec + 8, 24)
@@ -173,11 +193,26 @@ fn width_of(index_type: u64) -> u64 {
     return 2
 }
 
+fn settle(s: *mut State) {
+    if !(*s).settled {
+        (*s).fixed = (*(*s).pipe).fixed
+        vkstate.merge(&(*s).fixed, (*(*s).pipe).open, &(*s).chosen)
+        (*s).view = view_of(s)
+        (*s).rect = rect_of(s, &(*s).view)
+        (*s).look = draws.number()
+        (*s).settled = true
+        (*s).fetching = false
+    }
+    if (*s).fetching { return }
+    (*s).source = vkvertex.source_new((*s).pipe, &(*s).fixed.stride, (&(*s).vertex_buffer[0]) as u64)
+    (*s).input = draws.number()
+    (*s).fetching = true
+}
+
 // record: vertices, instances, first; then vertex offset and first instance, without the offset for a plain draw
 fn draw(s: *mut State, rec: u64, indexed: bool) {
     if !(*s).attachments.open || (*s).pipe as u64 == 0 { return }
-    (*s).fixed = (*(*s).pipe).fixed
-    vkstate.merge(&(*s).fixed, (*(*s).pipe).open, &(*s).chosen)
+    settle(s)
     if is_invisible(s) && !(*s).feedback.on { return }
     vkattach.flush(&(*s).attachments)
     vkbind.refresh(&(*s).bindings)
@@ -187,14 +222,12 @@ fn draw(s: *mut State, rec: u64, indexed: bool) {
         offset = rt.ld64(rec, 4) as i64
         instance = rt.ld64(rec, 5)
     }
-    var source: vkvertex.Source = vkvertex.source_new((*s).pipe, &(*s).fixed.stride, (&(*s).vertex_buffer[0]) as u64)
     var indices: vkvertex.Indices =
         vkvertex.indices_of((*s).index_buffer[0], (*s).index_buffer[1], width_of((*s).index_buffer[2]), indexed, rt.ld64(rec, 3), offset)
     indices.start.instance = instance as u32
     indices.start.draw = (*s).number
-    var view: setup.View = view_of(s)
     var r: draws.Request = draws.Request {
-        pipe: (*s).pipe, fixed: &(*s).fixed, attachments: &(*s).attachments, bindings: &(*s).bindings, source: &source, indices: &indices, view: view, rect: rect_of(s, &view),
+        look: (*s).look, input: (*s).input, kept: &(*s).kept, pipe: (*s).pipe, fixed: &(*s).fixed, attachments: &(*s).attachments, bindings: &(*s).bindings, source: &(*s).source, indices: &indices, view: (*s).view, rect: (*s).rect,
         count: rt.ld64(rec, 1), instance: instance, instances: rt.ld64(rec, 2),
     }
     vkcapture.capture(&(*s).feedback, &r, (*s).running.primitives)
@@ -244,6 +277,11 @@ fn is_choice(op: u64) -> bool {
     return op == vkcmd.OP_BIND_PIPELINE || op == vkcmd.OP_BIND_VERTEX || op == vkcmd.OP_BIND_INDEX || op == vkcmd.OP_BIND_SET || op == vkcmd.OP_PUSH || op == vkcmd.OP_VIEWPORT || op == vkcmd.OP_SCISSOR || op == vkcmd.OP_STATE
 }
 
+// commands that see to it themselves whether the draws behind them look other than the ones before
+fn is_watched(op: u64, rec: u64) -> bool {
+    return is_draw(op) || op == vkcmd.OP_BIND_PIPELINE || op == vkcmd.OP_BIND_VERTEX || op == vkcmd.OP_BIND_INDEX || op == vkcmd.OP_BIND_SET || op == vkcmd.OP_PUSH || (op == vkcmd.OP_QUERY && vkquery.only_counts(rec))
+}
+
 fn is_draw(op: u64) -> bool { return op == vkcmd.OP_DRAW || op == vkcmd.OP_DRAW_INDEXED || op == vkcmd.OP_DRAW_INDIRECT }
 
 // can the draws that wait go on waiting while this command is carried out
@@ -254,6 +292,7 @@ fn rs_exec(at: u64, op: u64, rec: u64) {
     let s: *mut State = at as *mut State
     if !may_wait(op, rec) { vkscene.finish() }
     if !is_draw(op) { vkcpudraw.forget(&(*s).last) }
+    if !is_watched(op, rec) { (*s).settled = false }
     if op == vkcmd.OP_BEGIN_RENDERING { vkattach.begin(&(*s).attachments, rec) }
     if op == vkcmd.OP_ATTACH { vkattach.attach_record(&(*s).attachments, rec) }
     if op == vkcmd.OP_BEGIN_PASS { vksubpass.begin(&(*s).pass, &(*s).attachments, rec) }

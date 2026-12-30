@@ -3,6 +3,7 @@
 import std.rt
 import vulkan.vklayout
 import vulkan.vkobj
+import vulkan.vkslots
 
 export {
     vkCreateDescriptorPool, vkDestroyDescriptorPool, vkResetDescriptorPool, vkAllocateDescriptorSets, vkFreeDescriptorSets, vkUpdateDescriptorSets, Write,
@@ -11,7 +12,6 @@ export {
 
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
 const VK_STORAGE_DYNAMIC: u32 = 9
-const SLOT_BYTES: usize = 32 // type, then buffer, offset, size or view, sampler or buffer view
 // fields of the objects
 const SET_BLOCK: usize = 0
 const SET_DYNAMIC: usize = 1
@@ -47,7 +47,7 @@ fn dynamic(set: u64) -> u64 { return vkobj.obj_get(set, vkobj.K_DSET, SET_DYNAMI
 fn set_slot(set: u64, binding: usize) -> u64 {
     let block: u64 = vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK)
     if block == 0 || binding >= slots(set) { return 0 }
-    return block + (binding * SLOT_BYTES) as u64
+    return block + (binding * vkslots.SLOT_BYTES) as u64
 }
 
 #[export_c]
@@ -64,8 +64,7 @@ fn unlink(set: u64) {
 }
 
 fn free_set(set: u64) {
-    let block: u64 = vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK)
-    if block != 0 { rt.heap_free(block, slots(set) * SLOT_BYTES) }
+    vkslots.give_back(vkobj.obj_get(set, vkobj.K_DSET, SET_BLOCK), slots(set))
     vkobj.obj_free(set, vkobj.K_DSET)
 }
 
@@ -105,12 +104,11 @@ fn new_set(pool: u64, layout: u64) -> u64 {
     if set == 0 { return 0 }
     let n: u64 = vklayout.slots(layout) as u64
     if n != 0 {
-        let block: u64 = rt.heap_alloc(n as usize * SLOT_BYTES)
+        let block: u64 = vkslots.take(n as usize)
         if block == 0 {
             vkobj.obj_free(set, vkobj.K_DSET)
             return 0
         }
-        rt.mem_set(block, 0 as u8, n as usize * SLOT_BYTES)
         vkobj.obj_set(set, vkobj.K_DSET, SET_BLOCK, block)
     }
     vkobj.obj_set(set, vkobj.K_DSET, SET_SLOTS, n)
@@ -211,7 +209,7 @@ fn copy_list(c: u64) {
     while i < rt.ld32(c, 12) as usize {
         let s: u64 = set_slot(from, first + i)
         let d: u64 = set_slot(to, second + i)
-        if s != 0 && d != 0 { rt.mem_copy(d, s, SLOT_BYTES) }
+        if s != 0 && d != 0 { rt.mem_copy(d, s, vkslots.SLOT_BYTES) }
         i = i + 1
     }
 }

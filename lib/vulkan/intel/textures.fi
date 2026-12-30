@@ -13,7 +13,7 @@ import vulkan.vkunit
 import vulkan.vkview
 import vulkan.intel.targets
 
-export { image, samplers }
+export { image, List, list_new, samplers }
 
 // slot: of the descriptor; nothing bound reads as zero
 fn image(s: *mut stream.Stream, b: *mut vkbind.Bindings, slot: u32) -> u32 {
@@ -42,8 +42,8 @@ fn comparison(vk: u32) -> u32 {
     return table[(vk & 7) as usize]
 }
 
-fn sampler_of(b: *mut vkbind.Bindings, slot: u32) -> sampler.Sampler {
-    var u: vksampler.Sampler = vkbind.sampler_at(b, slot)
+fn sampler_of(handle: u64) -> sampler.Sampler {
+    var u: vksampler.Sampler = vksampler.sampler_of(handle)
     var r: sampler.Sampler = sampler.sampler_new()
     r.mag_linear = u.mag_linear
     r.min_linear = u.min_linear
@@ -58,15 +58,35 @@ fn sampler_of(b: *mut vkbind.Bindings, slot: u32) -> sampler.Sampler {
     return r
 }
 
-// offset of the list for a shader
-fn samplers(s: *mut stream.Stream, b: *mut vkbind.Bindings, p: *mut program.Program) -> u32 {
+// the samplers a shader got last, which most of its draws share. It lasts as long as the state block of the job.
+struct List { made: bool, offset: u32, handle: [u64; 32] }
+
+fn list_new() -> List { return List { made: false, offset: 0, handle: [0 as u64; 32] } }
+
+fn note_handles(l: *mut List, b: *mut vkbind.Bindings, p: *mut program.Program) -> bool {
+    var same: bool = (*l).made
+    var i: usize = 0
+    while i < (*p).shader.nsamplers {
+        let h: u64 = vkbind.sampler_of_slot(b, (*p).shader.sampler[i])
+        if (*l).handle[i] != h { same = false }
+        (*l).handle[i] = h
+        i = i + 1
+    }
+    return same
+}
+
+// offset of the list for a shader. l: must be new when the shader is another one
+fn samplers(s: *mut stream.Stream, b: *mut vkbind.Bindings, p: *mut program.Program, l: *mut List) -> u32 {
+    if note_handles(l, b, p) { return (*l).offset }
     let n: usize = (*p).shader.nsamplers
     var list: stream.State = sampler.reserve(s, n as u32)
     var i: usize = 0
     while i < n {
-        var x: sampler.Sampler = sampler_of(b, (*p).shader.sampler[i])
+        var x: sampler.Sampler = sampler_of((*l).handle[i])
         sampler.write(s, &list, i, &x)
         i = i + 1
     }
+    (*l).made = true
+    (*l).offset = list.offset
     return list.offset
 }
