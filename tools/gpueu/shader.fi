@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/shader.fi -- machine code of a pixel shader as hex words, for Mesa's disassembler (shader.sh).
+//
+//   shader <9|12> <8|16> <file.spv>
+
+import std.rt
+import std.io
+import spirv.parse
+import spirv.ir.translate
+import spirv.ir.interface
+import gpu.ir.prog
+import gpu.eu.gen
+import gpu.eu.compile
+import numbers
+
+fn print(s: *mut gen.Shader) {
+    var i: usize = 0
+    while i < ((*s).bytes / 16) as usize {
+        let c: u64 = (*s).code + (i as u64) * 16
+        io.fmt_print(f"{rt.ld32(c, 0):08x} {rt.ld32(c, 1):08x} {rt.ld32(c, 2):08x} {rt.ld32(c, 3):08x}\n")
+        i = i + 1
+    }
+}
+
+const MOST_BINDINGS: usize = 64
+
+// a slot for every binding of the module, as a pipeline layout would hand them out; the table of lib/spirv/ir/translate.fi
+fn list_bindings(m: *mut parse.Module, table: u64) {
+    var id: u32 = 1
+    while id < (*m).bound && (rt.ld32(table, 0) as usize) < MOST_BINDINGS {
+        let n: usize = rt.ld32(table, 0) as usize
+        if parse.dset_of(m, id) != 0 && parse.binding_of(m, id) != 0 {
+            rt.st32(table, 1 + n * 3, parse.dset_of(m, id) - 1)
+            rt.st32(table, 2 + n * 3, parse.binding_of(m, id) - 1)
+            rt.st32(table, 3 + n * 3, n as u32)
+            rt.st32(table, 0, n as u32 + 1)
+        }
+        id = id + 1
+    }
+}
+
+// the pixel shader of a module; not 0 = refused, a code of lib/spirv/ir/state.fi or 1
+fn read_module(path: u64, p: *mut prog.Prog, modes: u64) -> u32 {
+    var file: rt.Buf = rt.buf_new()
+    if !io.read_file(path, &file) { return 1 }
+    var m: parse.Module = parse.module_zero()
+    if parse.module_open(&m, rt.buf_ptr(&file), rt.buf_len(&file) / 4) != 0 { return 1 }
+    var slots: [u32; 193] = [0 as u32; 193]
+    list_bindings(&m, (&slots[0]) as u64)
+    let code: u32 = translate.translate(&m, translate.FRAGMENT, (&slots[0]) as u64, p).code
+    if code == 0 && !interface.interpolation(&m, modes) { return 1 }
+    return code
+}
+
+fn main(start: u64) -> i32 {
+    var p: prog.Prog = prog.prog_new()
+    var modes: [u8; 128] = [0 as u8; 128]
+    if rt.arg_count(start) < 4 { return 2 }
+    let unread: u32 = read_module(rt.arg_ptr(start, 3), &p, (&modes[0]) as u64)
+    if unread != 0 {
+        io.fmt_print(f"cannot read the shader: {unread}\n")
+        return 1
+    }
+    let o: gen.Options = gen.Options { gen: numbers.argument(start, 1, 9), stage: gen.PIXEL, modes: (&modes[0]) as u64, local: [1, 1, 1], lanes: numbers.argument(start, 2, 8) }
+    var s: gen.Shader = compile.compile(&p, o)
+    if s.fault != 0 {
+        io.fmt_print(f"refused: {s.fault}\n")
+        return 1
+    }
+    print(&s)
+    return 0
+}
