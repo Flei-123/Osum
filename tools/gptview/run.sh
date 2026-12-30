@@ -96,7 +96,8 @@ stat=$(field "$OUT/sh1.txt" stat); beside=$(field "$OUT/sh1.txt" beside)
 printf '        rows=%s\n        free=%s\n        stat=%s\n        esp=%s\n        beside=%s\n' "$rows" "$free" "$stat" "$esp" "$beside"
 [ "$rows" = 4 ] && ok "HP gap: 4 rows" || bad "HP gap rows=$rows"
 case "$free" in "Freier Platz: 6"[0-9]" MiB"*) ok "HP gap: free space shown" ;; *) bad "HP gap free line: $free" ;; esac
-[ -z "$stat" ] && ok "HP gap: no shortage line" || bad "HP gap stat=$stat"
+# A gap under 40 GB installs, but the installer warns that it will fill up.
+case "$stat" in "Achtung: Der freie Platz ist kleiner als 40 GB."*) ok "HP gap: small-space warning, no shortage" ;; *) bad "HP gap stat=$stat" ;; esac
 case "$esp" in "Vorhandene EFI-Partition wird mitbenutzt:"*) ok "HP gap: existing ESP shared" ;; *) bad "HP gap ESP line: $esp" ;; esac
 [ "$beside" = 1 ] && ok "HP gap: beside enabled" || bad "HP gap beside=$beside"
 
