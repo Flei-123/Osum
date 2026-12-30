@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/../../lib/tmpdir.sh"
 REPO=${REPO:-$(cd "$HERE/../../.." && pwd)}
 cd "$REPO"
 GUEST=${GUEST:-tools/linuxapps/guest-fx12-hang.sh}
@@ -46,7 +47,7 @@ job() {
     local label=$1 img=$2 args=$3 id=$4 port=$5
     local wd=$IMGDIR/wd_${label}_$id out=$OUT/${label}_$id
     rm -rf "$wd"
-    cp -al "$WDSRC" "$wd"
+    link_tree "$WDSRC" "$wd"
     sed -i "s#$WDSRC#$wd#g" "$wd/fxrun/spec.txt"
     mkdir -p "$out"
     bash "$HERE/watch.sh" "$out" "$port" "$IMGDIR/$img.img.elf" &

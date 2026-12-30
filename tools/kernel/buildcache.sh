@@ -116,10 +116,9 @@ bc_prune() {
     if flock -n "$lock"; then
         touch "$dir/.pruned"
         kb=$(du -sk "$dir" 2>/dev/null | cut -f1)
-        while [[ ${kb:-0} -gt $((max * 1024)) ]] && read -r size file; do
+        [[ ${kb:-0} -gt $((max * 1024)) ]] && while [[ $kb -gt $((max * 1024 * 8 / 10)) ]] && read -r size file; do
             rm -f "$file" "${file%.o}.log"
             kb=$((kb - size))
-            [[ $kb -le $((max * 1024 * 8 / 10)) ]] && break
         done < <(find "$dir" -maxdepth 2 -name '*.o' -printf '%T@ %k %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
         find "$dir/p" \( -name '*.deps' -o -name '*.log' \) -mtime +7 -delete 2>/dev/null
         find "$dir/lock" -type f -mtime +1 -delete 2>/dev/null

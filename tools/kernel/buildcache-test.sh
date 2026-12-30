@@ -12,6 +12,7 @@
 # Prints timings (wall seconds per build).  Heavy: 7 compiling kernel builds -- run via heavy.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/tmpdir.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  ok    %s\n' "$1"; }
@@ -42,7 +43,7 @@ cmp -s "$T/cold.mb" "$T/plain.mb" && ok "uncached image byte-identical to cached
 cmp -s "$T/cold.mb.elf" "$T/plain.mb.elf" && ok "uncached ELF byte-identical to cached" || bad "uncached ELF differs from cached"
 echo "== 4. counter-proof: source change =="
 COPY=$T/tree
-mkdir -p "$COPY" && cp -al . "$COPY" || bad "private tree copy failed"
+mkdir -p "$COPY" && link_tree . "$COPY" || bad "private tree copy failed"
 export BUILD_DIR=$COPY
 build ctl X=1 && ok "private-tree control build ok ($(secs ctl) s)" || bad "private-tree control build failed"
 cp --remove-destination kernel/klog.fi "$COPY/kernel/klog.fi"
