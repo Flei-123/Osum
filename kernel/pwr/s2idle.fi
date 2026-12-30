@@ -35,6 +35,9 @@ import pwr.lps0
 import pwr.pwr
 import pwr.mwaitcaps
 import pwr.sleepphase
+import pwr.rest
+import diag.feat.featreg
+import diag.feat.featrun
 import libc.numeric
 
 export { suspend, msr_probe }
@@ -49,6 +52,8 @@ const NO_CAP: u64 = 0
 const MSR_PKG_C6: u64 = 0x3F9
 const MSR_PKG_C10: u64 = 0x632
 const TIMER_SAVE_FRAMES: u64 = 1
+// Shorter RTC sleeps are test beds: they need the fast tick to see QEMU's silent wake sources.
+const SLOW_TICK_FROM_SECS: u64 = 60
 
 static mut line: [u64; 16] = [0 as u64; 16]
 
@@ -78,7 +83,8 @@ fn idle_until_wake(state: u64, deaf: bool) -> u64 {
     let hz: u64 = apic.tsc_hz(state)
     let t0: u64 = apic.tsc()
     var limit: u64 = SAFETY_SECS
-    if kstate.mode_on(state, words_sleep.M_S2HOLD) {
+    // A wake already proven on this machine needs no cap: the ladder confirmed it.
+    if kstate.mode_on(state, words_sleep.M_S2HOLD) || featrun.status(featreg.F_S2IDLE) == featrun.S_CONFIRMED {
         limit = NO_CAP
     }
     if deaf {
@@ -95,6 +101,7 @@ fn idle_until_wake(state: u64, deaf: bool) -> u64 {
         if why == s2wake.W_NONE {
             s2rec.add(s2rec.SPURIOUS, 1)
         }
+        wdt.sleep_feed()
         idle_step()
     }
     return s2wake.W_TIMEOUT
@@ -165,7 +172,7 @@ fn cycle(state: u64, nr: u64, wake_secs: u64) -> u64 {
     // Timekeeping is suspended, but a slow tick always runs: it re-checks the wake sources without an SCI and
     // lets the safety timeout fire. The fast tick is for the test bed (QEMU's fake lid changes without an SCI).
     var tick_hz: u64 = SAFETY_POLL_HZ
-    if rtc_on || deaf || kstate.mode_on(state, words_sleep.M_S2POLL) {
+    if (rtc_on && wake_secs < SLOW_TICK_FROM_SECS) || deaf || kstate.mode_on(state, words_sleep.M_S2POLL) {
         tick_hz = POLL_HZ
     }
     apic.timer_start(state, tick_hz)
@@ -191,7 +198,10 @@ fn cycle(state: u64, nr: u64, wake_secs: u64) -> u64 {
     let _slept: u64 = time.resume_fix(state)
     sleepphase.mark(sleepphase.DEVICES)
     s3dev.resume(state, false)
-    pwr.unblank(state)
+    // Under a closed lid the panel stays dark (battery check, stray wake); opening the lid lights it.
+    if !rest.lid_closed() {
+        pwr.unblank(state)
+    }
     mmframe.frame_free_run(state, timer_buf, TIMER_SAVE_FRAMES)
     log_wake(nr, why, ms, back)
     return why
@@ -238,14 +248,14 @@ fn suspend(state: u64, wake_secs: u64) -> u64 {
     }
     let multi: bool = cpu.online_count(state) > 1
     let cores: u64 = cpu.count(state)
+    wdt.sleep_guard(state)
     let parked: u64 = park_cores(state)
     if parked != s3.R_OK_S3 {
+        wdt.sleep_release(state)
         return parked
     }
     msr_probe(state)
-    wdt.pause(state)
     let why: u64 = cycle(state, s2rec.get(s2rec.ATTEMPTS) + 1, wake_secs)
-    wdt.resume(state)
     s2rec.set(s2rec.CAUSE, why)
     var res: u64 = s3.R_OK_S3
     if why == s2wake.W_TIMEOUT {
@@ -264,5 +274,6 @@ fn suspend(state: u64, wake_secs: u64) -> u64 {
     }
     s2rec.set(s2rec.CORES_AFTER, cpu.online_count(state))
     s2rec.set(s2rec.RESULT, res + 1)
+    wdt.sleep_release(state)
     return res
 }

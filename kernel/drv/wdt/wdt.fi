@@ -20,7 +20,7 @@ import klog
 
 export {
     stage, tick, sys_hook, on_panic, request_hang, pause, resume, starved_s,
-    st, timeout_s, tmr_ticks, feeds, starved, last_feed, user_window_s, hang_requested, blind, watchdog_reset_seen, count_now, boot_report, mark_clean, mark_freeze, last_boot, last_detail, last_info,
+    st, sleep_guard, sleep_feed, sleep_release, timeout_s, tmr_ticks, feeds, starved, last_feed, user_window_s, hang_requested, blind, watchdog_reset_seen, count_now, boot_report, mark_clean, mark_freeze, last_boot, last_detail, last_info,
     ST_OFF, ST_ABSENT, ST_FAILED, ST_ARMED, ST_PAUSED, ST_PANIC,
     DEFAULT_TIMEOUT_S, LB_NORMAL, LB_WATCHDOG, LB_UNCLEAN, LB_PANIC, LD_NONE, LD_TCO, LD_FREEZE, LD_PLANTED
 }
@@ -66,6 +66,7 @@ static mut w_hang_at: u64 = 0
 static mut w_spin_at: u64 = 0
 static mut w_panic_at: u64 = 0
 static mut w_hang_req: u64 = 0
+static mut w_asleep: u64 = 0
 static mut w_proc_ok: u64 = 0
 static mut w_wdt_reset: u64 = 0
 static mut w_said_starve: u64 = 0
@@ -426,7 +427,7 @@ fn userspace_alive(now: u64, sys: u64) -> bool {
 }
 
 fn tick(state: u64) {
-    if w_state != ST_ARMED {
+    if w_state != ST_ARMED || w_asleep != 0 {
         return
     }
     let now: u64 = kstate.get(state, ksproc.TICKS)
@@ -516,6 +517,33 @@ fn request_hang() -> bool {
     }
     w_hang_req = 1
     return true
+}
+
+// Suspend-to-idle keeps the chip armed: nothing makes progress by design, so the starvation check rests
+// and only the sleep loop feeds. A hang anywhere in the sleep path ends in a reset.
+fn sleep_guard(state: u64) {
+    if w_state != ST_ARMED {
+        return
+    }
+    w_asleep = 1
+    tco.reload(tcochip.base())
+}
+
+fn sleep_feed() {
+    if w_asleep != 0 {
+        tco.reload(tcochip.base())
+    }
+}
+
+fn sleep_release(state: u64) {
+    if w_asleep == 0 {
+        return
+    }
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    w_sys_moved_at = now
+    w_last_check = now
+    tco.reload(tcochip.base())
+    w_asleep = 0
 }
 
 fn pause(state: u64) {

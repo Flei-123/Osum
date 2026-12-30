@@ -6,6 +6,9 @@
 # simulation (store module bound to QEMU's edu device) stands for the Surface panel.
 #   A lid shut (screen off): touch parks and resumes, klog holds lid and load lines; `restoff` is the counter-proof
 #   B lid shut, battery falls to 4 %: the guard shuts the machine down
+#   C suspend-to-idle naps: the battery check keeps it awake below the floor, then the same shutdown
+#   D hardware ladder: a wake by power button confirms s2idle
+# Sleep hang -> watchdog reset: tools/sleeprec/run.sh case E.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
@@ -18,8 +21,10 @@ OK=0; FAIL=0
 ok()  { OK=$((OK+1)); printf '  ok    %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; }
 log() { tr -cd '\11\12\15\40-\176' < "$D/$1.txt" 2>/dev/null | tr -d '\r'; }
-has()   { log "$1" | grep -aq -- "$2" && ok "$3" || bad "$3 -- '$2' missing in $1"; }
-hasnt() { log "$1" | grep -aq -- "$2" && bad "$3 -- '$2' found in $1" || ok "$3"; }
+# Not `grep -q`: it closes the pipe early and `pipefail` then reports a found line as missing.
+seen()  { log "$1" | grep -a -- "$2" >/dev/null; }
+has()   { seen "$1" "$2" && ok "$3" || bad "$3 -- '$2' missing in $1"; }
+hasnt() { seen "$1" "$2" && bad "$3 -- '$2' found in $1" || ok "$3"; }
 
 mkdir -p "$D/asl" "$D/bin" "$D/pk"
 cp tools/acpiev/asl/laptop.asl tools/s2idle/asl/pepd.asl "$D/asl/"
@@ -53,7 +58,7 @@ start() { # name words [qemu args...]
 }
 wait_line() { # name pattern timeout_s
     local i; for i in $(seq 1 $(($3 * 5))); do
-        log "$1" | grep -aq -- "$2" && return 0
+        seen "$1" "$2" && return 0
         kill -0 "$QPID" 2>/dev/null || return 1
         sleep 0.2
     done; return 1
@@ -104,6 +109,29 @@ wait_line b "powerd: battery shutdown pct=4" 240; sleep 5; stop
 has b "powerd: battery countdown pct=4" "the countdown runs under a closed lid"
 has b "powerd: battery shutdown pct=4" "the guard shuts down"
 hasnt b "^==END==" "the machine went off before the script ended"
+
+echo "== C. suspend-to-idle naps find the empty battery =="
+disk c "powerd inject 1 8 1 0\n${BOOT}powerd inject 0 8 1 0\nsleep -m 8000\npowerd inject 0 4 1 0\nsleep -m 250000\necho ==END==\n"
+start c "s2idleon s2hold s2check=15" "${NOS3[@]}"
+wait_line c "powerd: battery shutdown pct=4" 300; stop
+has c "rest: sleep enter, mode/battery_mwh=" "klog: sleep entry"
+has c "rest: sleep wake, cause/battery_mwh=" "klog: the RTC nap ends"
+has c "rest: battery low, staying awake" "below the floor no further nap"
+has c "powerd: battery shutdown pct=4" "clean shutdown instead of a dead battery"
+
+echo "== D. the ladder confirms s2idle after a wake by hand =="
+disk d "${BOOT}${CLOSE}sleep -m 20000\ncat /proc/features\necho ==END==\n"
+rm -f "$D/mon"
+# The ladder arms one feature per boot, so the other pending ones are switched off here.
+start d "feat=s2idle:auto,psr:off,dc:off,vbl:off,xhcirpm:off featfirst wdt=60" -machine q35 -global ICH9-LPC.disable_s3=1 -global ICH9-LPC.noreboot=false \
+    -monitor "unix:$D/mon,server,nowait"
+if wait_line d "s2idle: sleep cycle=1" 150; then
+    sleep 3
+    echo system_powerdown | socat -t5 - "UNIX-CONNECT:$D/mon" >/dev/null 2>&1
+fi
+wait_line d "^==END==" 100; stop
+has d "s2idle: wake cycle=1 cause=button" "power button ends the sleep"
+has d "feature s2idle maturity=experimental status=confirmed" "the ladder confirmed the feature"
 
 echo; echo "rest: $OK ok, $FAIL fail"
 [ "$FAIL" -eq 0 ]

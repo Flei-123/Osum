@@ -25,6 +25,7 @@ num() { local name=$1 value=$2 op=$3 want=$4
 }
 finish() { echo "SLEEPREC: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit; }
 
+EXTRA=()
 for w in qemu-system-x86_64 sgdisk mkfs.vfat mcopy socat; do
     command -v "$w" >/dev/null 2>&1 || { echo "SLEEPREC: skipped, $w missing"; exit 0; }
 done
@@ -79,7 +80,7 @@ start() { # <tag>
     LOG="$TMPD/$1.txt"; SOCK="$TMPD/$1.sock"; rm -f "$LOG" "$SOCK"
     timeout "$QEMU_LIFE_S" $QEMU_X86 -m "$RAM_MB" -smp "$SMP" -drive "file=$TMPD/$1.img,format=raw,if=ide,index=0" \
         -drive "file=$INST/ziel.img,format=raw,if=ide,index=1,snapshot=on" \
-        -serial "file:$LOG" -display none -vga std -monitor "unix:$SOCK,server,nowait" >/dev/null 2>&1 &
+        -serial "file:$LOG" -display none -vga std -monitor "unix:$SOCK,server,nowait" "${EXTRA[@]}" >/dev/null 2>&1 &
     PID=$!
 }
 stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
@@ -143,5 +144,24 @@ kill_in_sleep off "nosleeprec sleepreset=4"
 num "D the machine died and booted again" "$(grep -ac '^standby: rtc wake in sec=' "$LOG")" ge 2
 num "D no verdict without the record" "$(grep -ac "$VERDICT" "$LOG")" eq 0
 num "D no filed report" "$(grep -ac '^standby phase: ' "$LOG")" eq 0
+
+echo "== E. a hang inside suspend-to-idle: the watchdog resets, the next boot names the phase =="
+# q35 has the TCO watchdog; without ACPI S3 the word `s2idleon` selects suspend-to-idle.
+EXTRA=(-machine q35 -global ICH9-LPC.disable_s3=1 -global ICH9-LPC.noreboot=false -watchdog-action reset)
+SCRIPT='cat /proc/sleep;standby --rtc 4;echo after-rtc;sleep 60;exit'
+disk "$TMPD/e.img" "s2idleon wdt=10 sleephang=4" "$SCRIPT"
+start e
+wait_lines "$LOG" "$VERDICT did not return" 1 "$BOOT_WAIT_S"
+wait_lines "$LOG" '^prev_phase 4' 1 30
+num "E the watchdog ended the hang" "$(grep -ac "$VERDICT did not return, last phase 4 " "$LOG")" ge 1
+num "E /proc/sleep names the phase" "$(grep -ac '^prev_phase 4' "$LOG")" ge 1
+stop
+
+echo "== F. counter-proof wdt=off: the hang stays =="
+disk "$TMPD/f.img" "s2idleon wdt=off sleephang=4" "$SCRIPT"
+start f
+wait_lines "$LOG" "$VERDICT" 1 60
+num "F no second boot without the watchdog" "$(grep -ac "$VERDICT" "$LOG")" eq 0
+stop
 
 finish
