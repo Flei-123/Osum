@@ -4,7 +4,8 @@
 // Lanes 0..3 are the left 2x2 quad, 4..7 the right one. Per lane the program gets IN_*, the words T_* are its shared memory, see words.fi
 // (planes are value, step in x, step in y; positions are relative to the triangle origin). The attachments are surfaces.
 //
-// A solid program is for blocks whose pixels are all covered, it does not look at T_LIMITS. What it draws is the same.
+// A program for ANYTHING would do. SOLID ones are for blocks whose pixels are all covered, they do not look at T_LIMITS. SOLID_EVEN ones are for
+// such blocks where w is 1 everywhere, as in all that is not seen in perspective: nothing to divide by. What they draw is the same.
 
 import std.rt
 import gpu.ir.op
@@ -18,9 +19,12 @@ import gpu.cpu.texture.level
 import gpu.cpu.texture.lower
 import gpu.cpu.depthstencil
 
-export { Linked, link, uses, SLOT_SAMPLE_BIT, PERSPECTIVE, LINEAR, FLAT, VARYINGS }
+export { Linked, link, uses, SLOT_SAMPLE_BIT, ANYTHING, SOLID, SOLID_EVEN, PERSPECTIVE, LINEAR, FLAT, VARYINGS }
 
 const VARYINGS: usize = 128
+const ANYTHING: u32 = 0
+const SOLID: u32 = 1
+const SOLID_EVEN: u32 = 2
 const PERSPECTIVE: u8 = 0
 const LINEAR: u8 = 1
 const FLAT: u8 = 2
@@ -53,7 +57,7 @@ struct Link {
     value: [u32; 256], // interface slot -> value
     out: [u32; 37], // variables: colors, depth, second color; NONE when the shader does not write them
     returned: u32, // variable, NONE when the shader has no early return
-    solid: bool,
+    made_for: u32,
     sample: u32, // that is tested or stored
     along: u32, // pixels from the start of the run to the block
     x: u32,
@@ -112,7 +116,9 @@ fn find_varyings(src: *mut prog.Prog, interpolation: u64, l: *mut Linked) {
 
 fn load_inputs(k: *mut Link, l: *mut Linked) {
     let p: *mut prog.Prog = (*k).p
-    let w: u32 = plane(k, words.T_W)
+    let even: bool = (*k).made_for == SOLID_EVEN
+    var w: u32 = prog.fconst(p, 1.0f)
+    if !even { w = plane(k, words.T_W) }
     let back: u32 = prog.bin(p, op.OP_FDIV, prog.fconst(p, 1.0f), w)
     let half: u32 = prog.fconst(p, 0.5f)
     let coord: usize = SLOT_FRAG_COORD as usize
@@ -127,7 +133,7 @@ fn load_inputs(k: *mut Link, l: *mut Linked) {
         let word: u32 = words.T_VARY + 3 * (i as u32)
         var v: u32 = 0
         if (*l).mode[i] == FLAT { v = constant(k, op.T_I, word) } else { v = plane(k, word) }
-        if (*l).mode[i] == PERSPECTIVE { v = prog.bin(p, op.OP_FMUL, v, back) }
+        if (*l).mode[i] == PERSPECTIVE && !even { v = prog.bin(p, op.OP_FMUL, v, back) }
         (*k).value[(*l).slot[i] as usize] = v
         i = i + 1
     }
@@ -347,7 +353,7 @@ fn store_color(k: *mut Link, target: u32) {
 
 fn covered(k: *mut Link) -> u32 {
     let p: *mut prog.Prog = (*k).p
-    if (*k).solid { return prog.bconst(p, true) }
+    if (*k).made_for != ANYTHING { return prog.bconst(p, true) }
     let begun: u32 = prog.bin(p, op.OP_ILT, limit(k, 0), (*k).along)
     return prog.bin(p, op.OP_BAND, begun, prog.bin(p, op.OP_ILT, (*k).along, limit(k, 1)))
 }
@@ -402,7 +408,7 @@ fn assemble(k: *mut Link) -> bool {
         if running == op.NONE { running = t[i].live } else { running = prog.bin(p, op.OP_BOR, running, t[i].live) }
         (*k).sample = (*k).sample + 1
     }
-    let all: bool = (*k).solid && (late || (!(*(*k).s).depth && !(*(*k).s).stencil))
+    let all: bool = (*k).made_for != ANYTHING && (late || (!(*(*k).s).depth && !(*(*k).s).stencil))
     let quads: bool = !all && needs_quads((*k).src, (*k).units)
     if quads { running = whole_quads(p, running) }
     if !all { prog.begin_if(p, running) }
@@ -442,12 +448,12 @@ fn declare_outputs(k: *mut Link) {
 }
 
 // interpolation: one byte per interface slot (PERSPECTIVE, LINEAR, FLAT). The caller frees l.p, also after a failure.
-fn link(src: *mut prog.Prog, interpolation: u64, s: *mut state.Pixel, units: *mut lower.Units, solid: bool, l: *mut Linked) -> bool {
+fn link(src: *mut prog.Prog, interpolation: u64, s: *mut state.Pixel, units: *mut lower.Units, made_for: u32, l: *mut Linked) -> bool {
     (*l).p = prog.prog_like(src)
     (*l).n = 0
     (*l).p.shared = (words.WORDS * 4) as u32
     let p: *mut prog.Prog = &(*l).p
-    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, solid: solid, sample: 0, along: 0, x: 0, y: 0 }
+    var k: Link = Link { p: p, src: src, s: s, units: units, value: [op.NONE; 256], out: [op.NONE; 37], returned: op.NONE, made_for: made_for, sample: 0, along: 0, x: 0, y: 0 }
     declare_outputs(&k)
     if uses(src, op.OP_RET, op.NONE) { k.returned = prog.var_new(p, op.T_B) }
     prog.ctl(p, op.OP_SPAN) // the optimizer moves what is the same for every block in front of it

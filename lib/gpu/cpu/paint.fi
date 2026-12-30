@@ -14,6 +14,9 @@ export { paint }
 
 const BLOCK_WIDTH: i64 = 4
 const WORTH_A_RUN: i64 = 8 * 4 // pixels
+const ONE: u32 = 0x3F800000 // 1.0
+const SIGN: u32 = 0x80000000
+
 fn smaller(a: i64, b: i64) -> i64 {
     if a < b { return a }
     return b
@@ -125,15 +128,48 @@ fn draw_rows(s: *mut seat.Seat, t: *mut setup.Tri, y: i64, clip: *mut raster.Rec
     let from: i64 = (x.whole.lo + BLOCK_WIDTH - 1) & ~(BLOCK_WIDTH - 1)
     let to: i64 = (x.whole.hi + 1) & ~(BLOCK_WIDTH - 1)
     if to - from < WORTH_A_RUN { run(s, (*r).shader, y, origin, first, past) }
-    else if (*r).solid as u64 == 0 {
-        (*s).missed = (*s).missed + ((to - from) / BLOCK_WIDTH) as u64
+    else if (*r).solid[(*s).even] as u64 == 0 {
+        (*s).missed[(*s).even] = (*s).missed[(*s).even] + ((to - from) / BLOCK_WIDTH) as u64
         run(s, (*r).shader, y, origin, first, past)
     }
     else {
         run(s, (*r).shader, y, origin, first, from)
-        run(s, (*r).solid, y, origin, from, to)
+        run(s, (*r).solid[(*s).even], y, origin, from, to)
         run(s, (*r).shader, y, origin, to, past)
     }
+}
+
+// is every sample of the clip inside of the triangle?
+fn covers(spots: *mut setup.Spots, t: *mut setup.Tri, clip: *mut raster.Rect) -> bool {
+    if (*t).x0 > (*clip).x0 || (*t).y0 > (*clip).y0 || (*t).x1 < (*clip).x1 || (*t).y1 < (*clip).y1 { return false }
+    var i: usize = 0
+    while i < (*spots).n * 3 {
+        let k: usize = i % 3
+        let at: *mut setup.Sample = &(*spots).sample[i / 3]
+        var x: i64 = (*clip).x0
+        var y: i64 = (*clip).y0
+        if (*t).s[k] < 0 { x = (*clip).x1 }
+        if (*t).t[k] < 0 { y = (*clip).y1 }
+        if !(*at).on || (*t).e[k] + (*t).s[k] * x + (*t).t[k] * y + setup.shift(t, k, at) <= 0 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn fill(s: *mut seat.Seat, t: *mut setup.Tri, clip: *mut raster.Rect, origin: i64) {
+    var y: i64 = (*clip).y0
+    while y <= (*clip).y1 {
+        store_float((*s).tri, words.T_Y, y - origin)
+        run(s, (*(*s).raster).solid[(*s).even], y, (*t).x0 & ~(BLOCK_WIDTH - 1), (*clip).x0, (*clip).x1 + 1)
+        y = y + 2
+    }
+}
+
+// 1 = w is 1 everywhere, so are its value at the origin and what it grows by
+fn is_even(tri: u64) -> usize {
+    let w: usize = words.T_W as usize
+    if rt.ld32(tri, w) == ONE && rt.ld32(tri, w + 1) & ~SIGN == 0 && rt.ld32(tri, w + 2) & ~SIGN == 0 { return 1 }
+    return 0
 }
 
 // clip: whole blocks. Positions stay relative to the triangle, so the pixels do not depend on how the picture is cut into tiles.
@@ -142,7 +178,12 @@ fn paint(s: *mut seat.Seat, p: *mut raster.Piece, clip: *mut raster.Rect) {
     let t: *mut setup.Tri = &(*p).t
     let before: u64 = (words.T_TRIANGLE as u64) * 4
     rt.mem_copy((*s).tri + before, raster.constants(p) + before, words.triangle_words((*(*(*p).r).linked).n) * 4)
+    (*s).even = is_even((*s).tri)
     let origin: i64 = (*t).y0 & ~(1 as i64)
+    if (*(*p).r).solid[(*s).even] as u64 != 0 && covers(&(*(*p).r).view.spots, t, clip) {
+        fill(s, t, clip, origin)
+        return
+    }
     let last: i64 = smaller((*t).y1, (*clip).y1)
     var y: i64 = larger(origin, (*clip).y0)
     while y <= last {

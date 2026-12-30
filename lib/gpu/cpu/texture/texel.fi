@@ -9,7 +9,7 @@ import gpu.cpu.state
 import gpu.cpu.depthstencil
 import gpu.cpu.texture.unit
 
-export { Call, Spot, read, nothing, ordered, address }
+export { Call, Spot, filters_stored, read, nothing, ordered, address }
 
 const ZERO: u32 = 4 // in Unit.order
 const ONE: u32 = 5
@@ -64,22 +64,28 @@ fn compared(p: *mut prog.Prog, t: *mut state.Unit, f: *mut format.Format, refere
 }
 
 // the border replaces only components the format has
-fn framed(p: *mut prog.Prog, t: *mut state.Unit, f: *mut format.Format, inside: u32, v: *mut codec.Color) -> codec.Color {
+fn framed(p: *mut prog.Prog, t: *mut state.Unit, f: *mut format.Format, inside: u32, v: *mut codec.Color, stored: bool) -> codec.Color {
     var r: codec.Color = *v
     var k: usize = 0
     while k < 4 && inside != op.NONE {
-        let edge: u32 = prog.emit(p, op.OP_CONST, op.T_F, op.NONE, op.NONE, (*t).border[k])
+        var edge: u32 = prog.emit(p, op.OP_CONST, op.T_F, op.NONE, op.NONE, (*t).border[k])
+        if stored { edge = prog.bin(p, op.OP_FMUL, edge, prog.fconst(p, codec.largest(f, k))) }
         if format.has(f, k) { r.c[k] = prog.sel(p, inside, r.c[k], edge) }
         k = k + 1
     }
     return r
 }
 
-fn read(p: *mut prog.Prog, t: *mut state.Unit, c: *mut Call, l: *mut unit.Level, s: *mut Spot) -> codec.Color {
+// can a filter work on the numbers as they are stored?
+fn filters_stored(t: *mut state.Unit, c: *mut Call) -> bool { return format.of((*t).format).kind == format.UNORM && (*c).reference == op.NONE }
+
+// stored: normalized numbers are not scaled to 0..1 yet
+fn read(p: *mut prog.Prog, t: *mut state.Unit, c: *mut Call, l: *mut unit.Level, s: *mut Spot, stored: bool) -> codec.Color {
     var f: format.Format = format.of((*t).format)
     var raw: codec.Raw = load(p, (*c).image, f.bytes, address(p, c, l, s, f.bytes))
-    var v: codec.Color = codec.decode(p, &f, &raw)
-    v = framed(p, t, &f, (*s).inside, &v)
+    var v: codec.Color = codec.Color { c: [0 as u32; 4] }
+    if stored { v = codec.decode_stored(p, &f, &raw) } else { v = codec.decode(p, &f, &raw) }
+    v = framed(p, t, &f, (*s).inside, &v, stored)
     if (*c).reference != op.NONE { v.c[0] = compared(p, t, &f, (*c).reference, v.c[0]) }
     return v
 }

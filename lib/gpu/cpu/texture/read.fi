@@ -4,6 +4,7 @@
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.pixel.codec
+import gpu.pixel.format
 import gpu.cpu.state
 import gpu.cpu.texture.unit
 import gpu.cpu.texture.axis
@@ -16,7 +17,7 @@ export { read, whole_spot }
 // where a read looks, the same for every level
 struct Look { at: [u32; 3], slice: u32, hit: cube.Hit } // slice of a cube: its first face
 
-struct Reader { p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, look: Look }
+struct Reader { p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call, look: Look, stored: bool } // stored: see texel.read()
 
 fn whole_layer(p: *mut prog.Prog, c: *mut texel.Call, v: u32) -> u32 {
     let number: u32 = prog.un(p, op.OP_F2I, prog.un(p, op.OP_FRINT, v))
@@ -85,7 +86,7 @@ fn tap(r: *mut Reader, l: *mut unit.Level, a: *mut Axes, i: usize, j: usize, k: 
         s.slice = (*a).z.number[k]
         if wrap_of(t, 2) == state.WRAP_BORDER { s.inside = both((*r).p, s.inside, (*a).z.inside[k]) }
     }
-    return texel.read((*r).p, t, (*r).c, l, &s)
+    return texel.read((*r).p, t, (*r).c, l, &s, (*r).stored)
 }
 
 fn mix(p: *mut prog.Prog, a: codec.Color, b: codec.Color, weight: u32) -> codec.Color {
@@ -108,8 +109,13 @@ fn at_level(r: *mut Reader, number: u32, linear: bool) -> codec.Color {
     var l: unit.Level = unit.level((*r).p, (*(*r).c).unit, number)
     var a: Axes = axes_of(r, &l, linear)
     if !linear { return tap(r, &l, &a, 0, 0, 0) }
-    if (*(*r).t).kind != state.KIND_3D { return square(r, &l, &a, 0) }
-    return mix((*r).p, square(r, &l, &a, 0), square(r, &l, &a, 1), a.z.weight)
+    (*r).stored = texel.filters_stored((*r).t, (*r).c)
+    var v: codec.Color = square(r, &l, &a, 0)
+    if (*(*r).t).kind == state.KIND_3D { v = mix((*r).p, v, square(r, &l, &a, 1), a.z.weight) }
+    if !(*r).stored { return v }
+    (*r).stored = false
+    var f: format.Format = format.of((*(*r).t).format)
+    return codec.scaled((*r).p, &f, &v)
 }
 
 // ---- kinds of reads
@@ -184,7 +190,7 @@ fn fetched(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.C
     let found: u32 = s.inside
     s.inside = op.NONE
     let zero: u32 = prog.fconst(p, 0.0f)
-    return choose(p, found, texel.read(p, t, c, &l, &s), codec.Color { c: [zero; 4] })
+    return choose(p, found, texel.read(p, t, c, &l, &s, false), codec.Color { c: [zero; 4] })
 }
 
 fn read(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.Color {
@@ -192,7 +198,7 @@ fn read(p: *mut prog.Prog, t: *mut state.Unit, c: *mut texel.Call) -> codec.Colo
     var v: codec.Color = codec.Color { c: [0 as u32; 4] }
     if (*c).mode == prog.TEX_FETCH || (*c).mode == prog.TEX_READ { v = fetched(p, t, c) }
     else {
-        var r: Reader = Reader { p: p, t: t, c: c, look: look_at(p, t, c) }
+        var r: Reader = Reader { p: p, t: t, c: c, look: look_at(p, t, c), stored: false }
         if (*c).mode == prog.TEX_QUERY {
             let l: [u32; 2] = level.query(p, t, c, &r.look.hit)
             return codec.Color { c: [l[0], l[1], l[0], l[0]] }

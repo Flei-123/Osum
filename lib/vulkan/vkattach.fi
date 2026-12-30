@@ -11,11 +11,12 @@ import gpu.cpu.surface
 import vulkan.vkimage
 import vulkan.vkpixel
 import vulkan.vkresolve
+import vulkan.vkscene
 import vulkan.vkview
 import vulkan.intel.clears
 import vulkan.intel.engine
 
-export { Attachments, attachments_none, start, begin, attach, resolve_into, attach_record, end, flush, clear_part, common, rect_of, on_cpu, PLACES, PLACE_DEPTH, PLACE_STENCIL, LOAD_CLEAR }
+export { Attachments, attachments_none, start, begin, attach, resolve_into, attach_record, end, flush, clear_part, rect_of, on_cpu, PLACES, PLACE_DEPTH, PLACE_STENCIL, LOAD_CLEAR }
 
 const LOAD_CLEAR: u32 = 1
 const PLACE_DEPTH: usize = 8 // the first eight are colors
@@ -47,15 +48,6 @@ fn rect_of(corner: u64, size: u64) -> raster.Rect {
     let x: i64 = (corner & 0xFFFFFFFF) as u32 as% i32 as i64
     let y: i64 = (corner >> 32) as u32 as% i32 as i64
     return raster.Rect { x0: x, y0: y, x1: x + (size & 0xFFFFFFFF) as i64 - 1, y1: y + (size >> 32) as i64 - 1 }
-}
-
-fn common(a: *mut raster.Rect, b: *mut raster.Rect) -> raster.Rect {
-    var r: raster.Rect = *a
-    if (*b).x0 > r.x0 { r.x0 = (*b).x0 }
-    if (*b).y0 > r.y0 { r.y0 = (*b).y0 }
-    if (*b).x1 < r.x1 { r.x1 = (*b).x1 }
-    if (*b).y1 < r.y1 { r.y1 = (*b).y1 }
-    return r
 }
 
 fn start(a: *mut Attachments, area: raster.Rect, layers: u32) {
@@ -96,7 +88,7 @@ fn attach(a: *mut Attachments, place: usize, handle: u64, clear: u64) {
     if first || w < (*a).w { (*a).w = w }
     if first || h < (*a).h { (*a).h = h }
     var all: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: (*a).w - 1, y1: (*a).h - 1 }
-    (*a).area = common(&(*a).area, &all)
+    (*a).area = raster.common(&(*a).area, &all)
     (*a).view[place] = v
     (*a).samples = vkimage.samples(v.image)
     if clear == 0 { return }
@@ -129,6 +121,7 @@ fn resolve(a: *mut Attachments) {
 
 fn end(a: *mut Attachments) {
     flush(a)
+    vkscene.finish()
     resolve(a)
     (*a).open = false
 }
@@ -161,19 +154,16 @@ fn on_cpu(a: *mut Attachments, s: *mut state.Pixel, sample: u32) -> surface.Targ
 
 // ---- clears
 
-fn clear_on_cpu(v: *mut vkview.View, r: *mut raster.Rect, layer: u32, value: *mut [u32; 4]) {
+fn clear_on_cpu(a: *mut Attachments, place: usize, r: *mut raster.Rect, layer: u32, value: *mut [u32; 4]) {
+    let v: *mut vkview.View = &(*a).view[place]
     if (*v).image == 0 || !engine.cpu_may_draw("a clear") { return }
     var x: vkpixel.Pixel = vkpixel.encode((*v).format, value)
-    var p: vkimage.Part = vkimage.Part {
-        level: (*v).level, slice: 0, x: (*r).x0 as u32, y: (*r).y0 as u32, w: ((*r).x1 - (*r).x0 + 1) as u32,
-        h: ((*r).y1 - (*r).y0 + 1) as u32,
-    }
     let samples: u32 = vkimage.samples((*v).image)
-    p.slice = (*v).slice + layer * samples
-    let end: u32 = p.slice + samples
-    while p.slice < end {
-        vkpixel.fill((*v).image, &p, &x)
-        p.slice = p.slice + 1
+    var sample: u32 = 0
+    while sample < samples {
+        let to: surface.Attachment = slice_on_cpu(v, layer * samples + sample)
+        if to.at != 0 { vkscene.cover((*a).w, (*a).h, to.at, to.pitch, vkimage.bytes_per_unit((*v).image), r, (&x) as u64) }
+        sample = sample + 1
     }
 }
 
@@ -181,13 +171,13 @@ fn clear_layer(a: *mut Attachments, places: u32, r: *mut raster.Rect, layer: u32
     if clears.clear(&(*a).view, places, (*a).w as u32, (*a).h as u32, r, layer, values) { return }
     var k: usize = 0
     while k < PLACES {
-        if (places >> (k as u32)) & 1 != 0 { clear_on_cpu(&(*a).view[k], r, layer, &(*values)[k]) }
+        if (places >> (k as u32)) & 1 != 0 { clear_on_cpu(a, k, r, layer, &(*values)[k]) }
         k = k + 1
     }
 }
 
 fn clear(a: *mut Attachments, places: u32, wanted: *mut raster.Rect, first: u32, layers: u32, values: *mut [[u32; 4]; 10]) {
-    var r: raster.Rect = common(&(*a).area, wanted)
+    var r: raster.Rect = raster.common(&(*a).area, wanted)
     if places == 0 || r.x0 > r.x1 || r.y0 > r.y1 { return }
     var layer: u32 = 0
     while layer < layers {

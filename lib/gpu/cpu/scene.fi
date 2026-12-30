@@ -11,14 +11,17 @@
 import std.rt
 import gpu.cpu.arena
 import gpu.cpu.bins
+import gpu.cpu.fill
 import gpu.cpu.paint
 import gpu.cpu.raster
 import gpu.cpu.seat
 import gpu.cpu.team
 
-export { Scene, scene_new, scene_free, begin, add, is_full, finish }
+export { Scene, scene_new, scene_free, begin, cover, add, is_full, finish }
 
 const MAX_BATCHES: usize = 1024
+const WORK_OF_FILL: u64 = 5000 // per tile
+const MAX_FILLS: usize = 40 // ten attachments with four samples
 
 struct Batch { source: u64, lists: u64, work: u64 }
 
@@ -28,11 +31,15 @@ struct Scene {
     batches: u64,
     n: usize,
     work: u64, // to turn them into triangles
+    fill: [fill.Fill; 40], // in front of all batches
+    fills: usize,
 }
 
 fn no_make(s: *mut seat.Seat, to: *mut bins.Sink, source: u64) {}
 
-fn scene_new() -> Scene { return Scene { grid: bins.grid_new(0, 0), make: no_make, batches: rt.heap_alloc(MAX_BATCHES * size_of[Batch]()), n: 0, work: 0 } }
+fn no_fill() -> fill.Fill { return fill.Fill { at: 0, pitch: 0, bytes: 0, rect: raster.Rect { x0: 0, y0: 0, x1: -1, y1: -1 }, pattern: 0 } }
+
+fn scene_new() -> Scene { return Scene { grid: bins.grid_new(0, 0), make: no_make, batches: rt.heap_alloc(MAX_BATCHES * size_of[Batch]()), n: 0, work: 0, fill: [no_fill(); 40], fills: 0 } }
 
 fn scene_free(s: *mut Scene) {
     if (*s).batches != 0 { rt.heap_free((*s).batches, MAX_BATCHES * size_of[Batch]()) }
@@ -47,6 +54,13 @@ fn begin(s: *mut Scene, w: i64, h: i64, make: fn(*mut seat.Seat, *mut bins.Sink,
 fn is_full(s: *mut Scene) -> bool { return (*s).n == MAX_BATCHES }
 
 fn batch(s: *mut Scene, k: usize) -> *mut Batch { return ((*s).batches + (k * size_of[Batch]()) as u64) as *mut Batch }
+
+// after begin(), before the first add()
+fn cover(s: *mut Scene, f: fill.Fill) {
+    if (*s).fills == MAX_FILLS { finish(s, team.MOST) }
+    (*s).fill[(*s).fills] = f
+    (*s).fills = (*s).fills + 1
+}
 
 // work: about how many instructions make() takes. The caller checks is_full() first.
 fn add(s: *mut Scene, source: u64, work: u64) {
@@ -74,6 +88,11 @@ fn paint_tile(at: u64, number: usize, tile: u64) {
     if mine as u64 == 0 { return }
     var clip: raster.Rect = bins.rect_of(&(*s).grid, tile)
     var k: usize = 0
+    while k < (*s).fills {
+        fill.paint(&(*s).fill[k], &clip)
+        k = k + 1
+    }
+    k = 0
     while k < (*s).n {
         let lists: u64 = (*batch(s, k)).lists
         var node: u64 = 0
@@ -94,9 +113,9 @@ fn threads(work: u64, most: usize) -> usize {
 
 // most: 1 where the order of the pixels matters, because programs write to memory
 fn finish(s: *mut Scene, most: usize) {
-    if (*s).n == 0 { return }
+    if (*s).n + (*s).fills == 0 { return }
     team.run(shape, s as u64, (*s).n as u64, threads((*s).work, most))
-    var work: u64 = 0
+    var work: u64 = (*s).fills as u64 * bins.tiles(&(*s).grid) * WORK_OF_FILL
     var k: usize = 0
     while k < (*s).n {
         work = work + (*batch(s, k)).work
@@ -105,5 +124,6 @@ fn finish(s: *mut Scene, most: usize) {
     if work != 0 { team.run(paint_tile, s as u64, bins.tiles(&(*s).grid), threads(work, most)) }
     seat.forget_pieces()
     (*s).n = 0
+    (*s).fills = 0
     (*s).work = 0
 }
