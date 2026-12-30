@@ -26,6 +26,7 @@ import thcmod.stats
 import thcmod.say
 import thcmod.regs
 import thcmod.fingers
+import thcmod.pollrate
 
 extern fn k_abi() -> u64;
 #[allow_escape]
@@ -35,14 +36,11 @@ extern fn k_pcicfg_write(off: u64, value: u64) -> u64;
 extern fn k_input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) -> u64;
 extern fn k_poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64;
 extern fn k_poll_unreg(tag: u64) -> u64;
+extern fn k_rest_level() -> u64;
 
 const BUILT_FOR: u64 = 1
-const TAG_THC: u64 = 0x54484331
-// Second slot for the other poll rate: the kernel keeps one interval per tag, so a rate change registers
-// the new tag first and drops the old one (touch never loses its hook if the registration fails).
-const TAG_THC_IDLE: u64 = 0x54484332
-// The sim has no panel to protect: it runs every kernel loop pass until it goes idle.
-const POLL_MS_SIM: u64 = 0
+// pwr/rest.fi SHUT: dark under a closed lid, the panel only reports palm noise.
+const REST_SHUT: u64 = 2
 const PCI_CMD_MEM_BM: u64 = 0x6
 const QEMU_EDU_ID: u64 = 0x11E81234
 // Device context the store writes for the bound module (docs/DRIVER-STORE.md section 5).
@@ -67,6 +65,9 @@ static mut g_need_restart: bool = false
 static mut g_polls: u64 = 0
 static mut g_idle_polls: u64 = 0
 static mut g_idle: bool = false
+static mut g_parked: bool = false
+// A resume that failed once: stay on the plain screen-off path for the rest of this boot.
+static mut g_park_broken: bool = false
 static mut g_poll_cb: u64 = 0
 static mut g_frames: u64 = 0
 static mut g_events: u64 = 0
@@ -216,38 +217,6 @@ fn process_frame(buf: u64, len: u64) {
     }
 }
 
-fn poll_interval_ms(idle: bool) -> u64 {
-    if g_sim && !idle {
-        return POLL_MS_SIM
-    }
-    return thcpoll.interval_ms(idle)
-}
-
-// Moves the poll hook to the rate of the new mode. Registers the new tag before dropping the old one,
-// so a refused registration (no free slot) keeps the hook running at the old rate; the next poll retries.
-fn switch_poll_rate(idle: bool) -> bool {
-    var s_idle: [u8; 24] = "intelthc: poll idle ms=\0"
-    var s_act: [u8; 26] = "intelthc: poll active ms=\0"
-    var new_tag: u64 = TAG_THC
-    var old_tag: u64 = TAG_THC_IDLE
-    if idle {
-        new_tag = TAG_THC_IDLE
-        old_tag = TAG_THC
-    }
-    let ms: u64 = poll_interval_ms(idle)
-    if k_poll_reg(g_poll_cb, new_tag, ms) != 0 {
-        return false
-    }
-    let _u: u64 = k_poll_unreg(old_tag)
-    if idle {
-        say.kv((&s_idle[0]) as u64, ms)
-    } else {
-        say.kv((&s_act[0]) as u64, ms)
-    }
-    say.end()
-    return true
-}
-
 // While the panel is silent the controller reports its large idle LTR (the active 49 us request was the
 // tightest of the PCH, /proc/pmc 18.12.) and the poll hook slows down, so the package may reach PC6+. The
 // next frame switches both back. A refused rate switch leaves the mode unchanged and is retried.
@@ -256,7 +225,7 @@ fn follow_idle() {
     if want_idle == g_idle {
         return
     }
-    if !switch_poll_rate(want_idle) {
+    if !pollrate.switch_to(want_idle) {
         return
     }
     g_idle = want_idle
@@ -284,7 +253,57 @@ fn collect_flags() {
     stats.note_flags(ring, errors)
 }
 
+// Stops the controller under a closed lid: no frames, no heatmap decoding.
+fn park() {
+    var s_p: [u8; 25] = "intelthc: parked frames=\0"
+    g_parked = true
+    g_idle_polls = thcpoll.IDLE_AFTER_POLLS
+    follow_idle()
+    if !g_sim {
+        let _s: bool = thcinit.shutdown(g_mmio)
+    }
+    say.kv((&s_p[0]) as u64, g_frames)
+    say.end()
+}
+
+// Full bring-up again (as Linux ithc does on resume); the descriptor answer restores multi-touch mode.
+fn unpark() {
+    var s_r: [u8; 26] = "intelthc: resumed frames=\0"
+    g_parked = false
+    g_idle_polls = 0
+    say.kv((&s_r[0]) as u64, g_frames)
+    say.end()
+    if g_sim {
+        return
+    }
+    g_have_desc = false
+    g_desc_tries = 0
+    g_restarts = 0
+    if bring_up_hw() != thcinit.E_OK {
+        var s_f: [u8; 40] = "intelthc: resume failed, park disabled\n\0"
+        g_park_broken = true
+        g_need_restart = true
+        k_puts((&s_f[0]) as u64)
+        return
+    }
+    request_descriptor()
+}
+
+fn follow_rest() -> bool {
+    let shut: bool = k_rest_level() == REST_SHUT
+    if shut && !g_parked && !g_park_broken {
+        park()
+    }
+    if !shut && g_parked {
+        unpark()
+    }
+    return g_parked
+}
+
 fn thc_poll(state: u64) -> u64 {
+    if follow_rest() {
+        return 0
+    }
     g_polls = g_polls + 1
     let before: u64 = g_frames
     if !g_sim {
@@ -350,7 +369,7 @@ fn module_init(state: u64) -> u64 {
     let _w: u64 = k_pcicfg_write(4, k_pcicfg_read(4) | PCI_CMD_MEM_BM)
     var interval: u64 = thcpoll.POLL_MS_ACTIVE
     if g_sim {
-        interval = POLL_MS_SIM
+        interval = pollrate.POLL_MS_SIM
         if !start_sim() {
             k_puts((&s_dma[0]) as u64)
             return 4
@@ -363,7 +382,8 @@ fn module_init(state: u64) -> u64 {
         request_descriptor()
     }
     g_poll_cb = fnaddr.fn_addr(thc_poll)
-    let prc: u64 = k_poll_reg(g_poll_cb, TAG_THC, interval)
+    pollrate.setup(g_poll_cb, g_sim)
+    let prc: u64 = k_poll_reg(g_poll_cb, pollrate.TAG_THC, interval)
     if prc != 0 {
         let trc: u64 = k_input_touch(0, 100, 100, 1000, 1000, log.BOUNDS_FLAGS)
         say.kv((&s_pol[0]) as u64, prc)
@@ -384,8 +404,8 @@ fn module_init(state: u64) -> u64 {
 
 // Only one of the two tags is registered at a time; the result is the code of the one that was.
 fn unreg_all_polls() -> u64 {
-    let fast: u64 = k_poll_unreg(TAG_THC)
-    let slow: u64 = k_poll_unreg(TAG_THC_IDLE)
+    let fast: u64 = k_poll_unreg(pollrate.TAG_THC)
+    let slow: u64 = k_poll_unreg(pollrate.TAG_THC_IDLE)
     if fast == 0 || slow == 0 {
         return 0
     }

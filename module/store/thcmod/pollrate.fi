@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The rate of the driver's kernel poll hook: fast while the panel talks, slow while it is silent.
+profile kernel
+
+import thc.thcpoll
+import thcmod.say
+
+export { TAG_THC, TAG_THC_IDLE, POLL_MS_SIM, setup, interval_ms, switch_to }
+
+extern fn k_poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64;
+extern fn k_poll_unreg(tag: u64) -> u64;
+
+const TAG_THC: u64 = 0x54484331
+// Second slot for the other poll rate: the kernel keeps one interval per tag, so a rate change registers
+// the new tag first and drops the old one (touch never loses its hook if the registration fails).
+const TAG_THC_IDLE: u64 = 0x54484332
+// The sim has no panel to protect: it runs every kernel loop pass until it goes idle.
+const POLL_MS_SIM: u64 = 0
+
+static mut p_cb: u64 = 0
+static mut p_sim: bool = false
+
+fn setup(cb: u64, sim: bool) {
+    p_cb = cb
+    p_sim = sim
+}
+
+fn interval_ms(idle: bool) -> u64 {
+    if p_sim && !idle {
+        return POLL_MS_SIM
+    }
+    return thcpoll.interval_ms(idle)
+}
+
+// Moves the poll hook to the rate of the new mode. A refused registration (no free slot) keeps the hook
+// running at the old rate; the next poll retries.
+fn switch_to(idle: bool) -> bool {
+    var s_idle: [u8; 24] = "intelthc: poll idle ms=\0"
+    var s_act: [u8; 26] = "intelthc: poll active ms=\0"
+    var new_tag: u64 = TAG_THC
+    var old_tag: u64 = TAG_THC_IDLE
+    if idle {
+        new_tag = TAG_THC_IDLE
+        old_tag = TAG_THC
+    }
+    let ms: u64 = interval_ms(idle)
+    if k_poll_reg(p_cb, new_tag, ms) != 0 {
+        return false
+    }
+    let _u: u64 = k_poll_unreg(old_tag)
+    if idle {
+        say.kv((&s_idle[0]) as u64, ms)
+    } else {
+        say.kv((&s_act[0]) as u64, ms)
+    }
+    say.end()
+    return true
+}

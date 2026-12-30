@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/restload.fi -- who burns CPU while the machine rests, written to klog.
+// A window is reported the moment the rest starts (what was running as the lid shut) and then every
+// PERIOD_TICKS while it lasts, together with the battery, so a drained battery names its consumers.
+// Caller: pwr/nap.fi tick (desktop loop).
+profile kernel
+
+import klog
+import lib.kstate
+import lib.kstate.ksproc
+import sched.taskconst
+import sched.taskslot
+import pwr.pmonname
+import pwr.rest
+import pwr.restbatt
+
+export { tick }
+
+const PERIOD_TICKS: u64 = 6000
+const TOP: u64 = 4
+const MIN_PERCENT: u64 = 2
+const LINE: u64 = 64
+
+static mut base_ticks: [u64; 4096] = [0 as u64; 4096]
+static mut base_pid: [u64; 4096] = [0 as u64; 4096]
+static mut used: [u64; 4096] = [0 as u64; 4096]
+static mut base_at: u64 = 0
+static mut was_resting: u64 = 0
+static mut line: [u8; 64] = [0 as u8; 64]
+static mut k_src: [u8; 5] = "rest\0"
+static mut m_window: [u8; 26] = "load window, battery_mwh=\0"
+static mut m_secs: [u8; 10] = " seconds=\0"
+static mut m_cpu: [u8; 6] = "cpu%=\0"
+static mut m_pid: [u8; 6] = " pid=\0"
+
+fn put_text(at: u64, src: u64) -> u64 {
+    var i: u64 = 0
+    var n: u64 = at
+    while n + 1 < LINE && kstate.get8(src + i) != 0 {
+        line[n as usize] = kstate.get8(src + i) as u8
+        i = i + 1
+        n = n + 1
+    }
+    return n
+}
+
+fn put_num(at: u64, v: u64) -> u64 {
+    var digits: [u8; 20] = [0 as u8; 20]
+    var rest_v: u64 = v
+    var count: u64 = 0
+    while count == 0 || rest_v != 0 {
+        digits[count as usize] = (48 + rest_v % 10) as u8
+        rest_v = rest_v / 10
+        count = count + 1
+    }
+    var n: u64 = at
+    while count > 0 && n + 1 < LINE {
+        count = count - 1
+        line[n as usize] = digits[count as usize]
+        n = n + 1
+    }
+    return n
+}
+
+// Ticks each task ran since the last snapshot; takes the next snapshot on the way.
+fn snapshot(state: u64) {
+    var t: u64 = 0
+    // Only this many task slots are backed by memory.
+    let slots: u64 = kstate.get(state, ksproc.TASKS)
+    while t < slots && t < ksproc.MAX_TASKS {
+        let i: usize = t as usize
+        var ran: u64 = 0
+        var pid: u64 = 0
+        var ticks: u64 = 0
+        if taskslot.tget(state, t, taskconst.T_STATE) != taskconst.S_FREE && taskslot.tget(state, t, taskconst.T_KIND) != taskconst.K_IDLE {
+            pid = taskslot.tget(state, t, taskconst.T_PID)
+            ticks = taskslot.tget(state, t, taskconst.T_TICKS)
+            var from: u64 = 0
+            if base_pid[i] == pid {
+                from = base_ticks[i]
+            }
+            if ticks > from {
+                ran = ticks - from
+            }
+        }
+        used[i] = ran
+        base_pid[i] = pid
+        base_ticks[i] = ticks
+        t = t + 1
+    }
+}
+
+fn busiest() -> u64 {
+    var best: u64 = 0
+    var t: u64 = 1
+    while t < ksproc.MAX_TASKS {
+        if used[t as usize] > used[best as usize] {
+            best = t
+        }
+        t = t + 1
+    }
+    return best
+}
+
+// Percent of ONE core: several tasks may add up to more than 100.
+fn say_task(state: u64, t: u64, percent: u64) {
+    var n: u64 = put_text(0, (&m_cpu[0]) as u64)
+    n = put_num(n, percent)
+    n = put_text(n, (&m_pid[0]) as u64)
+    n = put_num(n, base_pid[t as usize])
+    if n + 1 < LINE {
+        line[n as usize] = 32 as u8
+        n = n + 1
+    }
+    var k: u64 = 0
+    while k < pmonname.NAME_MAX && n + 1 < LINE && pmonname.name_at(state, t, k) != 0 {
+        line[n as usize] = pmonname.name_at(state, t, k) as u8
+        n = n + 1
+        k = k + 1
+    }
+    line[n as usize] = 0 as u8
+    klog.say(state, klog.L_WARN, (&k_src[0]) as u64, (&line[0]) as u64)
+}
+
+fn say_head(state: u64, ticks: u64) {
+    var n: u64 = put_text(0, (&m_window[0]) as u64)
+    n = put_num(n, restbatt.remaining(state))
+    n = put_text(n, (&m_secs[0]) as u64)
+    n = put_num(n, ticks / 100)
+    line[n as usize] = 0 as u8
+    klog.say(state, klog.L_WARN, (&k_src[0]) as u64, (&line[0]) as u64)
+}
+
+fn report(state: u64, ticks: u64) {
+    say_head(state, ticks)
+    var rank: u64 = 0
+    while rank < TOP {
+        let t: u64 = busiest()
+        let percent: u64 = used[t as usize] * 100 / ticks
+        if percent < MIN_PERCENT {
+            return
+        }
+        say_task(state, t, percent)
+        used[t as usize] = 0
+        rank = rank + 1
+    }
+}
+
+fn tick(state: u64) {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    var resting: u64 = 0
+    if rest.level() != rest.AWAKE {
+        resting = 1
+    }
+    let started: bool = resting != 0 && was_resting == 0
+    was_resting = resting
+    if !started && now -% base_at < PERIOD_TICKS {
+        return
+    }
+    let span: u64 = now -% base_at
+    let first: bool = base_at == 0
+    base_at = now
+    snapshot(state)
+    if resting != 0 && !first && span != 0 {
+        report(state, span)
+    }
+}
