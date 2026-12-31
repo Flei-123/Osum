@@ -14,6 +14,12 @@ State 30.12.2026. Host and QEMU tested only; **not yet run on real hardware**.
 ## Test (HP first, then Surface)
 
 The change needs a new kernel **and** a new `lkpi-i915` package from the same build (new kernel symbol).
+Before testing, compare `/bin/shasum /lib/drivers/lkpi-i915/*.omod` with the `sysfile driver` lines of the feed: a client
+older than those lines leaves the old driver behind. `ota system search` reports such files, `ota system apply` (and the
+periodic check) renews them; they load at the next boot.
+
+Way back, set up before the first boot with a new driver: keep a copy of `/lib/drivers/lkpi-i915` outside that folder.
+With a dark panel, copy it back over ssh or the remote helper and reboot.
 
 1. Boot with the monitor unplugged. The panel must look as before (size, brightness keys/slider, lid).
 2. Plug the monitor. Read the log: `/bin/grep lkpi: /proc/klog`.
