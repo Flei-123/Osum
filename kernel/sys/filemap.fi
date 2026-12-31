@@ -20,6 +20,7 @@ export { flush_maps, release_all, object_for, remap_object, plain_file }
 
 const ROOT_MOUNT: u64 = 0
 const INO_LIMIT: u64 = 0xFFFFFFFE
+const PREFILL_PAGES: u64 = 256
 const MAX_OFFSET: u64 = 0x7FFFFFFF000
 
 fn plain_file(state: u64, of: u64) -> bool {
@@ -80,7 +81,17 @@ fn find_or_make(state: u64, ino: u64, create: bool) -> u64 {
     return i
 }
 
-// The object of the file behind `of`, holding what the file has in [off, off + len), with a reference for the caller.
+// Reads the first pages of [first, end) in at once; the rest arrives by page fault (fs/mapfault). Reading a whole
+// mapping in advance would cost the file's size in memory, with the fs lock held all the while.
+fn prefill(state: u64, i: u64, ino: u64, first: u64, end: u64) -> bool {
+    var stop: u64 = first + PREFILL_PAGES
+    if stop > end {
+        stop = end
+    }
+    return mapfile.fill(state, i, ino, first, stop)
+}
+
+// The object of the file behind `of`, ready to map [off, off + len), with a reference for the caller.
 // USHM_MAX = none and `create` false; -errno otherwise. The caller holds the fs lock.
 fn object_for(state: u64, of: u64, off: u64, len: u64, create: bool) -> u64 {
     let ino: u64 = file.open_ino(state, of)
@@ -96,14 +107,14 @@ fn object_for(state: u64, of: u64, off: u64, len: u64, create: bool) -> u64 {
     }
     let first: u64 = off / sysconst.PAGE
     let end: u64 = first + sysfd.page_up(len) / sysconst.PAGE
-    if unixsock.shm_grow(state, i, end) == 0 && mapfile.fill(state, i, ino, first, end) {
+    if unixsock.shm_grow(state, i, end) == 0 && prefill(state, i, ino, first, end) {
         return i
     }
     unixsock.shm_unref(state, i)
     return sysuser.neg(errno.E_NOMEM)
 }
 
-// The object of mapping record `k`, filled for a mapping of `len` bytes from the record's first page, with a
+// The object of mapping record `k`, ready for a mapping of `len` bytes from the record's first page, with a
 // reference for the caller; USHM_MAX if that is not possible. The caller holds the fs lock.
 fn remap_object(state: u64, k: u64, len: u64) -> u64 {
     let i: u64 = (unixsock.map_rec_word(state, k) >> 16) & 0xFFFF
@@ -113,7 +124,7 @@ fn remap_object(state: u64, k: u64, len: u64) -> u64 {
     let first: u64 = unixsock.map_rec_first(k)
     let end: u64 = first + sysfd.page_up(len) / sysconst.PAGE
     let key: u64 = unixsock.shm_file_key(state, i)
-    if unixsock.shm_grow(state, i, end) == 0 && (key == 0 || mapfile.fill(state, i, key - 1, first, end)) {
+    if unixsock.shm_grow(state, i, end) == 0 && (key == 0 || prefill(state, i, key - 1, first, end)) {
         return i
     }
     unixsock.shm_unref(state, i)

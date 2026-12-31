@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The last name of an inode is gone. A file that is still open or mapped keeps its blocks until the last holder lets
+// go (fs/inodepin). The disk carries a mark meanwhile, so that what a power cut leaves behind is found again.
+// Every function here runs with the fs lock held, inside the caller's transaction.
+profile kernel
+
+import block.blk
+import fs.deferfree
+import fs.inodepin
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscentry
+import fs.fs.fscgeom
+
+export { orphan_release, tend }
+
+// Inodes the boot sweep looks at per call: spread out so that no single operation pays for the whole table.
+const SWEEP_STEP: u64 = 64
+
+static mut sweep_next: [u64; 1] = [1 as u64; 1]
+
+fn release_now(state: u64, ino: u64) {
+    let _ok: bool = fscentry.release_content(state, ino, 0)
+    fscentry.drop_views(state, ino)
+    if deferfree.push_inode(state, ino) {
+        deferfree.seal(state, blk.wb_epoch(state))
+        return
+    }
+    fscalloc.inode_release(state, ino)
+}
+
+fn orphan_release(state: u64, ino: u64) {
+    if fscattr.inode_type(state, ino) == fscbase.T_FILE && inodepin.held(state, ino) {
+        fscattr.inode_set(state, ino, fscbase.I_NLINK, inodepin.ORPHAN_NLINK)
+        // A full list leaves the orphan marked: the sweep of the next boot takes it.
+        let _listed: bool = inodepin.add(ino)
+        return
+    }
+    fscattr.inode_set(state, ino, fscbase.I_NLINK, 0)
+    release_now(state, ino)
+}
+
+// Releases the waiting orphans nobody holds any more.
+fn reap(state: u64) {
+    if !inodepin.take_released() {
+        return
+    }
+    var k: u64 = 0
+    while k < inodepin.SLOTS {
+        let ino: u64 = inodepin.ino_at(k)
+        if ino != 0 && !inodepin.held(state, ino) {
+            inodepin.remove(k)
+            release_now(state, ino)
+        }
+        k = k + 1
+    }
+}
+
+fn is_marked(state: u64, ino: u64) -> bool {
+    return fscattr.inode_type(state, ino) == fscbase.T_FILE
+        && fscattr.inode_get(state, ino, fscbase.I_NLINK) == inodepin.ORPHAN_NLINK
+}
+
+fn sweep_step(state: u64) {
+    let end: u64 = sweep_next[0] + SWEEP_STEP
+    let count: u64 = fscgeom.inode_count(state)
+    while sweep_next[0] < end && sweep_next[0] <= count {
+        let ino: u64 = sweep_next[0]
+        if is_marked(state, ino) && !inodepin.held(state, ino) {
+            release_now(state, ino)
+        }
+        sweep_next[0] = ino + 1
+    }
+}
+
+// Deferred work, piggybacked on operations that create or remove names.
+fn tend(state: u64) {
+    reap(state)
+    sweep_step(state)
+}
