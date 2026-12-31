@@ -33,7 +33,9 @@ Open:
 - With the fix `wine-gate.sh` is 9/9 as expected: prefix (36 s), 64-bit console and mingw program, 32-bit program, `msiexec /i` of a 32-bit installer and running the installed program. `fixed-base32` stays expected red: a 32-bit EXE without relocations needs 0x400000, process memory starts at 1 GiB (`status c0000018`).
 - Notepad: window, typed text and saved file are right; Alt+F4 no longer ends it (rc=143 by timeout), cause unknown.
 - Store package `wine` (`store-apps.tsv` + `store-extra/wine.sh`): 809 MB unpacked in 76 parts. From exactly its content a 32-bit program ran and `uninstaller` (the start entry) opened its install file dialog. `winefile` crashes on real Linux too, so it is not the entry. Not published, installation through the store not tested.
-- Windows programs using Vulkan need `libvulkan.so.1`; the package has no loader. The Daidalos test ground with loader and lavapipe added stayed without a window for 400 s.
+- Windows programs using Vulkan need the loader and an ICD: the package carries `vulkan-loader` and lavapipe (`tools/linuxapps/store-extra/wine.apks`), so they render in software. A hardware ICD is untested.
+- The Daidalos runtime (an exported `.exe`, 1280x720) showed no window because `wayd` held back the oversized first buffer and winewayland never attaches its parent surface again (gate `wayfit`). Its menu text is missing in QEMU; cause unknown.
+- `Alt+F4` does not reach Wine: the window manager takes the key and then does nothing for a frameless window (`kernel/ui/wm/tiling.fi`, `A_CLOSE_WIN` requires a decorated window).
 - CODESYS: not tried (no installer at hand).
 
 ## What Wine needs (source-verified unless marked)
