@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/window.fi -- the pictures behind a window. The application draws to one of them while the desktop shows another one; each is drawn
+// top row first and goes over without a copy, or through shared memory where the desktop cannot read the memory of the GPU.
+import std.rt
+import gpu.i915.uapi
+import gpu.pixel.format
+import gles.attach
+import gles.formats
+import gles.object
+import gles.picture
+import gles.renderbuffer
+import gles.shared
+import wsi.wayland.link
+import wsi.wayland.memory
+import wsi.wayland.window as pane
+import vulkan.vkimage
+
+export { Window, window_new, window_free, is_free, next, let_go_pictures, width, height, color, age, wait, show, Damage }
+
+const SLOTS: usize = 4 // one on the screen, one waiting for it, one being read, one being drawn
+const NONE: usize = 0xFFFF
+
+// struct wl_egl_window of libwayland-egl, which the application makes and resizes
+const NATIVE_W: usize = 2 // words of 32 bits
+const NATIVE_H: usize = 3
+const NATIVE_DX: usize = 4
+const NATIVE_DY: usize = 5
+const NATIVE_SHOWN_W: usize = 6
+const NATIVE_SHOWN_H: usize = 7
+const NATIVE_OWNER: usize = 4 // words of 64 bits
+const NATIVE_ON_RESIZE: usize = 5
+const NATIVE_ON_DESTROY: usize = 6
+const NATIVE_SURFACE: usize = 7
+
+// age: pictures shown since this one was drawn, counting itself; 0 = it holds nothing
+struct Slot { color: *mut object.Renderbuffer, sent: *mut pane.Sent, memory: memory.Shared, age: u32 }
+
+// native: wl_egl_window, 0 = the application has destroyed it; format: see gles/formats.fi; code: the same for the desktop
+struct Window { native: u64, link: *mut link.Link, pane: *mut pane.Window, slot: [Slot; 4], at: usize, format: u32, code: u32, by_fd: bool, on_resize: u64, owner: u64 }
+
+struct Damage { rects: u64, n: usize } // rectangles as EGL has them: four numbers each, from the bottom left
+
+fn width(w: *mut Window) -> u32 { return rt.ld32((*w).native, NATIVE_W) }
+fn height(w: *mut Window) -> u32 { return rt.ld32((*w).native, NATIVE_H) }
+
+// ---- calls from libwayland-egl
+
+#[export_c]
+fn wsi_on_resize(native: u64, data: u64) {
+    let w: *mut Window = data as *mut Window
+    let call: fn(u64) = (*w).on_resize as fn(u64)
+    call((*w).owner)
+}
+
+#[export_c]
+fn wsi_on_destroy(data: u64) { (*(data as *mut Window)).native = 0 }
+
+// ---- the window
+
+// one surface per window
+fn is_free(native: u64) -> bool { return rt.ld64(native, NATIVE_OWNER) == 0 }
+
+fn hook(w: *mut Window) {
+    rt.st64((*w).native, NATIVE_OWNER, w as u64)
+    rt.st64((*w).native, NATIVE_ON_RESIZE, rt.ld64(wsi_on_resize as u64, 0))
+    rt.st64((*w).native, NATIVE_ON_DESTROY, rt.ld64(wsi_on_destroy as u64, 0))
+}
+
+fn unhook(w: *mut Window) {
+    if (*w).native == 0 { return }
+    rt.st64((*w).native, NATIVE_OWNER, 0)
+    rt.st64((*w).native, NATIVE_ON_RESIZE, 0)
+    rt.st64((*w).native, NATIVE_ON_DESTROY, 0)
+}
+
+fn slot_none() -> Slot { return Slot { color: 0 as *mut object.Renderbuffer, sent: 0 as *mut pane.Sent, memory: memory.shared_none(), age: 0 } }
+
+// on_resize: fn(u64), gets the owner when the application has changed the size. 0 = no memory
+fn window_new(l: *mut link.Link, native: u64, name: u32, code: u32, on_resize: u64, owner: u64) -> *mut Window {
+    let w: *mut Window = rt.heap_alloc(size_of[Window]()) as *mut Window
+    if w as u64 == 0 { return w }
+    let by_fd: bool = shared.can_share() && link.shows(l, code, true)
+    *w = Window {
+        native: native, link: l, pane: pane.window_new(l, rt.ld64(native, NATIVE_SURFACE)), slot: [slot_none(); 4], at: NONE, format: formats.window(name), code: code, by_fd: by_fd,
+        on_resize: on_resize, owner: owner,
+    }
+    if (*w).pane as u64 != 0 {
+        hook(w)
+        return w
+    }
+    rt.heap_free(w as u64, size_of[Window]())
+    return 0 as *mut Window
+}
+
+fn slot_free(s: *mut Slot) {
+    pane.sent_free((*s).sent)
+    attach.let_go_renderbuffer((*s).color)
+    memory.shared_free(&(*s).memory)
+    *s = slot_none()
+}
+
+// another size needs other pictures
+fn let_go_pictures(w: *mut Window) {
+    var i: usize = 0
+    while i < SLOTS {
+        slot_free(&(*w).slot[i])
+        i = i + 1
+    }
+    (*w).at = NONE
+}
+
+fn window_free(w: *mut Window) {
+    if w as u64 == 0 { return }
+    unhook(w)
+    let_go_pictures(w)
+    pane.window_free((*w).pane)
+    rt.heap_free(w as u64, size_of[Window]())
+}
+
+// ---- a picture to draw to
+
+fn is_busy(s: *mut Slot) -> bool { return (*s).sent as u64 != 0 && (*(*s).sent).is_busy }
+
+// the free one that was drawn last, because the least has changed since then; NONE = the desktop has them all
+fn best(w: *mut Window) -> usize {
+    var found: usize = NONE
+    var i: usize = 0
+    while i < SLOTS {
+        let s: *mut Slot = &(*w).slot[i]
+        let is_better: bool = found == NONE || ((*s).age != 0 && ((*w).slot[found].age == 0 || (*s).age < (*w).slot[found].age))
+        if !is_busy(s) && is_better { found = i }
+        i = i + 1
+    }
+    return found
+}
+
+fn color_new(w: *mut Window, wide: u32, high: u32) -> *mut object.Renderbuffer {
+    let r: *mut object.Renderbuffer = renderbuffer.renderbuffer_new(0)
+    if r as u64 == 0 || !(*w).by_fd {
+        if r as u64 != 0 { renderbuffer.define(r, (*w).format, wide, high, 1) }
+        return r
+    }
+    let p: *mut object.Picture = shared.picture_new((*formats.at((*w).format)).stored, wide, high)
+    *r = object.Renderbuffer { refs: 1, name: 0, picture: p, format: (*w).format, w: wide, h: high, samples: 0 }
+    return r
+}
+
+// Chooses the picture of the next drawing. false = no memory, or the desktop is gone
+fn next(w: *mut Window, wide: u32, high: u32) -> bool {
+    pane.look((*w).pane)
+    var i: usize = best(w)
+    while i == NONE {
+        if !pane.wait_event((*w).pane) { return false }
+        i = best(w)
+    }
+    let s: *mut Slot = &(*w).slot[i]
+    if (*s).color as u64 == 0 { (*s).color = color_new(w, wide, high) }
+    if (*s).color as u64 == 0 || (*(*s).color).picture as u64 == 0 {
+        slot_free(s)
+        return false
+    }
+    (*w).at = i
+    return true
+}
+
+fn color(w: *mut Window) -> *mut object.Renderbuffer { return (*w).slot[(*w).at].color }
+fn age(w: *mut Window) -> u32 { return (*w).slot[(*w).at].age }
+
+// ---- showing it
+
+fn buffer_by_fd(w: *mut Window, s: *mut Slot) -> u64 {
+    let r: *mut object.Renderbuffer = (*s).color
+    let fd: i64 = shared.fd_of((*r).picture)
+    if fd < 0 { return 0 }
+    let buffer: u64 = link.from_fd((*w).link, fd, (*r).w, (*r).h, shared.pitch_of((*r).picture), (*w).code)
+    uapi.close(fd) // libwayland has its own by now
+    return buffer
+}
+
+fn pitch(s: *mut Slot) -> u32 { return (*(*s).color).w * format.of((*(*(*s).color).picture).stored).bytes }
+
+fn buffer_by_rows(w: *mut Window, s: *mut Slot) -> u64 {
+    let r: *mut object.Renderbuffer = (*s).color
+    (*s).memory = memory.shared_new(pitch(s) as u64 * (*r).h as u64)
+    if (*s).memory.at == 0 { return 0 }
+    return link.from_rows((*w).link, &(*s).memory, (*r).w, (*r).h, pitch(s), (*w).code)
+}
+
+// the buffer of the desktop for a picture, made when it is shown for the first time
+fn give(w: *mut Window, s: *mut Slot) -> bool {
+    if (*s).sent as u64 == 0 {
+        var buffer: u64 = 0
+        if (*w).by_fd { buffer = buffer_by_fd(w, s) } else { buffer = buffer_by_rows(w, s) }
+        if buffer != 0 { (*s).sent = pane.sent_new((*w).pane, buffer) }
+    }
+    return (*s).sent as u64 != 0
+}
+
+fn copy_rows(s: *mut Slot) {
+    let r: *mut object.Renderbuffer = (*s).color
+    var all: picture.Place = picture.Place { level: 0, slice: 0, x: 0, y: 0, w: (*r).w, h: (*r).h }
+    picture.take((*r).picture, vkimage.COLOR, &all, (*s).memory.at, pitch(s) as u64)
+}
+
+const MOST_RECTS: usize = 64 // more than that and everything counts as changed
+
+fn turned(d: *mut Damage, high: u32, out: *mut [pane.Rect; 64]) -> usize {
+    if (*d).n > MOST_RECTS { return 0 }
+    var i: usize = 0
+    while i < (*d).n {
+        let at: u64 = (*d).rects + i as u64 * 16
+        let y: i32 = rt.ld32(at, 1) as% i32
+        let h: i32 = rt.ld32(at, 3) as% i32
+        (*out)[i] = pane.Rect { x: rt.ld32(at, 0) as% i32, y: high as i32 - y - h, w: rt.ld32(at, 2) as% i32, h: h }
+        i = i + 1
+    }
+    return (*d).n
+}
+
+fn grow_older(w: *mut Window) {
+    var i: usize = 0
+    while i < SLOTS {
+        if (*w).slot[i].age != 0 { (*w).slot[i].age = (*w).slot[i].age + 1 }
+        i = i + 1
+    }
+    (*w).slot[(*w).at].age = 1
+}
+
+// until the desktop wants another picture; false = the connection is gone
+fn wait(w: *mut Window) -> bool { return pane.wait_turn((*w).pane) }
+
+// The picture at hand has been drawn and its job is on the way. interval 0 = do not wait for the screen. false = it cannot be shown
+fn show(w: *mut Window, d: *mut Damage, interval: u32) -> bool {
+    let s: *mut Slot = &(*w).slot[(*w).at]
+    if !give(w, s) { return false }
+    if !(*w).by_fd { copy_rows(s) }
+    let r: *mut object.Renderbuffer = (*s).color
+    var rects: [pane.Rect; 64] = [pane.Rect { x: 0, y: 0, w: 0, h: 0 }; 64]
+    let n: usize = turned(d, (*r).h, &rects)
+    let native: u64 = (*w).native
+    pane.show((*w).pane, (*s).sent, &rects[0], n, rt.ld32(native, NATIVE_DX) as% i32, rt.ld32(native, NATIVE_DY) as% i32, interval != 0)
+    rt.st64(native, NATIVE_DX / 2, 0)
+    rt.st32(native, NATIVE_SHOWN_W, (*r).w)
+    rt.st32(native, NATIVE_SHOWN_H, (*r).h)
+    grow_older(w)
+    (*w).at = NONE
+    return true
+}

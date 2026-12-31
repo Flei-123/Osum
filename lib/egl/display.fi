@@ -2,6 +2,8 @@
 // lib/egl/display.fi -- calls about the display and its configs.
 import std.rt
 import egl.config
+import egl.screen
+import egl.surfaces
 import egl.status
 import egl.number as khr
 
@@ -10,16 +12,20 @@ export { eglGetDisplay, eglGetPlatformDisplay, eglGetPlatformDisplayEXT, eglInit
 static mut API: u32 = 0x30A0 // EGL_OPENGL_ES_API
 
 #[export_c]
-fn eglGetDisplay(native: u64) -> u64 { return status.DISPLAY }
+fn eglGetDisplay(native: u64) -> u64 { return screen.of_native(native) }
 #[export_c]
-fn eglGetPlatformDisplay(platform: u32, native: u64, attributes: u64) -> u64 { return status.DISPLAY }
+fn eglGetPlatformDisplay(platform: u32, native: u64, attributes: u64) -> u64 {
+    if !screen.is_platform(platform) { return status.fail(khr.BAD_PARAMETER) }
+    return screen.of_platform(platform, native)
+}
 #[export_c]
-fn eglGetPlatformDisplayEXT(platform: u32, native: u64, attributes: u64) -> u64 { return status.DISPLAY }
+fn eglGetPlatformDisplayEXT(platform: u32, native: u64, attributes: u64) -> u64 { return eglGetPlatformDisplay(platform, native, 0) }
 
 #[export_c]
 fn eglInitialize(display: u64, major: u64, minor: u64) -> u32 {
-    if display != status.DISPLAY { return status.fail(khr.BAD_DISPLAY) as u32 }
-    status.set_open(true)
+    let s: *mut screen.Screen = screen.find(display)
+    if s as u64 == 0 { return status.fail(khr.BAD_DISPLAY) as u32 }
+    if !screen.open(s) { return status.fail(khr.NOT_INITIALIZED) as u32 }
     if major != 0 { rt.st32(major, 0, 1) }
     if minor != 0 { rt.st32(minor, 0, 5) }
     status.fail(khr.SUCCESS)
@@ -28,14 +34,15 @@ fn eglInitialize(display: u64, major: u64, minor: u64) -> u32 {
 
 #[export_c]
 fn eglTerminate(display: u64) -> u32 {
-    if display != status.DISPLAY { return status.fail(khr.BAD_DISPLAY) as u32 }
-    status.set_open(false)
+    let s: *mut screen.Screen = screen.find(display)
+    if s as u64 == 0 { return status.fail(khr.BAD_DISPLAY) as u32 }
+    screen.close(s, surfaces.has_windows())
     status.fail(khr.SUCCESS)
     return 1
 }
 
-const OF_CLIENT: str = "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_KHR_platform_surfaceless EGL_MESA_platform_surfaceless\0"
-const OF_DISPLAY: str = "EGL_KHR_create_context EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_get_all_proc_addresses EGL_KHR_fence_sync EGL_KHR_wait_sync\0"
+const OF_CLIENT: str = "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_KHR_platform_wayland EGL_EXT_platform_wayland EGL_MESA_platform_surfaceless\0"
+const OF_DISPLAY: str = "EGL_KHR_create_context EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_get_all_proc_addresses EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_EXT_buffer_age EGL_KHR_partial_update EGL_EXT_swap_buffers_with_damage EGL_KHR_swap_buffers_with_damage\0"
 
 #[export_c]
 fn eglQueryString(display: u64, what: u32) -> u64 {
@@ -58,7 +65,7 @@ fn is_config(x: u64) -> bool { return x != 0 && x <= config.COUNT as u64 }
 fn eglChooseConfig(display: u64, wishes: u64, out: u64, room: i32, count: u64) -> u32 {
     if !status.is_display(display) { return 0 }
     if count == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
-    let n: i32 = config.choose(wishes, out, room)
+    let n: i32 = config.choose(screen.find(display), wishes, out, room)
     if n < 0 { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
     rt.st32(count, 0, n as u32)
     return 1
@@ -81,7 +88,7 @@ fn eglGetConfigs(display: u64, out: u64, room: i32, count: u64) -> u32 {
 fn eglGetConfigAttrib(display: u64, which: u64, what: i32, out: u64) -> u32 {
     if !status.is_display(display) { return 0 }
     if !is_config(which) { return status.fail(khr.BAD_CONFIG) as u32 }
-    let x: i32 = config.get(which as u32, what)
+    let x: i32 = config.get(screen.find(display), which as u32, what)
     if x == config.NOTHING { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
     rt.st32(out, 0, x as% u32)
     return 1

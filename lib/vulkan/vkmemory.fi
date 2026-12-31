@@ -11,7 +11,7 @@ import vulkan.vkshare
 export {
     vkAllocateMemory, vkFreeMemory, vkMapMemory, vkUnmapMemory, vkFlushMappedMemoryRanges, vkInvalidateMappedMemoryRanges, vkGetMemoryFdKHR,
     vkGetMemoryFdPropertiesKHR,
-    memory_new, memory_free,
+    memory_new, memory_shared, memory_import, memory_fd, memory_free,
 }
 
 const MAX_BYTES: u64 = 0x40000000
@@ -73,6 +73,22 @@ fn allocate(bytes: u64, from: Source) -> u64 {
 
 fn memory_new(bytes: u64) -> u64 { return allocate(bytes, Source { exported: false, fd: -1 }) }
 
+// The same with a buffer of its own, for memory_fd().
+fn memory_shared(bytes: u64) -> u64 { return allocate(bytes, Source { exported: true, fd: -1 }) }
+
+// Memory of another process; the descriptor stays with the caller. 0 = refused, or it is smaller
+fn memory_import(fd: i64, bytes: u64) -> u64 {
+    if fd < 0 { return 0 }
+    return allocate(bytes, Source { exported: false, fd: fd })
+}
+
+// a new descriptor for memory with a buffer of its own; negative = refused
+fn memory_fd(h: u64) -> i64 {
+    let record: u64 = vkobj.obj_get(h, vkobj.K_MEMORY, RECORD)
+    if record == 0 { return -1 }
+    return vkshare.to_fd(record)
+}
+
 fn memory_free(h: u64) {
     let p: u64 = vkobj.obj_get(h, vkobj.K_MEMORY, ADDRESS)
     let bytes: u64 = vkobj.obj_get(h, vkobj.K_MEMORY, BYTES)
@@ -128,9 +144,8 @@ fn vkInvalidateMappedMemoryRanges(dev: u64, count: u32, ranges: u64) -> i32 { re
 
 #[export_c]
 fn vkGetMemoryFdKHR(dev: u64, info: u64, out: u64) -> i32 {
-    let record: u64 = vkobj.obj_get(rt.ld64(info + 16, 0), vkobj.K_MEMORY, RECORD)
-    if record == 0 || rt.ld32(info + 24, 0) != DMA_BUF { return VK_INVALID_EXTERNAL_HANDLE }
-    let fd: i64 = vkshare.to_fd(record)
+    if rt.ld32(info + 24, 0) != DMA_BUF { return VK_INVALID_EXTERNAL_HANDLE }
+    let fd: i64 = memory_fd(rt.ld64(info + 16, 0))
     if fd < 0 { return VK_INVALID_EXTERNAL_HANDLE }
     rt.st32(out, 0, fd as u32)
     return 0

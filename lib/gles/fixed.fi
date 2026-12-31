@@ -12,9 +12,10 @@ import gles.context
 import gles.formats
 import gles.gl
 import gles.object
+import gles.rows
 import gles.target
 
-export { settle, topology_of }
+export { settle, show_builtins, topology_of }
 
 const POINTS: u32 = 0 // VkPrimitiveTopology
 const LINE_STRIP: u32 = 2
@@ -144,10 +145,10 @@ fn tests(c: *mut context.Context, p: *mut state.Pixel) {
 
 // ---- rasterizer
 
-fn cull_of(r: *mut context.Raster) -> setup.Cull {
+fn cull_of(r: *mut context.Raster, top_first: bool) -> setup.Cull {
     let front: bool = (*r).culls && (*r).cull != gl.BACK
     let back: bool = (*r).culls && (*r).cull != gl.FRONT
-    return setup.Cull { front: front, back: back, clockwise: (*r).front == gl.CCW, only_front: false } // the rows of OpenGL count upwards
+    return setup.Cull { front: front, back: back, clockwise: ((*r).front == gl.CCW) != top_first, only_front: false } // rows that count upwards turn every triangle around
 }
 
 fn mask_of(r: *mut context.Raster, samples: u32) -> u32 {
@@ -160,9 +161,14 @@ fn mask_of(r: *mut context.Raster, samples: u32) -> u32 {
 
 fn rectangles(c: *mut context.Context, s: *mut vkrender.State) {
     let v: [i32; 4] = (*c).viewport
+    let f: *mut object.Framebuffer = (*c).drawing
     (*s).viewport = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, (*c).range[0], (*c).range[1]]
+    if (*f).rows != 0 {
+        (*s).viewport[1] = ((*f).rows - v[1]) as f32
+        (*s).viewport[3] = -(v[3] as f32)
+    }
     (*s).has_viewport = true
-    (*s).scissor = (*c).scissor
+    (*s).scissor = rows.box(f, &(*c).scissor)
     (*s).has_scissor = (*c).cuts
 }
 
@@ -171,13 +177,31 @@ fn show_depth_range(c: *mut context.Context) {
     let p: *mut object.Program = (*c).program
     let now: [f32; 3] = [(*c).range[0], (*c).range[1], (*c).range[1] - (*c).range[0]]
     var stage: usize = 0
-    while p as u64 != 0 && (*p).is_linked && stage < object.STAGES {
+    while stage < object.STAGES {
         if (*p).depth_range[stage] != object.NOWHERE {
             rt.mem_copy((*p).shadow[stage] + (*p).depth_range[stage] as u64, (&now[0]) as u64, 12)
             (*p).is_dirty[stage] = true
         }
         stage = stage + 1
     }
+}
+
+// y of a pixel = factor * stored row + first, see glsl/rows.fi
+fn show_rows(c: *mut context.Context) {
+    let p: *mut object.Program = (*c).program
+    if (*p).rows == object.NOWHERE { return }
+    var now: [f32; 2] = [1.0f, 0.0f]
+    if (*(*c).drawing).rows != 0 { now = [-1.0f, (*(*c).drawing).rows as f32] }
+    rt.mem_copy((*p).shadow[1] + (*p).rows as u64, (&now[0]) as u64, 8)
+    (*p).is_dirty[1] = true
+}
+
+// what the program at hand knows about the context
+fn show_builtins(c: *mut context.Context) {
+    let p: *mut object.Program = (*c).program
+    if p as u64 == 0 || !(*p).is_linked { return }
+    show_depth_range(c)
+    show_rows(c)
 }
 
 // The numbers are of the context, the strides stay as inputs.gather() found them.
@@ -194,14 +218,14 @@ fn settle(c: *mut context.Context) {
     (*f).sample_mask = mask_of(r, samples)
     (*f).restart = (*r).restarts
     (*f).last_provokes = true
-    (*f).cull = cull_of(r)
+    (*f).cull = cull_of(r, (*(*c).drawing).rows != 0)
     (*f).discard = (*r).discards
     (*f).bias.on = (*r).is_biased
     (*f).bias.constant = (*r).units * UNIT
     (*f).pixel.depth_clamp = (*r).is_biased
     (*f).bias.slope = (*r).slope
     rectangles(c, (*c).state)
-    show_depth_range(c)
+    show_builtins(c)
     (*(*c).state).settled = false
     vkcpudraw.forget(&(*(*c).state).last)
 }

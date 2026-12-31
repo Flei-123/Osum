@@ -10,7 +10,8 @@ import gles.formats
 import gles.gl
 import gles.object
 import gles.picture
-import gles.target
+import gles.rows
+import gles.single
 import gles.transfer
 import gles.unpack
 
@@ -89,30 +90,32 @@ fn fill_alpha(at: u64, n: u32, kind: u32) {
 
 fn low(a: i64, b: i64) -> i64 { if a < b { return a } return b }
 
-// one rectangle; pixels outside of the framebuffer stay as they are
+// One rectangle; pixels outside of the framebuffer stay as they are.
 fn carry_out(c: *mut context.Context, from: *mut attach.Image, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, g: *mut Goal) {
     var x0: i64 = x as i64
     var y0: i64 = y as i64
     if x0 < 0 { x0 = 0 }
     if y0 < 0 { y0 = 0 }
     let n: i64 = low(x as i64 + w as i64, (*from).w as i64) - x0
-    let rows: i64 = low(y as i64 + h as i64, (*from).h as i64) - y0
-    if n <= 0 || rows <= 0 { return }
+    let rows_read: i64 = low(y as i64 + h as i64, (*from).h as i64) - y0
+    if n <= 0 || rows_read <= 0 { return }
     let into: u32 = unpack.stored_as((*(*from).picture).stored)
     let pitch: u64 = n as u64 * convert.bytes_of(into) as u64
-    let bytes: usize = (pitch * rows as u64) as usize
+    let bytes: usize = (pitch * rows_read as u64) as usize
     let memory: u64 = rt.heap_alloc(bytes)
     if memory == 0 {
         context.fail(c, gl.OUT_OF_MEMORY)
         return
     }
-    var place: picture.Place = picture.Place { level: (*from).level, slice: (*from).slice, x: x0 as u32, y: y0 as u32, w: n as u32, h: rows as u32 }
+    var place: picture.Place = picture.Place { level: (*from).level, slice: (*from).slice, x: x0 as u32, y: rows.stored((*c).reading, y0 as i32, rows_read as i32) as u32, w: n as u32, h: rows_read as u32 }
     picture.take((*from).picture, vkimage.COLOR, &place, memory, pitch)
     let r: *mut formats.Row = formats.at((*from).format)
     let lacks_alpha: bool = (*r).bits[3] == 0 && (layout == gl.RGBA || layout == gl.BGRA_EXT)
     var i: u64 = 0
-    while i < rows as u64 {
-        let to: u64 = (*g).at + ((y0 - y as i64) as u64 + i) * (*g).row + (x0 - x as i64) as u64 * (*g).bytes as u64
+    while i < rows_read as u64 {
+        var line: u64 = i
+        if (*(*c).reading).rows != 0 { line = rows_read as u64 - 1 - i }
+        let to: u64 = (*g).at + ((y0 - y as i64) as u64 + line) * (*g).row + (x0 - x as i64) as u64 * (*g).bytes as u64
         convert.row(into, (*g).form, memory + i * pitch, to, n as usize)
         if lacks_alpha { fill_alpha(to, n as u32, kind) }
         i = i + 1
@@ -129,18 +132,13 @@ fn read_pixels(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: 
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    let f: *mut object.Framebuffer = (*c).reading
-    if !target.is_ready(c, f) { return }
-    var k: usize = 0
-    if (*f).read >= gl.COLOR_ATTACHMENT0 { k = ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
-    var from: attach.Image = attach.image_of(&(*f).at[k])
-    if (*f).read == gl.NONE || from.format == formats.NONE || from.samples > 1 || !is_allowed(formats.at(from.format), layout, kind) {
-        context.fail(c, gl.INVALID_OPERATION)
-        return
+    var from: attach.Image = single.color_read(c)
+    if from.format == formats.NONE { return }
+    let is_fit: bool = is_allowed(formats.at(from.format), layout, kind)
+    if !is_fit { context.fail(c, gl.INVALID_OPERATION) }
+    if is_fit && w != 0 && h != 0 {
+        var g: Goal = goal_of(c, w as u32, h as u32, layout, kind, to)
+        if g.at != 0 { carry_out(c, &from, x, y, w, h, layout, kind, &g) }
     }
-    if w == 0 || h == 0 { return }
-    var g: Goal = goal_of(c, w as u32, h as u32, layout, kind, to)
-    if g.at == 0 { return }
-    target.leave(c)
-    carry_out(c, &from, x, y, w, h, layout, kind, &g)
+    single.done(&from)
 }

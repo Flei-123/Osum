@@ -1,49 +1,101 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/egl/surface.fi -- surfaces: pictures that belong to no context and are the framebuffer 0 of the one that draws to them.
+// lib/egl/surface.fi -- surfaces: pictures that belong to no context and are the framebuffer 0 of the one that draws to them. A window has
+// several of them and takes the next one when something is drawn, because until then the application may still change its size.
 import std.rt
 import egl.config
+import egl.window
 import gles.attach
 import gles.context
 import gles.formats
 import gles.gl
+import gles.gpu
 import gles.object
+import gles.picture
 import gles.renderbuffer
+import gles.single
 import gles.target
+import gpu.cpu.raster
+import vulkan.vkimage
 
-export { Surface, surface_new, surface_free, connect }
+export { Surface, surface_new, surface_for, surface_free, connect, on_resize, renew, finish, ended, is_whole, age, size }
 
-// refs: the application, and the context that draws to it
-struct Surface { refs: u32, config: u32, w: u32, h: u32, color: *mut object.Renderbuffer, depth: *mut object.Renderbuffer, is_largest: bool }
+// refs: the application, and the context that draws to it; user: that context; window: 0 = pictures nobody sees. Those of windows are
+// stored top row first. color: what is drawn to
+struct Surface {
+    refs: u32, config: u32, w: u32, h: u32, color: *mut object.Renderbuffer, depth: *mut object.Renderbuffer, is_largest: bool, is_shown: bool,
+    window: *mut window.Window, user: *mut context.Context, interval: u32,
+}
 
-fn part(name: u32, w: u32, h: u32, samples: u32) -> *mut object.Renderbuffer {
-    if name == 0 { return 0 as *mut object.Renderbuffer }
+const NO_BUFFER: u64 = 0
+
+fn nothing() -> *mut object.Renderbuffer { return 0 as *mut object.Renderbuffer }
+
+// format: see gles/formats.fi, NONE = no such part
+fn part(format: u32, w: u32, h: u32, samples: u32) -> *mut object.Renderbuffer {
+    if format == formats.NONE { return nothing() }
     let r: *mut object.Renderbuffer = renderbuffer.renderbuffer_new(0)
     var n: u32 = samples
     if n == 0 { n = 1 }
-    if r as u64 != 0 && renderbuffer.define(r, formats.sized(name, gl.UNSIGNED_BYTE), w, h, n) { return r }
+    if r as u64 != 0 && renderbuffer.define(r, format, w, h, n) { return r }
     attach.let_go_renderbuffer(r)
-    return 0 as *mut object.Renderbuffer
+    return nothing()
 }
 
-// 0 = no memory
-fn surface_new(number: u32, w: u32, h: u32) -> *mut Surface {
+fn color_format(s: *mut Surface) -> u32 {
+    let name: u32 = config.at((*s).config).color
+    if (*s).is_shown { return formats.window(name) }
+    return formats.sized(name, gl.UNSIGNED_BYTE)
+}
+
+// The parts that no window brings along. false = no memory
+fn fill(s: *mut Surface) -> bool {
+    let c: config.Config = config.at((*s).config)
+    if (*s).window as u64 == 0 || c.samples != 0 {
+        (*s).color = part(color_format(s), (*s).w, (*s).h, c.samples)
+        if (*s).color as u64 == 0 { return false }
+    }
+    if c.depth == 0 { return true }
+    (*s).depth = part(formats.sized(c.depth, gl.UNSIGNED_BYTE), (*s).w, (*s).h, c.samples)
+    return (*s).depth as u64 != 0
+}
+
+fn blank(number: u32, w: u32, h: u32, is_shown: bool) -> *mut Surface {
     let s: *mut Surface = object.zeroed(size_of[Surface]()) as *mut Surface
     if s as u64 == 0 { return s }
-    let c: config.Config = config.at(number)
-    *s = Surface { refs: 1, config: number, w: w, h: h, color: part(c.color, w, h, c.samples), depth: part(c.depth, w, h, c.samples), is_largest: false }
-    if w == 0 || h == 0 || ((*s).color as u64 != 0 && ((*s).depth as u64 != 0 || c.depth == 0)) { return s }
+    *s = Surface {
+        refs: 1, config: number, w: w, h: h, color: nothing(), depth: nothing(), is_largest: false, is_shown: is_shown, window: 0 as *mut window.Window, user: 0 as *mut context.Context, interval: 1,
+    }
+    return s
+}
+
+// is_shown: stored like the pictures of a window. 0 = no memory
+fn surface_new(number: u32, w: u32, h: u32, is_shown: bool) -> *mut Surface {
+    let s: *mut Surface = blank(number, w, h, is_shown)
+    if s as u64 == 0 || fill(s) { return s }
     surface_free(s)
     return 0 as *mut Surface
+}
+
+// The surface of a window that is still to come: (*s).window
+fn surface_for(number: u32) -> *mut Surface { return blank(number, 0, 0, true) }
+
+fn drop_parts(s: *mut Surface) {
+    attach.let_go_renderbuffer((*s).color)
+    attach.let_go_renderbuffer((*s).depth)
+    (*s).color = nothing()
+    (*s).depth = nothing()
 }
 
 fn surface_free(s: *mut Surface) {
     if s as u64 == 0 { return }
     (*s).refs = (*s).refs - 1
     if (*s).refs != 0 { return }
-    attach.let_go_renderbuffer((*s).color)
-    attach.let_go_renderbuffer((*s).depth)
+    drop_parts(s)
+    window.window_free((*s).window)
     rt.heap_free(s as u64, size_of[Surface]())
 }
+
+// ---- as framebuffer 0
 
 fn put(a: *mut object.Attachment, r: *mut object.Renderbuffer) {
     attach.release(a)
@@ -53,23 +105,119 @@ fn put(a: *mut object.Attachment, r: *mut object.Renderbuffer) {
     (*a).renderbuffer = r
 }
 
+fn attach_parts(f: *mut object.Framebuffer, s: *mut Surface) {
+    var color: *mut object.Renderbuffer = (*s).color
+    if color as u64 == 0 && (*s).window as u64 != 0 { color = window.color((*s).window) }
+    put(&(*f).at[0], color)
+    put(&(*f).at[object.PLACE_DEPTH], (*s).depth)
+    if config.at((*s).config).depth == gl.DEPTH24_STENCIL8 { put(&(*f).at[object.PLACE_STENCIL], (*s).depth) }
+    (*f).rows = 0
+    if (*s).is_shown { (*f).rows = (*s).h as i32 }
+}
+
+fn detach_all(f: *mut object.Framebuffer) {
+    put(&(*f).at[0], nothing())
+    put(&(*f).at[object.PLACE_DEPTH], nothing())
+    put(&(*f).at[object.PLACE_STENCIL], nothing())
+    (*f).rows = 0
+}
+
+fn tell(c: *mut context.Context) {
+    attach.changed((*c).window)
+    context.touch(c, context.TARGET)
+}
+
 // makes a surface the framebuffer 0 of a context; s = 0: it has none
 fn connect(c: *mut context.Context, s: *mut Surface) {
     let f: *mut object.Framebuffer = (*c).window
     if (*c).attached == (*f).number { target.leave(c) }
-    let none: *mut object.Renderbuffer = 0 as *mut object.Renderbuffer
-    if s as u64 != 0 {
-        (*s).refs = (*s).refs + 1
-        put(&(*f).at[0], (*s).color)
-        put(&(*f).at[object.PLACE_DEPTH], (*s).depth)
-        if config.at((*s).config).depth == gl.DEPTH24_STENCIL8 { put(&(*f).at[object.PLACE_STENCIL], (*s).depth) }
-    } else {
-        put(&(*f).at[0], none)
-        put(&(*f).at[object.PLACE_DEPTH], none)
-        put(&(*f).at[object.PLACE_STENCIL], none)
-    }
-    surface_free((*c).surface as *mut Surface)
+    (*f).renew = 0
+    if s as u64 != 0 { (*s).refs = (*s).refs + 1 }
+    let old: *mut Surface = (*c).surface as *mut Surface
+    if old as u64 != 0 { (*old).user = 0 as *mut context.Context }
+    surface_free(old)
     (*c).surface = s as u64
+    if s as u64 == 0 { detach_all(f) }
+    else {
+        (*s).user = c
+        if (*s).window as u64 != 0 { renew(c as u64) } else { attach_parts(f, s) }
+    }
+    tell(c)
+}
+
+// ---- windows
+
+// The next picture of a window, in the size the window has now. Framebuffer.renew asks for it before anything is drawn.
+fn renew(owner: u64) {
+    let c: *mut context.Context = owner as *mut context.Context
+    let s: *mut Surface = (*c).surface as *mut Surface
+    let w: *mut window.Window = (*s).window
+    let f: *mut object.Framebuffer = (*c).window
+    (*f).renew = 0
+    (*f).is_drawn = false
+    if (*w).native == 0 { return }
+    let wide: u32 = window.width(w)
+    let high: u32 = window.height(w)
+    var fits: bool = (*s).w == wide && (*s).h == high
+    if !fits {
+        detach_all(f)
+        window.let_go_pictures(w)
+        drop_parts(s)
+        (*s).w = wide
+        (*s).h = high
+        fits = fill(s)
+    }
+    if fits && window.next(w, wide, high) { attach_parts(f, s) } else { detach_all(f) }
     attach.changed(f)
-    context.touch(c, context.TARGET)
+}
+
+// The application has changed the size: at once if nothing is drawn so far, else with the next picture.
+fn on_resize(owner: u64) {
+    let c: *mut context.Context = (*(owner as *mut Surface)).user
+    if c as u64 == 0 || (*(*c).window).is_drawn { return }
+    (*(*c).window).renew = renew as u64
+    tell(c)
+}
+
+// width and height, as the next drawing gets them
+fn size(s: *mut Surface) -> [u32; 2] {
+    let w: *mut window.Window = (*s).window
+    if w as u64 == 0 || (*w).native == 0 { return [(*s).w, (*s).h] }
+    if (*s).user as u64 != 0 && (*(*(*s).user).window).is_drawn { return [(*s).w, (*s).h] }
+    return [window.width(w), window.height(w)]
+}
+
+// brings everything that was drawn into the picture that will be shown
+fn finish(c: *mut context.Context, s: *mut Surface) {
+    let f: *mut object.Framebuffer = (*c).window
+    if (*f).renew != 0 { renew(c as u64) }
+    target.leave(c)
+    if (*s).color as u64 == 0 || (*s).window as u64 == 0 || (*f).at[0].kind == gl.NONE { return }
+    var shown: object.Attachment = (*f).at[0]
+    shown.renderbuffer = window.color((*s).window)
+    shown.view = NO_BUFFER
+    shown.picture = 0 as *mut object.Picture
+    let to: u64 = attach.view_of(&shown)
+    var all: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: (*s).w as i64 - 1, y1: (*s).h as i64 - 1 }
+    single.mix(attach.view_of(&(*f).at[0]), to, vkimage.COLOR, &all)
+    gpu.bury_view(to, gpu.now())
+    picture.let_go(shown.picture)
+}
+
+// Is there a picture to show?
+fn is_whole(c: *mut context.Context) -> bool { return (*(*c).window).at[0].kind != gl.NONE && (*(*c).window).renew == 0 }
+
+// how many pictures ago the one at hand was drawn, 0 = it holds nothing
+fn age(c: *mut context.Context, s: *mut Surface) -> u32 {
+    let f: *mut object.Framebuffer = (*c).window
+    if (*f).renew != 0 { renew(c as u64) }
+    if !is_whole(c) { return 0 }
+    return window.age((*s).window)
+}
+
+// after a picture was shown: the next drawing needs another one
+fn ended(c: *mut context.Context) {
+    (*(*c).window).renew = renew as u64
+    (*(*c).window).is_drawn = false
+    tell(c)
 }

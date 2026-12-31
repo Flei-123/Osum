@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/screen.fi -- displays: one per connection to a desktop, and one without any. A handle stays valid as long as the library is there.
+import std.env
+import std.rt
+import std.vec
+import egl.number as khr
+import wsi.wayland.link
+import gles.shared
+
+export { Screen, of_platform, of_native, find, open, close, can_show, is_platform }
+
+// platform: EGL_PLATFORM_*, 0 = whatever there is; native: what the application gave, 0 = nothing
+struct Screen { platform: u32, native: u64, is_open: bool, link: *mut link.Link }
+
+const ANY: u32 = 0
+
+static mut SCREENS: Vec[u64] = Vec[u64].new()
+
+fn is_platform(platform: u32) -> bool { return platform == khr.PLATFORM_WAYLAND_KHR || platform == khr.PLATFORM_SURFACELESS_MESA }
+
+// Asking twice gives the same display. 0 = no memory
+fn of_platform(platform: u32, native: u64) -> u64 {
+    var i: usize = 0
+    while i < SCREENS.len() {
+        let old: *mut Screen = SCREENS[i] as *mut Screen
+        if (*old).platform == platform && (*old).native == native { return old as u64 }
+        i = i + 1
+    }
+    let s: *mut Screen = rt.heap_alloc(size_of[Screen]()) as *mut Screen
+    if s as u64 == 0 { return 0 }
+    *s = Screen { platform: platform, native: native, is_open: false, link: 0 as *mut link.Link }
+    SCREENS.push(s as u64)
+    return s as u64
+}
+
+fn is_named(name: *mut rt.Buf, wanted: str) -> bool {
+    if rt.buf_len(name) != wanted.n { return false }
+    var i: usize = 0
+    while i < wanted.n && rt.ld8(rt.buf_ptr(name), i) == wanted[i] { i = i + 1 }
+    return i == wanted.n
+}
+
+// the platform EGL_PLATFORM names
+fn wished() -> u32 {
+    var name: rt.Buf = rt.buf_new()
+    var platform: u32 = ANY
+    if env.get_into("EGL_PLATFORM", &name) {
+        if is_named(&name, "wayland") { platform = khr.PLATFORM_WAYLAND_KHR }
+        if is_named(&name, "surfaceless") { platform = khr.PLATFORM_SURFACELESS_MESA }
+    }
+    rt.buf_free(&name)
+    return platform
+}
+
+// for the old call that does not say what it hands over
+fn of_native(native: u64) -> u64 {
+    if link.is_display(native) { return of_platform(khr.PLATFORM_WAYLAND_KHR, native) }
+    if native != 0 { return 0 }
+    return of_platform(wished(), 0)
+}
+
+// 0 = there is no such display
+fn find(display: u64) -> *mut Screen {
+    var i: usize = 0
+    while i < SCREENS.len() {
+        if SCREENS[i] == display { return display as *mut Screen }
+        i = i + 1
+    }
+    return 0 as *mut Screen
+}
+
+// false = the desktop does not answer
+fn open(s: *mut Screen) -> bool {
+    if (*s).is_open { return true }
+    if (*s).platform != khr.PLATFORM_SURFACELESS_MESA { (*s).link = link.link_new((*s).native) }
+    (*s).is_open = (*s).link as u64 != 0 || (*s).platform != khr.PLATFORM_WAYLAND_KHR
+    return (*s).is_open
+}
+
+// Surfaces go on using the connection, so only a closed display without any may be opened anew.
+fn close(s: *mut Screen, is_used: bool) {
+    (*s).is_open = false
+    if is_used { return }
+    link.link_free((*s).link)
+    (*s).link = 0 as *mut link.Link
+}
+
+// ---- windows
+
+// code: see fourcc.fi
+fn can_show(s: *mut Screen, code: u32) -> bool {
+    let l: *mut link.Link = (*s).link
+    if l as u64 == 0 { return false }
+    return (shared.can_share() && link.shows(l, code, true)) || link.shows(l, code, false)
+}

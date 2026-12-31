@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/present.fi -- the end of a picture: eglSwapBuffers and how fast windows follow the screen.
+import egl.status
+import egl.surface
+import egl.surfaces
+import egl.window
+import egl.number as khr
+import gles.context
+import gles.sync
+
+export {
+    eglSwapBuffers, eglSwapBuffersWithDamageEXT, eglSwapBuffersWithDamageKHR, eglSetDamageRegionKHR, eglSwapInterval, eglWaitClient, eglWaitGL, eglWaitNative,
+}
+
+// The wait lies outside of the turn, because other threads may draw to other windows meanwhile.
+fn show(c: *mut context.Context, s: *mut surface.Surface, d: *mut window.Damage) -> bool {
+    context.enter()
+    surface.finish(c, s)
+    sync.flush(c)
+    context.leave(c)
+    if !window.wait((*s).window) { return false }
+    context.enter()
+    let shown: bool = surface.is_whole(c) && window.show((*s).window, d, (*s).interval)
+    surface.ended(c)
+    context.leave(c)
+    return shown
+}
+
+fn swap(screen: u64, x: u64, d: *mut window.Damage) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if x == 0 || !surfaces.is_surface(x) { return status.fail(khr.BAD_SURFACE) as u32 }
+    let s: *mut surface.Surface = x as *mut surface.Surface
+    let c: *mut context.Context = context.current()
+    if (*s).window as u64 == 0 {
+        if c as u64 == 0 { return 1 }
+        context.enter()
+        sync.flush(c)
+        context.leave(c)
+        return 1
+    }
+    if c as u64 == 0 || (*c).surface != x { return status.fail(khr.BAD_SURFACE) as u32 }
+    if (*(*s).window).native == 0 { return status.fail(khr.BAD_NATIVE_WINDOW) as u32 }
+    if !show(c, s, d) { return status.fail(khr.BAD_ALLOC) as u32 }
+    return 1
+}
+
+#[export_c]
+fn eglSwapBuffers(screen: u64, x: u64) -> u32 {
+    var all: window.Damage = window.Damage { rects: 0, n: 0 }
+    return swap(screen, x, &all)
+}
+
+#[export_c]
+fn eglSwapBuffersWithDamageKHR(screen: u64, x: u64, rects: u64, n: i32) -> u32 {
+    if n < 0 || (n > 0 && rects == 0) { return status.fail(khr.BAD_PARAMETER) as u32 }
+    var some: window.Damage = window.Damage { rects: rects, n: n as usize }
+    return swap(screen, x, &some)
+}
+
+#[export_c]
+fn eglSwapBuffersWithDamageEXT(screen: u64, x: u64, rects: u64, n: i32) -> u32 { return eglSwapBuffersWithDamageKHR(screen, x, rects, n) }
+
+// A promise of the application to draw nowhere else. There is nothing to gain from it here.
+#[export_c]
+fn eglSetDamageRegionKHR(screen: u64, x: u64, rects: u64, n: i32) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    let c: *mut context.Context = context.current()
+    if x == 0 || c as u64 == 0 || (*c).surface != x { return status.fail(khr.BAD_MATCH) as u32 }
+    if (*(x as *mut surface.Surface)).window as u64 == 0 { return status.fail(khr.BAD_MATCH) as u32 }
+    return 1
+}
+
+#[export_c]
+fn eglSwapInterval(screen: u64, interval: i32) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    let c: *mut context.Context = context.current()
+    if c as u64 == 0 { return status.fail(khr.BAD_CONTEXT) as u32 }
+    if (*c).surface == 0 { return status.fail(khr.BAD_SURFACE) as u32 }
+    (*((*c).surface as *mut surface.Surface)).interval = (interval > 0) as u32
+    return 1
+}
+
+#[export_c]
+fn eglWaitClient() -> u32 {
+    let c: *mut context.Context = context.enter()
+    if c as u64 != 0 { sync.finish(c) }
+    if c as u64 != 0 { context.leave(c) }
+    return 1
+}
+#[export_c]
+fn eglWaitGL() -> u32 { return eglWaitClient() }
+#[export_c]
+fn eglWaitNative(which: u32) -> u32 { return 1 }

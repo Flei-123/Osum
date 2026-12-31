@@ -1,52 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/egl/drawing.fi -- contexts, surfaces, and which of them belong to a thread.
+// lib/egl/drawing.fi -- contexts, and which one belongs to a thread with which surface.
 import std.rt
 import std.vec
-import egl.config
 import egl.display
+import egl.lists
 import egl.status
-import egl.number as khr
 import egl.surface
+import egl.surfaces
+import egl.number as khr
 import gles.context
 import gles.life
 import gles.sync
 
-export {
-    eglCreateContext, eglDestroyContext, eglMakeCurrent, eglGetCurrentContext, eglGetCurrentDisplay, eglGetCurrentSurface, eglQueryContext, eglCreatePbufferSurface, eglDestroySurface, eglQuerySurface,
-    eglSurfaceAttrib, eglSwapBuffers, eglSwapInterval, eglWaitGL, eglWaitNative, eglWaitClient, eglReleaseThread, eglCreateWindowSurface, eglCreatePlatformWindowSurface, eglCreatePlatformWindowSurfaceEXT,
-    eglCreatePixmapSurface, eglCreatePlatformPixmapSurface, eglCreatePbufferFromClientBuffer, eglBindTexImage, eglReleaseTexImage, eglCopyBuffers,
-}
-
-const LARGEST: u32 = 16384
+export { eglCreateContext, eglDestroyContext, eglMakeCurrent, eglGetCurrentContext, eglGetCurrentDisplay, eglGetCurrentSurface, eglQueryContext, eglReleaseThread }
 
 static mut CONTEXTS: Vec[u64] = Vec[u64].new()
-static mut SURFACES: Vec[u64] = Vec[u64].new()
-
-// ---- lists of what there is, so that a wrong handle does no harm
-
-fn place(list: *mut Vec[u64], x: u64) -> usize {
-    var i: usize = 0
-    while i < (*list).len() && (*list)[i] != x { i = i + 1 }
-    return i
-}
-
-fn is_in(list: *mut Vec[u64], x: u64) -> bool { return x != 0 && place(list, x) < (*list).len() }
-
-fn add(list: *mut Vec[u64], x: u64) {
-    let free: usize = place(list, 0)
-    if free < (*list).len() { (*list).set(free, x) } else { (*list).push(x) }
-}
-
-// ---- attributes: pairs of words of 32 or, in the later calls, 64 bits
-
-fn wish(list: u64, what: u32, plain: u32) -> u32 {
-    var i: usize = 0
-    while list != 0 && rt.ld32(list, i) != khr.NONE {
-        if rt.ld32(list, i) == what { return rt.ld32(list, i + 1) }
-        i = i + 2
-    }
-    return plain
-}
 
 // ---- contexts
 
@@ -56,13 +24,14 @@ fn is_version(major: u32, minor: u32) -> bool { return major == 2 && minor == 0 
 fn eglCreateContext(screen: u64, which: u64, other: u64, list: u64) -> u64 {
     if !status.is_display(screen) { return 0 }
     if which != 0 && !display.is_config(which) { return status.fail(khr.BAD_CONFIG) }
-    if other != 0 && !is_in(&CONTEXTS, other) { return status.fail(khr.BAD_CONTEXT) }
-    let major: u32 = wish(list, khr.CONTEXT_MAJOR_VERSION, 1)
-    if !is_version(major, wish(list, khr.CONTEXT_MINOR_VERSION, 0)) { return status.fail(khr.BAD_MATCH) }
+    if other != 0 && !lists.is_in(&CONTEXTS, other) { return status.fail(khr.BAD_CONTEXT) }
+    let major: u32 = lists.wish(list, khr.CONTEXT_MAJOR_VERSION, 1)
+    if !is_version(major, lists.wish(list, khr.CONTEXT_MINOR_VERSION, 0)) { return status.fail(khr.BAD_MATCH) }
     let c: *mut context.Context = life.context_new(major, other as *mut context.Context)
     if c as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
     (*c).config = which as u32
-    add(&CONTEXTS, c as u64)
+    (*c).screen = screen
+    lists.add(&CONTEXTS, c as u64)
     return c as u64
 }
 
@@ -74,8 +43,8 @@ fn forget(c: *mut context.Context) {
 #[export_c]
 fn eglDestroyContext(screen: u64, x: u64) -> u32 {
     if !status.is_display(screen) { return 0 }
-    if !is_in(&CONTEXTS, x) { return status.fail(khr.BAD_CONTEXT) as u32 }
-    CONTEXTS.set(place(&CONTEXTS, x), 0)
+    if !lists.is_in(&CONTEXTS, x) { return status.fail(khr.BAD_CONTEXT) as u32 }
+    CONTEXTS.set(lists.place(&CONTEXTS, x), 0)
     let c: *mut context.Context = x as *mut context.Context
     if (*c).is_current { (*c).is_dropped = true } else { forget(c) }
     return 1
@@ -84,7 +53,7 @@ fn eglDestroyContext(screen: u64, x: u64) -> u32 {
 #[export_c]
 fn eglQueryContext(screen: u64, x: u64, what: u32, out: u64) -> u32 {
     if !status.is_display(screen) { return 0 }
-    if !is_in(&CONTEXTS, x) { return status.fail(khr.BAD_CONTEXT) as u32 }
+    if !lists.is_in(&CONTEXTS, x) { return status.fail(khr.BAD_CONTEXT) as u32 }
     let c: *mut context.Context = x as *mut context.Context
     match what {
         khr.CONFIG_ID => { rt.st32(out, 0, (*c).config) }
@@ -112,11 +81,10 @@ fn first_use(c: *mut context.Context, s: *mut surface.Surface) {
     if (*c).was_current { return }
     (*c).was_current = true
     if s as u64 == 0 { return }
-    (*c).viewport = [0, 0, (*s).w as i32, (*s).h as i32]
+    let size: [u32; 2] = surface.size(s)
+    (*c).viewport = [0, 0, size[0] as i32, size[1] as i32]
     (*c).scissor = (*c).viewport
 }
-
-fn is_surface(x: u64) -> bool { return x == 0 || is_in(&SURFACES, x) }
 
 #[export_c]
 fn eglMakeCurrent(screen: u64, drawn: u64, read: u64, x: u64) -> u32 {
@@ -128,8 +96,8 @@ fn eglMakeCurrent(screen: u64, drawn: u64, read: u64, x: u64) -> u32 {
         return 1
     }
     if !status.is_display(screen) { return 0 }
-    if !is_in(&CONTEXTS, x) { return status.fail(khr.BAD_CONTEXT) as u32 }
-    if !is_surface(drawn) || !is_surface(read) { return status.fail(khr.BAD_SURFACE) as u32 }
+    if !lists.is_in(&CONTEXTS, x) { return status.fail(khr.BAD_CONTEXT) as u32 }
+    if !surfaces.is_surface(drawn) || !surfaces.is_surface(read) { return status.fail(khr.BAD_SURFACE) as u32 }
     if (drawn == 0) != (read == 0) { return status.fail(khr.BAD_MATCH) as u32 }
     let c: *mut context.Context = x as *mut context.Context
     let old: *mut context.Context = context.current()
@@ -148,7 +116,7 @@ fn eglGetCurrentContext() -> u64 { return context.current() as u64 }
 #[export_c]
 fn eglGetCurrentDisplay() -> u64 {
     if context.current() as u64 == 0 { return 0 }
-    return status.DISPLAY
+    return (*context.current()).screen
 }
 
 #[export_c]
@@ -159,108 +127,4 @@ fn eglGetCurrentSurface(which: u32) -> u64 {
 }
 
 #[export_c]
-fn eglReleaseThread() -> u32 { return eglMakeCurrent(status.DISPLAY, 0, 0, 0) }
-
-// ---- surfaces
-
-#[export_c]
-fn eglCreatePbufferSurface(screen: u64, which: u64, list: u64) -> u64 {
-    if !status.is_display(screen) { return 0 }
-    if !display.is_config(which) { return status.fail(khr.BAD_CONFIG) }
-    let w: u32 = wish(list, khr.WIDTH, 0)
-    let h: u32 = wish(list, khr.HEIGHT, 0)
-    if w > LARGEST || h > LARGEST { return status.fail(khr.BAD_PARAMETER) }
-    let s: *mut surface.Surface = surface.surface_new(which as u32, w, h)
-    if s as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
-    (*s).is_largest = wish(list, khr.LARGEST_PBUFFER, 0) != 0
-    add(&SURFACES, s as u64)
-    return s as u64
-}
-
-#[export_c]
-fn eglDestroySurface(screen: u64, x: u64) -> u32 {
-    if !status.is_display(screen) { return 0 }
-    if !is_in(&SURFACES, x) { return status.fail(khr.BAD_SURFACE) as u32 }
-    SURFACES.set(place(&SURFACES, x), 0)
-    surface.surface_free(x as *mut surface.Surface)
-    return 1
-}
-
-#[export_c]
-fn eglQuerySurface(screen: u64, x: u64, what: u32, out: u64) -> u32 {
-    if !status.is_display(screen) { return 0 }
-    if !is_in(&SURFACES, x) { return status.fail(khr.BAD_SURFACE) as u32 }
-    let s: *mut surface.Surface = x as *mut surface.Surface
-    match what {
-        khr.WIDTH => { rt.st32(out, 0, (*s).w) }
-        khr.HEIGHT => { rt.st32(out, 0, (*s).h) }
-        khr.CONFIG_ID => { rt.st32(out, 0, (*s).config) }
-        khr.LARGEST_PBUFFER => { rt.st32(out, 0, (*s).is_largest as u32) }
-        khr.RENDER_BUFFER => { rt.st32(out, 0, khr.BACK_BUFFER) }
-        khr.SWAP_BEHAVIOR => { rt.st32(out, 0, khr.BUFFER_PRESERVED) }
-        khr.MULTISAMPLE_RESOLVE => { rt.st32(out, 0, khr.MULTISAMPLE_RESOLVE_DEFAULT) }
-        khr.TEXTURE_FORMAT => { rt.st32(out, 0, khr.NO_TEXTURE) }
-        khr.TEXTURE_TARGET => { rt.st32(out, 0, khr.NO_TEXTURE) }
-        khr.MIPMAP_TEXTURE => { rt.st32(out, 0, 0) }
-        khr.MIPMAP_LEVEL => { rt.st32(out, 0, 0) }
-        _ => { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
-    }
-    return 1
-}
-
-#[export_c]
-fn eglSurfaceAttrib(screen: u64, x: u64, what: u32, value: u32) -> u32 {
-    if !status.is_display(screen) { return 0 }
-    if !is_in(&SURFACES, x) { return status.fail(khr.BAD_SURFACE) as u32 }
-    return 1
-}
-
-// Windows and pixmaps come with the window system; the configs do not offer them so far.
-#[export_c]
-fn eglCreateWindowSurface(screen: u64, which: u64, window: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_WINDOW) }
-#[export_c]
-fn eglCreatePlatformWindowSurface(screen: u64, which: u64, window: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_WINDOW) }
-#[export_c]
-fn eglCreatePlatformWindowSurfaceEXT(screen: u64, which: u64, window: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_WINDOW) }
-#[export_c]
-fn eglCreatePixmapSurface(screen: u64, which: u64, pixmap: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_PIXMAP) }
-#[export_c]
-fn eglCreatePlatformPixmapSurface(screen: u64, which: u64, pixmap: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_PIXMAP) }
-#[export_c]
-fn eglCreatePbufferFromClientBuffer(screen: u64, kind: u32, from: u64, which: u64, list: u64) -> u64 { return status.fail(khr.BAD_PARAMETER) }
-#[export_c]
-fn eglBindTexImage(screen: u64, x: u64, from: u32) -> u32 { return status.fail(khr.BAD_MATCH) as u32 }
-#[export_c]
-fn eglReleaseTexImage(screen: u64, x: u64, from: u32) -> u32 { return status.fail(khr.BAD_MATCH) as u32 }
-#[export_c]
-fn eglCopyBuffers(screen: u64, x: u64, pixmap: u64) -> u32 { return status.fail(khr.BAD_NATIVE_PIXMAP) as u32 }
-
-// ---- end of a picture
-
-#[export_c]
-fn eglSwapBuffers(screen: u64, x: u64) -> u32 {
-    if !status.is_display(screen) { return 0 }
-    if !is_in(&SURFACES, x) { return status.fail(khr.BAD_SURFACE) as u32 }
-    let c: *mut context.Context = context.enter()
-    if c as u64 == 0 { return 1 }
-    sync.flush(c)
-    context.leave(c)
-    return 1
-}
-
-#[export_c]
-fn eglSwapInterval(screen: u64, n: i32) -> u32 { return status.is_display(screen) as u32 }
-
-#[export_c]
-fn eglWaitClient() -> u32 {
-    let c: *mut context.Context = context.enter()
-    if c as u64 == 0 { return 1 }
-    sync.finish(c)
-    context.leave(c)
-    return 1
-}
-
-#[export_c]
-fn eglWaitGL() -> u32 { return eglWaitClient() }
-#[export_c]
-fn eglWaitNative(engine: i32) -> u32 { return 1 }
+fn eglReleaseThread() -> u32 { return eglMakeCurrent(0, 0, 0, 0) }

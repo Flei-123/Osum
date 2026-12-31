@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wsi/wayland/link.fi -- a connection to a desktop: what it can show, and buffers it can read.
+import std.rt
+import wsi.fourcc
+import wsi.wayland.client
+import wsi.wayland.memory
+import wsi.wayland.protocol
+
+export { Link, link_new, link_free, is_display, shows, from_fd, from_rows }
+
+const WANTED_DMABUF: u32 = 3 // since then it says which layouts it takes
+const PLAIN_ROWS: u32 = 0 // the only modifier there is here
+
+// display: of the application, or made here; fds, rows: formats of fourcc.fi it takes from the GPU and from shared memory, one bit each
+struct Link { display: u64, is_own: bool, queue: u64, wrapper: u64, registry: u64, dmabuf: u64, shm: u64, fds: u32, rows: u32 }
+
+static mut REGISTRY_CALLS: [u64; 2] = [0; 2]
+static mut DMABUF_CALLS: [u64; 2] = [0; 2]
+static mut SHM_CALLS: [u64; 1] = [0; 1]
+
+// ---- what the desktop says. The first word of a function value is its address.
+
+fn is_same(a: u64, b: str) -> bool {
+    var i: usize = 0
+    while i < b.n && rt.ld8(a, i) == b[i] { i = i + 1 }
+    return i == b.n
+}
+
+fn bind(l: *mut Link, name: u32, interface: u64, version: u32) -> u64 {
+    var args: [u64; 4] = [name as u64, rt.ld64(interface, 0), version as u64, 0]
+    return client.marshal((*l).registry, protocol.REGISTRY_BIND, interface, version, (&args[0]) as u64)
+}
+
+#[export_c]
+fn wsi_on_global(data: u64, registry: u64, name: u32, interface: u64, version: u32) {
+    let l: *mut Link = data as *mut Link
+    if (*l).shm == 0 && is_same(interface, "wl_shm\0") {
+        (*l).shm = bind(l, name, client.known(client.SHM), 1)
+        client.listen((*l).shm, (&SHM_CALLS[0]) as u64, data)
+    }
+    if (*l).dmabuf == 0 && version >= WANTED_DMABUF && is_same(interface, "zwp_linux_dmabuf_v1\0") {
+        (*l).dmabuf = bind(l, name, protocol.dmabuf(), WANTED_DMABUF)
+        client.listen((*l).dmabuf, (&DMABUF_CALLS[0]) as u64, data)
+    }
+}
+
+#[export_c]
+fn wsi_on_global_gone(data: u64, registry: u64, name: u32) {}
+
+#[export_c]
+fn wsi_on_format(data: u64, dmabuf: u64, code: u32) {}
+
+#[export_c]
+fn wsi_on_modifier(data: u64, dmabuf: u64, code: u32, upper: u32, lower: u32) {
+    let l: *mut Link = data as *mut Link
+    if upper == PLAIN_ROWS && lower == PLAIN_ROWS { (*l).fds = (*l).fds | fourcc.bit(code) }
+}
+
+#[export_c]
+fn wsi_on_shm_format(data: u64, shm: u64, code: u32) {
+    let l: *mut Link = data as *mut Link
+    (*l).rows = (*l).rows | fourcc.bit(fourcc.of_shm(code))
+}
+
+fn fill_calls() {
+    REGISTRY_CALLS = [rt.ld64(wsi_on_global as u64, 0), rt.ld64(wsi_on_global_gone as u64, 0)]
+    DMABUF_CALLS = [rt.ld64(wsi_on_format as u64, 0), rt.ld64(wsi_on_modifier as u64, 0)]
+    SHM_CALLS = [rt.ld64(wsi_on_shm_format as u64, 0)]
+}
+
+// ---- the connection
+
+// Is this a wl_display? Its first word is the address of its interface.
+fn is_display(native: u64) -> bool { return native != 0 && client.is_there() && rt.ld64(native, 0) == client.known(client.DISPLAY) }
+
+fn listen(l: *mut Link) -> bool {
+    fill_calls()
+    (*l).queue = client.queue_new((*l).display)
+    (*l).wrapper = client.wrap((*l).display)
+    if (*l).queue == 0 || (*l).wrapper == 0 { return false }
+    client.set_queue((*l).wrapper, (*l).queue)
+    var none: u64 = 0
+    (*l).registry = client.marshal((*l).wrapper, protocol.DISPLAY_REGISTRY, client.known(client.REGISTRY), client.version_of((*l).wrapper), (&none) as u64)
+    if (*l).registry == 0 { return false }
+    client.listen((*l).registry, (&REGISTRY_CALLS[0]) as u64, l as u64)
+    // first come the names of what there is, then the formats of it
+    return client.round_trip((*l).display, (*l).queue) && client.round_trip((*l).display, (*l).queue)
+}
+
+// native = 0: connects by itself. 0 = there is no desktop
+fn link_new(native: u64) -> *mut Link {
+    let none: *mut Link = 0 as *mut Link
+    if !client.is_there() { return none }
+    var display: u64 = native
+    if native == 0 { display = client.connect() }
+    if display == 0 { return none }
+    let l: *mut Link = rt.heap_alloc(size_of[Link]()) as *mut Link
+    if l as u64 == 0 { return none }
+    *l = Link { display: display, is_own: native == 0, queue: 0, wrapper: 0, registry: 0, dmabuf: 0, shm: 0, fds: 0, rows: 0 }
+    if listen(l) { return l }
+    link_free(l)
+    return none
+}
+
+fn link_free(l: *mut Link) {
+    if l as u64 == 0 { return }
+    client.let_go((*l).dmabuf, 0)
+    client.let_go((*l).shm, protocol.NO_REQUEST)
+    client.let_go((*l).registry, protocol.NO_REQUEST)
+    client.unwrap((*l).wrapper)
+    client.queue_free((*l).queue)
+    if (*l).is_own { client.disconnect((*l).display) }
+    rt.heap_free(l as u64, size_of[Link]())
+}
+
+// can the desktop show pictures of this format; fds: straight from the GPU
+fn shows(l: *mut Link, code: u32, fds: bool) -> bool {
+    let bit: u32 = fourcc.bit(code)
+    if fds { return (*l).fds & bit != 0 }
+    return (*l).rows & bit != 0
+}
+
+// ---- buffers
+
+// Pictures of the GPU by the file descriptor of their memory, which stays with the caller. 0 = refused
+fn from_fd(l: *mut Link, fd: i64, w: u32, h: u32, pitch: u32, code: u32) -> u64 {
+    var none: u64 = 0
+    let version: u32 = client.version_of((*l).dmabuf)
+    let params: u64 = client.marshal((*l).dmabuf, protocol.DMABUF_PARAMS, protocol.params(), version, (&none) as u64)
+    if params == 0 { return 0 }
+    var plane: [u64; 6] = [fd as u32 as u64, 0, 0, pitch as u64, PLAIN_ROWS as u64, PLAIN_ROWS as u64]
+    client.marshal(params, protocol.PARAMS_ADD, 0, version, (&plane[0]) as u64)
+    var shape: [u64; 5] = [0, w as u64, h as u64, code as u64, 0]
+    let buffer: u64 = client.marshal(params, protocol.PARAMS_BUFFER, client.known(client.BUFFER), version, (&shape[0]) as u64)
+    client.let_go(params, protocol.PARAMS_DESTROY)
+    return buffer
+}
+
+// rows in shared memory; 0 = refused
+fn from_rows(l: *mut Link, m: *mut memory.Shared, w: u32, h: u32, pitch: u32, code: u32) -> u64 {
+    var size: [u64; 3] = [0, (*m).fd as u32 as u64, (*m).bytes]
+    let pool: u64 = client.marshal((*l).shm, protocol.SHM_POOL, client.known(client.POOL), 1, (&size[0]) as u64)
+    if pool == 0 { return 0 }
+    var shape: [u64; 6] = [0, 0, w as u64, h as u64, pitch as u64, fourcc.to_shm(code) as u64]
+    let buffer: u64 = client.marshal(pool, protocol.POOL_BUFFER, client.known(client.BUFFER), 1, (&shape[0]) as u64)
+    client.let_go(pool, protocol.POOL_DESTROY)
+    return buffer
+}

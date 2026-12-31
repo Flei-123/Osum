@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/single.fi -- several samples per pixel become one, and the color that calls read from a framebuffer.
+import gpu.cpu.raster
+import vulkan.vkimage
+import vulkan.vkresolve
+import vulkan.vkscene
+import vulkan.vkview
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.gpu
+import gles.object
+import gles.picture
+import gles.target
+
+export { mix, flat, color_read, done }
+
+// Views of the same size; only the pixels of the rectangle change.
+fn mix(a: u64, b: u64, aspect: u32, area: *mut raster.Rect) {
+    var from: vkview.View = vkview.aspect_of(a, aspect)
+    var to: vkview.View = vkview.aspect_of(b, aspect)
+    vkscene.finish()
+    vkresolve.mix(&from, &to, 0, area)
+}
+
+// The same image with one sample per pixel, to be let go of by the caller. picture = 0: no memory
+fn flat(a: *mut object.Attachment, aspect: u32) -> attach.Image {
+    var x: attach.Image = attach.image_of(a)
+    let p: *mut object.Picture = picture.picture_new((*x.picture).stored, x.w, x.h, 1, 1, false, 1)
+    if p as u64 != 0 {
+        var order: [u32; 4] = [0; 4]
+        let view: u64 = picture.view_new(p, picture.KIND_2D, picture.aspects_of((*p).stored), &order, 0, 1, 0, 1)
+        var area: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: x.w as i64 - 1, y1: x.h as i64 - 1 }
+        mix(attach.view_of(a), view, aspect, &area)
+        gpu.bury_view(view, gpu.now())
+    }
+    x.picture = p
+    x.level = 0
+    x.slice = 0
+    x.samples = 1
+    return x
+}
+
+fn refused(c: *mut context.Context, wrong: u32) -> attach.Image {
+    context.fail(c, wrong)
+    return attach.Image { picture: 0 as *mut object.Picture, level: 0, slice: 0, w: 0, h: 0, format: formats.NONE, samples: 1 }
+}
+
+// The color glReadPixels and glCopyTex* read, until done(). Only the framebuffer of the window system may have several samples.
+// format NONE = the call has failed
+fn color_read(c: *mut context.Context) -> attach.Image {
+    let f: *mut object.Framebuffer = (*c).reading
+    if target.status(c, f) != gl.FRAMEBUFFER_COMPLETE { return refused(c, gl.INVALID_FRAMEBUFFER_OPERATION) }
+    var k: usize = 0
+    if (*f).read >= gl.COLOR_ATTACHMENT0 { k = ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
+    var x: attach.Image = attach.image_of(&(*f).at[k])
+    if (*f).read == gl.NONE || x.format == formats.NONE || (x.samples > 1 && (*f).name != 0) { return refused(c, gl.INVALID_OPERATION) }
+    target.leave(c)
+    if x.samples < 2 {
+        picture.hold(x.picture)
+        return x
+    }
+    x = flat(&(*f).at[k], vkimage.COLOR)
+    if x.picture as u64 == 0 { return refused(c, gl.OUT_OF_MEMORY) }
+    return x
+}
+
+fn done(x: *mut attach.Image) { picture.let_go((*x).picture) }
