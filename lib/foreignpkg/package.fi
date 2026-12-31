@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Reads a .deb or a type 2 AppImage: what it is, who made it, how large it gets; writes nothing until
+// `extract_into`. Maintainer scripts live in the control tar, which is never unpacked or run.
+
+import std.rt
+import std.vec
+import std.tar
+import std.safefs
+import unpack.deb
+import unpack.squashfs
+import unpack.sqimage
+import foreignpkg.judge
+
+export { Package, inspect, extract_into, KIND_DEB, KIND_APPIMAGE }
+
+const KIND_DEB: u32 = 1
+const KIND_APPIMAGE: u32 = 2
+const NAME_MAX: usize = 40
+const INSTALL_MAX: u64 = 2147483648 // 2 GiB unpacked
+
+struct Package {
+    verdict: u32, // judge.OK when it may be installed
+    kind: u32,
+    name: str, // folder name, safe by construction
+    version: str,
+    origin: str, // Maintainer of a .deb; an AppImage names nobody
+    bytes: u64,
+    files: u64,
+}
+
+fn refused(verdict: u32) -> Package {
+    return Package { verdict: verdict, kind: 0, name: "", version: "", origin: "", bytes: 0, files: 0 }
+}
+
+// Lower case letters, digits, '+', '-', '.'; anything else becomes '-'. Never starts with '.' or '-'.
+fn folder_name(raw: str) -> str {
+    var out: rt.Buf = rt.buf_new()
+    var i: usize = 0
+    while i < raw.length() && rt.buf_len(&out) < NAME_MAX {
+        var c: u8 = raw.chars(i)
+        if c >= 65 as u8 && c <= 90 as u8 {
+            c = c + 32 as u8
+        }
+        let plain: bool = (c >= 97 as u8 && c <= 122 as u8) || (c >= 48 as u8 && c <= 57 as u8)
+        if plain || c == 43 as u8 || ((c == 45 as u8 || c == 46 as u8) && rt.buf_len(&out) > 0) {
+            rt.buf_push(&out, c)
+        } else if rt.buf_len(&out) > 0 {
+            rt.buf_push(&out, 45 as u8)
+        }
+        i = i + 1
+    }
+    return str { p: rt.ptr_of(rt.buf_ptr(&out)), n: rt.buf_len(&out) }
+}
+
+fn add_entry(p: *mut Package, name: str, kind: u32, mode: u32, link: str, size: u64) {
+    unsafe {
+        let v: u32 = judge.judge_entry(name, kind, mode, link)
+        if v != judge.OK {
+            (*p).verdict = v
+        } else if size > INSTALL_MAX || (*p).bytes + size > INSTALL_MAX {
+            (*p).verdict = judge.TOO_BIG
+        } else if kind == judge.ENTRY_FILE {
+            (*p).bytes = (*p).bytes + size
+            (*p).files = (*p).files + 1
+        }
+    }
+}
+
+fn note_tar(failed: *mut bool) -> tar.TarReader {
+    unsafe {
+        *failed = true
+        return tar.TarReader { data: 0, n: 0, names: rt.buf_new(), entries: vec_new[tar.TarEntry]() }
+    }
+}
+
+fn note_field(failed: *mut bool) -> usize {
+    unsafe {
+        *failed = true
+    }
+    return 0
+}
+
+fn control(data: u64, n: usize, key: str, failed: *mut bool) -> str {
+    var out: rt.Buf = rt.buf_new()
+    deb.deb_control_field(data, n, key, &out) catch | e | (note_field(failed))
+    return str { p: rt.ptr_of(rt.buf_ptr(&out)), n: rt.buf_len(&out) }
+}
+
+fn inspect_deb(data: u64, n: usize) -> Package {
+    var failed: bool = false
+    var p: Package = refused(judge.OK)
+    p.kind = KIND_DEB
+    p.name = folder_name(control(data, n, "Package", &failed))
+    p.version = control(data, n, "Version", &failed)
+    p.origin = control(data, n, "Maintainer", &failed)
+    var scratch: rt.Buf = rt.buf_new()
+    var t: tar.TarReader = deb.deb_data_tar(data, n, &scratch) catch | e | (note_tar(&failed))
+    var i: usize = 0
+    while !failed && p.verdict == judge.OK && i < tar.tar_entry_count(&t) {
+        add_entry(&p, tar.tar_entry_name(&t, i), tar.tar_entry_kind(&t, i), tar.tar_entry_mode(&t, i),
+            tar.tar_entry_link(&t, i), tar.tar_entry_size(&t, i))
+        i = i + 1
+    }
+    tar.tar_reader_free(&t)
+    rt.buf_free(&scratch)
+    if failed || p.name.length() == 0 {
+        return refused(judge.BROKEN)
+    }
+    return p
+}
+
+// The squashfs image of a type 2 AppImage starts where the ELF section header table ends; 0 = not one.
+fn image_offset(data: u64, n: usize) -> usize {
+    if n < 64 || rt.ld8(data, 0) != 127 as u8 || rt.ld8(data, 1) != 69 as u8 || rt.ld8(data, 8) != 65 as u8
+        || rt.ld8(data, 9) != 73 as u8 || rt.ld8(data, 10) != 2 as u8 || rt.ld8(data, 4) != 2 as u8 {
+        return 0
+    }
+    let table: u64 = rt.ld64(data, 5) // e_shoff, byte 40 (ld64 counts words)
+    let entry: u64 = rt.ld8(data, 58) as u64 + 256 * rt.ld8(data, 59) as u64
+    let count: u64 = rt.ld8(data, 60) as u64 + 256 * rt.ld8(data, 61) as u64
+    if table >= n as u64 || table + entry * count >= n as u64 {
+        return 0
+    }
+    return (table + entry * count) as usize
+}
+
+fn note_image(failed: *mut bool) -> sqimage.Squashfs {
+    unsafe {
+        *failed = true
+    }
+    return squashfs.sq_empty()
+}
+
+fn inspect_appimage(data: u64, n: usize, offset: usize, stem: str) -> Package {
+    var failed: bool = false
+    var s: sqimage.Squashfs = squashfs.sq_open(data + offset as u64, n - offset) catch | e | (note_image(&failed))
+    var p: Package = refused(judge.OK)
+    p.kind = KIND_APPIMAGE
+    p.name = folder_name(stem)
+    var i: usize = 0
+    while !failed && p.verdict == judge.OK && i < squashfs.sq_count(&s) {
+        var kind: u32 = squashfs.sq_kind(&s, i)
+        if kind == sqimage.SQ_OTHER {
+            kind = judge.ENTRY_OTHER
+        }
+        add_entry(&p, squashfs.sq_name(&s, i), kind, squashfs.sq_mode(&s, i), squashfs.sq_link(&s, i),
+            squashfs.sq_size(&s, i))
+        i = i + 1
+    }
+    squashfs.sq_free(&s)
+    if failed || p.name.length() == 0 {
+        return refused(judge.BROKEN)
+    }
+    return p
+}
+
+// `stem` names an AppImage (file name without its extension). The kind comes from the content only.
+fn inspect(data: u64, n: usize, stem: str) -> Package {
+    if n >= 8 && rt.ld8(data, 0) == 33 as u8 && rt.ld8(data, 1) == 60 as u8 && rt.ld8(data, 2) == 97 as u8 {
+        return inspect_deb(data, n)
+    }
+    let offset: usize = image_offset(data, n)
+    if offset == 0 {
+        return refused(judge.UNKNOWN_KIND)
+    }
+    return inspect_appimage(data, n, offset, stem)
+}
+
+fn note_stats(failed: *mut bool) -> safefs.ExtractStats {
+    unsafe {
+        *failed = true
+    }
+    return safefs.ExtractStats { files: 0, dirs: 0, links: 0, bytes: 0 }
+}
+
+// Unpacks an inspected package below `dest`; the caller only calls it for verdict OK.
+fn extract_into(data: u64, n: usize, kind: u32, dest: str) -> bool {
+    var failed: bool = false
+    let opts: safefs.ExtractOptions = safefs.extract_options_default()
+    if kind == KIND_DEB {
+        deb.deb_extract(data, n, dest, opts) catch | e | (note_stats(&failed))
+        return !failed
+    }
+    var s: sqimage.Squashfs = squashfs.sq_open(data + image_offset(data, n) as u64, n - image_offset(data, n)) catch | e | (note_image(&failed))
+    if !failed {
+        squashfs.sq_extract_all(&s, dest, opts) catch | e2 | (note_stats(&failed))
+    }
+    squashfs.sq_free(&s)
+    return !failed
+}
