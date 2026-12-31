@@ -10,6 +10,7 @@ import gles.context
 import gles.formats
 import gles.gl
 import gles.object
+import gles.renderbuffer
 
 export { status, open, leave, carry_out_clears, is_ready, samples_of, parts_differ }
 
@@ -32,6 +33,18 @@ fn parts_differ(f: *mut object.Framebuffer) -> bool {
     return (*d).kind != gl.NONE && (*s).kind != gl.NONE && !is_same_image(d, s)
 }
 
+// nothing is attached, but the application has said how large it is
+fn stands_alone(f: *mut object.Framebuffer) -> bool { return (*f).name != 0 && (*f).empty.w != 0 && (*f).empty.h != 0 }
+
+fn first_of(f: *mut object.Framebuffer) -> *mut object.Attachment {
+    var i: usize = 0
+    while i + 1 < object.PLACES && (*f).at[i].kind == gl.NONE { i = i + 1 }
+    return &(*f).at[i]
+}
+
+// may the samples lie elsewhere in every pixel
+fn is_irregular(a: *mut object.Attachment) -> bool { return (*a).texture as u64 != 0 && (*(*a).texture).kind == gl.TEXTURE_2D_MULTISAMPLE && !(*(*a).texture).is_regular }
+
 // what glCheckFramebufferStatus says
 fn status(c: *mut context.Context, f: *mut object.Framebuffer) -> u32 {
     if (*f).renew != 0 {
@@ -45,13 +58,13 @@ fn status(c: *mut context.Context, f: *mut object.Framebuffer) -> u32 {
         if (*a).kind != gl.NONE {
             var x: attach.Image = attach.image_of(a)
             if x.format == formats.NONE || !is_renderable(i, &x) { return gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT }
-            if samples != 0 && samples != x.samples { return gl.FRAMEBUFFER_INCOMPLETE_MULTISAMPLE }
+            if (samples != 0 && samples != x.samples) || is_irregular(a) != is_irregular(first_of(f)) { return gl.FRAMEBUFFER_INCOMPLETE_MULTISAMPLE }
             samples = x.samples
         }
         i = i + 1
     }
     if samples == 0 && (*f).name == 0 { return gl.FRAMEBUFFER_UNDEFINED }
-    if samples == 0 { return gl.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT }
+    if samples == 0 && !stands_alone(f) { return gl.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT }
     if (*c).version >= 3 && (*f).name != 0 && parts_differ(f) { return gl.FRAMEBUFFER_UNSUPPORTED }
     return gl.FRAMEBUFFER_COMPLETE
 }
@@ -64,7 +77,8 @@ fn samples_of(f: *mut object.Framebuffer) -> u32 {
         if x.format != formats.NONE { return x.samples }
         i = i + 1
     }
-    return 0
+    if !stands_alone(f) { return 0 }
+    return renderbuffer.samples_for((*f).empty.samples)
 }
 
 // false = the call has failed
@@ -92,7 +106,12 @@ fn leave(c: *mut context.Context) {
 
 fn attach_all(c: *mut context.Context, f: *mut object.Framebuffer) {
     let to: *mut vkattach.Attachments = &(*(*c).state).attachments
-    vkattach.start(to, raster.Rect { x0: 0, y0: 0, x1: MOST - 1, y1: MOST - 1 }, 1)
+    var area: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: MOST - 1, y1: MOST - 1 }
+    if (*first_of(f)).kind == gl.NONE && stands_alone(f) {
+        area.x1 = (*f).empty.w as i64 - 1
+        area.y1 = (*f).empty.h as i64 - 1
+    }
+    vkattach.start(to, area, 1)
     var i: usize = 0
     while i < object.PLACES {
         let view: u64 = attach.view_of(&(*f).at[i])

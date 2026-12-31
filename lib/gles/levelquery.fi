@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/levelquery.fi -- glGetTexLevelParameter*: what a level of a texture is like.
+import std.rt
+import gles.attachquery
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+import gles.texture
+
+export { get_tex_level_parameteriv, get_tex_level_parameterfv }
+
+struct Answer { is_known: bool, x: u32 }
+
+fn known(x: u32) -> Answer { return Answer { is_known: true, x: x } }
+
+// the kind of numbers in a part of the format, NONE where it has no such part
+fn kind_at(r: *mut formats.Row, part: usize, place: usize) -> Answer {
+    if (*r).bits[part] == 0 { return known(gl.NONE) }
+    return known(attachquery.kind_of(place, r))
+}
+
+fn of_format(number: u32, what: u32) -> Answer {
+    let r: *mut formats.Row = formats.at(number)
+    match what {
+        gl.TEXTURE_INTERNAL_FORMAT => { return known((*r).name) }
+        gl.TEXTURE_COMPRESSED => { return known(formats.is_blocks(number) as u32) }
+        gl.TEXTURE_RED_SIZE => { return known((*r).bits[0] as u32) }
+        gl.TEXTURE_GREEN_SIZE => { return known((*r).bits[1] as u32) }
+        gl.TEXTURE_BLUE_SIZE => { return known((*r).bits[2] as u32) }
+        gl.TEXTURE_ALPHA_SIZE => { return known((*r).bits[3] as u32) }
+        gl.TEXTURE_DEPTH_SIZE => { return known((*r).bits[4] as u32) }
+        gl.TEXTURE_STENCIL_SIZE => { return known((*r).bits[5] as u32) }
+        gl.TEXTURE_SHARED_SIZE => { return known(((*r).name == gl.RGB9_E5) as u32 * 5) }
+        gl.TEXTURE_RED_TYPE => { return kind_at(r, 0, 0) }
+        gl.TEXTURE_GREEN_TYPE => { return kind_at(r, 1, 0) }
+        gl.TEXTURE_BLUE_TYPE => { return kind_at(r, 2, 0) }
+        gl.TEXTURE_ALPHA_TYPE => { return kind_at(r, 3, 0) }
+        gl.TEXTURE_DEPTH_TYPE => { return kind_at(r, 4, object.PLACE_DEPTH) }
+        _ => { return Answer { is_known: false, x: 0 } }
+    }
+}
+
+fn of_size(t: *mut object.Texture, l: *mut object.Level, what: u32) -> Answer {
+    match what {
+        gl.TEXTURE_WIDTH => { return known((*l).w) }
+        gl.TEXTURE_HEIGHT => { return known((*l).h) }
+        gl.TEXTURE_DEPTH => { return known((*l).d) }
+        gl.TEXTURE_FIXED_SAMPLE_LOCATIONS => { return known((*t).is_regular as u32) }
+        gl.TEXTURE_SAMPLES => {
+            if (*l).picture as u64 == 0 || (*(*l).picture).samples < 2 { return known(0) }
+            return known((*(*l).picture).samples)
+        }
+        _ => { return Answer { is_known: false, x: 0 } }
+    }
+}
+
+// a level that was never defined looks like one of RGBA without any bits
+fn of_nothing(what: u32) -> Answer {
+    var r: Answer = of_format(formats.sized(gl.RGBA8, gl.UNSIGNED_BYTE), what)
+    r.x = 0
+    if what == gl.TEXTURE_INTERNAL_FORMAT { r.x = gl.RGBA }
+    return r
+}
+
+fn ask(c: *mut context.Context, target: u32, level: i32, what: u32) -> Answer {
+    let t: *mut object.Texture = texture.bound(c, target)
+    if t as u64 == 0 || target == gl.TEXTURE_CUBE_MAP {
+        context.fail(c, gl.INVALID_ENUM)
+        return Answer { is_known: false, x: 0 }
+    }
+    if level < 0 || level as usize >= object.LEVELS {
+        context.fail(c, gl.INVALID_VALUE)
+        return Answer { is_known: false, x: 0 }
+    }
+    let l: *mut object.Level = object.level_of(t, texture.face_of(target), level as u32)
+    var r: Answer = of_size(t, l, what)
+    if r.is_known { return r }
+    if (*l).picture as u64 == 0 { r = of_nothing(what) } else { r = of_format((*l).format, what) }
+    if !r.is_known { context.fail(c, gl.INVALID_ENUM) }
+    return r
+}
+
+fn get_tex_level_parameteriv(c: *mut context.Context, target: u32, level: i32, what: u32, out: u64) {
+    let r: Answer = ask(c, target, level, what)
+    if r.is_known { rt.st32(out, 0, r.x) }
+}
+
+fn get_tex_level_parameterfv(c: *mut context.Context, target: u32, level: i32, what: u32, out: u64) {
+    let r: Answer = ask(c, target, level, what)
+    if r.is_known { *(out as *mut f32) = r.x as f32 }
+}

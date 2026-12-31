@@ -18,7 +18,7 @@ import gles.stages
 import gles.stream
 import gles.target
 
-export { draw_arrays, draw_arrays_instanced, draw_elements, draw_elements_instanced, draw_range_elements, prepare }
+export { plain, elements, draw_arrays, draw_arrays_instanced, draw_elements, draw_elements_instanced, draw_range_elements, prepare }
 
 // ---- telling the renderer what has changed
 
@@ -185,7 +185,7 @@ fn plain(c: *mut context.Context, mode: u32, first: i32, count: i32, instances: 
     if !prepare(c, topology, &r) { return }
     if mode == gl.LINE_LOOP {
         var l: indices.List = indices.close_run(c, first as u64, count as u64)
-        carry_out_list(c, &l, instances)
+        carry_out_list(c, &l, instances, 0)
         return
     }
     carry_out(c, &n, false)
@@ -204,26 +204,27 @@ fn use_list(c: *mut context.Context, l: *mut indices.List) {
     vkcpudraw.forget(&(*(*c).state).last)
 }
 
-fn numbers_of(l: *mut indices.List, instances: i32) -> Numbers { return Numbers { word: [0, (*l).count, instances as u64, (*l).first, 0, 0, 0, 0] } }
+fn numbers_of(l: *mut indices.List, instances: i32, base: i32) -> Numbers { return Numbers { word: [0, (*l).count, instances as u64, (*l).first, base as i64 as% u64, 0, 0, 0] } }
 
-fn carry_out_list(c: *mut context.Context, l: *mut indices.List, instances: i32) {
+fn carry_out_list(c: *mut context.Context, l: *mut indices.List, instances: i32, base: i32) {
     if (*l).buffer == 0 { return }
     use_list(c, l)
-    var n: Numbers = numbers_of(l, instances)
+    var n: Numbers = numbers_of(l, instances, base)
     carry_out(c, &n, true)
 }
 
 // a list in the same buffer with the same type as before
-fn repeat_list(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) -> bool {
+fn repeat_list(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32, base: i32) -> bool {
     let each: u64 = indices.bytes_of(kind)
     if !(*c).may_repeat || kind != (*c).index_type || count <= 0 || instances <= 0 || mode == gl.LINE_LOOP || mode > gl.TRIANGLE_FAN { return false }
     if (*(*c).vertex_array).indices as u64 == 0 || at % each != 0 { return false }
-    var n: Numbers = Numbers { word: [0, count as u64, instances as u64, at / each, 0, 0, 0, 0] }
+    var n: Numbers = Numbers { word: [0, count as u64, instances as u64, at / each, base as i64 as% u64, 0, 0, 0] }
     return repeat(c, fixed.topology_of(mode), &n, true)
 }
 
-fn elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) {
-    if repeat_list(c, mode, count, kind, at, instances) { return }
+// base: what comes on top of every index
+fn elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32, base: i32) {
+    if repeat_list(c, mode, count, kind, at, instances, base) { return }
     if indices.bytes_of(kind) == 0 {
         context.fail(c, gl.INVALID_ENUM)
         return
@@ -234,22 +235,22 @@ fn elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, 
     var r: inputs.Range = inputs.Range { first: 0, last: 0, instances: instances as u64 }
     if inputs.needs_range(c) {
         let used: indices.Range = indices.range(c, &l)
-        r.first = used.first
-        r.last = used.last
+        r.first = (used.first as i64 + base as i64) as u64
+        r.last = (used.last as i64 + base as i64) as u64
     }
     if !prepare(c, fixed.topology_of(mode), &r) { return }
     if mode == gl.LINE_LOOP { l = indices.close_list(c, &l) }
     (*c).index_type = kind
-    carry_out_list(c, &l, instances)
+    carry_out_list(c, &l, instances, base)
 }
 
-fn draw_elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64) { elements(c, mode, count, kind, at, 1) }
-fn draw_elements_instanced(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) { elements(c, mode, count, kind, at, instances) }
+fn draw_elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64) { elements(c, mode, count, kind, at, 1, 0) }
+fn draw_elements_instanced(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) { elements(c, mode, count, kind, at, instances, 0) }
 
 fn draw_range_elements(c: *mut context.Context, mode: u32, first: u32, last: u32, count: i32, kind: u32, at: u64) {
     if last < first {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    elements(c, mode, count, kind, at, 1)
+    elements(c, mode, count, kind, at, 1, 0)
 }

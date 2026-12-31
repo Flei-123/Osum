@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/indexed.fi -- glGet*i_v: state there is several times, asked for by its number.
+import glsl.limits as shader_limits
+import std.rt
+import gles.buffer
+import gles.context
+import gles.gl
+import gles.get
+import gles.object
+import gles.targets
+
+export { get_integeri_v, get_integer_64i_v, get_booleani_v }
+
+struct Answer { is_known: bool, x: u64 }
+
+fn known(x: u64) -> Answer { return Answer { is_known: true, x: x } }
+
+// false = the call has failed
+fn is_below(c: *mut context.Context, index: u32, most: usize) -> bool {
+    if (index as usize) < most { return true }
+    context.fail(c, gl.INVALID_VALUE)
+    return false
+}
+
+// a numbered place of a buffer target; known() after a failed call as well
+fn of_span(c: *mut context.Context, what: u32, index: u32) -> Answer {
+    let k: usize = targets.find_query(what)
+    if k == targets.NONE { return Answer { is_known: false, x: 0 } }
+    let s: *mut object.Span = buffer.span_at(c, k, index)
+    if s as u64 == 0 { return known(0) }
+    if what == (*targets.at(k)).start { return known((*s).offset) }
+    if what == (*targets.at(k)).size { return known((*s).bytes) }
+    if (*s).buffer as u64 == 0 { return known(0) }
+    return known((*(*s).buffer).name as u64)
+}
+
+fn of_source(c: *mut context.Context, what: u32, index: u32) -> Answer {
+    if !is_below(c, index, object.ATTRIBUTES) { return known(0) }
+    let s: *mut object.Source = &(*(*c).vertex_array).source[index as usize]
+    match what {
+        gl.VERTEX_BINDING_OFFSET => { return known((*s).at) }
+        gl.VERTEX_BINDING_STRIDE => { return known((*s).stride as u64) }
+        gl.VERTEX_BINDING_DIVISOR => { return known((*s).divisor as u64) }
+        _ => {}
+    }
+    if (*s).buffer as u64 == 0 { return known(0) }
+    return known((*(*s).buffer).name as u64)
+}
+
+fn of_image(c: *mut context.Context, what: u32, index: u32) -> Answer {
+    if !is_below(c, index, context.IMAGE_UNITS) { return known(0) }
+    let u: *mut object.ImageUnit = &(*c).image[index as usize]
+    match what {
+        gl.IMAGE_BINDING_LEVEL => { return known((*u).level as u64) }
+        gl.IMAGE_BINDING_LAYERED => { return known((*u).is_layered as u64) }
+        gl.IMAGE_BINDING_LAYER => { return known((*u).layer as u64) }
+        gl.IMAGE_BINDING_ACCESS => { return known((*u).access as u64) }
+        gl.IMAGE_BINDING_FORMAT => { return known((*u).format as u64) }
+        _ => {}
+    }
+    if (*u).texture as u64 == 0 { return known(0) }
+    return known((*(*u).texture).name as u64)
+}
+
+fn of_limit(c: *mut context.Context, x: u32, index: u32) -> Answer {
+    is_below(c, index, 3)
+    return known(x as u64)
+}
+
+fn answer(c: *mut context.Context, what: u32, index: u32) -> Answer {
+    if what == gl.VERTEX_BINDING_OFFSET || what == gl.VERTEX_BINDING_STRIDE || what == gl.VERTEX_BINDING_DIVISOR || what == gl.VERTEX_BINDING_BUFFER { return of_source(c, what, index) }
+    match what {
+        gl.IMAGE_BINDING_NAME => { return of_image(c, what, index) }
+        gl.IMAGE_BINDING_LEVEL => { return of_image(c, what, index) }
+        gl.IMAGE_BINDING_LAYERED => { return of_image(c, what, index) }
+        gl.IMAGE_BINDING_LAYER => { return of_image(c, what, index) }
+        gl.IMAGE_BINDING_ACCESS => { return of_image(c, what, index) }
+        gl.IMAGE_BINDING_FORMAT => { return of_image(c, what, index) }
+        gl.MAX_COMPUTE_WORK_GROUP_COUNT => { return of_limit(c, shader_limits.GROUPS, index) }
+        gl.MAX_COMPUTE_WORK_GROUP_SIZE => { return of_limit(c, shader_limits.GROUP_SIZE, index) }
+        gl.SAMPLE_MASK_VALUE => {
+            if !is_below(c, index, 1) { return known(0) }
+            return known((*c).raster.mask as u64)
+        }
+        _ => { return of_span(c, what, index) }
+    }
+}
+
+fn ask(c: *mut context.Context, what: u32, index: u32) -> Answer {
+    let a: Answer = answer(c, what, index)
+    if !a.is_known { context.fail(c, gl.INVALID_ENUM) }
+    return a
+}
+
+fn get_integeri_v(c: *mut context.Context, what: u32, index: u32, out: u64) {
+    let a: Answer = ask(c, what, index)
+    if !a.is_known { return }
+    if what == gl.SAMPLE_MASK_VALUE { rt.st32(out, 0, a.x as u32) } else { rt.st32(out, 0, get.limited(a.x as i64)) }
+}
+
+fn get_integer_64i_v(c: *mut context.Context, what: u32, index: u32, out: u64) {
+    let a: Answer = ask(c, what, index)
+    if a.is_known { rt.st64(out, 0, a.x) }
+}
+
+fn get_booleani_v(c: *mut context.Context, what: u32, index: u32, out: u64) {
+    let a: Answer = ask(c, what, index)
+    if a.is_known { rt.st8(out, 0, (a.x != 0) as u8) }
+}
