@@ -9,7 +9,7 @@ import msg
 import shell.hwcaps
 import ulib
 
-export { append }
+export { append, line }
 
 const STATE_CHARGING_BIT: u64 = 2
 const MINUTES_PER_HOUR: u64 = 60
@@ -97,29 +97,44 @@ fn put_format(out: u64, cap: u64, at: u64, fmt: u64) -> u64 {
     return a
 }
 
-// Append ", <time line>" to the text in `out` (NUL-terminated, `at` = its length); returns the new length. Nothing is added
-// without a battery or when the machine sits on mains with a full battery.
-fn append(out: u64, cap: u64, at: u64) -> u64 {
+// There is nothing to say without a battery or when the machine sits on mains with a full battery.
+fn has_line() -> bool {
     if power(hwcaps.PG_BATPRESENT) == 0 {
-        return at
+        return false
     }
-    let charging: bool = (power(hwcaps.PG_BATSTATE) & STATE_CHARGING_BIT) != 0
-    if !charging && power(hwcaps.PG_AC) != 0 {
-        return at
-    }
+    return (power(hwcaps.PG_BATSTATE) & STATE_CHARGING_BIT) != 0 || power(hwcaps.PG_AC) == 0
+}
+
+fn put_line(out: u64, cap: u64, at: u64) -> u64 {
+    var a: u64 = at
     let minutes: u64 = power(hwcaps.PG_BATMINUTES)
-    var a: u64 = put(out, cap, at, 44 as u8)
-    a = put(out, cap, a, 32 as u8)
     if minutes == 0 {
         a = put_text(out, cap, a, msg.get((&k_calc[0 as usize]) as u64))
     } else {
         fill_span(minutes)
         var key: u64 = (&k_left[0 as usize]) as u64
-        if charging {
+        if (power(hwcaps.PG_BATSTATE) & STATE_CHARGING_BIT) != 0 {
             key = (&k_full[0 as usize]) as u64
         }
         a = put_format(out, cap, a, msg.get(key))
     }
     *((out + a) as *mut u8) = 0 as u8
     return a
+}
+
+// Append ", <time line>" to the text in `out` (NUL-terminated, `at` = its length); returns the new length.
+fn append(out: u64, cap: u64, at: u64) -> u64 {
+    if !has_line() {
+        return at
+    }
+    let a: u64 = put(out, cap, at, 44 as u8)
+    return put_line(out, cap, put(out, cap, a, 32 as u8))
+}
+
+// The time line alone, for places where a symbol already shows the percentage; empty when there is nothing to say.
+fn line(out: u64, cap: u64) {
+    *(out as *mut u8) = 0 as u8
+    if has_line() {
+        let _n: u64 = put_line(out, cap, 0)
+    }
 }
