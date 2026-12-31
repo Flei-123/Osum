@@ -19,11 +19,11 @@ hw_library & library=$!
 hw_build lib/gles/libgles.fi "$D/libEGL.so.1"
 wait "$library"
 cat > "$D/rounds.sh" <<EOF
-/bin/mkdir $ON_DEVICE.lib
+/bin/busybox mkdir -p $ON_DEVICE.lib
 /bin/cp $ON_DEVICE.so $ON_DEVICE.lib/libvulkan.so.1
-/bin/mkdir $ON_DEVICE.gles
+/bin/busybox mkdir -p $ON_DEVICE.gles
 /bin/cp $ON_DEVICE.egl $ON_DEVICE.gles/libEGL.so.1
-/bin/busybox ln -s libEGL.so.1 $ON_DEVICE.gles/libGLESv2.so.2
+/bin/busybox ln -sf libEGL.so.1 $ON_DEVICE.gles/libGLESv2.so.2
 for round in 1 2; do
 echo driver own
 LD_LIBRARY_PATH=$ON_DEVICE.gles OSUM_VULKAN=gpu $ON_DEVICE.gl $SCENE 2>&1
@@ -32,10 +32,10 @@ LD_LIBRARY_PATH=$ON_DEVICE.lib OSUM_VULKAN=gpu MESA_LOADER_DRIVER_OVERRIDE=zink 
 echo driver mesa
 $ON_DEVICE.gl $SCENE 2>&1
 done
-LD_LIBRARY_PATH=$ON_DEVICE.gles OSUM_VULKAN=gpu $ON_DEVICE.gl --pictures $ON_DEVICE.own > $ON_DEVICE.out 2>&1
-$ON_DEVICE.gl --pictures $ON_DEVICE.mesa > $ON_DEVICE.out 2>&1
+LD_LIBRARY_PATH=$ON_DEVICE.gles OSUM_VULKAN=gpu $ON_DEVICE.gl --pictures $ON_DEVICE.own > $ON_DEVICE.log 2>&1
+$ON_DEVICE.gl --pictures $ON_DEVICE.mesa > $ON_DEVICE.log 2>&1
 $ON_DEVICE.gl --compare $ON_DEVICE.own $ON_DEVICE.mesa
-/bin/rm $ON_DEVICE.out
+/bin/rm $ON_DEVICE.log
 EOF
 hw_push "$D/bench" "$ON_DEVICE.gl"
 hw_push "$D/libvulkan.so.1" "$ON_DEVICE.so"
