@@ -2,6 +2,7 @@
 // lib/gles/picture.fi -- images of the driver behind textures and renderbuffers: memory, views, and pixels on their way in and out.
 import std.rt
 import gpu.pixel.format
+import gpu.pixel.sheet
 import vulkan.vkimage
 import vulkan.vkimagecopy
 import vulkan.vkmemory
@@ -20,7 +21,7 @@ const KIND_CUBE: u32 = 3
 const KIND_ARRAY: u32 = 5
 const KIND_CUBE_ARRAY: u32 = 6
 
-// a rectangle on one slice of one level
+// a rectangle of pixels on one slice of one level; it covers whole blocks where the format has any
 struct Place { level: u32, slice: u32, x: u32, y: u32, w: u32, h: u32 }
 
 // A picture around an image, whose memory may be missing: then 0 comes back and the image is gone.
@@ -101,27 +102,31 @@ fn pair(a: u32, b: u32) -> u64 { return a as u64 | ((b as u64) << 32) }
 // the image of one aspect
 fn part_of(p: *mut object.Picture, aspect: u32) -> u64 { return vkimage.plane((*p).image, aspect) }
 
+fn corner(p: *mut object.Picture, at: *mut Place) -> u64 { return pair((*at).x / format.pixels_across((*p).stored), (*at).y / format.pixels_down((*p).stored)) }
+
+fn size(p: *mut object.Picture, at: *mut Place) -> u64 { return pair(sheet.units_across((*at).w, (*p).stored), sheet.units_down((*at).h, (*p).stored)) }
+
 // rows in a buffer -> pixels, in the order of the draws around it
 fn put(p: *mut object.Picture, aspect: u32, to: *mut Place, buffer: u64, offset: u64, pitch: u64) {
     if !engine.present() { vkscene.finish() }
     engine.barrier()
-    var rec: [u64; 8] = [0, part_of(p, aspect), buffer, offset, pitch, pair((*to).level, (*to).slice), pair((*to).x, (*to).y), pair((*to).w, (*to).h)]
+    var rec: [u64; 8] = [0, part_of(p, aspect), buffer, offset, pitch, pair((*to).level, (*to).slice), corner(p, to), size(p, to)]
     vkimagecopy.exec_buffer_copy((&rec[0]) as u64, false)
     engine.barrier()
 }
 
-// pixels -> rows in the memory of the CPU, after everything that was drawn
+// single pixels -> rows in the memory of the CPU, after everything that was drawn
 fn take(p: *mut object.Picture, aspect: u32, from: *mut Place, rows: u64, pitch: u64) -> bool {
     vkscene.finish()
     var part: vkimage.Part = vkimage.Part { level: (*from).level, slice: (*from).slice, x: (*from).x, y: (*from).y, w: (*from).w, h: (*from).h }
     return vkimage.transfer(part_of(p, aspect), &part, rows, pitch, false)
 }
 
-// pixels between images of the same format; x and y of `to` are the corner there, its size does not count
+// pixels between images whose units have the same size; x and y of `to` are the corner there, its size does not count
 fn copy(from: *mut object.Picture, a: *mut Place, to: *mut object.Picture, b: *mut Place, aspect: u32) {
     if !engine.present() { vkscene.finish() }
     engine.barrier()
-    var rec: [u64; 8] = [0, part_of(from, aspect), part_of(to, aspect), pair((*a).level, (*a).slice), pair((*b).level, (*b).slice), pair((*a).x, (*a).y), pair((*b).x, (*b).y), pair((*a).w, (*a).h)]
+    var rec: [u64; 8] = [0, part_of(from, aspect), part_of(to, aspect), pair((*a).level, (*a).slice), pair((*b).level, (*b).slice), corner(from, a), corner(to, b), size(from, a)]
     vkimagecopy.exec_image_copy((&rec[0]) as u64)
     engine.barrier()
 }

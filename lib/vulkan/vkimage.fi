@@ -18,7 +18,7 @@ import vulkan.intel.sides
 
 export {
     Shape, Part, Rows, shape_flat, rows_plain, create, destroy, bind, start, new_with_memory, free_with_memory, has_memory, width, height, format_of, sheet_of, gpu_sheet_of, is_woven, is_volume, slices, samples, plane, bytes_per_unit,
-    layout_of, side_of, row_bytes, rows_for_cpu, memory_for_gpu, transfer, required_bytes, alignment, COLOR, DEPTH, STENCIL,
+    layout_of, side_of, row_bytes, rows_for_cpu, memory_for_gpu, transfer, required_bytes, alignment, unpacked, add_unpacked, is_old, set_new, COLOR, DEPTH, STENCIL,
 }
 
 // VkImageAspectFlagBits
@@ -36,7 +36,7 @@ const STATE: usize = 5 // tile mode, and which copy is out of date
 const ROWS: usize = 6 // address of the copy for the CPU, 0 = none yet
 const LEVELS: usize = 7
 const SLICES: usize = 8
-const VOLUME: usize = 9
+const UNPACKED: usize = 9 // see vkunpacked.fi: an image of single pixels, which names the next one
 const SECOND: usize = 10 // the stencil of an image with depth
 const SAMPLES: usize = 11 // per pixel, each in a slice of its own: layer * samples + sample
 
@@ -48,6 +48,8 @@ const MODE: u64 = 0xFF
 const ROWS_OLD: u64 = 0x100
 const TILES_OLD: u64 = 0x200
 const OPEN: u64 = 0x400 // see Shape
+const VOLUME: u64 = 0x800
+const OLD: u64 = 0x1000 // the blocks this image was unpacked from have changed
 
 const PLAIN_ALIGNMENT: u64 = 16
 
@@ -72,14 +74,14 @@ fn format_of(h: u64) -> u32 { return get(h, FORMAT) as u32 }
 fn bytes_per_unit(h: u64) -> u64 { return format.of(format_of(h)).bytes as u64 }
 
 fn start(h: u64) -> u64 { return get(h, START) } // bytes in front of the first row
-fn is_volume(h: u64) -> bool { return get(h, VOLUME) != 0 }
+fn is_volume(h: u64) -> bool { return get(h, STATE) & VOLUME != 0 }
 fn slices(h: u64) -> u32 { return get(h, SLICES) as u32 } // of all samples
 fn samples(h: u64) -> u32 { return get(h, SAMPLES) as u32 }
 
 fn is_gen12() -> bool { return engine.present() && engine.generation() == chip.GEN12 }
 
 fn sheet_of(h: u64) -> sheet.Sheet {
-    var s: sheet.Sheet = sheet.sheet_new(format_of(h), width(h) as u32, height(h) as u32, get(h, LEVELS) as u32, get(h, SLICES) as u32, get(h, VOLUME) != 0, is_gen12())
+    var s: sheet.Sheet = sheet.sheet_new(format_of(h), width(h) as u32, height(h) as u32, get(h, LEVELS) as u32, get(h, SLICES) as u32, is_volume(h), is_gen12())
     if get(h, ACROSS) != 0 { s.across = get(h, ACROSS) as u32 }
     return s
 }
@@ -143,11 +145,10 @@ fn create_one(s: *mut Shape, f: u32) -> u64 {
     set(image, LEVELS, (*s).levels as u64)
     set(image, SLICES, (*s).slices as u64 * (*s).samples as u64)
     set(image, SAMPLES, (*s).samples as u64)
-    set(image, VOLUME, (*s).volume as u64)
     set(image, FORMAT, f as u64)
     set(image, ACROSS, (*s).rows.across as u64)
     set(image, START, (*s).rows.start)
-    set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD | OPEN * (*s).open as u64)
+    set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD | OPEN * (*s).open as u64 | VOLUME * (*s).volume as u64)
     if get(image, STATE) & MODE == tile.Y as u64 && (*s).levels == 1 && (*s).slices == 1 && !(*s).open { set(image, SIDE, sides.side_new(f, (*s).width, (*s).height, (*s).samples)) }
     return image
 }
@@ -173,6 +174,7 @@ fn rows_bytes(h: u64) -> usize {
 fn destroy(h: u64) {
     if h == 0 { return }
     destroy(get(h, SECOND))
+    if get(h, UNPACKED) != 0 { free_with_memory(get(h, UNPACKED)) }
     if get(h, ROWS) != 0 { rt.heap_free(get(h, ROWS), rows_bytes(h)) }
     sides.side_free(side_of(h))
     vkobj.obj_free(h, vkobj.K_IMAGE)
@@ -198,10 +200,9 @@ fn bind(h: u64, mem: u64, offset: u64) {
 }
 
 // 0 = no memory
-fn new_with_memory(w: u64, h: u64, f: u32) -> u64 {
-    if !format.exists(f) { return 0 }
-    var s: Shape = shape_flat(w as u32, h as u32, f)
-    let image: u64 = create(&s)
+fn new_with_memory(s: *mut Shape) -> u64 {
+    if !format.exists((*s).format) { return 0 }
+    let image: u64 = create(s)
     if image == 0 { return 0 }
     let mem: u64 = vkmemory.memory_new(required_bytes(image))
     if mem == 0 {
@@ -217,9 +218,29 @@ fn free_with_memory(h: u64) {
     destroy(h)
 }
 
+// ---- images that show the same in single pixels
+
+fn unpacked(h: u64) -> u64 { return get(h, UNPACKED) }
+
+fn add_unpacked(h: u64, image: u64) {
+    set(image, UNPACKED, get(h, UNPACKED))
+    set(h, UNPACKED, image)
+}
+
+fn is_old(image: u64) -> bool { return get(image, STATE) & OLD != 0 }
+fn set_new(image: u64) { set(image, STATE, get(image, STATE) & ~OLD) }
+
+fn change(h: u64) {
+    var image: u64 = get(h, UNPACKED)
+    while image != 0 {
+        set(image, STATE, get(image, STATE) | OLD)
+        image = get(image, UNPACKED)
+    }
+}
+
 // ---- pixels
 
-fn mark(h: u64, old: u64) { set(h, STATE, get(h, STATE) & (MODE | OPEN) | old) }
+fn mark(h: u64, old: u64) { set(h, STATE, get(h, STATE) & (MODE | OPEN | VOLUME | OLD) | old) }
 
 fn copy_sheet(h: u64, s: *mut sheet.Sheet, rows: u64, store: bool) {
     var l: tile.Layout = layout_of(h)
@@ -261,6 +282,7 @@ fn rows_for_cpu(h: u64, writes: bool) -> u64 {
     if at == 0 { return 0 }
     sides.resolve(side_of(h))
     engine.finish()
+    if writes { change(h) }
     if is_plain(h) { return at }
     var rows: u64 = get(h, ROWS)
     if rows == 0 {
@@ -281,6 +303,7 @@ fn rows_for_cpu(h: u64, writes: bool) -> u64 {
 // for every draw that used the tiles, and since then nobody asked for them.
 fn memory_for_gpu(h: u64, writes: bool) -> u64 {
     let at: u64 = memory_at(h)
+    if writes { change(h) }
     if at == 0 || is_plain(h) { return at }
     if get(h, STATE) & TILES_OLD != 0 {
         if !exchange(h, true) { return 0 }
@@ -300,6 +323,7 @@ fn transfer(h: u64, p: *mut Part, plain: u64, pitch: u64, store: bool) -> bool {
     let part: tile.Part = tile.Part { x: (at.x + (*p).x) as u64 * bytes, y: (at.y + (*p).y) as u64, w: (*p).w as u64 * bytes, h: (*p).h as u64 }
     sides.resolve(side_of(h))
     engine.finish()
+    if store { change(h) }
     if is_woven(h) && rows_for_cpu(h, store) == 0 { return false }
     if get(h, STATE) & TILES_OLD != 0 || is_woven(h) {
         var in_rows: tile.Layout = tile.layout(tile.LINEAR, sheet.row_bytes(&s), sheet.rows(&s))

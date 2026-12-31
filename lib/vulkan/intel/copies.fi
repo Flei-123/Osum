@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/intel/copies.fi -- copies between images and buffers as draws of the GPU, so nobody waits for the work before them.
 //
-// All functions: false = the CPU has to do it (no GPU, an odd size, blocks of compressed pixels, the stencil of Gen9). Memory of a buffer is
+// All functions: false = the CPU has to do it (no GPU, an odd size, the stencil of Gen9). Memory of a buffer is
 // taken for an image without tiles, and the GPU reads and writes it like one.
 import gpu.gfx.surface
 import gpu.gfx.tile
@@ -33,7 +33,7 @@ fn number_for(image_format: u32, other: u32) -> u32 {
 
 fn can_take(h: u64) -> bool {
     var l: tile.Layout = vkimage.layout_of(h)
-    return engine.present() && vkimage.has_memory(h) && l.mode != tile.W && format.pixels_across(vkimage.format_of(h)) == 1
+    return engine.present() && vkimage.has_memory(h) && l.mode != tile.W
 }
 
 fn can_fill(h: u64) -> bool { return can_take(h) && !vkimage.is_woven(h) }
@@ -62,22 +62,49 @@ fn plain_view(h: u64, p: *mut vkimage.Part, number: u32) -> vkview.View {
     return v
 }
 
-// from the slice of the view; the target stays open
-fn work_from(v: *mut vkview.View, p: *mut vkimage.Part, to: surface.Image) -> copy.Work {
-    var w: copy.Work = copy.Work { how: copy.PLAIN, sample: 0, from: surface.none(), x: (*p).x, y: (*p).y, to: to, to_width: (*p).w, to_height: (*p).h, area: area(0, 0, (*p).w, (*p).h) }
-    if vkimage.is_woven((*v).image) {
-        w.how = copy.UNWEAVE
-        w.sample = (*p).slice % vkimage.samples((*v).image)
-        w.from = targets.woven(v)
-    } else { w.from = targets.slice(v, false) }
+// a level of one slice, and where the part starts on it
+struct Spot { image: surface.Image, x: u32, y: u32, width: u32, height: u32 }
+
+// No view shows blocks as whole numbers: so a piece of the sheet, from the row of tiles on in which the level starts.
+fn on_sheet(h: u64, p: *mut vkimage.Part, number: u32, writes: bool) -> Spot {
+    var s: sheet.Sheet = vkimage.sheet_of(h)
+    var l: tile.Layout = vkimage.layout_of(h)
+    let at: sheet.Place = sheet.place(&s, (*p).level, (*p).slice)
+    let above: u32 = tile.row_of_tiles(&l, at.y)
+    let height: u32 = at.y - above + at.height
+    let start: u64 = vkimage.memory_for_gpu(h, writes) + above as u64 * l.pitch as u64
+    let i: surface.Image = surface.flat(start, s.across, height, l.pitch, l.mode, format.of(number).hardware)
+    return Spot { image: i, x: at.x + (*p).x, y: at.y - above + (*p).y, width: s.across, height: height }
+}
+
+fn spot(h: u64, p: *mut vkimage.Part, number: u32, writes: bool) -> Spot {
+    if format.is_blocks(vkimage.format_of(h)) { return on_sheet(h, p, number, writes) }
+    var v: vkview.View = plain_view(h, p, number)
+    return Spot { image: targets.slice(&v, writes), x: (*p).x, y: (*p).y, width: vkview.width(&v), height: vkview.height(&v) }
+}
+
+fn work(from: surface.Image, x: u32, y: u32, p: *mut vkimage.Part) -> copy.Work {
+    return copy.Work { how: copy.PLAIN, sample: 0, from: from, x: x, y: y, to: surface.none(), to_width: (*p).w, to_height: (*p).h, area: area(0, 0, (*p).w, (*p).h) }
+}
+
+// the target stays open
+fn work_from(h: u64, p: *mut vkimage.Part, number: u32) -> copy.Work {
+    if !vkimage.is_woven(h) {
+        let from: Spot = spot(h, p, number, false)
+        return work(from.image, from.x, from.y, p)
+    }
+    var v: vkview.View = plain_view(h, p, number)
+    var w: copy.Work = work(targets.woven(&v), (*p).x, (*p).y, p)
+    w.how = copy.UNWEAVE
+    w.sample = (*p).slice % vkimage.samples(h)
     return w
 }
 
-fn aim(w: *mut copy.Work, v: *mut vkview.View, p: *mut vkimage.Part) {
-    (*w).to = targets.slice(v, true)
-    (*w).to_width = vkview.width(v)
-    (*w).to_height = vkview.height(v)
-    (*w).area = area((*p).x, (*p).y, (*p).w, (*p).h)
+fn aim(w: *mut copy.Work, to: Spot, p: *mut vkimage.Part) {
+    (*w).to = to.image
+    (*w).to_width = to.width
+    (*w).to_height = to.height
+    (*w).area = area(to.x, to.y, (*p).w, (*p).h)
 }
 
 fn area(x: u32, y: u32, w: u32, h: u32) -> types.Area { return types.Area { x0: x as i64, y0: y as i64, x1: x as i64 + w as i64 - 1, y1: y as i64 + h as i64 - 1 } }
@@ -102,14 +129,14 @@ fn rows(h: u64, p: *mut vkimage.Part, at: u64, pitch: u64, store: bool) -> bool 
     if !can_take(h) || (store && !can_fill(h)) || !is_inside(h, p) || !fits(at, pitch, vkimage.bytes_per_unit(h), (*p).w, (*p).h) { return false }
     let own: u32 = vkimage.format_of(h)
     let number: u32 = number_for(own, own)
-    var v: vkview.View = plain_view(h, p, number)
     let plain: surface.Image = rows_as_image(at, (*p).w, (*p).h, pitch as u32, number)
     if store {
-        var w: copy.Work = copy.Work { how: copy.PLAIN, sample: 0, from: plain, x: 0, y: 0, to: plain, to_width: 0, to_height: 0, area: area(0, 0, 0, 0) }
-        aim(&w, &v, p)
+        var w: copy.Work = work(plain, 0, 0, p)
+        aim(&w, spot(h, p, number, true), p)
         return run(&w)
     }
-    var w: copy.Work = work_from(&v, p, plain)
+    var w: copy.Work = work_from(h, p, number)
+    w.to = plain
     engine.note_write()
     return run(&w)
 }
@@ -118,10 +145,8 @@ fn rows(h: u64, p: *mut vkimage.Part, at: u64, pitch: u64, store: bool) -> bool 
 fn image(src: u64, from: *mut vkimage.Part, dst: u64, to: *mut vkimage.Part) -> bool {
     if !can_take(src) || !can_fill(dst) || !is_inside(src, from) || !is_inside(dst, to) { return false }
     let number: u32 = number_for(vkimage.format_of(src), vkimage.format_of(dst))
-    var a: vkview.View = plain_view(src, from, number)
-    var b: vkview.View = plain_view(dst, to, number)
-    var w: copy.Work = work_from(&a, from, surface.none())
-    aim(&w, &b, to)
+    var w: copy.Work = work_from(src, from, number)
+    aim(&w, spot(dst, to, number, true), to)
     return run(&w)
 }
 
@@ -132,11 +157,12 @@ fn mix(src: u64, src_format: u32, from: *mut vkimage.Part, dst: u64, dst_format:
     var b: vkview.View = plain_view(dst, to, dst_format)
     a.slices = vkimage.samples(src)
     targets.make_readable(&a, true)
-    var w: copy.Work = copy.Work { how: copy.MIX, sample: 0, from: targets.texture(&a), x: (*from).x, y: (*from).y, to: surface.none(), to_width: 0, to_height: 0, area: area(0, 0, 0, 0) }
+    var w: copy.Work = work(targets.texture(&a), (*from).x, (*from).y, from)
+    w.how = copy.MIX
     if w.from.side.at != 0 { w.how = copy.MIX_NOTED }
     var covered: types.Area = area((*to).x, (*to).y, (*to).w, (*to).h)
     clears.begin(&b, &covered)
-    aim(&w, &b, to)
+    aim(&w, Spot { image: targets.slice(&b, true), x: (*to).x, y: (*to).y, width: vkview.width(&b), height: vkview.height(&b) }, to)
     return run(&w)
 }
 

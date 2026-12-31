@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkunpacked.fi -- images in blocks of compressed pixels for those who read single ones: the CPU renderer, and GPUs that lack the
+// format. The image keeps its blocks; beside it stands one with the pixels, unpacked again when somebody asks after the blocks have changed.
+import gpu.pixel.format
+import gpu.pixel.sheet
+import gpu.pixel.unpack.unpack
+import vulkan.vkimage
+import vulkan.vkview
+
+export { refreshed, seen }
+
+// the one for the format of the view: sRGB may unpack to other numbers. 0 = none yet
+fn find(h: u64, number: u32) -> u64 {
+    var image: u64 = vkimage.unpacked(h)
+    while image != 0 && vkimage.format_of(image) != number { image = vkimage.unpacked(image) }
+    return image
+}
+
+fn unpacked_new(h: u64, number: u32) -> u64 {
+    let s: sheet.Sheet = vkimage.sheet_of(h)
+    var shape: vkimage.Shape = vkimage.shape_flat(s.width, s.height, number)
+    shape.levels = s.levels
+    shape.slices = s.slices
+    shape.volume = s.volume
+    return vkimage.new_with_memory(&shape)
+}
+
+fn rows_at(s: *mut sheet.Sheet, rows: u64, level: u32, slice: u32) -> unpack.Rows {
+    let at: sheet.Place = sheet.place(s, level, slice)
+    let pitch: u64 = sheet.row_bytes(s)
+    return unpack.Rows { at: rows + at.y as u64 * pitch + (at.x * format.of((*s).format).bytes) as u64, pitch: pitch }
+}
+
+// number: of the blocks, as the view sees them. false = no memory
+fn unpack_all(h: u64, number: u32, image: u64) -> bool {
+    let blocks: u64 = vkimage.rows_for_cpu(h, false)
+    let pixels: u64 = vkimage.rows_for_cpu(image, true)
+    if blocks == 0 || pixels == 0 { return false }
+    var from: sheet.Sheet = vkimage.sheet_of(h)
+    var to: sheet.Sheet = vkimage.sheet_of(image)
+    var level: u32 = 0
+    while level < from.levels {
+        var slices: u32 = from.slices
+        if from.volume { slices = sheet.level_size(slices, level) }
+        var slice: u32 = 0
+        while slice < slices {
+            unpack.rectangle(number, rows_at(&from, blocks, level, slice), rows_at(&to, pixels, level, slice), sheet.level_size(from.width, level), sheet.level_size(from.height, level))
+            slice = slice + 1
+        }
+        level = level + 1
+    }
+    return true
+}
+
+fn view_on(v: *mut vkview.View, image: u64, number: u32) -> vkview.View {
+    if image == 0 { return vkview.view_none() }
+    var r: vkview.View = *v
+    r.image = image
+    r.format = number
+    return r
+}
+
+// The view on single pixels as they are now, which may end the job at hand. A view that shows no blocks stays as it is.
+fn refreshed(v: *mut vkview.View) -> vkview.View {
+    if (*v).image == 0 || !format.is_blocks((*v).format) { return *v }
+    let number: u32 = unpack.plain_format((*v).format)
+    var image: u64 = find((*v).image, number)
+    let is_first: bool = image == 0
+    if is_first {
+        image = unpacked_new((*v).image, number)
+        if image == 0 { return vkview.view_none() }
+        vkimage.add_unpacked((*v).image, image)
+    }
+    if is_first || vkimage.is_old(image) {
+        if !unpack_all((*v).image, (*v).format, image) { return vkview.view_none() }
+        vkimage.set_new(image)
+    }
+    return view_on(v, image, number)
+}
+
+// the same without a look at the blocks, for those who have called refreshed() before
+fn seen(v: *mut vkview.View) -> vkview.View {
+    if (*v).image == 0 || !format.is_blocks((*v).format) { return *v }
+    let number: u32 = unpack.plain_format((*v).format)
+    return view_on(v, find((*v).image, number), number)
+}

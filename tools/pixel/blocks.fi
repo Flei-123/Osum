@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/pixel/blocks.fi -- random blocks of every compressed format, unpacked by lib/gpu/pixel/unpack: blocks <file>. blocks.c checks them.
+// Per format: number, hardware number, bytes, across, down, bytes of a pixel, blocks, 0; then each block with its pixels behind it.
+import std.rt
+import gpu.pixel.format
+import gpu.pixel.unpack.unpack
+
+const FIRST: u32 = 131
+const LAST: u32 = 184
+const BLOCKS: u32 = 1500
+
+fn next(x: *mut u64) -> u64 {
+    *x = *x ^ (*x << 13)
+    *x = *x ^ (*x >> 7)
+    *x = *x ^ (*x << 17)
+    return *x
+}
+
+fn one_format(out: *mut rt.Buf, number: u32, seed: *mut u64) {
+    let across: u32 = format.pixels_across(number)
+    let down: u32 = format.pixels_down(number)
+    var f: format.Format = format.of(number)
+    let each: u32 = format.of(unpack.plain_format(number)).bytes
+    var head: [u32; 8] = [number, f.hardware, f.bytes, across, down, each, BLOCKS, 0]
+    rt.buf_push_bytes(out, (&head[0]) as u64, 32)
+    var i: u32 = 0
+    while i < BLOCKS {
+        var block: [u64; 2] = [next(seed), next(seed)]
+        if i % 50 == 0 { block[0] = (block[0] & ~(0x1FF as u64)) | 0x1FC } // one color, in ASTC
+        if i % 100 == 0 { block[0] = 0xFFFFFFFFFFFFFDFC }
+        var pixels: [u32; 288] = [0; 288]
+        let row: u64 = (across * each) as u64
+        unpack.rectangle(number, unpack.Rows { at: (&block[0]) as u64, pitch: 16 }, unpack.Rows { at: (&pixels[0]) as u64, pitch: row }, across, down)
+        rt.buf_push_bytes(out, (&block[0]) as u64, 16)
+        rt.buf_push_bytes(out, (&pixels[0]) as u64, (across * down * each) as usize)
+        i = i + 1
+    }
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 2 { return 1 }
+    var out: rt.Buf = rt.buf_new()
+    var seed: u64 = 0x9E3779B97F4A7C15
+    var number: u32 = FIRST
+    while number <= LAST {
+        one_format(&out, number, &seed)
+        number = number + 1
+    }
+    let fine: bool = rt.write_file(rt.arg_ptr(start, 1), rt.buf_ptr(&out), rt.buf_len(&out))
+    rt.buf_free(&out)
+    if fine { return 0 }
+    return 1
+}
