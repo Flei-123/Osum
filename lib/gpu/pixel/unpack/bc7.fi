@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/unpack/bc7.fi -- BC7: 4x4 pixels of RGBA8 in 16 bytes, in one of eight layouts.
+import std.rt
+import gpu.pixel.unpack.bits
+import gpu.pixel.unpack.subsets
+
+export { block, mixed }
+
+const PIXELS: u32 = 16
+const MODES: u32 = 8
+
+// bits of each field. rotates: alpha changes places with a color. chooses: which of the two indices is for the colors. lowest: every end of a
+// line has a lowest bit of its own, or both ends of a line share one
+struct Mode { subsets: u32, shape: u32, rotates: u32, chooses: u32, color: u32, alpha: u32, lowest: u32, index: u32, second: u32 }
+
+const NO: u32 = 0
+const OWN: u32 = 1
+const SHARED: u32 = 2
+
+static MODE: [Mode; 8] = [
+    Mode { subsets: 3, shape: 4, rotates: 0, chooses: 0, color: 4, alpha: 0, lowest: OWN, index: 3, second: 0 },
+    Mode { subsets: 2, shape: 6, rotates: 0, chooses: 0, color: 6, alpha: 0, lowest: SHARED, index: 3, second: 0 },
+    Mode { subsets: 3, shape: 6, rotates: 0, chooses: 0, color: 5, alpha: 0, lowest: NO, index: 2, second: 0 },
+    Mode { subsets: 2, shape: 6, rotates: 0, chooses: 0, color: 7, alpha: 0, lowest: OWN, index: 2, second: 0 },
+    Mode { subsets: 1, shape: 0, rotates: 2, chooses: 1, color: 5, alpha: 6, lowest: NO, index: 2, second: 3 },
+    Mode { subsets: 1, shape: 0, rotates: 2, chooses: 0, color: 7, alpha: 8, lowest: NO, index: 2, second: 2 },
+    Mode { subsets: 1, shape: 0, rotates: 0, chooses: 0, color: 7, alpha: 7, lowest: OWN, index: 4, second: 0 },
+    Mode { subsets: 2, shape: 6, rotates: 0, chooses: 0, color: 5, alpha: 5, lowest: OWN, index: 2, second: 0 },
+]
+
+// for indices of two, three and four bits
+static WEIGHT: [i32; 28] = [0, 21, 43, 64, 0, 9, 18, 27, 37, 46, 55, 64, 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+
+// n: bits of the index
+fn mixed(a: i32, b: i32, index: u32, n: u32) -> i32 {
+    let w: i32 = WEIGHT[((1 as u32 << n) - 4 + index) as usize]
+    return ((64 - w) * a + w * b + 32) >> 6
+}
+
+// ends of up to three lines, four components each
+struct Ends { c: [u32; 24] }
+
+fn components(m: *mut Mode) -> u32 {
+    if (*m).alpha == 0 { return 3 }
+    return 4
+}
+
+fn add_lowest(b: *mut bits.Bits, m: *mut Mode, e: *mut Ends) {
+    var end: u32 = 0
+    var bit: u32 = 0
+    while end < (*m).subsets * 2 {
+        if (*m).lowest == OWN || end & 1 == 0 { bit = bits.take(b, 1) }
+        var k: u32 = 0
+        while k < components(m) {
+            let i: usize = (end * 4 + k) as usize
+            (*e).c[i] = ((*e).c[i] << 1) | bit
+            k = k + 1
+        }
+        end = end + 1
+    }
+}
+
+fn to_eight_bits(x: u32, n: u32) -> u32 { return ((x << (8 - n)) | (x >> (2 * n - 8))) & 255 }
+
+fn ends_of(b: *mut bits.Bits, m: *mut Mode) -> Ends {
+    var e: Ends = Ends { c: [255; 24] }
+    var k: u32 = 0
+    while k < components(m) {
+        var n: u32 = (*m).color
+        if k == 3 { n = (*m).alpha }
+        var end: u32 = 0
+        while end < (*m).subsets * 2 {
+            e.c[(end * 4 + k) as usize] = bits.take(b, n)
+            end = end + 1
+        }
+        k = k + 1
+    }
+    let more: u32 = ((*m).lowest != NO) as u32
+    if more != 0 { add_lowest(b, m, &e) }
+    var i: u32 = 0
+    while i < (*m).subsets * 8 {
+        if i % 4 != 3 { e.c[i as usize] = to_eight_bits(e.c[i as usize], (*m).color + more) }
+        else if (*m).alpha != 0 { e.c[i as usize] = to_eight_bits(e.c[i as usize], (*m).alpha + more) }
+        i = i + 1
+    }
+    return e
+}
+
+fn indices(b: *mut bits.Bits, m: *mut Mode, shape: u32, n: u32) -> [u32; 16] {
+    var r: [u32; 16] = [0; 16]
+    var i: u32 = 0
+    while i < PIXELS && n != 0 {
+        r[i as usize] = bits.take(b, n - subsets.is_anchor((*m).subsets, shape, i) as u32)
+        i = i + 1
+    }
+    return r
+}
+
+// index and its bits for the colors, then for alpha
+struct Choice { color: u32, color_bits: u32, alpha: u32, alpha_bits: u32 }
+
+fn choice(m: *mut Mode, first: u32, second: u32, swaps: bool) -> Choice {
+    if (*m).second == 0 { return Choice { color: first, color_bits: (*m).index, alpha: first, alpha_bits: (*m).index } }
+    if swaps { return Choice { color: second, color_bits: (*m).second, alpha: first, alpha_bits: (*m).index } }
+    return Choice { color: first, color_bits: (*m).index, alpha: second, alpha_bits: (*m).second }
+}
+
+fn pixel(e: *mut Ends, line: u32, x: *mut Choice, rotation: u32) -> u32 {
+    var c: [u32; 4] = [0; 4]
+    var k: u32 = 0
+    while k < 4 {
+        let a: i32 = (*e).c[(line * 8 + k) as usize] as i32
+        let b: i32 = (*e).c[(line * 8 + 4 + k) as usize] as i32
+        if k == 3 { c[3] = mixed(a, b, (*x).alpha, (*x).alpha_bits) as u32 } else { c[k as usize] = mixed(a, b, (*x).color, (*x).color_bits) as u32 }
+        k = k + 1
+    }
+    if rotation != 0 {
+        let alpha: u32 = c[3]
+        c[3] = c[(rotation - 1) as usize]
+        c[(rotation - 1) as usize] = alpha
+    }
+    return c[0] | (c[1] << 8) | (c[2] << 16) | (c[3] << 24)
+}
+
+// 16 bytes -> 16 words of RGBA8. A layout that does not exist is transparent black.
+fn block(at: u64, out: u64) {
+    var b: bits.Bits = bits.load(at)
+    var number: u32 = 0
+    while number < MODES && bits.take(&b, 1) == 0 { number = number + 1 }
+    if number == MODES {
+        rt.mem_set(out, 0 as u8, 64)
+        return
+    }
+    let m: *mut Mode = &MODE[number as usize]
+    let shape: u32 = bits.take(&b, (*m).shape)
+    let rotation: u32 = bits.take(&b, (*m).rotates)
+    let swaps: bool = bits.take(&b, (*m).chooses) != 0
+    var e: Ends = ends_of(&b, m)
+    let first: [u32; 16] = indices(&b, m, shape, (*m).index)
+    let second: [u32; 16] = indices(&b, m, shape, (*m).second)
+    var i: u32 = 0
+    while i < PIXELS {
+        var x: Choice = choice(m, first[i as usize], second[i as usize], swaps)
+        rt.st32(out, i as usize, pixel(&e, subsets.subset_of((*m).subsets, shape, i), &x, rotation))
+        i = i + 1
+    }
+}

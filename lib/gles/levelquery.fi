@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gles/levelquery.fi -- glGetTexLevelParameter*: what a level of a texture is like.
 import std.rt
+import gpu.pixel.format
 import gles.attachquery
 import gles.context
 import gles.formats
 import gles.gl
 import gles.object
+import gles.texelbuffer
 import gles.texture
 
 export { get_tex_level_parameteriv, get_tex_level_parameterfv }
@@ -46,13 +48,30 @@ fn of_size(t: *mut object.Texture, l: *mut object.Level, what: u32) -> Answer {
         gl.TEXTURE_WIDTH => { return known((*l).w) }
         gl.TEXTURE_HEIGHT => { return known((*l).h) }
         gl.TEXTURE_DEPTH => { return known((*l).d) }
-        gl.TEXTURE_FIXED_SAMPLE_LOCATIONS => { return known(((*t).kind != gl.TEXTURE_2D_MULTISAMPLE || (*t).is_regular || (*t).fixed_levels == 0) as u32) }
+        gl.TEXTURE_FIXED_SAMPLE_LOCATIONS => { return known((!texture.has_samples((*t).kind) || (*t).is_regular || (*t).fixed_levels == 0) as u32) }
         gl.TEXTURE_SAMPLES => {
             if (*l).picture as u64 == 0 || (*(*l).picture).samples < 2 { return known(0) }
             return known((*(*l).picture).samples)
         }
         _ => { return Answer { is_known: false, x: 0 } }
     }
+}
+
+// a buffer has a single level, and only its names say something about the buffer itself
+fn of_row(t: *mut object.Texels, what: u32) -> Answer {
+    let bytes: u64 = texelbuffer.size_of(t)
+    let stored: u32 = texelbuffer.format_of((*t).format)
+    match what {
+        gl.TEXTURE_BUFFER_DATA_STORE_BINDING => { if (*t).span.buffer as u64 == 0 { return known(0) } return known((*(*t).span.buffer).name) }
+        gl.TEXTURE_BUFFER_OFFSET => { return known((*t).span.offset as u32) }
+        gl.TEXTURE_BUFFER_SIZE => { return known(bytes as u32) }
+        gl.TEXTURE_WIDTH => { if stored == formats.NONE { return known(0) } return known((bytes / format.of(stored).bytes as u64) as u32) }
+        gl.TEXTURE_HEIGHT => { return known((bytes != 0) as u32) }
+        gl.TEXTURE_DEPTH => { return known((bytes != 0) as u32) }
+        gl.TEXTURE_INTERNAL_FORMAT => { if stored != formats.NONE { return known((*t).format) } }
+        _ => {}
+    }
+    return Answer { is_known: false, x: 0 }
 }
 
 // a level that was never defined looks like one of RGBA without any bits
@@ -63,20 +82,25 @@ fn of_nothing(what: u32) -> Answer {
     return r
 }
 
+fn is_of_buffer(what: u32) -> bool { return what == gl.TEXTURE_BUFFER_DATA_STORE_BINDING || what == gl.TEXTURE_BUFFER_OFFSET || what == gl.TEXTURE_BUFFER_SIZE }
+
 fn ask(c: *mut context.Context, target: u32, level: i32, what: u32) -> Answer {
     let t: *mut object.Texture = texture.bound(c, target)
     if t as u64 == 0 || target == gl.TEXTURE_CUBE_MAP {
         context.fail(c, gl.INVALID_ENUM)
         return Answer { is_known: false, x: 0 }
     }
-    if level < 0 || level as usize >= object.LEVELS {
+    if level < 0 || level as usize >= object.LEVELS || ((*t).kind == gl.TEXTURE_BUFFER && level != 0) {
         context.fail(c, gl.INVALID_VALUE)
         return Answer { is_known: false, x: 0 }
     }
     let l: *mut object.Level = object.level_of(t, texture.face_of(target), level as u32)
-    var r: Answer = of_size(t, l, what)
+    var r: Answer = of_row(&(*t).texels, what)
+    if r.is_known && ((*t).kind == gl.TEXTURE_BUFFER || is_of_buffer(what)) { return r }
+    r = of_size(t, l, what)
     if r.is_known { return r }
-    if (*l).picture as u64 == 0 { r = of_nothing(what) } else { r = of_format((*l).format, what) }
+    if (*t).kind == gl.TEXTURE_BUFFER && (*t).texels.format != 0 { r = of_format(formats.sized((*t).texels.format, gl.UNSIGNED_BYTE), what) }
+    else if (*l).picture as u64 == 0 { r = of_nothing(what) } else { r = of_format((*l).format, what) }
     if !r.is_known { context.fail(c, gl.INVALID_ENUM) }
     return r
 }

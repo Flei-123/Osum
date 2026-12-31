@@ -18,6 +18,7 @@ import gles.picture
 import gles.program
 import gles.programpipeline
 import gles.query
+import gles.samplers
 import gles.shader
 import gles.state
 import gles.stream
@@ -26,7 +27,6 @@ import gles.table
 import gles.target
 import gles.targets
 import gles.teximage
-import gles.samplers
 import gles.texture
 import gles.vertexarray
 
@@ -91,26 +91,29 @@ fn blank_samples(t: *mut object.Texture) {
     (*t).swizzle = [gl.ZERO, gl.ZERO, gl.ZERO, gl.ONE]
 }
 
-// one black texel on every side, for shaders whose own texture is not complete
+// one black texel, or six for the sides of a cube
+fn blank_texels(c: *mut context.Context, t: *mut object.Texture) {
+    let texel: stream.Place = stream.take(&(*c).stream, 64, 64)
+    if texel.at == 0 { return }
+    rt.st32(texel.at, 0, 0xFF000000)
+    let sides: u32 = 1 + 5 * ((*t).kind == gl.TEXTURE_CUBE_MAP || (*t).kind == gl.TEXTURE_CUBE_MAP_ARRAY) as u32
+    let layers: u32 = sides / texture.faces_of(t)
+    var side: u32 = 0
+    while side < sides {
+        let face: u32 = side / layers
+        if side % layers == 0 && !teximage.define(c, t, face, 0, formats.sized(gl.RGBA8, gl.UNSIGNED_BYTE), 1, 1, layers) { return }
+        var to: picture.Place = picture.Place { level: 0, slice: side, x: 0, y: 0, w: 1, h: 1 }
+        picture.put((*object.level_of(t, face, 0)).picture, vkimage.COLOR, &to, texel.buffer, texel.offset, 64)
+        side = side + 1
+    }
+}
+
+// for shaders whose own texture is not complete
 fn blank_new(c: *mut context.Context, k: usize) -> *mut object.Texture {
     let t: *mut object.Texture = texture.texture_new(0, texture.kind_at(k))
     if t as u64 == 0 { return t }
     (*t).look = object.look_new(gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE, gl.LEQUAL)
-    if (*t).kind == gl.TEXTURE_2D_MULTISAMPLE {
-        blank_samples(t)
-        return t
-    }
-    let texel: stream.Place = stream.take(&(*c).stream, 64, 64)
-    if texel.at == 0 { return t }
-    rt.st32(texel.at, 0, 0xFF000000)
-    var face: u32 = 0
-    while face < texture.faces_of(t) {
-        if teximage.define(c, t, face, 0, formats.sized(gl.RGBA8, gl.UNSIGNED_BYTE), 1, 1, 1) {
-            var to: picture.Place = picture.Place { level: 0, slice: face, x: 0, y: 0, w: 1, h: 1 }
-            picture.put((*object.level_of(t, face, 0)).picture, vkimage.COLOR, &to, texel.buffer, texel.offset, 64)
-        }
-        face = face + 1
-    }
+    if texture.has_samples((*t).kind) { blank_samples(t) } else if (*t).kind != gl.TEXTURE_BUFFER { blank_texels(c, t) }
     return t
 }
 

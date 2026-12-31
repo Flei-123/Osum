@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/unpack/sequence.fi -- the integer sequences of ASTC: numbers from 0 to a limit that is no power of two share their digits of
+// base three or five, five or three of them in one byte.
+import gpu.pixel.unpack.bits
+
+export { Range, Numbers, range, length, read, color, weight, RANGES, MOST }
+
+const RANGES: u32 = 21
+const MOST: usize = 80 // numbers in a block, and room for the last group
+
+const TWO: u32 = 0
+const THREE: u32 = 1
+const FIVE: u32 = 2
+
+struct Range { base: u32, bits: u32 } // a number is digit << bits | bits
+struct Numbers { x: [u32; 80] }
+
+// limits 1 2 3 4 5 7 9 11 15 19 23 31 39 47 63 79 95 127 159 191 255
+fn range(i: u32) -> Range {
+    let bits_of: [u32; 21] = [1, 0, 2, 0, 1, 3, 1, 2, 4, 2, 3, 5, 3, 4, 6, 4, 5, 7, 5, 6, 8]
+    let base_of: [u32; 3] = [TWO, THREE, TWO]
+    if i > 2 && i % 3 == 0 { return Range { base: FIVE, bits: bits_of[i as usize] } }
+    if i > 2 && i % 3 == 2 { return Range { base: TWO, bits: bits_of[i as usize] } }
+    if i > 2 { return Range { base: THREE, bits: bits_of[i as usize] } }
+    return Range { base: base_of[i as usize], bits: bits_of[i as usize] }
+}
+
+// bits of n numbers
+fn length(r: Range, n: u32) -> u32 {
+    if r.base == THREE { return (8 * n + 4) / 5 + n * r.bits }
+    if r.base == FIVE { return (7 * n + 2) / 3 + n * r.bits }
+    return n * r.bits
+}
+
+fn except(a: u32, b: u32) -> u32 { return a & ~b & 1 }
+
+// eight bits -> five digits of base three
+fn threes(t: u32) -> [u32; 5] {
+    var d: [u32; 5] = [0; 5]
+    var c: u32 = t & 31
+    if (t >> 2) & 7 == 7 {
+        c = ((t >> 5) << 2) | (t & 3)
+        d[3] = 2
+        d[4] = 2
+    } else if (t >> 5) & 3 == 3 {
+        d[3] = t >> 7
+        d[4] = 2
+    } else {
+        d[3] = (t >> 5) & 3
+        d[4] = t >> 7
+    }
+    if c & 3 == 3 {
+        d[0] = (((c >> 3) & 1) << 1) | except(c >> 2, c >> 3)
+        d[1] = c >> 4
+        d[2] = 2
+    } else if (c >> 2) & 3 == 3 {
+        d[0] = c & 3
+        d[1] = 2
+        d[2] = 2
+    } else {
+        d[0] = (((c >> 1) & 1) << 1) | except(c, c >> 1)
+        d[1] = (c >> 2) & 3
+        d[2] = c >> 4
+    }
+    return d
+}
+
+// seven bits -> three digits of base five
+fn fives(q: u32) -> [u32; 5] {
+    if (q >> 1) & 3 == 3 && q >> 5 == 0 { return [4, 4, ((q & 1) << 2) | (except(q >> 4, q) << 1) | except(q >> 3, q), 0, 0] }
+    var last: u32 = q >> 5
+    var c: u32 = q & 31
+    if (q >> 1) & 3 == 3 {
+        last = 4
+        c = (((q >> 3) & 3) << 3) | ((~(q >> 5) & 3) << 1) | (q & 1)
+    }
+    if c & 7 == 5 { return [c >> 3, 4, last, 0, 0] }
+    return [c & 7, c >> 3, last, 0, 0]
+}
+
+// The shared byte lies scattered between the bits of the numbers: how many of its bits follow number k.
+fn shared_after(base: u32, k: u32) -> u32 {
+    let of_three: [u32; 5] = [2, 2, 1, 2, 1]
+    let of_five: [u32; 3] = [3, 2, 2]
+    if base == THREE { return of_three[k as usize] }
+    return of_five[k as usize]
+}
+
+fn read_group(b: *mut bits.Bits, r: Range, out: *mut Numbers, first: u32) {
+    let n: u32 = 7 - 2 * r.base // 5 or 3
+    var own: [u32; 5] = [0; 5]
+    var shared: u32 = 0
+    var have: u32 = 0
+    var k: u32 = 0
+    while k < n {
+        own[k as usize] = bits.take(b, r.bits)
+        let more: u32 = shared_after(r.base, k)
+        shared = shared | (bits.take(b, more) << have)
+        have = have + more
+        k = k + 1
+    }
+    var digits: [u32; 5] = [0; 5]
+    if r.base == THREE { digits = threes(shared) } else { digits = fives(shared) }
+    k = 0
+    while k < n {
+        (*out).x[(first + k) as usize] = (digits[k as usize] << r.bits) | own[k as usize]
+        k = k + 1
+    }
+}
+
+// n: at most 64. The bits behind the last number are zero, whatever the block has there.
+fn read(b: *mut bits.Bits, r: Range, n: u32) -> Numbers {
+    var out: Numbers = Numbers { x: [0; 80] }
+    (*b).end = (*b).at + length(r, n)
+    var i: u32 = 0
+    while i < n {
+        if r.base == TWO {
+            out.x[i as usize] = bits.take(b, r.bits)
+            i = i + 1
+        } else {
+            read_group(b, r, &out, i)
+            i = i + 7 - 2 * r.base
+        }
+    }
+    return out
+}
+
+// ---- spread over all numbers of 8 bits (colors) or 6 (weights)
+
+fn repeated(x: u32, n: u32, width: u32) -> u32 {
+    var r: u32 = 0
+    var at: i32 = (width - n) as i32
+    while at > -(n as i32) {
+        if at >= 0 { r = r | (x << (at as u32)) } else { r = r | (x >> ((-at) as u32)) }
+        at = at - n as i32
+    }
+    return r
+}
+
+// The constants of the specification, "Endpoint Unquantization": m = the bits of the number without the lowest one.
+fn pattern_8(base: u32, n: u32, m: u32) -> u32 {
+    if n == 1 { return 0 }
+    if base == THREE {
+        if n == 2 { return m * 0x116 }
+        if n == 3 { return m | (m << 2) | (m << 7) }
+        if n == 4 { return m | (m << 6) }
+        if n == 5 { return (m >> 2) | (m << 5) }
+        return (m >> 4) | (m << 4)
+    }
+    if n == 2 { return m * 0x10C }
+    if n == 3 { return (m >> 1) | (m << 1) | (m << 7) }
+    if n == 4 { return (m >> 1) | (m << 6) }
+    return (m >> 4) | (m << 5)
+}
+
+fn pattern_6(base: u32, n: u32, m: u32) -> u32 {
+    if n == 1 { return 0 }
+    if base == FIVE { return m * 0x42 }
+    if n == 2 { return m * 0x45 }
+    return m | (m << 5)
+}
+
+fn factor(base: u32, n: u32, width: u32) -> u32 {
+    let colors: [u32; 12] = [0, 204, 93, 44, 22, 11, 5, 113, 54, 26, 13, 6]
+    let weights: [u32; 6] = [0, 50, 23, 11, 28, 13]
+    if width == 8 { return colors[(n + 6 * (base == FIVE) as u32) as usize] }
+    return weights[(n + 3 * (base == FIVE) as u32) as usize]
+}
+
+// width: 8 or 6
+fn spread(r: Range, x: u32, width: u32) -> u32 {
+    if r.base == TWO { return repeated(x, r.bits, width) }
+    let m: u32 = (x & (((1 as u32) << r.bits) - 1)) >> 1
+    var pattern: u32 = 0
+    if width == 8 { pattern = pattern_8(r.base, r.bits, m) } else { pattern = pattern_6(r.base, r.bits, m) }
+    let top: u32 = (1 as u32) << width // one bit more than the result
+    let flips: u32 = (x & 1) * (2 * top - 1)
+    let t: u32 = ((x >> r.bits) * factor(r.base, r.bits, width) + pattern) ^ flips
+    return (flips & (top >> 1)) | (t >> 2)
+}
+
+fn color(r: Range, x: u32) -> u32 { return spread(r, x, 8) }
+
+// 0 to 64
+fn weight(r: Range, x: u32) -> u32 {
+    if r.bits == 0 { return x * ((64 as u32) >> r.base) }
+    let w: u32 = spread(r, x, 6)
+    return w + (w > 32) as u32
+}

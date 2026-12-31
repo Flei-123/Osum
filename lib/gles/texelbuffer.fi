@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/texelbuffer.fi -- glTexBuffer*: textures that are one row of pixels in a buffer. The buffer may get other memory at any time, so the
+// driver's view is made for the memory it has at the moment of the draw.
+import gpu.pixel.format
+import vulkan.vktexel
+import gles.buffer
+import gles.context
+import gles.formats
+import gles.gl
+import gles.gpu
+import gles.limits
+import gles.object
+import gles.table
+import gles.texture
+
+export { tex_buffer, tex_buffer_range, format_of, size_of, view_of, use }
+
+const COUNT: usize = 27
+static NAMES: [u32; 27] = [
+    gl.R8, gl.R16F, gl.R32F, gl.R8I, gl.R16I, gl.R32I, gl.R8UI, gl.R16UI, gl.R32UI, gl.RG8, gl.RG16F, gl.RG32F, gl.RG8I, gl.RG16I, gl.RG32I, gl.RG8UI, gl.RG16UI, gl.RG32UI,
+    gl.RGBA8, gl.RGBA16F, gl.RGBA32F, gl.RGBA8I, gl.RGBA16I, gl.RGBA32I, gl.RGBA8UI, gl.RGBA16UI, gl.RGBA32UI,
+]
+
+// how the pixels lie in the buffer; NONE = not in this way
+fn format_of(name: u32) -> u32 {
+    // three numbers per pixel exist only here, pictures keep a fourth one
+    match name {
+        gl.RGB32UI => { return format.RGB32_UINT }
+        gl.RGB32I => { return format.RGB32_SINT }
+        gl.RGB32F => { return format.RGB32_SFLOAT }
+        _ => {}
+    }
+    var k: usize = 0
+    while k < COUNT {
+        if NAMES[k] == name { return (*formats.at(formats.sized(name, gl.UNSIGNED_BYTE))).stored }
+        k = k + 1
+    }
+    return formats.NONE
+}
+
+// ---- what the application says
+
+fn attach(c: *mut context.Context, name: u32, s: *mut object.Span) {
+    let t: *mut object.Texture = texture.bound(c, gl.TEXTURE_BUFFER)
+    let old: *mut object.Buffer = (*t).texels.span.buffer
+    if (*s).buffer as u64 != 0 { buffer.hold((*s).buffer) }
+    unsafe { (*t).texels.span = *s }
+    (*t).texels.format = name
+    buffer.let_go(old)
+    texture.changed(c, t)
+}
+
+// GL_NO_ERROR, or what is wrong
+fn check(target: u32, name: u32, number: u32, b: *mut object.Buffer) -> u32 {
+    if target != gl.TEXTURE_BUFFER || format_of(name) == formats.NONE { return gl.INVALID_ENUM }
+    if number != 0 && b as u64 == 0 { return gl.INVALID_OPERATION }
+    return gl.NO_ERROR
+}
+
+fn named(c: *mut context.Context, name: u32) -> *mut object.Buffer { return table.get(&(*(*c).share).buffers, name) as *mut object.Buffer }
+
+fn tex_buffer(c: *mut context.Context, target: u32, name: u32, number: u32) {
+    let b: *mut object.Buffer = named(c, number)
+    let wrong: u32 = check(target, name, number, b)
+    if wrong != gl.NO_ERROR {
+        context.fail(c, wrong)
+        return
+    }
+    var all: object.Span = object.Span { buffer: b, offset: 0, bytes: 0 }
+    attach(c, name, &all)
+}
+
+fn tex_buffer_range(c: *mut context.Context, target: u32, name: u32, number: u32, offset: i64, bytes: i64) {
+    let b: *mut object.Buffer = named(c, number)
+    var wrong: u32 = check(target, name, number, b)
+    if wrong == gl.NO_ERROR && b as u64 != 0 {
+        let is_inside: bool = offset >= 0 && bytes > 0 && offset as u64 <= (*b).bytes && bytes as u64 <= (*b).bytes - offset as u64
+        if !is_inside || offset as u32 % limits.TEXEL_ALIGNMENT != 0 { wrong = gl.INVALID_VALUE }
+    }
+    if wrong != gl.NO_ERROR {
+        context.fail(c, wrong)
+        return
+    }
+    var part: object.Span = object.Span { buffer: b, offset: offset as u64, bytes: bytes as u64 }
+    if b as u64 == 0 { part = object.Span { buffer: b, offset: 0, bytes: 0 } }
+    attach(c, name, &part)
+}
+
+// ---- what a shader sees
+
+// bytes of the buffer that belong to the texture
+fn size_of(t: *mut object.Texels) -> u64 {
+    let s: *mut object.Span = &(*t).span
+    if (*s).buffer as u64 == 0 || (*s).offset >= (*(*s).buffer).bytes { return 0 }
+    let rest: u64 = (*(*s).buffer).bytes - (*s).offset
+    if (*s).bytes == 0 || (*s).bytes > rest { return rest }
+    return (*s).bytes
+}
+
+// Handle for a shader that takes the pixels in this format, 0 = there are none. row: what was made last
+fn view_of(t: *mut object.Texels, row: *mut object.RowView, stored: u32) -> u64 {
+    var bytes: u64 = size_of(t)
+    if bytes == 0 || stored == formats.NONE { return 0 }
+    let texel: u64 = format.of(stored).bytes as u64
+    if bytes / texel > limits.TEXELS as u64 { bytes = limits.TEXELS as u64 * texel }
+    let at: u64 = (*(*t).span.buffer).store.at + (*t).span.offset
+    if (*row).view != 0 && (*row).at == at && (*row).bytes == bytes && (*row).stored == stored { return (*row).view }
+    gpu.bury_row((*row).view, gpu.now())
+    *row = object.RowView { view: vktexel.view_at(at, bytes, stored), at: at, bytes: bytes, stored: stored }
+    return (*row).view
+}
+
+// the job at hand reads or writes the pixels
+fn use(t: *mut object.Texture) { if t as u64 != 0 && (*t).texels.span.buffer as u64 != 0 { buffer.use((*t).texels.span.buffer) } }

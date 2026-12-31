@@ -4,8 +4,8 @@
 // Formats have the numbers of Vulkan, which go through the kinds of a family one after the other (UNORM, SNORM, ...).
 
 export {
-    Format, of, exists, has, is_srgb, has_logic, is_integer, is_depth, is_picture, pixels_across, UNORM, SNORM, USCALED, SSCALED, UINT, SINT, FLOAT, SRGB, SHARED_EXPONENT, NO_HARDWARE,
-    R8_UNORM, RGBA8_UNORM, BGRA8_UNORM, RGBA16_SFLOAT, whole_numbers, D16_UNORM, D32_SFLOAT, S8_UINT, D32_SFLOAT_S8_UINT,
+    Format, of, exists, has, is_srgb, has_logic, is_integer, is_depth, is_picture, is_blocks, is_astc, pixels_across, pixels_down, UNORM, SNORM, USCALED, SSCALED, UINT, SINT, FLOAT, SRGB, SHARED_EXPONENT, NO_HARDWARE,
+    R8_UNORM, RGBA8_UNORM, BGRA8_UNORM, RGBA16_SFLOAT, RGB32_UINT, RGB32_SINT, RGB32_SFLOAT, whole_numbers, D16_UNORM, D32_SFLOAT, S8_UINT, D32_SFLOAT_S8_UINT,
 }
 
 const UNORM: u32 = 0
@@ -17,12 +17,14 @@ const SINT: u32 = 5
 const FLOAT: u32 = 6
 const SRGB: u32 = 7
 const SHARED_EXPONENT: u32 = 8
-const BC1: u32 = 16 // blocks of 4x4 pixels: BC1 + 1 is BC2 and so on
 
 const R8_UNORM: u32 = 9
 const RGBA8_UNORM: u32 = 37
 const BGRA8_UNORM: u32 = 44
 const RGBA16_SFLOAT: u32 = 97
+const RGB32_UINT: u32 = 104
+const RGB32_SINT: u32 = 105
+const RGB32_SFLOAT: u32 = 106
 const R8_UINT: u32 = 13
 const R16_UINT: u32 = 74
 const R32_UINT: u32 = 98
@@ -36,7 +38,7 @@ const D32_SFLOAT_S8_UINT: u32 = 130
 const NO_HARDWARE: u32 = 0xFFF
 const NONE: u32 = NO_HARDWARE
 const FIRST_BLOCK: u32 = 131
-const LAST_BLOCK: u32 = 146
+const LAST_BLOCK: u32 = 184
 
 struct Format {
     bytes: u32, // of a pixel, or of a block of pixels; 0 = unknown format
@@ -149,15 +151,36 @@ fn depth_stencil(format: u32) -> Format {
     return nothing()
 }
 
+// BC1 without and with alpha, BC2, BC3, BC4, BC5, BC6H, BC7, then ETC2 without, with one and with eight bits of alpha, EAC with one and two
+// numbers: UNORM and sRGB of each, or the variant without and with a sign
+const FIRST_ASTC: u32 = 157
+
+fn block_hardware(k: u32) -> u32 {
+    let list: [u32; 26] = [390, 395, 390, 395, 391, 396, 392, 397, 393, 409, 394, 410, 420, 417, 418, 419, 426, 431, 448, 449, 450, 451, 427, 429, 428, 430]
+    let astc: [u32; 14] = [0, 8, 9, 17, 18, 33, 34, 36, 49, 50, 52, 54, 62, 63] // the variants for sRGB come first
+    if k < 26 { return list[k as usize] }
+    return 512 + 64 * ((k & 1) ^ 1) + astc[((k - 26) / 2) as usize]
+}
+
+fn block_kind(k: u32) -> u32 {
+    let family: u32 = k / 2
+    if family == 6 { return FLOAT }
+    if family == 4 || family == 5 || family == 11 || family == 12 { return k & 1 } // UNORM, SNORM
+    return SRGB * (k & 1)
+}
+
 fn blocks(format: u32) -> Format {
-    let hardware: [u32; 16] = [390, 395, 390, 395, 391, 396, 392, 397, 393, 409, 394, 410, 420, 417, 418, 419]
-    let bits: [u32; 4] = [8, 8, 8, 8]
+    let bytes: [u32; 13] = [8, 8, 16, 16, 8, 16, 16, 16, 8, 8, 16, 8, 16]
+    let colors: [u32; 13] = [3, 4, 4, 4, 1, 2, 3, 4, 3, 4, 4, 1, 2]
     let k: u32 = format - FIRST_BLOCK
-    var number: u32 = k / 2 - 1 // the first two families are BC1 without and with alpha
-    if k < 2 { number = 0 }
-    var f: Format = Format { bytes: 16, kind: BC1 + number, bits: bits, shift: [0 as u32; 4], hardware: hardware[k as usize], swapped: false }
-    if number == 0 || number == 3 { f.bytes = 8 }
-    if k < 2 { f.bits[3] = 0 }
+    var f: Format = Format { bytes: 16, kind: block_kind(k), bits: [8, 8, 8, 8], shift: [0 as u32; 4], hardware: block_hardware(k), swapped: false }
+    if format >= FIRST_ASTC { return f }
+    f.bytes = bytes[(k / 2) as usize]
+    var c: u32 = colors[(k / 2) as usize]
+    while c < 4 {
+        f.bits[c as usize] = 0
+        c = c + 1
+    }
     return f
 }
 
@@ -188,11 +211,7 @@ fn is_integer(format: u32) -> bool {
     return kind == UINT || kind == SINT
 }
 
-// the sRGB variant of a compressed family is the second one
-fn is_srgb(format: u32) -> bool {
-    if format >= FIRST_BLOCK && format <= LAST_BLOCK { return (format < 139 || format > 144) && (format - FIRST_BLOCK) & 1 == 1 }
-    return of(format).kind == SRGB
-}
+fn is_srgb(format: u32) -> bool { return of(format).kind == SRGB }
 
 fn is_power_of_two(n: u32) -> bool { return n != 0 && n & (n - 1) == 0 }
 
@@ -217,7 +236,20 @@ fn whole_numbers(bytes: u32) -> u32 {
 
 fn is_depth(format: u32) -> bool { return format >= D16_UNORM && format <= D32_SFLOAT_S8_UINT }
 
+// ---- blocks of pixels
+
+fn is_blocks(format: u32) -> bool { return format >= FIRST_BLOCK && format <= LAST_BLOCK }
+fn is_astc(format: u32) -> bool { return format >= FIRST_ASTC && format <= LAST_BLOCK }
+
+// 1 for formats of single pixels
 fn pixels_across(format: u32) -> u32 {
-    if format >= FIRST_BLOCK && format <= LAST_BLOCK { return 4 }
-    return 1
+    let astc: [u32; 14] = [4, 5, 5, 6, 6, 8, 8, 8, 10, 10, 10, 10, 12, 12]
+    if is_astc(format) { return astc[((format - FIRST_ASTC) / 2) as usize] }
+    return 1 + 3 * is_blocks(format) as u32
+}
+
+fn pixels_down(format: u32) -> u32 {
+    let astc: [u32; 14] = [4, 4, 5, 5, 6, 5, 6, 8, 5, 6, 8, 10, 10, 12]
+    if is_astc(format) { return astc[((format - FIRST_ASTC) / 2) as usize] }
+    return 1 + 3 * is_blocks(format) as u32
 }

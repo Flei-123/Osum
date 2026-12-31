@@ -16,6 +16,7 @@ import gles.object
 import gles.opaque
 import gles.slots
 import gles.stream
+import gles.texelbuffer
 import gles.texture
 
 export { has_news, forget, uniforms, blocks, textures, images, show, mark }
@@ -126,21 +127,38 @@ fn mark(c: *mut context.Context, stage: usize) {
         }
         kind = kind + 1
     }
+    mark_rows(c, p, stage, &(*p).samplers, false)
+    mark_rows(c, p, stage, &(*p).images, true)
+}
+
+fn mark_rows(c: *mut context.Context, p: *mut object.Program, stage: usize, list: *mut Vec[object.SamplerSlot], are_images: bool) {
+    var i: usize = 0
+    while i < (*list).len() {
+        let s: *mut object.SamplerSlot = vec_elem_ptr[object.SamplerSlot](list, i)
+        i = i + 1
+        if (*s).place as usize != opaque.BUFFER || (*s).stage as usize != stage { continue }
+        let unit: usize = (*p).units[(*s).unit as usize] as usize
+        if are_images { texelbuffer.use((*c).image[unit].texture) } else { texelbuffer.use((*c).unit[unit].bound[opaque.BUFFER]) }
+    }
 }
 
 // ---- textures
 
 fn may_be_read(t: *mut object.Texture, l: *mut object.Look) -> bool {
-    if (*t).kind == gl.TEXTURE_2D_MULTISAMPLE { return (*t).is_complete }
+    if texture.has_samples((*t).kind) { return (*t).is_complete }
     if !(*t).is_complete || (look.needs_chain(l) && !(*t).has_chain) { return false }
     if !look.is_linear(l) || (*l).compare_mode == gl.COMPARE_REF_TO_TEXTURE { return true }
     return (*formats.at((*object.level_of(t, 0, (*t).base)).format)).filters
 }
 
 fn give(c: *mut context.Context, stage: usize, s: *mut object.SamplerSlot, unit: *mut context.Unit) {
-    let k: usize = opaque.place_of((*s).kind)
+    let k: usize = (*s).place as usize
     var t: *mut object.Texture = (*unit).bound[k]
     if t as u64 == 0 { t = (*c).nothing[k] }
+    if k == opaque.BUFFER {
+        put(c, stage, (*s).slot, vkdesc.T_TEXELS, texelbuffer.view_of(&(*t).texels, &(*t).texels.row, texelbuffer.format_of((*t).texels.format)), 0, 0)
+        return
+    }
     texture.settle(t)
     var l: *mut object.Look = &(*t).look
     if (*unit).sampler as u64 != 0 { l = &(*(*unit).sampler).look }
@@ -149,7 +167,8 @@ fn give(c: *mut context.Context, stage: usize, s: *mut object.SamplerSlot, unit:
         texture.settle(t)
         l = &(*t).look
     }
-    put(c, stage, (*s).slot, vkdesc.T_COMBINED, (*t).view, look.handle(l), 0)
+    let order: u32 = look.order_for(formats.at((*object.level_of(t, 0, (*t).base)).format))
+    put(c, stage, (*s).slot, vkdesc.T_COMBINED, texture.view_of(t, look.decodes(l) || (*s).is_fetched), look.handle(l, order), 0)
 }
 
 // kinds: of the samplers so far, by unit. false = samplers of several types share a unit
@@ -174,6 +193,9 @@ fn images(c: *mut context.Context, stage: usize) {
     while i < (*p).images.len() {
         let s: *mut object.SamplerSlot = vec_elem_ptr[object.SamplerSlot](&(*p).images, i)
         i = i + 1
-        if (*s).stage as usize == stage { put(c, stage, (*s).slot, vkdesc.T_PICTURE, imageunit.view_of(c, (*p).units[(*s).unit as usize], (*s).kind), 0, 0) }
+        if (*s).stage as usize != stage { continue }
+        var kind: u64 = vkdesc.T_PICTURE
+        if (*s).place as usize == opaque.BUFFER { kind = vkdesc.T_TEXELS }
+        put(c, stage, (*s).slot, kind, imageunit.view_of(c, (*p).units[(*s).unit as usize], (*s).place as usize), 0, 0)
     }
 }

@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/unpack/bc6.fi -- BC6H: 4x4 pixels of three 16 bit floats in 16 bytes, in one of fourteen layouts. The numbers between two colors
+// are those of the bits, taken as integers.
+import std.rt
+import gpu.pixel.unpack.bits
+import gpu.pixel.unpack.bc7
+import gpu.pixel.unpack.subsets
+
+export { block }
+
+const PIXELS: u32 = 16
+const SHAPE_BITS: u32 = 5
+const SHORT: u32 = 2 // numbers of layouts below this have two bits
+const ONE: u32 = 0x3C00 // as a 16 bit float
+
+// steps: bits of the other ends, which are relative to the first one; fields: how the numbers are scattered over the block, from `first` in FIELD on
+struct Mode { subsets: u32, bits: u32, is_relative: bool, index: u32, steps: [u32; 3], first: u32, fields: u32 }
+
+static MODE: [Mode; 18] = [
+    Mode { subsets: 2, bits: 10, is_relative: true, index: 3, steps: [5, 5, 5], first: 0, fields: 19 },
+    Mode { subsets: 2, bits: 7, is_relative: true, index: 3, steps: [6, 6, 6], first: 19, fields: 23 },
+    Mode { subsets: 2, bits: 11, is_relative: true, index: 3, steps: [5, 4, 4], first: 42, fields: 18 },
+    Mode { subsets: 1, bits: 10, is_relative: false, index: 4, steps: [10, 10, 10], first: 60, fields: 6 },
+    Mode { subsets: 2, bits: 11, is_relative: true, index: 3, steps: [4, 5, 4], first: 66, fields: 20 },
+    Mode { subsets: 1, bits: 11, is_relative: true, index: 4, steps: [9, 9, 9], first: 86, fields: 9 },
+    Mode { subsets: 2, bits: 11, is_relative: true, index: 3, steps: [4, 4, 5], first: 95, fields: 20 },
+    Mode { subsets: 1, bits: 12, is_relative: true, index: 4, steps: [8, 8, 8], first: 115, fields: 9 },
+    Mode { subsets: 2, bits: 9, is_relative: true, index: 3, steps: [5, 5, 5], first: 124, fields: 19 },
+    Mode { subsets: 1, bits: 16, is_relative: true, index: 4, steps: [4, 4, 4], first: 143, fields: 9 },
+    Mode { subsets: 2, bits: 8, is_relative: true, index: 3, steps: [6, 5, 5], first: 152, fields: 19 },
+    Mode { subsets: 0, bits: 0, is_relative: false, index: 0, steps: [0, 0, 0], first: 0, fields: 0 },
+    Mode { subsets: 2, bits: 8, is_relative: true, index: 3, steps: [5, 6, 5], first: 171, fields: 21 },
+    Mode { subsets: 0, bits: 0, is_relative: false, index: 0, steps: [0, 0, 0], first: 0, fields: 0 },
+    Mode { subsets: 2, bits: 8, is_relative: true, index: 3, steps: [5, 5, 6], first: 192, fields: 21 },
+    Mode { subsets: 0, bits: 0, is_relative: false, index: 0, steps: [0, 0, 0], first: 0, fields: 0 },
+    Mode { subsets: 2, bits: 6, is_relative: false, index: 3, steps: [6, 6, 6], first: 213, fields: 23 },
+    Mode { subsets: 0, bits: 0, is_relative: false, index: 0, steps: [0, 0, 0], first: 0, fields: 0 },
+]
+
+// bits 12: end, 10: component, 5: lowest bit there, 1: how many, 0: highest bit first
+static FIELD: [u32; 236] = [
+    0x2482, 0x2882, 0x3882, 0x0014, 0x0414, 0x0814, 0x100A, 0x3482, 0x2408, 0x140A, 0x3802, 0x3408, 0x180A, 0x3822, 0x2808, 0x200A, 0x3842, 0x300A, 0x3862, 0x24A2,
+    0x3482, 0x34A2, 0x000E, 0x3802, 0x3822, 0x2882, 0x040E, 0x28A2, 0x3842, 0x2482, 0x080E, 0x3862, 0x38A2, 0x3882, 0x100C, 0x2408, 0x140C, 0x3408, 0x180C, 0x2808,
+    0x200C, 0x300C, 0x0014, 0x0414, 0x0814, 0x100A, 0x0142, 0x2408, 0x1408, 0x0542, 0x3802, 0x3408, 0x1808, 0x0942, 0x3822, 0x2808, 0x200A, 0x3842, 0x300A, 0x3862,
+    0x0014, 0x0414, 0x0814, 0x1014, 0x1414, 0x1814, 0x0014, 0x0414, 0x0814, 0x1008, 0x0142, 0x3482, 0x2408, 0x140A, 0x0542, 0x3408, 0x1808, 0x0942, 0x3822, 0x2808,
+    0x2008, 0x3802, 0x3842, 0x3008, 0x2482, 0x3862, 0x0014, 0x0414, 0x0814, 0x1012, 0x0142, 0x1412, 0x0542, 0x1812, 0x0942, 0x0014, 0x0414, 0x0814, 0x1008, 0x0142,
+    0x2882, 0x2408, 0x1408, 0x0542, 0x3802, 0x3408, 0x180A, 0x0942, 0x2808, 0x2008, 0x3822, 0x3842, 0x3008, 0x3882, 0x3862, 0x0014, 0x0414, 0x0814, 0x1010, 0x0145,
+    0x1410, 0x0545, 0x1810, 0x0945, 0x0012, 0x2882, 0x0412, 0x2482, 0x0812, 0x3882, 0x100A, 0x3482, 0x2408, 0x140A, 0x3802, 0x3408, 0x180A, 0x3822, 0x2808, 0x200A,
+    0x3842, 0x300A, 0x3862, 0x0014, 0x0414, 0x0814, 0x1008, 0x014D, 0x1408, 0x054D, 0x1808, 0x094D, 0x0010, 0x3482, 0x2882, 0x0410, 0x3842, 0x2482, 0x0810, 0x3862,
+    0x3882, 0x100C, 0x2408, 0x140A, 0x3802, 0x3408, 0x180A, 0x3822, 0x2808, 0x200C, 0x300C, 0x0010, 0x3802, 0x2882, 0x0410, 0x24A2, 0x2482, 0x0810, 0x34A2, 0x3882,
+    0x100A, 0x3482, 0x2408, 0x140C, 0x3408, 0x180A, 0x3822, 0x2808, 0x200A, 0x3842, 0x300A, 0x3862, 0x0010, 0x3822, 0x2882, 0x0410, 0x28A2, 0x2482, 0x0810, 0x38A2,
+    0x3882, 0x100A, 0x3482, 0x2408, 0x140A, 0x3802, 0x3408, 0x180C, 0x2808, 0x200A, 0x3842, 0x300A, 0x3862, 0x000C, 0x3482, 0x3802, 0x3822, 0x2882, 0x040C, 0x24A2,
+    0x28A2, 0x3842, 0x2482, 0x080C, 0x34A2, 0x3862, 0x38A2, 0x3882, 0x100C, 0x2408, 0x140C, 0x3408, 0x180C, 0x2808, 0x200C, 0x300C,
+]
+
+struct Ends { c: [i32; 12] } // of two lines, three components each
+
+fn extended(x: i32, n: u32) -> i32 { return (x << (32 - n)) >> (32 - n) }
+
+fn turned(x: u32, n: u32) -> u32 {
+    var r: u32 = 0
+    var i: u32 = 0
+    while i < n {
+        r = r | (((x >> i) & 1) << (n - 1 - i))
+        i = i + 1
+    }
+    return r
+}
+
+fn collect(b: *mut bits.Bits, m: *mut Mode) -> Ends {
+    var e: Ends = Ends { c: [0; 12] }
+    var i: u32 = 0
+    while i < (*m).fields {
+        let f: u32 = FIELD[((*m).first + i) as usize]
+        let n: u32 = (f >> 1) & 15
+        var x: u32 = bits.take(b, n)
+        if f & 1 != 0 { x = turned(x, n) }
+        let k: usize = ((f >> 12) * 3 + ((f >> 10) & 3)) as usize
+        e.c[k] = e.c[k] | (x << ((f >> 5) & 31)) as i32
+        i = i + 1
+    }
+    return e
+}
+
+fn whole_unsigned(x: i32, n: u32) -> i32 {
+    if n >= 15 || x == 0 { return x }
+    if x == (1 << n) - 1 { return 0xFFFF }
+    return ((x << 15) + 0x4000) >> (n - 1)
+}
+
+fn whole_signed(x: i32, n: u32) -> i32 {
+    if n >= 16 || x == 0 { return x }
+    if x < 0 { return -whole_signed(-x, n) }
+    if x >= (1 << (n - 1)) - 1 { return 0x7FFF }
+    return ((x << 15) + 0x4000) >> (n - 1)
+}
+
+fn ends_of(b: *mut bits.Bits, m: *mut Mode, has_sign: bool) -> Ends {
+    var e: Ends = collect(b, m)
+    let mask: i32 = (1 << (*m).bits) - 1
+    var i: usize = 3
+    while (*m).is_relative && i < 12 {
+        e.c[i] = (e.c[i % 3] + extended(e.c[i], (*m).steps[i % 3])) & mask
+        i = i + 1
+    }
+    i = 0
+    while i < 12 {
+        if has_sign { e.c[i] = whole_signed(extended(e.c[i], (*m).bits), (*m).bits) } else { e.c[i] = whole_unsigned(e.c[i], (*m).bits) }
+        i = i + 1
+    }
+    return e
+}
+
+// the largest float comes out of the largest number
+fn to_float(x: i32, has_sign: bool) -> u32 {
+    if !has_sign { return (x * 31 / 64) as u32 }
+    if x < 0 { return (-x * 31 / 32) as u32 | 0x8000 }
+    return (x * 31 / 32) as u32
+}
+
+fn number_of(b: *mut bits.Bits) -> u32 {
+    let low: u32 = bits.take(b, 2)
+    if low < SHORT { return low }
+    return SHORT + ((low & 1) | (bits.take(b, 3) << 1))
+}
+
+fn black(out: u64) {
+    var i: usize = 0
+    while i < PIXELS as usize {
+        rt.st64(out, i, (ONE as u64) << 48)
+        i = i + 1
+    }
+}
+
+// 16 bytes -> 16 pixels of four 16 bit floats. A layout that does not exist is black.
+fn block(at: u64, out: u64, has_sign: bool) {
+    var b: bits.Bits = bits.load(at)
+    let m: *mut Mode = &MODE[number_of(&b) as usize]
+    if (*m).subsets == 0 {
+        black(out)
+        return
+    }
+    var e: Ends = ends_of(&b, m, has_sign)
+    var shape: u32 = 0
+    if (*m).subsets == 2 { shape = bits.take(&b, SHAPE_BITS) }
+    var i: u32 = 0
+    while i < PIXELS {
+        let index: u32 = bits.take(&b, (*m).index - subsets.is_anchor((*m).subsets, shape, i) as u32)
+        let line: usize = subsets.subset_of((*m).subsets, shape, i) as usize * 6
+        var k: usize = 0
+        while k < 3 {
+            let x: i32 = bc7.mixed(e.c[line + k], e.c[line + 3 + k], index, (*m).index)
+            rt.st16(out, i as usize * 4 + k, to_float(x, has_sign) as u16)
+            k = k + 1
+        }
+        rt.st16(out, i as usize * 4 + 3, ONE as u16)
+        i = i + 1
+    }
+}

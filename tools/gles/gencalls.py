@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Writes lib/gles/calls.fi, the functions an application calls, and lib/egl/find.fi, which finds them by name.
 
-    gencalls.py ROOT [INCLUDE]     exit 1 when a function of OpenGL ES 3.1 is missing or takes other parameters than the header says
+    gencalls.py ROOT [INCLUDE]     exit 1 when a function of OpenGL ES 3.1 is missing or one of 3.2 takes other parameters than the header says
 
 Every function of lib/gles whose first parameter is the context answers the call of the same name: bind_buffer -> glBindBuffer.
 """
@@ -14,7 +14,7 @@ EXTRA = {"glMapBufferOES": "map_buffer_oes", "glEGLImageTargetTexture2DOES": "im
 DECLARED = re.compile(r"GL_APICALL\s+(.*?)\s*GL_APIENTRY\s+(gl\w+)\s*\((.*?)\);", re.S)
 OURS = re.compile(r"^fn (\w+)\(c: \*mut context\.Context(?:, )?(.*?)\)(?: -> ([\w.*\s]+?))? \{", re.M)
 C_TYPES = {"GLenum": "u32", "GLuint": "u32", "GLbitfield": "u32", "GLint": "i32", "GLsizei": "i32", "GLfloat": "f32", "GLboolean": "bool",
-           "GLintptr": "i64", "GLsizeiptr": "i64", "GLuint64": "u64", "GLsync": "u64", "void": ""}
+           "GLintptr": "i64", "GLsizeiptr": "i64", "GLuint64": "u64", "GLsync": "u64", "GLDEBUGPROC": "u64", "void": ""}
 SAME_SIZE = [{"u32", "i32"}, {"u64", "i64"}]
 
 
@@ -22,8 +22,8 @@ def firn_type(c_type):
     return "u64" if "*" in c_type else C_TYPES[c_type.replace("const", "").split()[0]]
 
 
-def header_calls(include):
-    text = (include / "GLES3/gl31.h").read_text()
+def header_calls(include, version):
+    text = (include / f"GLES3/gl{version}.h").read_text()
     calls = {}
     for result, name, parameters in DECLARED.findall(text):
         types = [] if parameters.strip() == "void" else [re.sub(r"\w+$", "", p.strip()) for p in parameters.split(",")]
@@ -101,9 +101,13 @@ def find_file(root, chosen, aliases):
 def main():
     root = pathlib.Path(sys.argv[1])
     include = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "/usr/include")
-    ours, wrong, chosen = own_functions(root), [], {}
-    for call, (types, result) in header_calls(include).items():
+    ours, wrong, missing, chosen = own_functions(root), [], [], {}
+    needed = header_calls(include, 31)
+    for call, (types, result) in header_calls(include, 32).items():
         candidates = [f for f in ours.get(call[2:].lower().replace("_", ""), []) if len(f[2]) == len(types)]
+        if not candidates and call not in needed:
+            missing.append(call)
+            continue
         if len(candidates) != 1:
             wrong.append(f"{call}: {len(candidates)} functions fit")
             continue
@@ -118,6 +122,8 @@ def main():
     (root / "lib/gles/calls.fi").write_text(calls_file(chosen))
     (root / "lib/egl/find.fi").write_text(find_file(root, chosen, aliases))
     print(len(chosen), "functions,", len(aliases), "of them also by the name of an extension")
+    if missing:
+        print("not there yet:", " ".join(missing))
     if wrong:
         sys.exit("\n".join(wrong))
 

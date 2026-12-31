@@ -2,6 +2,7 @@
 // lib/gles/texture.fi -- texture objects: which one is bound, and what a shader sees of it. The levels may come one by one and in any size;
 // before a draw those that fit together are brought into one picture.
 import vulkan.vkimage
+import gles.buffer
 import gles.context
 import gles.formats
 import gles.gl
@@ -9,9 +10,12 @@ import gles.gpu
 import gles.object
 import gles.picture
 
-export { is_face, faces_of, index_of, kind_at, face_of, bound, hold, let_go, texture_new, changed, chain, size_at, slices_of, settle, home_new, is_volume, view_kind }
+export { is_face, faces_of, index_of, kind_at, face_of, bound, hold, let_go, texture_new, changed, chain, size_at, slices_of, settle, home_new, is_volume, view_of, view_kind, has_samples, has_layers, has_levels, has_parameters }
 
-static KIND: [u32; 6] = [gl.TEXTURE_2D, gl.TEXTURE_CUBE_MAP, gl.TEXTURE_3D, gl.TEXTURE_2D_ARRAY, gl.TEXTURE_EXTERNAL_OES, gl.TEXTURE_2D_MULTISAMPLE] // by place in Unit.bound
+// by place in Unit.bound
+static KIND: [u32; 9] = [
+    gl.TEXTURE_2D, gl.TEXTURE_CUBE_MAP, gl.TEXTURE_3D, gl.TEXTURE_2D_ARRAY, gl.TEXTURE_EXTERNAL_OES, gl.TEXTURE_2D_MULTISAMPLE, gl.TEXTURE_CUBE_MAP_ARRAY, gl.TEXTURE_2D_MULTISAMPLE_ARRAY, gl.TEXTURE_BUFFER,
+]
 
 // KINDS = none
 fn index_of(target: u32) -> usize {
@@ -21,6 +25,16 @@ fn index_of(target: u32) -> usize {
 }
 
 fn kind_at(index: usize) -> u32 { return KIND[index] }
+
+fn has_samples(kind: u32) -> bool { return kind == gl.TEXTURE_2D_MULTISAMPLE || kind == gl.TEXTURE_2D_MULTISAMPLE_ARRAY }
+
+// is one of its pictures chosen by a third number
+fn has_layers(kind: u32) -> bool { return kind == gl.TEXTURE_3D || kind == gl.TEXTURE_2D_ARRAY || kind == gl.TEXTURE_CUBE_MAP_ARRAY || kind == gl.TEXTURE_2D_MULTISAMPLE_ARRAY }
+
+// can the application define smaller levels
+fn has_levels(kind: u32) -> bool { return has_parameters(kind) && kind != gl.TEXTURE_EXTERNAL_OES && !has_samples(kind) }
+
+fn has_parameters(kind: u32) -> bool { return index_of(kind) != context.KINDS && kind != gl.TEXTURE_BUFFER }
 
 // targets for the six faces of a cube -> the cube; faces: 0..5, 0 for everything else
 fn is_face(target: u32) -> bool { return target >= gl.TEXTURE_CUBE_MAP_POSITIVE_X && target <= gl.TEXTURE_CUBE_MAP_NEGATIVE_Z }
@@ -76,7 +90,9 @@ fn let_go(t: *mut object.Texture) {
         picture.let_go((*t).level[i].picture)
         i = i + 1
     }
-    gpu.bury_view((*t).view, gpu.now())
+    drop_views(t)
+    gpu.bury_row((*t).texels.row.view, gpu.now())
+    buffer.let_go((*t).texels.span.buffer)
     object.texture_free(t)
 }
 
@@ -210,6 +226,8 @@ fn view_kind(t: *mut object.Texture) -> u32 {
         gl.TEXTURE_CUBE_MAP => { return picture.KIND_CUBE }
         gl.TEXTURE_3D => { return picture.KIND_3D }
         gl.TEXTURE_2D_ARRAY => { return picture.KIND_ARRAY }
+        gl.TEXTURE_2D_MULTISAMPLE_ARRAY => { return picture.KIND_ARRAY }
+        gl.TEXTURE_CUBE_MAP_ARRAY => { return picture.KIND_CUBE_ARRAY }
         _ => { return picture.KIND_2D }
     }
 }
@@ -258,6 +276,16 @@ fn slices_seen(t: *mut object.Texture, first: *mut object.Level) -> u32 {
     return slices_of(t, (*first).d)
 }
 
+// with the format given, after examine() has looked at the levels
+fn view_new(t: *mut object.Texture, stored: u32) -> u64 {
+    let base: u32 = base_of(t)
+    let first: *mut object.Level = object.level_of(t, 0, base)
+    var levels: u32 = 1
+    if (*t).has_chain { levels = last_of(t, base) - base + 1 }
+    var order: [u32; 4] = swizzle_of(t, (*first).format)
+    return picture.view_as((*first).picture, stored, view_kind(t), aspect_seen(t, stored), &order, (*first).at, levels, (*first).slice, slices_seen(t, first))
+}
+
 fn examine(t: *mut object.Texture) {
     (*t).is_complete = false
     (*t).has_chain = false
@@ -275,16 +303,31 @@ fn examine(t: *mut object.Texture) {
     }
     if !(*t).has_chain { last = base }
     if !is_together(t, base, last) && !gather(t, base, last) { return }
-    var order: [u32; 4] = swizzle_of(t, (*first).format)
-    (*t).view = picture.view_new((*first).picture, view_kind(t), aspect_seen(t, (*(*first).picture).stored), &order, (*first).at, last - base + 1, (*first).slice, slices_seen(t, first))
+    (*t).view = view_new(t, (*(*first).picture).stored)
     (*t).is_complete = (*t).view != 0
+}
+
+fn drop_views(t: *mut object.Texture) {
+    gpu.bury_view((*t).view, gpu.now())
+    gpu.bury_view((*t).plain_view, gpu.now())
+    (*t).view = 0
+    (*t).plain_view = 0
 }
 
 // Brings view, is_complete and has_chain up to date.
 fn settle(t: *mut object.Texture) {
     if (*t).view_number == (*t).number { return }
-    gpu.bury_view((*t).view, gpu.now())
-    (*t).view = 0
+    drop_views(t)
     examine(t)
     (*t).view_number = (*t).number
+}
+
+// Of a settled texture. decodes: numbers of sRGB arrive as linear ones
+fn view_of(t: *mut object.Texture, decodes: bool) -> u64 {
+    if decodes || (*t).view == 0 { return (*t).view }
+    let stored: u32 = (*(*object.level_of(t, 0, base_of(t))).picture).stored
+    let plain: u32 = formats.without_curve(stored)
+    if plain == stored { return (*t).view }
+    if (*t).plain_view == 0 { (*t).plain_view = view_new(t, plain) }
+    return (*t).plain_view
 }

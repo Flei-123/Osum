@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/unpack/bc.fi -- BC1 to BC5 (S3TC and RGTC): 4x4 pixels from two colors or numbers and the way between them.
+import std.rt
+
+export { color_block, sharp_alpha, smooth_alpha, number_block }
+
+const PIXELS: usize = 16
+const SOLID: u32 = 0xFF000000
+
+fn wide(c: u32) -> [u32; 3] { return [((c >> 11) << 3) | (c >> 13), (((c >> 5) & 63) << 2) | ((c >> 9) & 3), ((c & 31) << 3) | ((c >> 2) & 7)] }
+
+// a and b mixed as na : nb
+fn mix(a: *mut [u32; 3], b: *mut [u32; 3], na: u32, nb: u32) -> u32 {
+    var word: u32 = SOLID
+    var k: usize = 0
+    while k < 3 {
+        word = word | ((((*a)[k] * na + (*b)[k] * nb) / (na + nb)) << (k as u32 * 8))
+        k = k + 1
+    }
+    return word
+}
+
+// 8 bytes -> 16 words of RGBA8. can_have_holes: the order of the two colors tells whether the last choice is transparent black
+fn color_block(at: u64, out: u64, can_have_holes: bool) {
+    let first: u32 = rt.ld16(at, 0) as u32
+    let second: u32 = rt.ld16(at, 1) as u32
+    var a: [u32; 3] = wide(first)
+    var b: [u32; 3] = wide(second)
+    var palette: [u32; 4] = [mix(&a, &b, 1, 0), mix(&a, &b, 0, 1), mix(&a, &b, 2, 1), mix(&a, &b, 1, 2)]
+    if can_have_holes && first <= second {
+        palette[2] = mix(&a, &b, 1, 1)
+        palette[3] = 0
+    }
+    let choices: u32 = rt.ld32(at, 1)
+    var i: usize = 0
+    while i < PIXELS {
+        rt.st32(out, i, palette[((choices >> (i as u32 * 2)) & 3) as usize])
+        i = i + 1
+    }
+}
+
+fn put_alpha(out: u64, i: usize, a: u32) { rt.st32(out, i, (rt.ld32(out, i) & 0xFFFFFF) | (a << 24)) }
+
+// four bits for every pixel
+fn sharp_alpha(at: u64, out: u64) {
+    var i: usize = 0
+    while i < PIXELS {
+        put_alpha(out, i, ((rt.ld64(at, 0) >> (i as u64 * 4)) & 15) as u32 * 17)
+        i = i + 1
+    }
+}
+
+const STEPS: i32 = 7
+const FEW_STEPS: i32 = 5 // when there are two choices for the lowest and the highest number
+
+struct Mix { value: i32, over: i32 } // value / over
+
+// choice k of a block of numbers between a and b
+fn mixed(a: i32, b: i32, k: i32, lowest: i32, highest: i32) -> Mix {
+    var steps: i32 = STEPS
+    if a <= b { steps = FEW_STEPS }
+    if k == 0 { return Mix { value: a, over: 1 } }
+    if k == 1 { return Mix { value: b, over: 1 } }
+    if k == steps + 1 { return Mix { value: lowest, over: 1 } }
+    if k == steps + 2 { return Mix { value: highest, over: 1 } }
+    return Mix { value: a * (steps + 1 - k) + b * (k - 1), over: steps }
+}
+
+fn choice(at: u64, i: usize) -> i32 { return ((rt.ld64(at, 0) >> (16 + i as u64 * 3)) & 7) as i32 }
+
+fn smooth_alpha(at: u64, out: u64) {
+    var i: usize = 0
+    while i < PIXELS {
+        let m: Mix = mixed(rt.ld8(at, 0) as i32, rt.ld8(at, 1) as i32, choice(at, i), 0, 255)
+        put_alpha(out, i, (m.value / m.over) as u32)
+        i = i + 1
+    }
+}
+
+fn signed(x: u32) -> i32 {
+    let v: i32 = (x << 24) as% i32 >> 24
+    if v == -128 { return -127 }
+    return v
+}
+
+// 8 bytes -> 16 numbers of 16 bits, the half `half` of words that have two. More bits than the block has: the steps between do not fit into eight.
+fn number_block(at: u64, out: u64, words: usize, half: usize, has_sign: bool) {
+    var i: usize = 0
+    while i < PIXELS {
+        var bits: u32 = 0
+        if has_sign {
+            let m: Mix = mixed(signed(rt.ld8(at, 0) as u32), signed(rt.ld8(at, 1) as u32), choice(at, i), -127, 127)
+            bits = (m.value * 32767 / (m.over * 127)) as% u32 & 0xFFFF
+        } else {
+            let m: Mix = mixed(rt.ld8(at, 0) as i32, rt.ld8(at, 1) as i32, choice(at, i), 0, 255)
+            bits = (m.value * 257 / m.over) as u32
+        }
+        rt.st16(out, i * words + half, bits as u16)
+        i = i + 1
+    }
+}

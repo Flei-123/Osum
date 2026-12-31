@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/unpack/unpack.fi -- blocks of compressed pixels -> single pixels, for everybody who cannot leave that to the hardware.
+import std.rt
+import gpu.pixel.format
+import gpu.pixel.unpack.astc
+import gpu.pixel.unpack.bc
+import gpu.pixel.unpack.bc6
+import gpu.pixel.unpack.bc7
+import gpu.pixel.unpack.etc2
+
+export { Rows, plain_format, rectangle }
+
+const R16_UNORM: u32 = 70
+const RG16_UNORM: u32 = 77
+const RGBA16_UNORM: u32 = 91
+const TO_CURVE: u32 = 6
+
+// families of formats in blocks, two numbers each, see format.fi
+const BC1: u32 = 0
+const BC1_ALPHA: u32 = 1
+const BC2: u32 = 2
+const BC3: u32 = 3
+const BC4: u32 = 4
+const BC5: u32 = 5
+const BC6: u32 = 6
+const BC7: u32 = 7
+const ETC2: u32 = 8
+const ETC2_ONE_BIT: u32 = 9
+const ETC2_ALPHA: u32 = 10
+const EAC: u32 = 11
+const EAC_TWO: u32 = 12
+const ASTC: u32 = 13
+
+const FIRST: u32 = 131
+const SOLID: u32 = 0xFF000000
+const PIXELS: usize = 16
+
+fn family_of(number: u32) -> u32 {
+    if format.is_astc(number) { return ASTC }
+    return (number - FIRST) / 2
+}
+
+// the format of the single pixels: it holds everything the blocks can say
+fn plain_format(number: u32) -> u32 {
+    let second: u32 = (number - FIRST) & 1
+    match family_of(number) {
+        BC4 => { return R16_UNORM + second }
+        EAC => { return R16_UNORM + second }
+        BC5 => { return RG16_UNORM + second }
+        EAC_TWO => { return RG16_UNORM + second }
+        BC6 => { return format.RGBA16_SFLOAT }
+        ASTC => { if second == 0 { return RGBA16_UNORM } }
+        _ => {}
+    }
+    return format.RGBA8_UNORM + TO_CURVE * second
+}
+
+fn make_solid(out: u64) {
+    var i: usize = 0
+    while i < PIXELS {
+        rt.st32(out, i, rt.ld32(out, i) | SOLID)
+        i = i + 1
+    }
+}
+
+fn eac(at: u64, out: u64, words: usize, half: usize, has_sign: bool) {
+    var x: [u32; 16] = [0; 16]
+    etc2.wide_block(at, &x, has_sign)
+    var i: usize = 0
+    while i < PIXELS {
+        rt.st16(out, i * words + half, x[i] as u16)
+        i = i + 1
+    }
+}
+
+fn block(number: u32, at: u64, out: u64) {
+    let second: bool = (number - FIRST) & 1 != 0
+    match family_of(number) {
+        BC1 => {
+            bc.color_block(at, out, true)
+            make_solid(out)
+        }
+        BC1_ALPHA => { bc.color_block(at, out, true) }
+        BC2 => {
+            bc.color_block(at + 8, out, false)
+            bc.sharp_alpha(at, out)
+        }
+        BC3 => {
+            bc.color_block(at + 8, out, false)
+            bc.smooth_alpha(at, out)
+        }
+        BC4 => { bc.number_block(at, out, 1, 0, second) }
+        BC5 => {
+            bc.number_block(at, out, 2, 0, second)
+            bc.number_block(at + 8, out, 2, 1, second)
+        }
+        BC6 => { bc6.block(at, out, second) }
+        BC7 => { bc7.block(at, out) }
+        ETC2 => { etc2.color_block(at, out as *mut [u32; 16], false) }
+        ETC2_ONE_BIT => { etc2.color_block(at, out as *mut [u32; 16], true) }
+        ETC2_ALPHA => {
+            etc2.color_block(at + 8, out as *mut [u32; 16], false)
+            etc2.alpha_block(at, out as *mut [u32; 16])
+        }
+        EAC => { eac(at, out, 1, 0, second) }
+        EAC_TWO => {
+            eac(at, out, 2, 0, second)
+            eac(at + 8, out, 2, 1, second)
+        }
+        _ => { astc.block(at, out, format.pixels_across(number), format.pixels_down(number), second) }
+    }
+}
+
+struct Rows { at: u64, pitch: u64 }
+
+// the part of a block that lies inside of a picture that is w x h pixels large from there on
+fn put(pixels: u64, across: u32, down: u32, bytes: u32, to: u64, pitch: u64, w: u32, h: u32) {
+    var width: u32 = across
+    if w < width { width = w }
+    var y: u32 = 0
+    while y < down && y < h {
+        rt.mem_copy(to + y as u64 * pitch, pixels + (y * across * bytes) as u64, (width * bytes) as usize)
+        y = y + 1
+    }
+}
+
+// w x h pixels in the format `number` from rows of blocks into rows of plain_format(number)
+fn rectangle(number: u32, from: Rows, to: Rows, w: u32, h: u32) {
+    let across: u32 = format.pixels_across(number)
+    let down: u32 = format.pixels_down(number)
+    let bytes: u32 = format.of(plain_format(number)).bytes
+    let each: u64 = format.of(number).bytes as u64
+    var pixels: [u32; 288] = [0; 288] // 12 x 12 of 8 bytes
+    let out: u64 = (&pixels[0]) as u64
+    var y: u32 = 0
+    while y < h {
+        var at: u64 = from.at + (y / down) as u64 * from.pitch
+        var x: u32 = 0
+        while x < w {
+            block(number, at, out)
+            put(out, across, down, bytes, to.at + y as u64 * to.pitch + (x * bytes) as u64, to.pitch, w - x, h - y)
+            at = at + each
+            x = x + across
+        }
+        y = y + down
+    }
+}

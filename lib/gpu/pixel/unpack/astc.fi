@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/unpack/astc.fi -- ASTC with low range: 4x4 to 12x12 pixels in 16 bytes. A block says itself how it divides its bits: a grid of
+// weights from its end on, colors from its start on.
+import std.rt
+import gpu.pixel.unpack.bits
+import gpu.pixel.unpack.sequence
+import gpu.pixel.unpack.lines
+
+export { block }
+
+const FEW_PIXELS: u32 = 31 // blocks with less have shapes of twice the size
+const MOST_WEIGHTS: u32 = 64
+const LEAST_WEIGHT_BITS: u32 = 24
+const MOST_WEIGHT_BITS: u32 = 96
+const MOST_NUMBERS: u32 = 18 // of all colors
+const MOST_PARTS: u32 = 4
+const FULL: u32 = 64 // the largest weight
+
+const ONE_COLOR: u32 = 0x1FC
+const HIGH_RANGE: u32 = 0x200
+
+struct Grid { across: u32, down: u32, planes: u32, range: u32 } // across = 0: there is no such block
+
+struct Block {
+    grid: Grid,
+    parts: u32,
+    shape: u32,
+    mode: [u32; 4], // of the colors of each part
+    extra_bits: u32, // of these modes, in front of the weights
+    colors_at: u32,
+    weight_bits: u32,
+    second: u32, // component of the second plane
+    line: [lines.Line; 4],
+}
+
+// ---- layout
+
+fn no_grid() -> Grid { return Grid { across: 0, down: 0, planes: 1, range: 0 } }
+
+fn common_grid(b: *mut bits.Bits, across: u32, down: u32, r: u32) -> Grid {
+    return Grid { across: across, down: down, planes: 1 + bits.field(b, 10, 1), range: r - 2 + 6 * bits.field(b, 9, 1) }
+}
+
+// the lower two bits are not both zero
+fn small_grid(b: *mut bits.Bits) -> Grid {
+    let r: u32 = (bits.field(b, 0, 2) << 1) | bits.field(b, 4, 1)
+    let x: u32 = bits.field(b, 5, 2)
+    let y: u32 = bits.field(b, 7, 2)
+    match bits.field(b, 2, 2) {
+        0 => { return common_grid(b, y + 4, x + 2, r) }
+        1 => { return common_grid(b, y + 8, x + 2, r) }
+        2 => { return common_grid(b, x + 2, y + 8, r) }
+        _ => {
+            if y < 2 { return common_grid(b, x + 2, y + 6, r) }
+            return common_grid(b, y, x + 2, r)
+        }
+    }
+}
+
+fn large_grid(b: *mut bits.Bits) -> Grid {
+    if bits.field(b, 0, 4) == 0 || bits.field(b, 6, 3) == 7 { return no_grid() }
+    let r: u32 = (bits.field(b, 2, 2) << 1) | bits.field(b, 4, 1)
+    let x: u32 = bits.field(b, 5, 2)
+    match bits.field(b, 7, 2) {
+        0 => { return common_grid(b, 12, x + 2, r) }
+        1 => { return common_grid(b, x + 2, 12, r) }
+        2 => { return Grid { across: x + 6, down: bits.field(b, 9, 2) + 6, planes: 1, range: r - 2 } }
+        _ => {
+            if x == 0 { return common_grid(b, 6, 10, r) }
+            return common_grid(b, 10, 6, r)
+        }
+    }
+}
+
+fn weights_of(g: *mut Grid) -> u32 { return (*g).across * (*g).down * (*g).planes }
+
+// Parts with different modes: a class for all, one more for some, and two bits each that lie partly in front of the weights.
+fn mixed_modes(b: *mut bits.Bits, k: *mut Block, first: u32) {
+    let n: u32 = (*k).parts
+    (*k).extra_bits = 3 * n - 4
+    let near: u32 = bits.field(b, 25 + n, 4 - n)
+    let far: u32 = bits.field(b, 128 - (*k).weight_bits - (*k).extra_bits, (*k).extra_bits)
+    let low: u32 = near | (far << (4 - n))
+    var i: u32 = 0
+    while i < n {
+        (*k).mode[i as usize] = ((first - 1 + bits.field(b, 25 + i, 1)) << 2) | ((low >> (2 * i)) & 3)
+        i = i + 1
+    }
+}
+
+fn read_modes(b: *mut bits.Bits, k: *mut Block) {
+    if (*k).parts == 1 {
+        (*k).mode[0] = bits.field(b, 13, 4)
+        (*k).colors_at = 17
+        return
+    }
+    (*k).shape = bits.field(b, 13, 10)
+    (*k).colors_at = 29
+    if bits.field(b, 23, 2) != 0 {
+        mixed_modes(b, k, bits.field(b, 23, 2))
+        return
+    }
+    var i: usize = 0
+    while i < (*k).parts as usize {
+        (*k).mode[i] = bits.field(b, 25, 4)
+        i = i + 1
+    }
+}
+
+fn numbers_of(k: *mut Block) -> u32 {
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < (*k).parts {
+        n = n + lines.numbers_of((*k).mode[i as usize])
+        i = i + 1
+    }
+    return n
+}
+
+// The colors get the finest range that fits between the layout and the weights. false = none does
+fn read_lines(b: *mut bits.Bits, k: *mut Block) -> bool {
+    let n: u32 = numbers_of(k)
+    let used: u32 = (*k).colors_at + (*k).extra_bits + 2 * ((*k).grid.planes - 1) + (*k).weight_bits
+    if n > MOST_NUMBERS || used > 128 || 128 - used < (13 * n + 4) / 5 { return false }
+    var i: u32 = sequence.RANGES - 1
+    while sequence.length(sequence.range(i), n) > 128 - used { i = i - 1 }
+    let r: sequence.Range = sequence.range(i)
+    (*b).at = (*k).colors_at
+    let all: sequence.Numbers = sequence.read(b, r, n)
+    var at: u32 = 0
+    var part: u32 = 0
+    while part < (*k).parts {
+        var v: [u32; 8] = [0; 8]
+        var j: u32 = 0
+        while j < lines.numbers_of((*k).mode[part as usize]) {
+            v[j as usize] = sequence.color(r, all.x[at as usize])
+            at = at + 1
+            j = j + 1
+        }
+        (*k).line[part as usize] = lines.line((*k).mode[part as usize], &v)
+        part = part + 1
+    }
+    return true
+}
+
+// false = no block has these bits
+fn read_block(b: *mut bits.Bits, k: *mut Block, across: u32, down: u32) -> bool {
+    if bits.field(b, 0, 2) != 0 { (*k).grid = small_grid(b) } else { (*k).grid = large_grid(b) }
+    let n: u32 = weights_of(&(*k).grid)
+    if n == 0 || (*k).grid.across > across || (*k).grid.down > down || n > MOST_WEIGHTS { return false }
+    (*k).weight_bits = sequence.length(sequence.range((*k).grid.range), n)
+    if (*k).weight_bits < LEAST_WEIGHT_BITS || (*k).weight_bits > MOST_WEIGHT_BITS { return false }
+    (*k).parts = bits.field(b, 11, 2) + 1
+    if (*k).grid.planes == 2 && (*k).parts == MOST_PARTS { return false }
+    read_modes(b, k)
+    if !read_lines(b, k) { return false }
+    (*k).second = bits.field(b, 128 - (*k).weight_bits - (*k).extra_bits - 2, 2)
+    return true
+}
+
+// ---- weights
+
+struct Weights { x: [u32; 80] }
+
+fn read_weights(b: *mut bits.Bits, g: *mut Grid) -> Weights {
+    var from_end: bits.Bits = bits.reversed(b)
+    let r: sequence.Range = sequence.range((*g).range)
+    let n: u32 = weights_of(g)
+    let all: sequence.Numbers = sequence.read(&from_end, r, n)
+    var w: Weights = Weights { x: [0; 80] }
+    var i: usize = 0
+    while i < n as usize {
+        w.x[i] = sequence.weight(r, all.x[i])
+        i = i + 1
+    }
+    return w
+}
+
+// where a pixel lies on the grid: in sixteenths of the distance between two weights
+fn on_grid(at: u32, pixels: u32, weights: u32) -> u32 { return ((1024 + pixels / 2) / (pixels - 1) * at * (weights - 1) + 32) >> 6 }
+
+struct Spot { first: u32, share: [u32; 4] } // the weight at the upper left, and the shares of it, its right and its lower neighbours
+
+fn spot(g: *mut Grid, x: u32, y: u32) -> Spot {
+    let fx: u32 = x & 15
+    let fy: u32 = y & 15
+    let both: u32 = (fx * fy + 8) >> 4
+    return Spot { first: (y >> 4) * (*g).across + (x >> 4), share: [16 - fx - fy + both, fx - both, fy - both, both] }
+}
+
+fn weight(w: *mut Weights, g: *mut Grid, s: *mut Spot, plane: u32) -> u32 {
+    let around: [u32; 4] = [0, 1, (*g).across, (*g).across + 1]
+    var sum: u32 = 8
+    var k: usize = 0
+    while k < 4 {
+        if (*s).share[k] != 0 { sum = sum + (*w).x[(((*s).first + around[k]) * (*g).planes + plane) as usize] * (*s).share[k] }
+        k = k + 1
+    }
+    return sum >> 4
+}
+
+// ---- parts
+
+fn scrambled(seed: u32) -> u32 {
+    var p: u32 = seed ^ (seed >> 15)
+    p = p *% 0xEEDE0891 // (2^4 + 1) * (2^7 + 1) * (1 - 2^17)
+    p = p ^ (p >> 5)
+    p = p +% (p << 16)
+    p = p ^ (p >> 7)
+    p = p ^ (p >> 3)
+    p = p ^ (p << 6)
+    return p ^ (p >> 17)
+}
+
+fn square(x: u32) -> u32 { return (x & 15) * (x & 15) }
+
+// which of the parts a pixel belongs to: the one whose slope is the highest there
+fn part_of(shape: u32, parts: u32, x: u32, y: u32) -> u32 {
+    let seed: u32 = shape + (parts - 1) * 1024
+    let r: u32 = scrambled(seed)
+    var even: u32 = 5
+    var odd: u32 = 5
+    if parts == 3 { even = 6 }
+    if seed & 2 != 0 { odd = 4 }
+    if seed & 1 != 0 {
+        let swap: u32 = even
+        even = odd
+        odd = swap
+    }
+    var best: u32 = 0
+    var highest: u32 = 0
+    var k: u32 = 0
+    while k < parts {
+        let slope: u32 = (square(r >> (8 * k)) >> even) * x + (square(r >> (8 * k + 4)) >> odd) * y + (r >> (14 - 4 * k))
+        if k == 0 || slope & 63 > highest {
+            highest = slope & 63
+            best = k
+        }
+        k = k + 1
+    }
+    return best
+}
+
+// ---- pixels
+
+// four numbers of 16 bits; is_curved: sRGB counts only 8 of them, and rounds in a way of its own
+fn color(l: *mut lines.Line, w: *mut [u32; 4], is_curved: bool) -> [u32; 4] {
+    var c: [u32; 4] = [0; 4]
+    var k: usize = 0
+    while k < 4 {
+        var a: u32 = (*l).a[k] as u32 * 257
+        var b: u32 = (*l).b[k] as u32 * 257
+        if is_curved {
+            a = (((*l).a[k] as u32) << 8) | 128
+            b = (((*l).b[k] as u32) << 8) | 128
+        }
+        c[k] = (a * (FULL - (*w)[k]) + b * (*w)[k] + 32) >> 6
+        k = k + 1
+    }
+    return c
+}
+
+fn put(out: u64, i: usize, c: [u32; 4], is_curved: bool) {
+    if is_curved { rt.st32(out, i, (c[0] >> 8) | (c[1] & 0xFF00) | ((c[2] & 0xFF00) << 8) | ((c[3] & 0xFF00) << 16)) }
+    else {
+        rt.st32(out, i * 2, c[0] | (c[1] << 16))
+        rt.st32(out, i * 2 + 1, c[2] | (c[3] << 16))
+    }
+}
+
+fn fill(out: u64, pixels: u32, c: [u32; 4], is_curved: bool) {
+    var i: usize = 0
+    while i < pixels as usize {
+        put(out, i, c, is_curved)
+        i = i + 1
+    }
+}
+
+fn one_color(b: *mut bits.Bits, out: u64, pixels: u32, is_curved: bool) {
+    var c: [u32; 4] = [bits.field(b, 64, 16), bits.field(b, 80, 16), bits.field(b, 96, 16), bits.field(b, 112, 16)]
+    let left: u32 = bits.field(b, 12, 13)
+    let right: u32 = bits.field(b, 25, 13)
+    let top: u32 = bits.field(b, 38, 13)
+    let bottom: u32 = bits.field(b, 51, 13)
+    let everywhere: bool = left & right & top & bottom == 0x1FFF
+    if bits.field(b, 0, 10) & HIGH_RANGE != 0 || (!everywhere && (left >= right || top >= bottom)) { c = wrong() }
+    fill(out, pixels, c, is_curved)
+}
+
+fn wrong() -> [u32; 4] { return [0xFFFF, 0, 0xFFFF, 0xFFFF] } // the color of blocks that do not exist
+
+fn draw(k: *mut Block, w: *mut Weights, out: u64, across: u32, down: u32, is_curved: bool) {
+    let g: *mut Grid = &(*k).grid
+    let scale: u32 = 1 + (across * down < FEW_PIXELS) as u32
+    var y: u32 = 0
+    while y < down {
+        var x: u32 = 0
+        while x < across {
+            var s: Spot = spot(g, on_grid(x, across, (*g).across), on_grid(y, down, (*g).down))
+            let first: u32 = weight(w, g, &s, 0)
+            var each: [u32; 4] = [first, first, first, first]
+            if (*g).planes == 2 { each[(*k).second as usize] = weight(w, g, &s, 1) }
+            var part: u32 = 0
+            if (*k).parts != 1 { part = part_of((*k).shape, (*k).parts, x * scale, y * scale) }
+            put(out, (y * across + x) as usize, color(&(*k).line[part as usize], &each, is_curved), is_curved)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// 16 bytes -> across * down pixels, of RGBA8 for sRGB and else of four 16 bit numbers
+fn block(at: u64, out: u64, across: u32, down: u32, is_curved: bool) {
+    var b: bits.Bits = bits.load(at)
+    if bits.field(&b, 0, 9) == ONE_COLOR {
+        one_color(&b, out, across * down, is_curved)
+        return
+    }
+    let nothing: lines.Line = lines.Line { a: [0; 4], b: [0; 4] }
+    var k: Block = Block { grid: no_grid(), parts: 1, shape: 0, mode: [0; 4], extra_bits: 0, colors_at: 0, weight_bits: 0, second: 0, line: [nothing; 4] }
+    if !read_block(&b, &k, across, down) {
+        fill(out, across * down, wrong(), is_curved)
+        return
+    }
+    var w: Weights = read_weights(&b, &k.grid)
+    draw(&k, &w, out, across, down, is_curved)
+}

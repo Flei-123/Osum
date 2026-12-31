@@ -8,6 +8,7 @@ import gles.object
 import gles.opaque
 import gles.picture
 import gles.table
+import gles.texelbuffer
 import gles.texture
 
 export { bind_image_texture, view_of, let_go, forget_texture }
@@ -28,7 +29,9 @@ fn is_name(name: u32) -> bool {
 fn drop_view(u: *mut object.ImageUnit) {
     gpu.bury_view((*u).view, gpu.now())
     picture.let_go((*u).picture)
+    gpu.bury_row((*u).row.view, gpu.now())
     (*u).view = 0
+    (*u).row.view = 0
     (*u).picture = 0 as *mut object.Picture
 }
 
@@ -54,20 +57,22 @@ fn bind_image_texture(c: *mut context.Context, unit: u32, name: u32, level: i32,
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    if name != 0 && (*t).fixed_levels == 0 {
+    if name != 0 && (*t).fixed_levels == 0 && (*t).kind != gl.TEXTURE_BUFFER {
         context.fail(c, gl.INVALID_OPERATION)
         return
     }
     let u: *mut object.ImageUnit = &(*c).image[unit as usize]
     let_go(u)
-    *u = object.ImageUnit { texture: texture.hold(t), level: level as u32, is_layered: layered, layer: layer as u32, access: access, format: kind, view: 0, picture: 0 as *mut object.Picture }
+    *u = object.ImageUnit { texture: texture.hold(t), level: level as u32, is_layered: layered, layer: layer as u32, access: access, format: kind, view: 0, picture: 0 as *mut object.Picture, row: object.RowView { view: 0, at: 0, bytes: 0, stored: 0 } }
     context.touch(c, context.TEXTURES)
 }
+
+fn stored_of(u: *mut object.ImageUnit) -> u32 { return (*formats.at(formats.sized((*u).format, gl.UNSIGNED_BYTE))).stored }
 
 // of a cube the faces are the layers
 fn view_new(u: *mut object.ImageUnit, l: *mut object.Level, kind: u32) -> u64 {
     var order: [u32; 4] = [SAME; 4]
-    let stored: u32 = (*formats.at(formats.sized((*u).format, gl.UNSIGNED_BYTE))).stored
+    let stored: u32 = stored_of(u)
     let t: *mut object.Texture = (*u).texture
     if !(*u).is_layered { return picture.view_of_format((*l).picture, stored, picture.KIND_2D, &order, (*l).at, (*l).slice + (*u).layer, 1) }
     var slices: u32 = texture.slices_of(t, (*l).d)
@@ -81,13 +86,14 @@ fn is_there(u: *mut object.ImageUnit, l: *mut object.Level) -> bool {
     return (*u).layer < texture.slices_of(t, (*l).d)
 }
 
-// Handle for a shader that has declared an image of this type, 0 = there is nothing it could mean.
-fn view_of(c: *mut context.Context, unit: u32, kind: u32) -> u64 {
+// Handle for a shader that has declared an image of a type with this place (see opaque.fi), 0 = there is nothing it could mean.
+fn view_of(c: *mut context.Context, unit: u32, wanted: usize) -> u64 {
     let u: *mut object.ImageUnit = &(*c).image[unit as usize]
     let t: *mut object.Texture = (*u).texture
-    if t as u64 == 0 || (*u).level >= (*t).fixed_levels { return 0 }
+    if t as u64 == 0 || (wanted == opaque.BUFFER) != ((*t).kind == gl.TEXTURE_BUFFER) { return 0 }
+    if wanted == opaque.BUFFER { return texelbuffer.view_of(&(*t).texels, &(*u).row, stored_of(u)) }
+    if (*u).level >= (*t).fixed_levels { return 0 }
     let l: *mut object.Level = object.level_of(t, 0, (*u).level)
-    let wanted: usize = opaque.place_of(kind)
     if (*u).is_layered && texture.kind_at(wanted) != (*t).kind || !(*u).is_layered && wanted != 0 || !is_there(u, l) { return 0 }
     if (*u).view != 0 && (*u).picture == (*l).picture { return (*u).view }
     drop_view(u)
