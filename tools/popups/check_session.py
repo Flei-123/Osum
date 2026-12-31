@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""check_session.py <audit outdir>: judge a run of tools/popups/session.txt (signed-in session) by serial lines."""
+import re
+import sys
+
+# window titles of popup windows and of the desktop's hidden menu host
+POPUP_TITLES = {"menu", "tooltip", "dskh"}
+
+
+def checks(serial):
+    buttons = set(re.findall(r"taskbar: btn i=\d+ id=(\d+) .* t=(.*)", serial))
+    switches = [int(n) for n in re.findall(r"wm: switcher open n=(\d+)", serial)]
+    stray = sorted(title.strip() for _, title in buttons if title.strip() in POPUP_TITLES)
+    before_apps = serial[:serial.find("popupdemo: rect")]
+    return [
+        ("the signed-in desktop opens its menu", "popup: geom" in before_apps),
+        ("a menu and a tooltip of a session program opened",
+         "popup: geom" in serial[len(before_apps):] and "tip: geom" in serial),
+        (f"the task bar never has a popup button {stray}", bool(serial) and not stray),
+        (f"Alt+Tab holds the two programs only, with menu, tooltip and one minimised {switches}",
+         len(switches) >= 3 and set(switches) == {2}),
+    ]
+
+
+def main():
+    try:
+        serial = open(f"{sys.argv[1]}/serial.txt", errors="replace").read()
+        results = checks(serial)
+    except (OSError, IndexError) as error:
+        results = [(f"evidence missing: {error}", False)]
+    for name, ok in results:
+        print(f"{'PASS' if ok else 'FAIL'}  session: {name}")
+
+
+if __name__ == "__main__":
+    main()

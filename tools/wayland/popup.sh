@@ -13,6 +13,8 @@
 #      window goes away
 #   3. per-pixel alpha, inside the parent and hanging over its edge: there the desktop must show, not black
 #      (counter-proof: BASE_WAYD=<older wayd> paints black)
+#   4. the popup is never a program window: with the task bar running, Alt+Tab and the bar hold the program windows only.
+#      wayd runs under the session user id (WAYD_UID, default 1000): a root wayd hides what a session user may not do
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -26,7 +28,8 @@ TMPD=${1:-$(mktemp -d)}
 [ -n "${1:-}" ] || trap 'rm -rf "$TMPD"' EXIT
 mkdir -p "$TMPD/bin"
 WLB=${WLBUILD:-/root/wl-build}
-PROGS="sh sleep echo cat ls wayd"
+PROGS="sh sleep echo cat ls wayd taskbar"
+WAYD_UID=${WAYD_UID:-1000}
 POPUP_X=40; POPUP_Y=50; POPUP_W=120; POPUP_H=80
 PARENT_W=300; EDGE_INSIDE=20; RING_CLEAR=6; RING_SHADE=4; CHILD_AT=28; PARENT_GREY=242; SHADE_EXPECT=121; TOLERANCE=2
 
@@ -62,8 +65,19 @@ else
     echo "WL-POPUP: $pass passed, $fail failed"; exit 1
 fi
 
+if musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none -o "$TMPD/asuid" \
+        tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/asuid.c 2>"$TMPD/asuid.txt"; then
+    ok "asuid: starts wayd under the session user id"
+else
+    bad "asuid does not build"; head -3 "$TMPD/asuid.txt" | sed 's/^/        /'
+    echo "WL-POPUP: $pass passed, $fail failed"; exit 1
+fi
+printf 'on\n' > "$TMPD/uitrace"
+
 cat > "$TMPD/g.sh" <<EOS
-wayd /tmp/wayland-0 2000000000 ${WAYD_TRACE:-} &
+taskbar &
+chmod 777 /tmp
+asuid $WAYD_UID /bin/wayd /tmp/wayland-0 2000000000 ${WAYD_TRACE:-} &
 sleep 2
 wlpop /tmp/wayland-0 240 P churn popup edge &
 sleep 5
@@ -71,9 +85,9 @@ echo ==W-READY==
 sleep 700
 echo ==FERTIG==
 EOS
-A=(build "$TMPD/disk.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
-   "/lib/sans.ttf=assets/osum-sans.ttf" /bin/ /t/ /tmp/ /var/ /var/log/ /etc/ /usr/ /usr/share/ /usr/share/wayd/
-   "/bin/wlpop=$TMPD/wlpop" "/t/g.sh=$TMPD/g.sh")
+A=(build "$TMPD/disk.img" 49152 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
+   "/lib/sans.ttf=assets/osum-sans.ttf" /bin/ /t/ /tmp/ /var/ /var/log/ /usr/ /usr/share/ /usr/share/wayd/
+   "/bin/wlpop=$TMPD/wlpop" "/bin/asuid=$TMPD/asuid" /etc/ "/etc/uitrace=$TMPD/uitrace" "/t/g.sh=$TMPD/g.sh")
 [ -f assets/osum-icons.ttf ] && A+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && A+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
 for p in $PROGS; do
@@ -163,6 +177,15 @@ read -r c_in c_corner c_left c_right c_below <<< "$px"
 [ "$c_in" = "224,0,0" ] && [ "$c_corner" = "224,0,0" ] && ok "the popup is on the screen (224,0,0) inside and in its corner" || bad "popup pixels inside: $c_in $c_corner"
 [ "$c_left" = "242,242,242" ] && [ "$c_right" = "242,242,242" ] && [ "$c_below" = "242,242,242" ] \
     && ok "COUNTER-PROOF: the parent shows around the popup (no smear)" || bad "pixels around the popup: $c_left $c_right $c_below"
+
+echo "== 4b. the popup is not a program window =="
+M=$(wc -l < "$TMPD/ser.txt")
+printf 'sendkey alt-tab\n' | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
+sleep 3
+SW=$(tail -n +$((M + 1)) "$TMPD/ser.txt" | grep -ao "wm: switcher open n=[0-9]*" | tail -1)
+[ "$SW" = "wm: switcher open n=2" ] && ok "Alt+Tab holds the two program windows only" || bad "Alt+Tab with the popup open: '$SW' (want n=2: demo window and wlpop)"
+BAR=$(grep -ao "taskbar: btn i=[0-9]*" "$TMPD/ser.txt" | sort -u | tr '\n' ' ')
+[ "$BAR" = "taskbar: btn i=0 taskbar: btn i=1 " ] && ok "the task bar has the two program buttons only" || bad "task bar buttons while the popup was up: '$BAR' (want i=0 and i=1)"
 
 M=$(L | wc -l)
 klick $((PX + 60)) $((PY + 40))

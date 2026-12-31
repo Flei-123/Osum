@@ -4,8 +4,8 @@
     drive.py <monitor-socket> <serial.txt> <ausgabeverzeichnis> <drehbuch>
     warte <secs> [reason]  sleep; from 3 s on say why time itself has to pass, otherwise wait for the event (warteauf / warteneu)
     settle <max secs>           wait until screen and serial line stand still, at most that long (guestwait.py)
-    mark <regex>               remember how often the regex is on the serial line now
-    warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `mark`
+    marke <regex>              remember how often the regex is on the serial line now
+    warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `marke`
     doppelauf <name>            dasselbe, zweimal
     layout us|de               keyboard layout of the guest for the following typed text (keymap.py)
     key <name>                sendkey
