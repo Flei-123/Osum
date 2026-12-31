@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/busybox sh
 export WINEPREFIX=${WINEPREFIX:-$HOME/.wine}
 export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-/tmp/wayland-0}
 template=${WINE_PREFIX_TEMPLATE:-/opt/pfx-template}

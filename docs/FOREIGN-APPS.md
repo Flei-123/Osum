@@ -25,7 +25,7 @@ file (.opk | .deb | .AppImage | .exe | .apk)
 | `.opk` | native, done | `opk install` | none or `deps=` |
 | `.deb` | stage 1 (host done) | `tools/foreignapps` (`fa_deb`) | `runtime-glibc-debian13` |
 | AppImage type 2 | stage 1 (host done) | `tools/foreignapps` (`fa_appimage`) | `runtime-glibc-debian13` |
-| `.exe` | stage 3 | PE detect, prefix per app | `runtime-wine` (Wine 11, `docs/WINE-FEASIBILITY.md`) |
+| `.exe` | stage 3 | PE detect, prefix per app | `wine` (Wine 11 store package, `docs/WINE-FEASIBILITY.md`) |
 | `.apk` (Android) | parked | none | needs an Android runtime, out of scope |
 
 Detection by magic: `!<arch>` = deb, ELF with `AI\x02` at byte 8 = AppImage type 2, `MZ` = PE.
@@ -67,7 +67,7 @@ stage 1). A group no runtime provides blocks the install: "dependency not provid
 | runtime | provides | state |
 |---|---|---|
 | `runtime-glibc-debian13` | libc6, glib, gtk3, pango, cairo, fonts, ... | available (built by `tools/foreignapps/runtime`, 105 pinned Debian 13 packages, about 85 MiB payload) |
-| `runtime-wine` | wine64 | planned |
+| `wine` | wine64 | planned (package builds, not published) |
 
 `needs=<runtime>` in `lx.app` makes `stored` stage that runtime's payload before the app's (`stage_needs`) and `lxapp start`
 refuse with `lx: runtime not installed: <name>` when its marker `/usr/share/lx/<name>.installed` is missing. An app with
@@ -111,7 +111,7 @@ for any app yet (S-010), so "same rules" includes that gap.
    `foreigninst` install dialog (fuiscene), "Install unknown apps" switch, a guest program that runs the conversion
    on the device (the converter is still Python on the host), AppImage QEMU gate, absolute symlinks in debs
    (`std.safefs` refuses them: the converter must rewrite them).
-3. `.exe` through `runtime-wine`.
+3. `.exe` through `wine`.
 
 ## 8. Electron apps (VSCodium)
 
