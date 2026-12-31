@@ -66,8 +66,27 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def plan(packages, apps):
-    closures = {app["name"]: [p for p in apkdb.closure(packages, [app["name"]]) if p not in EXCLUDED] for app in apps}
+def extra_apks(name, hooks=EXTRA_HOOKS):
+    """apks a package needs although apk knows no dependency on them: one name per line in <name>.apks."""
+    listing = os.path.join(hooks, name + ".apks")
+    if not os.path.isfile(listing):
+        return []
+    with open(listing, encoding="utf-8") as handle:
+        return [line.strip() for line in handle if line.strip() and not line.startswith("#")]
+
+
+def roots_of(packages, name, hooks=EXTRA_HOOKS):
+    extra = extra_apks(name, hooks)
+    # closure() skips unknown names, which would ship a package without them.
+    missing = [apk for apk in extra if apk not in packages]
+    if missing:
+        raise SystemExit("mkpkgs: %s needs %s, not installed in the root" % (name, ", ".join(missing)))
+    return [name] + extra
+
+
+def plan(packages, apps, hooks=EXTRA_HOOKS):
+    closures = {app["name"]: [p for p in apkdb.closure(packages, roots_of(packages, app["name"], hooks)) if p not in EXCLUDED]
+                for app in apps}
     users = {}
     for name, members in closures.items():
         for member in members:

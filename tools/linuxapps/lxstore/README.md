@@ -3,7 +3,8 @@
 Store packages of Linux desktop apps (`.opk` plus payload parts, installed by `lxapp`).
 
 - `mkpkgs.py`: musl apps from a prepared Alpine root, listed in `../store-apps.tsv`; holds the shared package format.
-  The package name is the apk name; files no apk carries come from an optional hook `../store-extra/<name>.sh`.
+  The package name is the apk name; files no apk carries come from an optional hook `../store-extra/<name>.sh`,
+  apks that are only loaded at run time (no apk dependency names them) from `../store-extra/<name>.apks`.
 - `mkdebpkgs.py`: glibc apps on top of `runtime-glibc-debian13`, listed in `../deb-apps.tsv`.
 - `debset.py`: pins and unpacks a Debian package set (`sets/<name>.tsv` and `.lock`).
 - `fetchapp.py`: hash-checked download of one upstream `.deb` of the registry.
