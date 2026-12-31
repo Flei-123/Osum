@@ -6,20 +6,20 @@ import vulkan.vkscene
 import vulkan.intel.engine
 import gles.gpu
 
-export { Stream, Place, stream_new, stream_free, take }
+export { Stream, Place, stream_new, stream_free, take, used_up }
 
 const PIECE: u64 = 1048576
 const MOST_LARGE: usize = 6
 
-struct Piece { store: gpu.Store, job: u64 } // job: the last one that may read it
+struct Piece { store: gpu.Store, job: u64 } // job: the last one that may read it; without a GPU the use it belongs to
 
 // The last piece is the one at hand; large: pieces for one thing each; turns: counts the pieces that were at hand. What lies in the piece at
-// hand stays; what lies in an earlier one only lasts for the draws of the job after it.
-struct Stream { pieces: Vec[Piece], used: u64, large: Vec[Piece], turns: u64 }
+// hand stays; what lies in an earlier one only lasts for the draws of the job after it. uses: counts draws and uploads, see used_up().
+struct Stream { pieces: Vec[Piece], used: u64, large: Vec[Piece], turns: u64, uses: u64 }
 
 struct Place { buffer: u64, offset: u64, at: u64 } // at = 0: no memory
 
-fn stream_new() -> Stream { return Stream { pieces: Vec[Piece].new(), used: PIECE, large: Vec[Piece].new(), turns: 0 } }
+fn stream_new() -> Stream { return Stream { pieces: Vec[Piece].new(), used: PIECE, large: Vec[Piece].new(), turns: 0, uses: 1 } }
 
 fn free_pieces(list: *mut Vec[Piece]) {
     var i: usize = 0
@@ -37,14 +37,22 @@ fn stream_free(s: *mut Stream) {
 }
 
 // The job at hand may be sent before the command that reads the memory is written, so the next one counts.
-fn mark(p: *mut Piece) { (*p).job = gpu.now() + 1 }
+fn mark(s: *mut Stream, p: *mut Piece) { if engine.present() { (*p).job = gpu.now() + 1 } else { (*p).job = (*s).uses } }
 
-// moves the oldest piece behind the others; false = the GPU still reads it
-fn turn(list: *mut Vec[Piece]) -> bool {
+// Without a GPU a draw reads its memory before the next one begins (vkscene.finish), but until then it needs all of it.
+fn is_free(s: *mut Stream, p: *mut Piece) -> bool { if engine.present() { return !gpu.is_busy((*p).job) } return (*p).job != (*s).uses }
+
+// A draw or an upload is complete: what comes now belongs to another one.
+fn used_up(s: *mut Stream) { (*s).uses = (*s).uses + 1 }
+
+// moves the oldest piece behind the others; false = somebody still reads it
+fn turn(s: *mut Stream) -> bool {
+    let list: *mut Vec[Piece] = &(*s).pieces
     let n: usize = (*list).len()
     if n < 2 { return false }
-    let oldest: Piece = (*list)[0]
-    if gpu.is_busy(oldest.job) { return false }
+    var oldest: Piece = (*list)[0]
+    if !is_free(s, &oldest) { return false }
+    if !engine.present() { vkscene.finish() }
     var i: usize = 1
     while i < n {
         (*list)[i - 1] = (*list)[i]
@@ -56,22 +64,18 @@ fn turn(list: *mut Vec[Piece]) -> bool {
 
 fn next_piece(s: *mut Stream) -> bool {
     let n: usize = (*s).pieces.len()
-    if n != 0 { mark(vec_elem_ptr[Piece](&(*s).pieces, n - 1)) }
+    if n != 0 { mark(s, vec_elem_ptr[Piece](&(*s).pieces, n - 1)) }
     (*s).used = 0
     (*s).turns = (*s).turns + 1
-    if !engine.present() && n != 0 {
-        vkscene.finish()
-        return true
-    }
-    if turn(&(*s).pieces) { return true }
+    if turn(s) { return true }
     let store: gpu.Store = gpu.store_new(PIECE)
     if store.buffer == 0 { return false }
     (*s).pieces.push(Piece { store: store, job: 0 })
     return true
 }
 
-fn lend(p: *mut Piece) -> Place {
-    mark(p)
+fn lend(s: *mut Stream, p: *mut Piece) -> Place {
+    mark(s, p)
     return Place { buffer: (*p).store.buffer, offset: 0, at: (*p).store.at }
 }
 
@@ -82,19 +86,20 @@ fn take_large(s: *mut Stream, bytes: u64) -> Place {
     var i: usize = 0
     while i < (*list).len() {
         let p: *mut Piece = vec_elem_ptr[Piece](list, i)
-        if !gpu.is_busy((*p).job) && (*p).store.bytes >= bytes && (*p).store.bytes / 2 <= bytes { return lend(p) }
+        if is_free(s, p) && (*p).store.bytes >= bytes && (*p).store.bytes / 2 <= bytes { return lend(s, p) }
         i = i + 1
     }
     let store: gpu.Store = gpu.store_new(bytes)
     if store.buffer == 0 { return Place { buffer: 0, offset: 0, at: 0 } }
-    if (*list).len() == MOST_LARGE {
-        var oldest: Piece = (*list)[0]
+    var oldest: Piece = Piece { store: store, job: 0 }
+    if (*list).len() != 0 { oldest = (*list)[0] }
+    if (*list).len() >= MOST_LARGE && (engine.present() || is_free(s, &oldest)) {
         gpu.bury_store(&oldest.store, oldest.job)
         (*list)[0] = Piece { store: store, job: 0 }
-        return lend(vec_elem_ptr[Piece](list, 0))
+        return lend(s, vec_elem_ptr[Piece](list, 0))
     }
     (*list).push(Piece { store: store, job: 0 })
-    return lend(vec_elem_ptr[Piece](list, (*list).len() - 1))
+    return lend(s, vec_elem_ptr[Piece](list, (*list).len() - 1))
 }
 
 // alignment: a power of two. What is written there counts until the job at hand is done.
