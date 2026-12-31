@@ -4,7 +4,7 @@
 //     deskperf            (10 seconds)
 //     deskperf seconds=30
 //
-// Prints one line: frames shown by the kernel and by a GPU compositor, the busy share of all CPUs (/proc/stat) and the
+// Prints one line: frames shown by the kernel and by a GPU compositor, the busy share of all CPUs and the
 // CPU time of ALL processes per shown frame. Run the same workload once without and once with gpudesk and compare.
 
 profile kernel
@@ -25,11 +25,7 @@ const PAGE_BYTES: u64 = 4096
 const PROT_READ: u64 = 1
 const MAP_SHARED: u64 = 1
 const DEFAULT_SECONDS: u64 = 10
-const MS_PER_TICK: u64 = 10 // /proc/stat counts in 1/100 s
-const BUF_BYTES: u64 = 256
-// columns of the `cpu` line, idle is the fourth
-const STAT_COLUMNS: u64 = 4
-const IDLE_COLUMN: u64 = 3
+const MS_PER_TICK: u64 = 10 // the tick runs at 100 Hz
 
 struct Sample {
     ok: bool,
@@ -39,11 +35,9 @@ struct Sample {
     compositor_frames: u64,
 }
 
-static mut stat_text: [u8; 256] = [0 as u8; 256]
-static mut s_path: [u8; 11] = "/proc/stat\0"
 static mut s_arg: [u8; 9] = "seconds=\0"
 static mut s_no_table: [u8; 38] = "deskperf: cannot map the window table\0"
-static mut s_no_cpu: [u8; 33] = "deskperf: cannot read /proc/stat\0"
+static mut s_no_cpu: [u8; 39] = "deskperf: cannot read the CPU counters\0"
 static mut s_no_frames: [u8; 45] = "deskperf: cannot read the compositor counter\0"
 static mut s_head: [u8; 19] = "deskperf: seconds=\0"
 static mut s_kf: [u8; 16] = " kernel_frames=\0"
@@ -52,41 +46,24 @@ static mut s_busy: [u8; 19] = " cpu_busy_percent=\0"
 static mut s_cpf: [u8; 23] = " cpu_us_all_per_frame=\0"
 static mut s_nl: [u8; 2] = "\n\0"
 
-// Adds the first four numbers of the `cpu` line of /proc/stat to `s`.
+// The per-CPU tick counters behind /proc/stat, asked directly: they are there without a mounted /proc too.
 fn read_cpu(s: inout Sample) -> bool {
-    let buf: u64 = (&stat_text[0 as usize]) as u64
-    let fd: u64 = kcall.sys2(kcall.SYS_OPEN, (&s_path[0 as usize]) as u64, 0)
-    if ulib.bad(fd) {
-        return false
-    }
-    let n: u64 = kcall.sys3(kcall.SYS_READ, fd, buf, BUF_BYTES - 1)
-    let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
-    if ulib.bad(n) || n == 0 {
+    let cpus: u64 = ulib.sys(ulib.SYS_CPUSTAT, 0, ulib.CS_COUNT, 0)
+    if ulib.bad(cpus) || cpus == 0 {
         return false
     }
     var i: u64 = 0
-    var column: u64 = 0
-    var value: u64 = 0
-    var digits: bool = false
-    while i < n && column < STAT_COLUMNS {
-        let c: u8 = stat_text[i as usize]
-        if c >= '0' as u8 && c <= '9' as u8 {
-            value = value * 10 + (c - '0' as u8) as u64
-            digits = true
-        } else {
-            if digits {
-                s.ticks = s.ticks + value
-                if column == IDLE_COLUMN {
-                    s.idle = value
-                }
-                column = column + 1
-                value = 0
-                digits = false
-            }
+    while i < cpus {
+        let up: u64 = ulib.sys(ulib.SYS_CPUSTAT, i, ulib.CS_UP, 0)
+        let ticks: u64 = ulib.sys(ulib.SYS_CPUSTAT, i, ulib.CS_TICKS, 0)
+        let idle: u64 = ulib.sys(ulib.SYS_CPUSTAT, i, ulib.CS_IDLE, 0)
+        if up == 1 && !ulib.bad(ticks) && !ulib.bad(idle) {
+            s.ticks = s.ticks + ticks
+            s.idle = s.idle + idle
         }
         i = i + 1
     }
-    return column == STAT_COLUMNS
+    return s.ticks != 0
 }
 
 fn fail(why: u64) {
