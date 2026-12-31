@@ -10,25 +10,26 @@ layout(std430, binding = 1) buffer Frame { uint target[]; };
 
 layout(push_constant) uniform Pass {
     ivec4 clip;  // x0 y0 x1 y1 on the screen
-    ivec4 body;  // x0 y0 x1 y1 of the window picture on the screen
+    ivec4 body;  // x0 y0 x1 y1 of the picture that is read, on the screen
+    ivec4 shape; // the rectangle whose corners are rounded
     uint targetPitch; // pixels
-    uint sourcePitch; // pixels
+    uint sourcePitch; // pixels; the reach in SHADOW mode
     uint radius;
-    uint opacity;     // 0..255; the backdrop colour in FILL mode
+    uint opacity;     // 0..255; the strength in SHADOW mode
     uint mode;
+    uint tint;        // colour of FILL, SOLID and SHADOW
 } p;
 
 const uint FILL = 0u;
 const uint OPAQUE_PICTURE = 1u;
 const uint ALPHA_PICTURE = 2u;
 const uint SHADOW = 3u;
-const float SHADOW_SPREAD = 16.0; // scene.fi SHADOW_SPREAD
-const float SHADOW_STRENGTH = 0.35;
+const uint SOLID = 4u;
 
-// Signed distance of a pixel centre from the rounded rectangle of the window, negative inside.
-float distanceToBody(ivec2 at) {
-    vec2 half_size = vec2(p.body.zw - p.body.xy) * 0.5;
-    vec2 from_centre = abs(vec2(at) + 0.5 - (vec2(p.body.xy) + half_size));
+// Signed distance of a pixel centre from the rounded `shape`, negative inside.
+float distanceToShape(ivec2 at) {
+    vec2 half_size = vec2(p.shape.zw - p.shape.xy) * 0.5;
+    vec2 from_centre = abs(vec2(at) + 0.5 - (vec2(p.shape.xy) + half_size));
     vec2 q = from_centre - half_size + float(p.radius);
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - float(p.radius);
 }
@@ -39,22 +40,27 @@ void main() {
         return;
     uint index = uint(at.y) * p.targetPitch + uint(at.x);
     if (p.mode == FILL) {
-        target[index] = p.opacity;
+        target[index] = p.tint;
         return;
     }
     vec4 colour;
     if (p.mode == SHADOW) {
-        float d = distanceToBody(at);
-        float fade = clamp(1.0 - d / SHADOW_SPREAD, 0.0, 1.0);
-        // only outside the window: a translucent window must not sit on its own shadow
-        float a = SHADOW_STRENGTH * fade * fade * clamp(d + 0.5, 0.0, 1.0) * float(p.opacity) / 255.0;
-        colour = vec4(0.0, 0.0, 0.0, a);
+        // The ramp of kernel/ui/wm/wmshadow.fi: linear from the edge to `reach` pixels outside.
+        float d = distanceToShape(at) + 0.5;
+        float reach = float(p.sourcePitch);
+        float full_span = reach * 16.0 + 16.0;
+        float a = d > 0.0 && d < reach + 1.0 ? float(p.opacity) / 255.0 * (full_span - d * 16.0) / full_span : 0.0;
+        colour = vec4(unpackUnorm4x8(p.tint).rgb * a, a);
     } else {
-        ivec2 inside = at - p.body.xy;
-        colour = unpackUnorm4x8(source[uint(inside.y) * p.sourcePitch + uint(inside.x)]);
-        if (p.mode == OPAQUE_PICTURE)
+        if (p.mode == SOLID) {
+            colour = unpackUnorm4x8(p.tint);
+        } else {
+            ivec2 inside = at - p.body.xy;
+            colour = unpackUnorm4x8(source[uint(inside.y) * p.sourcePitch + uint(inside.x)]);
+        }
+        if (p.mode == OPAQUE_PICTURE || p.mode == SOLID)
             colour.a = 1.0;
-        float coverage = p.radius == 0u ? 1.0 : clamp(0.5 - distanceToBody(at), 0.0, 1.0);
+        float coverage = p.radius == 0u ? 1.0 : clamp(0.5 - distanceToShape(at), 0.0, 1.0);
         colour *= coverage * float(p.opacity) / 255.0; // premultiplied: colour and alpha scale together
     }
     vec4 below = unpackUnorm4x8(target[index]);

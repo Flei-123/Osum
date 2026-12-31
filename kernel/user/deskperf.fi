@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/deskperf.fi -- what the desktop costs, on the CPU path and under tools/gpudesk alike.
+//
+//     deskperf            (10 seconds)
+//     deskperf seconds=30
+//
+// Prints one line: frames shown by the kernel and by a GPU compositor, the busy share of all CPUs (/proc/stat) and the
+// CPU time of ALL processes per shown frame. Run the same workload once without and once with gpudesk and compare.
+
+profile kernel
+
+import libc.clockapi
+import libc.kcall
+import ulib
+import wmd.wmd_args
+
+export { u_start }
+
+const WM_TABLE: u64 = 2142
+const WM_COMP: u64 = 2144
+const CP_STAT: u64 = 5
+const CP_SHOWN_BY_COMPOSITOR: u64 = 3
+const TABLE_COMPOSITES_BYTE: u64 = 40 // word 5: frames the kernel composed
+const PAGE_BYTES: u64 = 4096
+const PROT_READ: u64 = 1
+const MAP_SHARED: u64 = 1
+const DEFAULT_SECONDS: u64 = 10
+const MS_PER_TICK: u64 = 10 // /proc/stat counts in 1/100 s
+const BUF_BYTES: u64 = 256
+// columns of the `cpu` line, idle is the fourth
+const STAT_COLUMNS: u64 = 4
+const IDLE_COLUMN: u64 = 3
+
+struct Sample {
+    ok: bool,
+    ticks: u64,
+    idle: u64,
+    kernel_frames: u64,
+    compositor_frames: u64,
+}
+
+static mut stat_text: [u8; 256] = [0 as u8; 256]
+static mut s_path: [u8; 11] = "/proc/stat\0"
+static mut s_arg: [u8; 9] = "seconds=\0"
+static mut s_fail: [u8; 48] = "deskperf: cannot read the frame or CPU counters\0"
+static mut s_head: [u8; 19] = "deskperf: seconds=\0"
+static mut s_kf: [u8; 16] = " kernel_frames=\0"
+static mut s_cf: [u8; 20] = " compositor_frames=\0"
+static mut s_busy: [u8; 19] = " cpu_busy_percent=\0"
+static mut s_cpf: [u8; 24] = " cpu_us_all_per_frame=\0"
+static mut s_nl: [u8; 2] = "\n\0"
+
+// Adds the first four numbers of the `cpu` line of /proc/stat to `s`.
+fn read_cpu(s: inout Sample) -> bool {
+    let buf: u64 = (&stat_text[0 as usize]) as u64
+    let fd: u64 = kcall.sys2(kcall.SYS_OPEN, (&s_path[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let n: u64 = kcall.sys3(kcall.SYS_READ, fd, buf, BUF_BYTES - 1)
+    let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
+    if ulib.bad(n) || n == 0 {
+        return false
+    }
+    var i: u64 = 0
+    var column: u64 = 0
+    var value: u64 = 0
+    var digits: bool = false
+    while i < n && column < STAT_COLUMNS {
+        let c: u8 = stat_text[i as usize]
+        if c >= '0' as u8 && c <= '9' as u8 {
+            value = value * 10 + (c - '0' as u8) as u64
+            digits = true
+        } else {
+            if digits {
+                s.ticks = s.ticks + value
+                if column == IDLE_COLUMN {
+                    s.idle = value
+                }
+                column = column + 1
+                value = 0
+                digits = false
+            }
+        }
+        i = i + 1
+    }
+    return column == STAT_COLUMNS
+}
+
+fn sample(table: u64) -> Sample {
+    var s: Sample = Sample { ok: false, ticks: 0, idle: 0, kernel_frames: 0, compositor_frames: 0 }
+    s.kernel_frames = __mmio_read64((table + TABLE_COMPOSITES_BYTE) as *mut u64)
+    s.compositor_frames = kcall.sys2(WM_COMP, CP_STAT, CP_SHOWN_BY_COMPOSITOR)
+    s.ok = read_cpu(inout s) && !ulib.bad(s.compositor_frames)
+    return s
+}
+
+fn put(label: u64, v: u64) {
+    let _a: u64 = ulib.say(label)
+    ulib.sayu(v)
+}
+
+fn report(seconds: u64, a: &Sample, b: &Sample) {
+    let ticks: u64 = b.ticks - a.ticks
+    let idle: u64 = b.idle - a.idle
+    var busy: u64 = 0
+    if ticks > idle {
+        busy = ticks - idle
+    }
+    let by_kernel: u64 = b.kernel_frames - a.kernel_frames
+    let by_compositor: u64 = b.compositor_frames - a.compositor_frames
+    var percent: u64 = 0
+    if ticks != 0 {
+        percent = busy * 100 / ticks
+    }
+    var per_frame: u64 = 0
+    if by_kernel + by_compositor != 0 {
+        per_frame = busy * MS_PER_TICK * 1000 / (by_kernel + by_compositor)
+    }
+    put((&s_head[0 as usize]) as u64, seconds)
+    put((&s_kf[0 as usize]) as u64, by_kernel)
+    put((&s_cf[0 as usize]) as u64, by_compositor)
+    put((&s_busy[0 as usize]) as u64, percent)
+    put((&s_cpf[0 as usize]) as u64, per_frame)
+    let _n: u64 = ulib.say((&s_nl[0 as usize]) as u64)
+}
+
+fn fail() -> u64 {
+    let _a: u64 = ulib.say((&s_fail[0 as usize]) as u64)
+    let _b: u64 = ulib.say((&s_nl[0 as usize]) as u64)
+    return 1
+}
+
+fn u_start(args: u64) -> u64 {
+    let seconds: u64 = wmd_args.arg_num(args, (&s_arg[0 as usize]) as u64, DEFAULT_SECONDS)
+    let fd: u64 = kcall.sys1(WM_TABLE, 0)
+    if ulib.bad(fd) || seconds == 0 {
+        return fail()
+    }
+    // the table is published once per frame while somebody has asked for it
+    let table: u64 = kcall.map_fd(PAGE_BYTES, PROT_READ, MAP_SHARED, fd, 0)
+    if ulib.bad(table) {
+        return fail()
+    }
+    let before: Sample = sample(table)
+    let _s: u64 = clockapi.sleep_ms(seconds * 1000)
+    let after: Sample = sample(table)
+    if !before.ok || !after.ok {
+        return fail()
+    }
+    report(seconds, &before, &after)
+    return 0
+}

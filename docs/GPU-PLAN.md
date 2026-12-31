@@ -606,3 +606,9 @@ Proposal: move composition into one user process
 - **31.12.:** merged with the current tree. `wayd` no longer polls window events every 10 ms: `WM_EVENTFD` makes them a
   descriptor for `poll()`. Three open Wayland windows, idle, 5 s in QEMU: 12073 system calls before, 3112 after
   (`tools/wayland/input.sh` section 10). Frame times on silicon are still unmeasured.
+- **31.12. (2):** decorated windows have frame, title bar and buttons (the painters of `wmd`, so there is one chrome
+  implementation besides the kernel's), corner radius and shadow come from the theme words of the window table, and the
+  compositor attaches again after the lock screen or the magnifier. `deskperf` measures both paths. Still missing:
+  glass / blur, radius of undecorated windows, autostart, the Firefox window kind. The host test compares against
+  values computed from the kernel's formulas, **not** against a kernel screenshot. The lines "Missing" above are
+  replaced by this one.

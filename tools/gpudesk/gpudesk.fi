@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The desktop compositor on the graphics card (docs/GPU-PLAN.md 17.5). Started by hand as root; every failure ends the
-// process, and the kernel then composes on the CPU again (CP_F_OWN).
+// process, and the kernel then composes on the CPU again (CP_F_OWN). While the lock screen or the magnifier are on, the
+// kernel keeps the screen; the compositor waits and attaches again (takeover.fi).
 //
 //     gpudesk      (bounded run: `timeout 60 gpudesk`; killing it gives the screen back)
 
 import std.io
 import std.rt
+import std.time
 import gpu.vk
 import gpu.vk_mem
 import gpu.vk_dmabuf
+import decor
 import drm_scanout
 import pictures
 import pipeline
@@ -16,6 +19,7 @@ import rect
 import render
 import scene
 import shmimport
+import takeover
 import wmclient
 
 const SYS_CLOCK_GETTIME: i64 = 228
@@ -23,6 +27,7 @@ const CLOCK_MONOTONIC: i64 = 1
 const FORMAT_XR24: u32 = 0x34325258
 const WAIT_MS: i64 = 500
 const REPORT_FRAMES: u64 = 300
+const RETRY_MS: u64 = 250
 const DESK_BYTES: usize = 65536
 
 struct Desk {
@@ -34,6 +39,7 @@ struct Desk {
     screen: rect.Rect,
     scene: scene.Scene,
     cache: pictures.Cache,
+    decor: decor.Decor,
     table: [u64; 432],
     page: u64,
     frames: u64,
@@ -65,6 +71,7 @@ fn blank_desk() -> *mut Desk {
         (*d).x = vk_mem.x_new()
         (*d).scene = scene.blank()
         (*d).cache = pictures.blank()
+        (*d).decor = decor.blank()
         (*d).frames = 0
         (*d).busy_us = 0
     }
@@ -107,8 +114,8 @@ fn start(d: *mut Desk) -> bool {
             return false
         }
         (*d).page = wmclient.table_map()
-        if (*d).page == 0 || !wmclient.attach() {
-            return fail("the window manager refused the compositor")
+        if (*d).page == 0 || !decor.attach_pages() {
+            return fail("cannot map the window table")
         }
     }
     return true
@@ -138,8 +145,14 @@ fn compose(d: *mut Desk) -> bool {
             return fail("cannot read the window table")
         }
         scene.plan(&(*d).scene, &(*d).table, (*d).screen)
+        if !decor.snapshot((*d).page) {
+            return fail("cannot read the chrome page")
+        }
         if !pictures.update(&(*d).x, &(*d).v, (*d).card, &(*d).cache, &(*d).pipe, (*d).target.frame, &(*d).scene) {
             return fail("a window picture cannot be imported")
+        }
+        if !decor.update(&(*d).x, &(*d).decor, &(*d).pipe, (*d).target.frame, &(*d).scene, (*d).screen) {
+            return fail("no memory for a title bar")
         }
         if !render.frame(&(*d).x, &(*d).v, &(*d).pipe, (*d).target, &(*d).scene) {
             return fail("the GPU did not finish the frame")
@@ -154,20 +167,45 @@ fn compose(d: *mut Desk) -> bool {
     return true
 }
 
-fn serve(d: *mut Desk) {
+// Draws until the kernel takes the screen back. False: the compositor itself failed.
+fn draw_while_attached(d: *mut Desk) -> bool {
     var seen: i64 = 0
     if !compose(d) {
-        return
+        return false
     }
     while true {
         let newest: i64 = wmclient.wait(seen, WAIT_MS)
         if newest < 0 {
-            let _f: bool = fail("the kernel took the screen back")
-            return
+            return true
         }
         if newest != seen {
             seen = newest
             if !compose(d) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fn serve(d: *mut Desk) {
+    var runs: takeover.Takeover = takeover.blank()
+    unsafe {
+        while true {
+            while !wmclient.attach() {
+                time.sleep_ms(RETRY_MS)
+            }
+            takeover.attached(inout runs, now_us() / 1000)
+            // the kernel has painted the screen in between: draw all of it again
+            (*d).scene.started = false
+            if !draw_while_attached(d) {
+                // a frame or present cut short by the take-back is not a fault of this process
+                if wmclient.wait(0, 0) >= 0 {
+                    return
+                }
+            }
+            let _f: bool = fail("the kernel took the screen back")
+            if !takeover.lost(inout runs, now_us() / 1000) {
                 return
             }
         }

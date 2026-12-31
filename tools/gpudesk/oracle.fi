@@ -3,161 +3,86 @@
 // (lavapipe), and the frame is read back and checked pixel by pixel. Run by run.sh.
 
 import std.io
-import std.rt
 import gpu.vk
 import gpu.vk_mem
+import oracle_chrome
+import oracle_rig
 import pipeline
 import rect
 import render
 import scene
 
-const W: u64 = 128
-const H: u64 = 96
-const PITCH: u64 = 512
-const BYTES: u64 = 49152
-
-static mut g_table: [u64; 432] = [0 as u64; 432]
-static mut g_failed: u64 = 0
-
-fn check(ok: bool, name: str) {
-    if ok {
-        io.print("OK   ")
-    } else {
-        io.print("FAIL ")
-        unsafe {
-            g_failed = g_failed + 1
-        }
-    }
-    io.print_line(name)
-}
-
-// row: slot, position, size, (layer, z), flags word
-fn put_row(row: usize, slot: u64, x: u64, y: u64, w: u64, h: u64, z: u64, flags: u64) {
-    unsafe {
-        let at: usize = 16 + row * 12
-        g_table[at] = (100 + slot) | (slot << 32)
-        g_table[at + 2] = x
-        g_table[at + 3] = y
-        g_table[at + 4] = w
-        g_table[at + 5] = h
-        g_table[at + 6] = z
-        g_table[at + 9] = 7 + slot
-        g_table[at + 10] = w * 4
-        g_table[at + 11] = flags
-    }
-}
-
-fn solid(x: *mut vk_mem.X, pixels: u64, colour: u64) -> vk_mem.Buf {
-    var b: vk_mem.Buf = vk_mem.buf_make(x, pixels * 4, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
-    var i: u64 = 0
-    while b.ok && i < pixels {
-        vk_mem.w32(b.ptr, (i * 4) as usize, colour)
-        i = i + 1
-    }
-    return b
-}
-
-fn pixel(frame: u64, x: u64, y: u64) -> u64 {
-    return vk_mem.r32(frame, (y * PITCH + x * 4) as usize)
-}
-
-fn near(got: u64, want: u64) -> bool {
-    var shift: u64 = 0
-    while shift < 32 {
-        let a: u64 = (got >> shift) & 255
-        let b: u64 = (want >> shift) & 255
-        if a > b + 1 || b > a + 1 {
-            return false
-        }
-        shift = shift + 8
-    }
-    return true
-}
-
-struct Rig {
-    x: *mut vk_mem.X,
-    v: *mut vk.Vk,
-    p: *mut pipeline.Pipeline,
-    target: render.Target,
-    scene: scene.Scene,
-    out: u64, // the mapped frame buffer
-}
-
-fn take(r: *mut Rig) -> bool {
-    unsafe {
-        scene.plan(&(*r).scene, &g_table, rect.make(0, 0, W as i64, H as i64))
-        return render.frame((*r).x, (*r).v, (*r).p, (*r).target, &(*r).scene)
-    }
-}
-
-fn scenario(r: *mut Rig) {
+fn scenario(r: *mut oracle_rig.Rig) {
     var out: u64 = 0
     unsafe {
         out = (*r).out
     }
     // the opaque window is listed after the translucent one although it lies below: order must come from (layer, z)
-    put_row(0, 1, 30, 20, 40, 30, 0x10002, 0x1000000000000)
-    put_row(1, 0, 10, 10, 40, 30, 0x10001, 0)
+    oracle_rig.put_row(0, 1, 30, 20, 40, 30, 0x10002, 0x1000000000000)
+    oracle_rig.put_row(1, 0, 10, 10, 40, 30, 0x10001, 0)
     unsafe {
-        g_table[2] = 2
+        oracle_rig.g_table[2] = 2
     }
-    check(take(r), "first frame submitted and finished in time")
-    check(near(pixel(out, 12, 12), 0xFF204060), "opaque window: its own pixels, alpha byte ignored")
-    check(near(pixel(out, 35, 25), 0xFF90A030), "premultiplied half-transparent window over the lower one")
-    check(near(pixel(out, 65, 45), 0xFF808000), "half-transparent window over the backdrop")
-    check(near(pixel(out, 100, 80), 0xFF000000), "backdrop outside every window")
+    oracle_rig.check(oracle_rig.take(r), "first frame submitted and finished in time")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 12, 12), 0xFF204060), "opaque window: its own pixels, alpha byte ignored")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 35, 25), 0xFF90A030), "premultiplied half-transparent window over the lower one")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 65, 45), 0xFF808000), "half-transparent window over the backdrop")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 100, 80), 0xFF000000), "backdrop outside every window")
 }
 
-fn damage_scenario(r: *mut Rig) {
+fn damage_scenario(r: *mut oracle_rig.Rig) {
     var out: u64 = 0
     unsafe {
         out = (*r).out
     }
     unsafe {
-        check(take(r) && rect.empty((*r).scene.damage), "an unchanged table damages nothing")
-        g_table[400] = 2 | (3 << 16) | (6 << 32) | (9 << 48)
-        check(take(r) && rect.same((*r).scene.damage, rect.Rect { x0: 12, y0: 13, x1: 16, y1: 19 }),
+        oracle_rig.check(oracle_rig.take(r) && rect.empty((*r).scene.damage), "an unchanged table damages nothing")
+        oracle_rig.g_table[400] = 2 | (3 << 16) | (6 << 32) | (9 << 48)
+        oracle_rig.check(oracle_rig.take(r) && rect.same((*r).scene.damage, rect.Rect { x0: 12, y0: 13, x1: 16, y1: 19 }),
             "content damage is placed at the window")
-        g_table[400] = 0
-        g_table[16 + 12 + 2] = 0 -% 5 // the lower window moves partly off the screen
-        check(take(r), "frame after a move")
+        oracle_rig.g_table[400] = 0
+        oracle_rig.g_table[16 + 12 + 2] = 0 -% 5 // the lower window moves partly off the screen
+        oracle_rig.check(oracle_rig.take(r), "frame after a move")
     }
-    check(near(pixel(out, 40, 12), 0xFF000000), "the old place of a moved window is repainted")
-    check(near(pixel(out, 2, 12), 0xFF204060), "a window hanging off the left edge is drawn")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 40, 12), 0xFF000000), "the old place of a moved window is repainted")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 2, 12), 0xFF204060), "a window hanging off the left edge is drawn")
 }
 
-fn shadow_scenario(r: *mut Rig) {
+fn shadow_scenario(r: *mut oracle_rig.Rig) {
     var out: u64 = 0
     unsafe {
         out = (*r).out
     }
-    put_row(0, 0, 40, 30, 40, 30, 0x10001, 0x200000000)
+    oracle_rig.put_row(0, 0, 40, 30, 40, 30, 0x10001, 0x300000000)
     unsafe {
-        g_table[2] = 1
+        oracle_rig.g_table[2] = 1
+        oracle_rig.g_table[8] = 8 << 32 // theme corner radius
     }
-    check(take(r), "frame with a shadowed window")
-    check(near(pixel(out, 40, 30), 0xFF000000), "rounded corner: the corner pixel is not covered")
-    check(near(pixel(out, 60, 45), 0xFF204060), "inside of the rounded window")
+    oracle_rig.check(oracle_rig.take(r), "frame with a shadowed window")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 40, 30), 0xFF000000), "rounded corner: the corner pixel is not covered")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 60, 45), 0xFF204060), "inside of the rounded window")
 }
 
 fn run(x: *mut vk_mem.X, v: *mut vk.Vk) {
     var p: pipeline.Pipeline = pipeline.open(x)
-    check(p.ok, "compute pipeline")
-    var frame: vk_mem.Buf = vk_mem.buf_make(x, BYTES, vk_mem.U_STORAGE, vk_mem.MEM_READBACK)
-    var low: vk_mem.Buf = solid(x, 1200, 0x00204060)
-    var top: vk_mem.Buf = solid(x, 1200, 0x80808000)
+    oracle_rig.check(p.ok, "compute pipeline")
+    var frame: vk_mem.Buf = vk_mem.buf_make(x, oracle_rig.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_READBACK)
+    var low: vk_mem.Buf = oracle_rig.solid(x, 1200, 0x00204060)
+    var top: vk_mem.Buf = oracle_rig.solid(x, 1200, 0x80808000)
     if !p.ok || !frame.ok || !low.ok || !top.ok {
-        check(false, "buffers")
+        oracle_rig.check(false, "buffers")
         return
     }
     pipeline.bind_buffers(x, &p, 0, low.buf, frame.buf)
     pipeline.bind_buffers(x, &p, 1, top.buf, frame.buf)
     pipeline.bind_buffers(x, &p, pipeline.BACKDROP_SET, low.buf, frame.buf)
-    let t: render.Target = render.Target { frame: frame.buf, scanout: 0, pitch: PITCH }
-    var rig: Rig = Rig { x: x, v: v, p: &p, target: t, scene: scene.blank(), out: frame.ptr }
+    let t: render.Target = render.Target { frame: frame.buf, scanout: 0, pitch: oracle_rig.PITCH }
+    var rig: oracle_rig.Rig = oracle_rig.Rig { x: x, v: v, p: &p, target: t, scene: scene.blank(), out: frame.ptr }
     scenario(&rig)
     damage_scenario(&rig)
     shadow_scenario(&rig)
+    oracle_chrome.scenario(&rig)
+    oracle_chrome.takeover_scenario()
 }
 
 fn main() -> i32 {
@@ -169,7 +94,7 @@ fn main() -> i32 {
     }
     run(&x, &v)
     unsafe {
-        if g_failed != 0 {
+        if oracle_rig.g_failed != 0 {
             return 1
         }
     }

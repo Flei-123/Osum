@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Frames, title bars and caption buttons of decorated windows. They are painted by wmd's chrome painters (the code the
+// `chrome` gate compares pixel by pixel with the kernel) into one host-visible picture per window, which the shader
+// then composes. A picture is painted again only when something it shows has changed.
+
+import std.rt
+import gpu.vk_mem
+import pipeline
+import rect
+import scene
+import wmd.wmd_base
+import wmd.wmd_chbase
+import wmd.wmd_chcap
+import wmd.wmd_chmix
+import wmd.wmd_chwin
+
+export { Decor, blank, attach_pages, snapshot, update }
+
+const WM_TABLE: u64 = 2142
+const SYS_CLOSE: i64 = 3
+const SYS_MMAP: i64 = 9
+const PAGE_BYTES: i64 = 4096
+const CHROME_PAGE: u64 = 1
+const SYMBOL_PAGES: u64 = 2
+const CAPTION_CLIENT_FLAG: u64 = 64
+// words of the chrome page (ui/wm/wmcompose.fi)
+const GLOBAL_FIRST: usize = 2
+const GLOBAL_END: usize = 32
+const BORDER_FRAME: usize = 6
+const FOCUSED_FRAME: usize = 9
+const RADIUS_WORD: usize = 14
+const CAPTION_FORM: usize = 16
+const ALPHA_WORD: usize = 21
+const FONT_OK: usize = 29
+const TITLE_ROWS: usize = 32
+const STRIP_ROWS: usize = 160
+const MARK_ROWS: usize = 192
+const TAB_COLOUR_ROWS: usize = 224
+const SIZE_ROWS_A: usize = 256
+const SIZE_ROWS_B: usize = 288
+const ICON_ROWS: usize = 320
+const FNV_BASIS: u64 = 0xCBF29CE484222325
+const FNV_PRIME: u64 = 0x100000001B3
+
+struct Decor {
+    pictures: [vk_mem.Buf; 32], // by window slot
+    keys: [u64; 32], // what the picture was painted from; 0 = none
+}
+
+fn blank() -> Decor {
+    let none: vk_mem.Buf = vk_mem.buf_none()
+    return Decor { pictures: [none; 32], keys: [0; 32] }
+}
+
+fn map_page(which: u64, bytes: i64) -> u64 {
+    let fd: i64 = syscall(WM_TABLE as i64, which as i64, 0, 0, 0, 0, 0)
+    if fd < 0 {
+        return 0
+    }
+    let at: i64 = syscall(SYS_MMAP, 0, bytes, 1, 1, fd, 0)
+    let _c: i64 = syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+    if at < 0 {
+        return 0
+    }
+    return at as u64
+}
+
+// The chrome page is required; without the symbol pages the icons fall back to letters.
+fn attach_pages() -> bool {
+    wmd_base.p_chr = map_page(CHROME_PAGE, PAGE_BYTES)
+    wmd_base.p_sym = map_page(SYMBOL_PAGES, (wmd_base.SYM_PAGES * wmd_base.SYM_PAGE_BYTES) as i64)
+    return wmd_base.p_chr != 0
+}
+
+// Takes the chrome page that belongs to the window table just read; `table_page` is the mapped table.
+fn snapshot(table_page: u64) -> bool {
+    var tries: u64 = 0
+    while tries < 64 {
+        if wmd_chmix.chr_snap(table_page, (&wmd_base.chr1[0]) as u64) {
+            return true
+        }
+        tries = tries + 1
+    }
+    return false
+}
+
+fn mix(hash: u64, word: u64) -> u64 {
+    return (hash ^ word) *% FNV_PRIME
+}
+
+fn key_of(l: &scene.Layer) -> u64 {
+    var h: u64 = FNV_BASIS
+    var i: usize = GLOBAL_FIRST
+    while i < GLOBAL_END {
+        h = mix(h, wmd_base.chr1[i])
+        i = i + 1
+    }
+    var k: usize = 0
+    while k < 4 {
+        h = mix(h, wmd_base.chr1[TITLE_ROWS + l.row * 4 + k])
+        k = k + 1
+    }
+    h = mix(h, wmd_base.chr1[STRIP_ROWS + l.row])
+    h = mix(h, wmd_base.chr1[TAB_COLOUR_ROWS + l.row])
+    h = mix(h, wmd_base.chr1[SIZE_ROWS_A + l.row])
+    h = mix(h, wmd_base.chr1[SIZE_ROWS_B + l.row])
+    h = mix(h, wmd_base.chr1[ICON_ROWS + l.row])
+    h = mix(h, (l.frame.x1 - l.frame.x0) as u64)
+    h = mix(h, (l.frame.y1 - l.frame.y0) as u64)
+    h = mix(h, l.flags)
+    if l.focused {
+        h = mix(h, 1)
+    }
+    return h | 1
+}
+
+// The same conditions under which wmd composes a window's chrome.
+fn paintable(l: &scene.Layer) -> bool {
+    return l.decorated && wmd_base.chr1[CAPTION_FORM] != 0 && wmd_base.chr1[FONT_OK] == 1
+        && wmd_base.chr1[3] == 0xFF0000 && wmd_base.chr1[4] == 0xFF00 && wmd_base.chr1[5] == 0xFF
+        && wmd_base.chr1[MARK_ROWS + l.row] == 0
+}
+
+// Paints into `at`, a picture of the size of the frame. Corners and translucency are the shader's job, so the
+// painters see radius 0 and full alpha.
+fn paint(at: u64, l: &scene.Layer) {
+    let w: u64 = (l.frame.x1 - l.frame.x0) as u64
+    let h: u64 = (l.frame.y1 - l.frame.y0) as u64
+    rt.mem_set(at, 0, (w * h * 4) as usize)
+    wmd_base.canvas = at
+    wmd_base.scr_w = w
+    wmd_base.scr_h = h
+    let radius: u64 = wmd_base.chr1[RADIUS_WORD]
+    let alpha: u64 = wmd_base.chr1[ALPHA_WORD]
+    wmd_base.chr1[RADIUS_WORD] = 0
+    wmd_base.chr1[ALPHA_WORD] = 255
+    wmd_chcap.ch_fs_enter(l.row as u64)
+    if (l.flags & CAPTION_CLIENT_FLAG) != 0 {
+        wmd_chwin.ch_strip_buttons(0, 0, w as i64, l.focused, l.slot as u64, l.flags)
+    } else {
+        wmd_chwin.ch_window(l.row as u64, 0, 0, w as i64, h as i64, l.focused, l.slot as u64, l.flags)
+    }
+    wmd_chcap.ch_fs_leave()
+    wmd_base.chr1[RADIUS_WORD] = radius
+    wmd_base.chr1[ALPHA_WORD] = alpha
+}
+
+fn style(l: &scene.Layer) -> scene.Layer {
+    var out: scene.Layer = *l
+    out.chrome = scene.CHROME_FRAME
+    if (l.flags & CAPTION_CLIENT_FLAG) != 0 {
+        out.chrome = scene.CHROME_CAPTION
+    }
+    var alpha: u64 = wmd_base.chr1[ALPHA_WORD]
+    if alpha > 255 {
+        alpha = 255
+    }
+    out.chrome_opacity = l.opacity * alpha / 255
+    var colour: u64 = wmd_base.chr1[BORDER_FRAME]
+    if l.focused {
+        colour = wmd_base.chr1[FOCUSED_FRAME]
+    }
+    out.frame_colour = 0xFF000000 | (colour & 0xFFFFFF)
+    return out
+}
+
+// True when the picture of `l` was painted anew. False in `ok`: no memory for it.
+fn refresh(x: *mut vk_mem.X, d: *mut Decor, p: *mut pipeline.Pipeline, frame: u64, l: &scene.Layer,
+    ok: inout bool) -> bool {
+    let key: u64 = key_of(l)
+    let bytes: u64 = ((l.frame.x1 - l.frame.x0) as u64) * ((l.frame.y1 - l.frame.y0) as u64) * 4
+    unsafe {
+        if (*d).keys[l.slot] == key {
+            return false
+        }
+        if (*d).pictures[l.slot].ok && (*d).pictures[l.slot].size < bytes {
+            vk_mem.buf_free(x, &(*d).pictures[l.slot])
+        }
+        if !(*d).pictures[l.slot].ok {
+            // cached memory: the painters read back what they blend over
+            (*d).pictures[l.slot] = vk_mem.buf_make(x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_READBACK)
+            if !(*d).pictures[l.slot].ok {
+                ok = false
+                return false
+            }
+            pipeline.bind_buffers(x, p, pipeline.CHROME_SET + l.slot, (*d).pictures[l.slot].buf, frame)
+        }
+        paint((*d).pictures[l.slot].ptr, l)
+        (*d).keys[l.slot] = key
+    }
+    return true
+}
+
+// Gives every decorated layer of the planned scene its chrome picture and adds repainted frames to the damage.
+// Call between frames only, after `snapshot`.
+fn update(x: *mut vk_mem.X, d: *mut Decor, p: *mut pipeline.Pipeline, frame: u64, s: *mut scene.Scene,
+    screen: rect.Rect) -> bool {
+    var ok: bool = true
+    unsafe {
+        var i: usize = 0
+        while i < (*s).count {
+            let l: scene.Layer = (*s).layers[i]
+            if paintable(&l) {
+                if refresh(x, d, p, frame, &l, inout ok) {
+                    (*s).damage = rect.cover((*s).damage, rect.clip(l.frame, screen))
+                }
+                (*s).layers[i] = style(&l)
+            }
+            i = i + 1
+        }
+    }
+    return ok
+}
