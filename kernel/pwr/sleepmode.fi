@@ -26,6 +26,12 @@ import pwr.sleepphase
 import pwr.sleepreport
 import pwr.rest
 import pwr.restlog
+import pwr.nap
+import pwr.s2wake
+import diag.feat.feat
+import diag.feat.featreg
+import diag.feat.featrun
+import hwfeat.featjrn
 import pwr.lps0
 import pwr.pwr
 import pwr.power
@@ -159,6 +165,44 @@ fn marked_s2idle(state: u64, wake_secs: u64) -> u64 {
     return r
 }
 
+// One suspend-to-idle. Without a caller's alarm it is a nap: the RTC ends it for a battery check (pwr/nap.fi).
+fn doze(state: u64, wake_secs: u64) -> u64 {
+    var alarm: u64 = wake_secs
+    if alarm == 0 {
+        alarm = nap.check_secs(state)
+    }
+    let r: u64 = recorded(state, MODE_S2IDLE, alarm)
+    let cause: u64 = s2rec.get(s2rec.CAUSE)
+    nap.woke(state, cause, wake_secs == 0 && r == s3.R_OK_S3 && cause == s2wake.W_RTC)
+    judge(state, r, cause)
+    // Nobody woke it and the lid is still shut: stay dark instead of lighting a closed laptop.
+    if r == s3.R_PARK || r == s3.R_SMP || r == s3.R_NOS3 || (r == s3.R_NOWAKE && rest.lid_closed()) {
+        screen_off(state)
+    }
+    return r
+}
+
+// Feeds the hardware ladder: a wake by hand proves this machine's suspend-to-idle, a broken resume is a strike.
+fn judge(state: u64, r: u64, cause: u64) {
+    if r == s3.R_RESUME || s2rec.get(s2rec.D3_BACK) < s2rec.get(s2rec.D3_IN) {
+        feat.fail(state, featreg.F_S2IDLE, featjrn.R_RUNTIME)
+        return
+    }
+    if r == s3.R_OK_S3 && (cause == s2wake.W_LID || cause == s2wake.W_BUTTON) {
+        feat.ok_event(state, featreg.F_S2IDLE)
+    }
+}
+
+// The ladder strikes a feature on probation by itself; a confirmed one needs the dead sleep reported here.
+fn judge_last_boot(state: u64) {
+    if sleepphase.previous() == sleepphase.NONE || select(state) != MODE_S2IDLE {
+        return
+    }
+    if featrun.status(featreg.F_S2IDLE) == featrun.S_CONFIRMED {
+        feat.fail(state, featreg.F_S2IDLE, featjrn.R_WATCHDOG)
+    }
+}
+
 fn suspend_in(state: u64, wake_secs: u64) -> u64 {
     let mode: u64 = select(state)
     s2rec.set(s2rec.LAST_MODE, mode)
@@ -167,11 +211,7 @@ fn suspend_in(state: u64, wake_secs: u64) -> u64 {
         return recorded(state, mode, wake_secs)
     }
     if mode == MODE_S2IDLE {
-        let r: u64 = recorded(state, mode, wake_secs)
-        if r == s3.R_PARK || r == s3.R_SMP || r == s3.R_NOS3 {
-            screen_off(state)
-        }
-        return r
+        return doze(state, wake_secs)
     }
     if mode == MODE_SCREEN_OFF {
         screen_off(state)
@@ -225,6 +265,7 @@ fn stage(state: u64) {
     rest.stage(state)
     lps0.probe(state)
     s2idle.msr_probe(state)
+    judge_last_boot(state)
     log_mode(state)
 }
 

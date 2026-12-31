@@ -15,7 +15,8 @@ PRESS_MAX_PM = 900
 PRESS_MIN_PM = 850
 SHRINK_MAX_RATIO = 0.95
 KEEP_MIN_RATIO = 0.98
-ICON_BLUE_MIN = 30
+# The icon is told apart from its button ground (which the press wash tints) by being this much lighter in red.
+INK_MIN_LIFT = 30
 POP_MS = (250, 450)
 GHOST_MS = (100, 200)
 CLOSE_MS = (100, 150)
@@ -66,11 +67,13 @@ def events(phase, kind, app=None):
 
 def ink_width(img, box):
     width, _, pix = img
+    ground = pix[(box[1] * width + box[0]) * 3]
     xs = []
-    for y in range(box[1], box[3]):
+    # Upper half only: the pointer rests on the icon centre and reaches down and right from there.
+    for y in range(box[1], (box[1] + box[3]) // 2):
         for x in range(box[0], box[2]):
             o = (y * width + x) * 3
-            if pix[o + 2] - pix[o] >= ICON_BLUE_MIN:
+            if pix[o] - ground >= INK_MIN_LIFT:
                 xs.append(x)
     return (max(xs) - min(xs) + 1) if xs else 0
 

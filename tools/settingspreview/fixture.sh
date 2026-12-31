@@ -3,7 +3,7 @@
 # tools/settingspreview/fixture.sh -- the file tree Settings sees under the host runner (what the QEMU audit image holds).
 #
 #   bash tools/settingspreview/fixture.sh <root-dir> [mode=light|dark] [lang=en|de] [scheme=day] [dark_scheme=midnight]
-#                                                    [shape=osum] [accent=] [text=grey|lcd] [fake=wifi]
+#                                                    [shape=osum] [accent=] [text=grey|lcd] [fake=wifi] [radius=0..24]
 #
 # The list is the one tools/design/audit.sh gives mkfs: fonts, /etc theme and scheme files, locale messages,
 # app registry. Run from anywhere; it changes into the repository root.
@@ -13,10 +13,10 @@ ROOT_DIR=$(realpath -m "$1")
 shift || true
 cd "$(dirname "$0")/../.."
 . tools/lib/guestclock.sh
-mode=light lang=en scheme=day dark_scheme="" shape=osum accent="" text=grey fake=""
+mode=light lang=en scheme=day dark_scheme="" shape=osum accent="" text=grey fake="" radius=""
 for a in "$@"; do
     case "$a" in
-        mode=*|lang=*|scheme=*|dark_scheme=*|shape=*|accent=*|text=*|fake=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
+        mode=*|lang=*|scheme=*|dark_scheme=*|shape=*|accent=*|text=*|fake=*|radius=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
         *) echo "fixture: unknown argument $a" >&2; exit 2 ;;
     esac
 done
@@ -29,6 +29,7 @@ trap 'rm -rf "$W"' EXIT
     printf '# /etc/theme.conf\nscheme=%s\n' "$scheme"
     [ -n "$dark_scheme" ] && printf 'dark_scheme=%s\n' "$dark_scheme"
     printf 'mode=%s\naccent=%s\nshape=%s\nlight_start=07:00\ndark_start=19:00\n' "$mode" "$accent" "$shape"
+    [ -z "$radius" ] || printf 'radius=%s\n' "$radius"
 } > "$W/theme.conf"
 guest_time_conf "$W/time.conf"
 printf 'lang=%s\n' "$lang" > "$W/locale.conf"

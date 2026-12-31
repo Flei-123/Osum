@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/nap.fi -- suspend-to-idle without a dead battery.
+// A sleeping machine runs no battery guard. So an uncapped sleep is cut into naps: an RTC alarm ends one
+// every `check_secs`, the system runs for CHECK_TICKS with the panel dark (the battery pollers and
+// /bin/powerd see fresh values), then the desktop loop sleeps again. Below BATTERY_FLOOR it stays awake and
+// the battery guard shuts down cleanly.
+// Callers: pwr/sleepmode.fi (check_secs, woke), ui/kgui/kgsvc.fi (due).
+profile kernel
+
+import klog
+import lib.kstate
+import lib.kstate.ksproc
+import diag.cmdopt
+import power.lowbatt
+import pwr.rest
+import pwr.restbatt
+import pwr.restlog
+
+export { check_secs, woke, due }
+
+const CHECK_SECS: u64 = 900
+const TICKS_PER_SEC: u64 = 100
+// Long enough for the 5 s SAM battery poll and powerd's samples; about 2 % of a CHECK_SECS nap.
+const CHECK_TICKS: u64 = 20 * TICKS_PER_SEC
+// The guard's warning level, above its shutdown level, so the guard is awake to act.
+const BATTERY_FLOOR: u64 = lowbatt.WARN_DEFAULT
+
+static mut again_at: u64 = 0
+
+static mut k_src: [u8; 5] = "rest\0"
+static mut m_low: [u8; 37] = "battery low, staying awake, percent=\0"
+
+// Boot word `s2check=N`: seconds per nap.
+fn check_secs(state: u64) -> u64 {
+    var w: [u8; 8] = "s2check\0"
+    return cmdopt.number(state, (&w[0]) as u64, CHECK_SECS)
+}
+
+// `timer_wake`: the RTC alarm ended the nap, so another one may follow.
+fn woke(state: u64, cause: u64, timer_wake: bool) {
+    restlog.woke(state, cause)
+    again_at = 0
+    if timer_wake && rest.lid_closed() {
+        again_at = kstate.get(state, ksproc.TICKS) + CHECK_TICKS
+    }
+}
+
+// Every desktop round. True: the check window is over, sleep again.
+fn due(state: u64) -> bool {
+    if again_at == 0 {
+        return false
+    }
+    if !rest.lid_closed() {
+        again_at = 0
+        return false
+    }
+    if kstate.get(state, ksproc.TICKS) < again_at {
+        return false
+    }
+    again_at = 0
+    if !restbatt.on_mains(state) && restbatt.percent(state) <= BATTERY_FLOOR {
+        klog.sayn(state, klog.L_WARN, (&k_src[0]) as u64, (&m_low[0]) as u64, restbatt.percent(state))
+        return false
+    }
+    return true
+}

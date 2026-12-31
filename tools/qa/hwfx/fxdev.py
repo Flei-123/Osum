@@ -6,7 +6,9 @@ like a user does (start menu -> Firefox tile) because `xfx start` from the bridg
 root without the user display. Host side: screenshots run in parallel to see when the page
 becomes visible. Host clock marks go to <out-dir>/marks.txt (seconds since sampler start).
 """
+import contextlib
 import os
+import signal
 import sys
 import time
 
@@ -32,17 +34,42 @@ def must(reply, what):
     return reply
 
 
+URL_FILE = "/etc/xfx.url"
+
+
+@contextlib.contextmanager
+def start_page(bridge, url):
+    """Firefox reads its start page from URL_FILE on every start, so the device gets its old state back."""
+    before = bridge.read(URL_FILE)
+    if before.http != 200:
+        raise SystemExit("cannot read %s: http=%s" % (URL_FILE, before.http))
+    # SIGTERM would skip the finally block
+    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
+    try:
+        must(bridge.job("write", URL_FILE, url + "\n"), "write url")
+        yield
+    finally:
+        if before.refused:
+            must(bridge.run("/bin/rm " + URL_FILE), "remove url")
+        else:
+            must(bridge.job("write", URL_FILE, before.body), "restore url")
+
+
 def main():
     device, url, out = sys.argv[1], sys.argv[2], sys.argv[3]
     seconds = int(sys.argv[4]) if len(sys.argv) > 4 else 40
     os.makedirs(out, exist_ok=True)
     b = Bridge(device=device)
+    with start_page(b, url):
+        measure(b, out, seconds)
+
+
+def measure(b, out, seconds):
     start_menu = tuple(int(v) for v in (sys.argv[5] if len(sys.argv) > 5 else "791,1630").split(","))
     firefox_tile = tuple(int(v) for v in (sys.argv[6] if len(sys.argv) > 6 else "1325,950").split(","))
     must(b.run("/bin/xfx stop"), "xfx stop")
     for path in ("/tmp/fxm.log", "/tmp/fxm.done", "/tmp/fxm.t0"):
         b.run("/bin/rm " + path)
-    must(b.job("write", "/etc/xfx.url", url + "\n"), "write url")
     must(b.job("write", "/tmp/fxm.sh", SAMPLER % dict(n=seconds)), "write sampler")
     start = time.time()
     must(b.run('/bin/sh -c "/bin/sh /tmp/fxm.sh > /tmp/fxm.out 2>&1 &"'), "start sampler")

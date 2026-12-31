@@ -95,6 +95,7 @@ heapmutant() {
 heapmutant padframe src/heap_pages.c "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES;" "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES + 1;"
 heapmutant anyplace src/heap_pages.c "!((a->base / FRAME_BYTES + frame + 1 - count) & (align - 1))" "align"
 heapmutant fewarenas src/heap_pages.c "#define PAGE_ARENA_MAX 200" "#define PAGE_ARENA_MAX 2"
+heapmutant onepage src/heap_pages.c "for (; wish > count; wish /= 2) {" "for (; wish > count; wish = 0) {"
 heapmutant nozero src/heap_pages.c "return memset(ptr, 0, count * FRAME_BYTES);" "return ptr;"
 heapmutant wrongneighbour src/heap_blocks.c "		behind->before = size;" "		behind->before = 0;"
 heapmutant nomerge src/heap_blocks.c "if (behind && behind->state == FREE)" "if (0)"

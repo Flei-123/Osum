@@ -15,6 +15,8 @@
 #define SMALL_BYTES 200
 #define HEAD_ROOM_FRAMES 1100ULL
 #define PATTERN 0xAA
+#define FRAGMENTED_RUN_FRAMES 64ULL
+#define FRAGMENTED_PAGES 2000
 
 struct run {
 	u64 addr;
@@ -24,6 +26,8 @@ struct run {
 static u8 frame_pool[POOL_FRAMES * PAGE_BYTES] __attribute__((aligned(4096)));
 static struct run runs[KERNEL_RUN_SLOTS];
 static u64 pool_next;
+/* Longest run the kernel still has; lowered to play fragmented memory. */
+static u64 longest_run = KERNEL_RUN_FRAMES_MAX;
 static u64 frames_open;
 static u32 checks, failures, double_free_reports, exhausted_reports;
 static void *rx[RX_PAGES];
@@ -98,7 +102,7 @@ u64 k_frames(u64 count)
 {
 	u32 slot;
 
-	if (count == 0 || count > KERNEL_RUN_FRAMES_MAX || pool_next + count > POOL_FRAMES)
+	if (count == 0 || count > longest_run || pool_next + count > POOL_FRAMES)
 		return 0;
 	for (slot = 0; slot < KERNEL_RUN_SLOTS && runs[slot].frames; slot++)
 		;
@@ -233,6 +237,22 @@ static void blocks_naturally_aligned(void)
 		kfree(single[order]);
 		kfree(block[order]);
 	}
+}
+
+static void fragmented_memory_is_served(void)
+{
+	u32 before = exhausted_reports;
+	u32 got = 0;
+	u32 i;
+
+	longest_run = FRAGMENTED_RUN_FRAMES;
+	while (got < FRAGMENTED_PAGES && (rx[got] = lkpi_alloc_aligned(PAGE_BYTES, PAGE_BYTES)))
+		got++;
+	check(got == FRAGMENTED_PAGES && exhausted_reports == before,
+	      "single pages are served while the kernel only has short runs left");
+	for (i = 0; i < got; i++)
+		kfree(rx[i]);
+	longest_run = KERNEL_RUN_FRAMES_MAX;
 }
 
 static void exhaustion_unwinds(void)
@@ -392,6 +412,7 @@ int main_entry(void)
 	object_caches();
 	blocks_naturally_aligned();
 	oversized_refused();
+	fragmented_memory_is_served();
 	exhaustion_unwinds();
 	out_num("checks=", checks);
 	out_num("failures=", failures);

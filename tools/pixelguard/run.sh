@@ -10,6 +10,9 @@ KEEP=${PIXELGUARD_KEEP:-}
 MIN_CHECKS=${PIXELGUARD_MIN_CHECKS:-150}
 MAX_US=${PIXELGUARD_MAX_US:-400000}
 PROBES=${PIXELGUARD_PROBES:-1 2 3 4 5}
+FRAME_US=${PIXELGUARD_FRAME_US:-16667}
+# 800 rows in slices of 16
+SAMPLE_MIN_CHECKS=50
 
 section() { printf '== %s ==\n' "$1"; }
 tally() {
@@ -71,6 +74,31 @@ fi
 
 section "1b. clean run: every composed frame equals the reference render"
 run_clean clean
+
+section "1c. the Settings switch mode (one slice per frame) never holds the desktop longer than a frame"
+shoot sample tools/pixelguard/clean.txt "pixelguard"
+if [ -s "$TMPD/sample/o/serial.txt" ]; then
+    python3 -I tools/pixelguard/judge.py sample "$TMPD/sample/o/serial.txt" "$SAMPLE_MIN_CHECKS" "$FRAME_US"
+    tally $? "sample budget"
+else
+    tally 1 "sample budget (no serial)"
+fi
+# The second look comes 24 painted frames later, so the probe keeps the pointer moving after the fault.
+{
+    grep -v '^foto' tools/pixelguard/bug.txt
+    for i in $(seq 1 60); do
+        echo "fahre $((300 + i * 8)),300"
+        echo "fahre $((900 - i * 8)),500"
+    done
+    echo "foto 01-end"
+} > "$TMPD/slicebug.txt"
+shoot samplebug "$TMPD/slicebug.txt" "pixelguard pgfreeze pgbug=1"
+if [ -s "$TMPD/samplebug/o/serial.txt" ]; then
+    python3 -I tools/pixelguard/judge.py probe 1 "$TMPD/samplebug/o/serial.txt"
+    tally $? "sample probe 1"
+else
+    tally 1 "sample probe 1 (no serial)"
+fi
 
 for n in $PROBES; do
     section "2.$n counter-probe pgbug=$n must be detected"

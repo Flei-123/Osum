@@ -14,6 +14,7 @@ import lib.modes.words_wm
 import net.netmark
 import net.netview
 import ui.pixelguard
+import ui.pgslice
 import fui.region
 import sched.sched
 import sched.taskconst
@@ -643,11 +644,23 @@ fn pg_ready(state: u64) -> bool {
     return true
 }
 
+// The boot word pixelguard=all (gates) checks whole frames; the Settings switch checks one slice per frame.
+fn pg_full() -> bool {
+    return pixelguard.mode() == pixelguard.MODE_ALL
+}
+
+// A slice that would recompute a large blur region costs more than a frame; a later pass finds the region cached.
+fn pg_affordable(state: u64) -> bool {
+    let sh: u64 = wmlayout.gs(state, wmlayout.S_SH)
+    return wmblurplan.rows_needed(state, pgslice.top(false, sh), pgslice.bottom(false, sh)) <= pgslice.MAX_PAINT_ROWS
+}
+
 fn pg_render(state: u64, slot: u64) -> bool {
     if !pixelguard.begin(state, slot) {
         return false
     }
-    compose_rect(state, 0, 0, wmlayout.gs(state, wmlayout.S_SW), wmlayout.gs(state, wmlayout.S_SH), 0)
+    let sh: u64 = wmlayout.gs(state, wmlayout.S_SH)
+    compose_rect(state, 0, pgslice.top(pg_full(), sh), wmlayout.gs(state, wmlayout.S_SW), pgslice.bottom(pg_full(), sh), 0)
     pixelguard.finish(state)
     return true
 }
@@ -669,7 +682,8 @@ fn pg_box(state: u64, out: u64) {
 fn pg_compare(state: u64, slot: u64) -> u64 {
     var bx: [u64; 4] = [0 as u64; 4]
     pg_box(state, (&bx[0]) as u64)
-    return pixelguard.compare(state, slot, bx[0], bx[1], bx[2], bx[3])
+    let sh: u64 = wmlayout.gs(state, wmlayout.S_SH)
+    return pixelguard.compare(state, slot, pgslice.top(pg_full(), sh), pgslice.bottom(pg_full(), sh), bx[0], bx[1], bx[2], bx[3])
 }
 
 fn pg_cursor(state: u64) -> u64 {
@@ -682,6 +696,11 @@ fn pg_check(state: u64, painted: u64, cur0: u64) {
     }
     if !pg_ready(state) {
         pixelguard.count(pixelguard.ST_SKIPPED)
+        return
+    }
+    if !pg_full() && !pg_affordable(state) {
+        pixelguard.count(pixelguard.ST_SKIPPED)
+        pgslice.advance(wmlayout.gs(state, wmlayout.S_SH))
         return
     }
     let t0: u64 = time.tsc()
@@ -724,7 +743,8 @@ fn pg_check(state: u64, painted: u64, cur0: u64) {
     }
     if !fb.stripe(state) {
         pixelguard.count(pixelguard.ST_CARD_CHECKS)
-        let cbad: u64 = pixelguard.card_compare(state)
+        let sh: u64 = wmlayout.gs(state, wmlayout.S_SH)
+        let cbad: u64 = pixelguard.card_compare(state, pgslice.card_top(pg_full(), sh), pgslice.card_bottom(pg_full(), sh))
         if cbad == 0 {
             pixelguard.clear_cand(1)
         }
@@ -746,7 +766,10 @@ fn pg_check(state: u64, painted: u64, cur0: u64) {
     wmlayout.ss(state, wmlayout.S_PH_BLUR, p5)
     wmlayout.ss(state, wmlayout.S_PH_GLASS, p6)
     wmlayout.ss(state, wmlayout.S_PH_SHADOW, p7)
-    pixelguard.set_last(pixelguard.ST_US, time_us(state, time.since(t0)))
+    if !pixelguard.awaiting_confirm() {
+        pgslice.advance(wmlayout.gs(state, wmlayout.S_SH))
+    }
+    pixelguard.set_check_us(time_us(state, time.since(t0)))
 }
 
 fn compose_frame(state: u64) -> u64 {

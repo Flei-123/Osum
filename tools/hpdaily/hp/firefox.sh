@@ -147,11 +147,19 @@ fx_verdict() {
 }
 
 fx_restore() {
-    [ -f "$OUT/xfx.url.orig" ] && $BB cp "$OUT/xfx.url.orig" /etc/xfx.url
+    # the EXIT trap is set before fx_prepare saved anything: then there is nothing to undo
+    [ "${FX_PREPARED:-0}" = 1 ] || return 0
+    if [ -f "$OUT/xfx.url.orig" ]; then
+        $BB cp "$OUT/xfx.url.orig" /etc/xfx.url
+    else
+        $BB rm -f /etc/xfx.url
+    fi
     [ -f "$OUT/xfx.env.orig" ] && $BB cp "$OUT/xfx.env.orig" /etc/xfx.env
 }
 
 fx_prepare() {
+    FX_PREPARED=1
+    $BB rm -f "$OUT/xfx.url.orig"
     $BB cp /etc/xfx.url "$OUT/xfx.url.orig" 2>/dev/null
     if [ -f /etc/xfx.env ]; then
         $BB cp /etc/xfx.env "$OUT/xfx.env.orig"

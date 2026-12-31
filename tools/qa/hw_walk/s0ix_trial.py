@@ -6,12 +6,12 @@
   s0ix_trial.py selftest
 
 Every stage sets its boot words on the ESP, reboots, then starts `standby --rtc N` (the RTC alarm brings the device
-back by itself; the 30 s safety cap and the 2 Hz tick end a missed wake as well), waits for the bridge and judges
-/proc/sleep. The words are removed and the device is rebooted at the end, also after a failure.
+back by itself; the 30 s safety cap and the 2 Hz tick end a missed wake as well, the TCO watchdog resets a hung
+sleep), waits for the bridge and judges /proc/sleep (`prev_phase` names the step a hung sleep died in). The words are removed and the device is rebooted at the end, also after a failure.
   cap : `s2idleon`, RTC 20 s    -> LPS0 calls, D3 in/out, wake by RTC, PC10 counter
   hold: `s2idleon s2hold`, RTC 300 s -> no cap, standby power from the battery energy drop (mWh, coarse)
-Run it under setsid. Needs the surface-device.owner lock like gpu_trial.py. A sleep that never wakes needs the power
-button (30 s) -> only start it with somebody at the device. Never run it unattended on a device in a bag.
+Run it under setsid. Needs the surface-device.owner lock like gpu_trial.py. If the screen stays black, wait 3 minutes
+(watchdog reset); after that hold the power button 10 s and press it again. Only start it with somebody at the device.
 """
 import os
 import sys
@@ -33,7 +33,7 @@ MIN_BUILD = 8855
 MS_PER_S = 1000
 SECS_PER_HOUR = 3600
 SLEEP_KEYS = ("attempts", "cycles", "cause", "duration_ms", "d3_in", "d3_back", "lps0_calls", "lps0_fail", "pc6_tsc", "pc10_tsc",
-              "pkg_msr_ok", "s2idleon", "s2hold", "mode", "lid")
+              "pkg_msr_ok", "s2idleon", "s2hold", "mode", "lid", "prev_phase")
 
 
 def as_value(text):
@@ -62,7 +62,8 @@ def read_state(bridge):
 
 def judge(stage, before, after, rtc_secs):
     """List of (name, ok, detail); the last entries are information only (ok None)."""
-    rows = [("mode is s2idle", after["mode"] == "s2idle", after["mode"]),
+    rows = [("no sleep died before", not after.get("prev_phase"), "prev_phase %s" % after.get("prev_phase")),
+            ("mode is s2idle", after["mode"] == "s2idle", after["mode"]),
             ("one more cycle", after["cycles"] == before["cycles"] + 1, "%s -> %s" % (before["cycles"], after["cycles"])),
             ("woken by the RTC", after["cause"] == WAKE_CAUSE_RTC, "cause %s" % after["cause"]),
             ("LPS0 called without failures", after["lps0_calls"] > before["lps0_calls"] and after["lps0_fail"] == 0,

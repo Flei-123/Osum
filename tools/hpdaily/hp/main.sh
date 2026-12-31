@@ -1,6 +1,7 @@
 run_all() {
     $BB mkdir -p "$OUT"
     trap fx_restore EXIT
+    trap 'exit 1' INT TERM HUP
     kv hpdaily_version 1
     klog_mark
     phase_identity

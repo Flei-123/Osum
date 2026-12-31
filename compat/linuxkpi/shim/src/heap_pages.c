@@ -82,19 +82,23 @@ static void forget(const struct page_arena *a)
 	kfree(a->run_frames);
 }
 
-/* A driver that needs a second arena is a big one: the later ones are as large as the kernel grants, if it still can. */
+/* A driver that needs a second arena is a big one: the later ones are as large as the kernel grants. Its memory for runs
+ * gets fragmented, so a refused wish is halved rather than dropped to `count`: with `count` = 1 the arena table would fill
+ * with single pages and every further page allocation of the driver would fail. */
 static u64 take_frames(u64 count, u64 *granted)
 {
 	u64 wish = page_arena_count ? LKPI_PAGES_RUN_MAX : FIRST_ARENA_FRAMES;
-	u64 base = 0;
+	u64 base;
 
-	*granted = wish > count ? wish : count;
-	base = k_frames(*granted);
-	if (!base && *granted > count) {
-		*granted = count;
-		base = k_frames(count);
+	for (; wish > count; wish /= 2) {
+		base = k_frames(wish);
+		if (base) {
+			*granted = wish;
+			return base;
+		}
 	}
-	return base;
+	*granted = count;
+	return k_frames(count);
 }
 
 static struct page_arena *grow(u64 count)
@@ -103,7 +107,8 @@ static struct page_arena *grow(u64 count)
 	u64 frames;
 
 	if (page_arena_count == PAGE_ARENA_MAX) {
-		_printk("lkpi: page alloc %lu frames: page arenas exhausted\n", (unsigned long)count);
+		_printk("lkpi: page alloc %lu frames: page arenas exhausted, %lu KiB in use\n", (unsigned long)count,
+			(unsigned long)(lkpi_pages_used() / 1024));
 		return NULL;
 	}
 	a->base = take_frames(count, &frames);

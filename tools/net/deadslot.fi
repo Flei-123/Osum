@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/net/deadslot.fi -- host check that a released TCP handle never keeps its table slot (lib/net/tcp.fi tcp_release, dead).
+// Exit 0 = every slot came back; other codes name the failing case.
+import std.rt
+import std.io
+import net.wire
+import net.tcp
+import net.tcp_out
+
+const LIP: u32 = 0xC0A8B322
+const RIP: u32 = 0xB26858D9
+const RPORT: u16 = 443
+const PEER_ISS: u32 = 5000
+const SEC: u64 = 1000000
+const ARENA: usize = 33554432
+// more rounds than the first table step holds, so a leak shows as a failed connect
+const ROUNDS: u64 = 100
+
+static mut pkt: [u8; 2048] = [0 as u8; 2048]
+
+fn pull(t: *mut tcp.Tcp, now: u64) -> usize {
+    var dst: u32 = 0
+    return tcp_out.tcp_pull(t, (&pkt[0]) as *mut u8, 2048, now, &dst)
+}
+
+// One segment from the peer without options.
+fn peer_send(t: *mut tcp.Tcp, lport: u16, seq: u32, ack: u32, flags: u8, now: u64) {
+    let ip: *mut u8 = (&pkt[0]) as *mut u8
+    let seg: *mut u8 = ((&pkt[0]) as u64 + wire.IP_HDR as u64) as *mut u8
+    let seglen: usize = wire.TCP_HDR
+    var i: usize = 0
+    while i < wire.IP_HDR + seglen {
+        pkt[i] = 0 as u8
+        i = i + 1
+    }
+    wire.ip_build(ip, 1, wire.IP_TCP, RIP, LIP, seglen)
+    wire.put16(seg, 0, RPORT)
+    wire.put16(seg, 2, lport)
+    wire.put32(seg, 4, seq)
+    wire.put32(seg, 8, ack)
+    wire.st8(seg, 12, (5 << 4) as u8)
+    wire.st8(seg, 13, flags)
+    wire.put16(seg, 14, 65535 as u16)
+    let sum: u64 = wire.sum16(seg, seglen) + wire.pseudo_sum(RIP, LIP, wire.IP_TCP, seglen)
+    wire.put16(seg, 16, wire.fold(sum))
+    tcp.tcp_input(t, ip, wire.IP_HDR + seglen, now)
+}
+
+// Connects and returns the handle; `ack` receives the number that acknowledges the SYN.
+fn open(t: *mut tcp.Tcp, lport: u16, now: u64, ack: *mut u32) -> i32 {
+    let h: i32 = tcp.tcp_connect(t, LIP, lport, RIP, RPORT, now)
+    if h < 0 || pull(t, now) == 0 { return 0 - 1 }
+    let syn: *mut u8 = ((&pkt[0]) as u64 + wire.IP_HDR as u64) as *mut u8
+    *ack = wire.tcp_seq(syn) +% 1
+    return h
+}
+
+// The peer refuses the connection, then the owner releases it.
+fn refused_then_released(t: *mut tcp.Tcp, lport: u16, now: u64) -> bool {
+    var ack: u32 = 0
+    let h: i32 = open(t, lport, now, (&ack) as *mut u32)
+    if h < 0 { return false }
+    peer_send(t, lport, 0, ack, wire.F_RST | wire.F_ACK, now)
+    if tcp.tcp_error(t, h) != tcp.E_REFUSED { return false }
+    tcp.tcp_release(t, h)
+    return true
+}
+
+// The owner releases an established connection, the reset arrives afterwards.
+fn released_then_reset(t: *mut tcp.Tcp, lport: u16, now: u64) -> bool {
+    var ack: u32 = 0
+    let h: i32 = open(t, lport, now, (&ack) as *mut u32)
+    if h < 0 { return false }
+    peer_send(t, lport, PEER_ISS, ack, wire.F_SYN | wire.F_ACK, now)
+    if tcp.tcp_state(t, h) != tcp.S_ESTABLISHED { return false }
+    tcp.tcp_release(t, h)
+    while pull(t, now) != 0 {
+    }
+    peer_send(t, lport, PEER_ISS + 1, ack, wire.F_RST | wire.F_ACK, now)
+    return true
+}
+
+fn used_slots(t: *mut tcp.Tcp) -> u64 {
+    var n: u64 = 0
+    var h: i32 = 0
+    while h < (tcp.CONN_STEP as i32) {
+        if tcp.tcp_used(t, h) { n = n + 1 }
+        h = h + 1
+    }
+    return n
+}
+
+fn main() -> i32 {
+    let t: *mut tcp.Tcp = rt.heap_alloc(ARENA) as *mut tcp.Tcp
+    if (t as u64) == 0 { return 10 }
+    tcp.tcp_init(t, 7, tcp.CONN_STEP)
+    tcp.tcp_set_ts(t, 0)
+    tcp.tcp_set_sack(t, 0)
+    var round: u64 = 0
+    while round < ROUNDS {
+        if !refused_then_released(t, (40000 + round) as u16, SEC) { return 11 }
+        round = round + 1
+    }
+    if used_slots(t) != 0 { return 12 }
+    round = 0
+    while round < ROUNDS {
+        if !released_then_reset(t, (41000 + round) as u16, SEC) { return 13 }
+        round = round + 1
+    }
+    if used_slots(t) != 0 { return 14 }
+    io.print_line("deadslot: every released slot came back")
+    return 0
+}

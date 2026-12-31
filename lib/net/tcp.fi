@@ -39,12 +39,12 @@ import net.wire
 
 export {
     Tcp, Tcb,
-    MAXCONN, CONN_STEP, tcp_bytes, tcp_grow, tcp_has_room, tcp_port_used, SND_CAP, RCV_CAP, MSS_DEFAULT,
+    MAXCONN, CONN_STEP, tcp_bytes, tcp_grow, tcp_has_room, tcp_port_used, tcp_used, SND_CAP, RCV_CAP, MSS_DEFAULT,
     S_CLOSED, S_LISTEN, S_SYN_SENT, S_SYN_RECEIVED, S_ESTABLISHED,
     S_FIN_WAIT_1, S_FIN_WAIT_2, S_CLOSE_WAIT, S_CLOSING, S_LAST_ACK,
     S_TIME_WAIT,
     E_NONE, E_RESET, E_TIMEOUT, E_REFUSED,
-    tcp_init, tcp_listen, tcp_accept, tcp_connect, tcp_close, tcp_abort,
+    tcp_init, tcp_listen, tcp_accept, tcp_connect, tcp_close, tcp_release, tcp_abort,
     tcp_send, tcp_recv, tcp_readable, tcp_writable, tcp_state, tcp_error,
     tcp_input, tcp_input_local, tcp_pull, tcp_timers, tcp_free_slot,
     tcp_set_nodelay, tcp_set_time_wait, tcp_set_rto_min, tcp_set_no_rexmit,
@@ -216,6 +216,8 @@ struct Tcb {
     close_req: u32,
     fin_sent: u32,
     nodelay: u32,
+    // The owner gave the handle back: nobody will ask about the connection again.
+    released: u32,
 
     // receive side
     irs: u32,
@@ -493,6 +495,7 @@ fn clear(c: *mut Tcb) {
     (*c).ka_intvl = 75000000
     (*c).ka_last = 0
     (*c).ka_at = 0
+    (*c).released = 0
 }
 
 fn tcp_free_slot(t: *mut Tcp) -> i32 {
@@ -531,6 +534,10 @@ fn new_iss(t: *mut Tcp) -> u32 {
     }
     (*t).rand = wire.next_random((*t).rand)
     return (((*t).rand >> 24) & 4294967295) as u32
+}
+
+fn tcp_used(t: *mut Tcp, h: i32) -> bool {
+    return h >= 0 && (h as usize) < (*t).cap && (*t).c[h as usize].used == 1
 }
 
 // Does a listener or connection already use this local port?
@@ -611,6 +618,19 @@ fn tcp_close(t: *mut Tcp, h: i32) {
         return
     }
     (*c).close_req = 1
+}
+
+// The handle goes away. A dead connection frees its slot here: nothing else ever would, and the table filled up with them.
+fn tcp_release(t: *mut Tcp, h: i32) {
+    if h < 0 { return }
+    let c: *mut Tcb = tcb(t, h as usize)
+    if (*c).used == 0 { return }
+    if (*c).state == S_CLOSED {
+        clear(c)
+        return
+    }
+    (*c).released = 1
+    tcp_close(t, h)
 }
 
 fn tcp_abort(t: *mut Tcp, h: i32) {
@@ -1339,12 +1359,12 @@ fn acceptable(c: *mut Tcb, seq: u32, seglen: usize) -> bool {
 }
 
 // A connection that is over but whose owner still holds the handle keeps
-// its slot until he closes it -- otherwise `tcp_error` would answer for
+// its slot until he releases it -- otherwise `tcp_error` would answer for
 // a slot that is already somebody else's connection. One that was never
 // handed out (a half open connection out of a listen queue) is given
 // back at once; nobody can ask about it.
 fn dead(t: *mut Tcp, c: *mut Tcb, why: i32) {
-    if (*c).accepted == 0 {
+    if (*c).accepted == 0 || (*c).released == 1 {
         clear(c)
         return
     }

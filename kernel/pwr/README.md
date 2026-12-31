@@ -9,10 +9,14 @@ System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` s
   Standby / S0ix), `s2idle` forces it for tests, `nos2idle` vetoes it; a suspend-to-idle that cannot
   start falls back to screen off.
   All return the same `s3.R_*` codes.
+  Suspend-to-idle keeps the TCO watchdog armed (`wdt.sleep_guard`/`sleep_feed`), so a hang resets and `/proc/sleep`
+  `prev_phase` names the step. Without a caller's alarm it naps (`nap.fi`, boot word `s2check=N`) so the battery
+  guard gets to run. Hardware ladder `s2idle` (`diag/feat`, still experimental, opt in with `feat=s2idle:auto`): a
+  wake by lid or power button confirms it and lifts the 30 s cap, a dead or broken sleep strikes it.
 - `lps0.fi` finds the LPS0 device by `_HID` or `_CID` `PNP0D80` (`acpi/acpiid.fi`) at boot.
 - `s2idle.fi` cycle: blank screen, LPS0 `_DSM` (`lps0.fi`), devices to D3 (`s2dev.fi`), park other
   cores (deepest MWAIT), idle until `s2wake.fi` sees a wake source (power button, lid, key,
-  RTC alarm), then reverse order. A 2 Hz APIC tick keeps running (re-checks the sources without an SCI,
+  RTC alarm), then reverse order. A 2 Hz APIC tick keeps running and feeds the watchdog (re-checks the sources without an SCI,
   runs the 30 s safety cap; word `s2hold` lifts the cap = real standby); devices come back through the S3 resume hooks (`s3dev.fi`).
 - `s2rec.fi` holds the counters shown in `/proc/sleep` (`fs/procsleep.fi`).
 

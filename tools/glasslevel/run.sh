@@ -30,6 +30,13 @@ island=$(grep -a 'taskbar: island 0 ' "$OUT/serial.txt" 2>/dev/null | tail -1 | 
 if [ -z "$island" ] || [ ! -s "$OUT/clear.ppm" ]; then
     bad "the boot gave no pictures"; tail -20 "$TMPD/boot.log"; finish
 fi
+# fr=0 with a button width: a decorated glass window.
+insets=$(grep -a '^wm: fen ' "$OUT/serial.txt" | grep -a -o 'capw=[1-9][0-9]* fr=0 capr=[0-9]*' | grep -a -o 'capr=[0-9]*' | sort -u | tr '\n' ' ')
+if [ "$insets" = "capr=0 " ]; then
+    ok "glass windows: the caption buttons end at the window's edge"
+else
+    bad "glass windows: caption buttons inset (${insets:-no window list})"
+fi
 python3 -I tools/glasslevel/judge.py "$OUT" $island > "$TMPD/judge.log"
 while read -r word text; do
     if [ "$word" = OK ]; then ok "$text"; else bad "$text"; fi

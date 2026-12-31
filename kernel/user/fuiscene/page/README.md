@@ -35,3 +35,5 @@ no caption buttons, and the program sizes the window to its page (`fuiscene.arra
 
 Users: `kernel/user/explorer/page`, `kernel/user/settings/page`, `kernel/user/qspanel`. Gates: `tools/explorerdesign`,
 `tools/explorerglass`, `tools/settingsglass`, `tools/panelpreview`, `tools/shellglass`.
+- `pageradius.fi` scales every radius of the sheets by the theme's corner radius (8 = as written). Gate: `tools/settingsglass`.
+- `glass.fss` gives every page element square corners (`box`); a sheet rounds what it wants round. Same gate.
