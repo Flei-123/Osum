@@ -3,14 +3,19 @@
 import std.rt
 import vulkan.vksampler
 import gles.gl
+import gles.formats
 import gles.object
+import gles.parameter
 
-export { whole, handle, forget, needs_chain, is_linear, set, get }
+export { parts, order_for, decodes, handle, forget, needs_chain, is_linear, set, get }
 
 const WRAP_REPEAT: u32 = 0 // VkSamplerAddressMode
 const WRAP_MIRRORED: u32 = 1
 const WRAP_CLAMP: u32 = 2
-const BORDER: u32 = 0
+const WRAP_BORDER: u32 = 3
+const BORDER_FLOATS: u32 = 1000287003 // VkBorderColor
+const BORDER_WHOLE: u32 = 1000287004
+const CUSTOM_BORDER: u32 = 1000287000 // structure behind the create info
 const FIRST_LEVEL_ONLY: f32 = 0.25f // still tells magnification from minification
 
 fn needs_chain(l: *mut object.Look) -> bool { return (*l).min != gl.NEAREST && (*l).min != gl.LINEAR }
@@ -24,16 +29,45 @@ fn is_linear(l: *mut object.Look) -> bool { return (*l).mag == gl.LINEAR || ((*l
 fn wrap(x: u32) -> u32 {
     if x == gl.REPEAT { return WRAP_REPEAT }
     if x == gl.MIRRORED_REPEAT { return WRAP_MIRRORED }
+    if x == gl.CLAMP_TO_BORDER { return WRAP_BORDER }
     return WRAP_CLAMP
 }
 
 fn put_float(at: u64, k: usize, x: f32) { *((at + (k * 4) as u64) as *mut f32) = x }
 
+// ---- the border: its color is told as the shader sees it, the driver wants it where the picture keeps the components
+
+const STRAIGHT: u32 = 0
+const ALPHA_FIRST: u32 = 1
+const ALPHA_SECOND: u32 = 2
+
+// for a texture of this format
+fn order_for(r: *mut formats.Row) -> u32 {
+    if (*r).base == gl.ALPHA { return ALPHA_FIRST }
+    if (*r).base == gl.LUMINANCE_ALPHA { return ALPHA_SECOND }
+    return STRAIGHT
+}
+
+fn border(l: *mut object.Look, order: u32) -> [u32; 4] {
+    var color: [u32; 4] = (*l).border
+    if order == ALPHA_FIRST { color[0] = color[3] }
+    if order == ALPHA_SECOND { color[1] = color[3] }
+    return color
+}
+
+// ---- the sampler of the driver
+
 // VkSampler, made when it is needed
-fn handle(l: *mut object.Look) -> u64 {
-    if (*l).handle != 0 { return (*l).handle }
+fn handle(l: *mut object.Look, order: u32) -> u64 {
+    if (*l).handle != 0 && (*l).order == order { return (*l).handle }
+    forget(l)
+    (*l).order = order
+    var color: [u32; 8] = [CUSTOM_BORDER, 0, 0, 0, 0, 0, 0, 0] // VkSamplerCustomBorderColorCreateInfoEXT
+    let own: [u32; 4] = border(l, order)
+    rt.mem_copy((&color[4]) as u64, (&own[0]) as u64, 16)
     var info: [u32; 20] = [0; 20]
     let at: u64 = (&info[0]) as u64
+    rt.st64(at, 1, (&color[0]) as u64)
     info[5] = ((*l).mag == gl.LINEAR) as u32
     info[6] = min_is_linear(l) as u32
     info[7] = levels_are_linear(l) as u32
@@ -48,7 +82,8 @@ fn handle(l: *mut object.Look) -> u64 {
         put_float(at, 16, 0.0f)
         put_float(at, 17, FIRST_LEVEL_ONLY)
     }
-    info[18] = BORDER
+    info[18] = BORDER_FLOATS
+    if (*l).has_whole_border { info[18] = BORDER_WHOLE }
     vksampler.vkCreateSampler(0, at, 0, (&(*l).handle) as u64)
     return (*l).handle
 }
@@ -60,17 +95,36 @@ fn forget(l: *mut object.Look) {
 
 // ---- parameters
 
-fn is_wrap(x: u32) -> bool { return x == gl.REPEAT || x == gl.MIRRORED_REPEAT || x == gl.CLAMP_TO_EDGE }
+fn is_wrap(x: u32) -> bool { return x == gl.REPEAT || x == gl.MIRRORED_REPEAT || x == gl.CLAMP_TO_EDGE || x == gl.CLAMP_TO_BORDER }
 fn is_filter(x: u32) -> bool { return x == gl.NEAREST || x == gl.LINEAR }
 fn is_min_filter(x: u32) -> bool { return is_filter(x) || (x >= gl.NEAREST_MIPMAP_NEAREST && x <= gl.LINEAR_MIPMAP_LINEAR) }
+
+// numbers of sRGB are made linear before a shader sees them
+fn decodes(l: *mut object.Look) -> bool { return !(*l).keeps_srgb }
+
+// how many values the application hands over
+fn parts(what: u32) -> usize {
+    if what == gl.TEXTURE_BORDER_COLOR { return 4 }
+    return 1
+}
 
 fn put(to: *mut u32, x: u32, allowed: bool) -> bool {
     if allowed { *to = x }
     return allowed
 }
 
-// x: as a whole number, f: as a float. gl.NO_ERROR, or what is wrong; INVALID_ENUM also when `what` is none of these
-fn set(l: *mut object.Look, what: u32, x: u32, f: f32) -> u32 {
+fn set_border(l: *mut object.Look, g: *mut parameter.Given) -> bool {
+    if (*g).form == parameter.SCALAR_WHOLE || (*g).form == parameter.SCALAR_FLOAT { return false }
+    let v: parameter.Value = parameter.color(g)
+    (*l).border = v.bits
+    (*l).has_whole_border = v.kind == parameter.A_WHOLE_COLOR
+    return true
+}
+
+// gl.NO_ERROR, or what is wrong; INVALID_ENUM also when `what` is none of these
+fn set(l: *mut object.Look, what: u32, g: *mut parameter.Given) -> u32 {
+    if what == gl.TEXTURE_BORDER_COLOR && !set_border(l, g) { return gl.INVALID_ENUM }
+    let x: u32 = parameter.word(g)
     var known: bool = true
     match what {
         gl.TEXTURE_MIN_FILTER => { known = put(&(*l).min, x, is_min_filter(x)) }
@@ -78,10 +132,15 @@ fn set(l: *mut object.Look, what: u32, x: u32, f: f32) -> u32 {
         gl.TEXTURE_WRAP_S => { known = put(&(*l).wrap[0], x, is_wrap(x)) }
         gl.TEXTURE_WRAP_T => { known = put(&(*l).wrap[1], x, is_wrap(x)) }
         gl.TEXTURE_WRAP_R => { known = put(&(*l).wrap[2], x, is_wrap(x)) }
-        gl.TEXTURE_MIN_LOD => { (*l).min_lod = f }
-        gl.TEXTURE_MAX_LOD => { (*l).max_lod = f }
+        gl.TEXTURE_MIN_LOD => { (*l).min_lod = parameter.number(g) }
+        gl.TEXTURE_MAX_LOD => { (*l).max_lod = parameter.number(g) }
         gl.TEXTURE_COMPARE_MODE => { known = put(&(*l).compare_mode, x, x == gl.NONE || x == gl.COMPARE_REF_TO_TEXTURE) }
         gl.TEXTURE_COMPARE_FUNC => { known = put(&(*l).compare, x, x >= gl.NEVER && x <= gl.ALWAYS) }
+        gl.TEXTURE_BORDER_COLOR => {}
+        gl.TEXTURE_SRGB_DECODE_EXT => {
+            known = x == gl.DECODE_EXT || x == gl.SKIP_DECODE_EXT
+            if known { (*l).keeps_srgb = x == gl.SKIP_DECODE_EXT }
+        }
         _ => { known = false }
     }
     if !known { return gl.INVALID_ENUM }
@@ -89,33 +148,22 @@ fn set(l: *mut object.Look, what: u32, x: u32, f: f32) -> u32 {
     return gl.NO_ERROR
 }
 
-fn whole(f: f32) -> u32 {
-    if f < 0.0f { return (f - 0.5f) as i32 as% u32 }
-    return (f + 0.5f) as i64 as u32
-}
-
-// false = none of these; the levels of detail are floats, everything else is a whole number
-fn get(l: *mut object.Look, what: u32, x: *mut u32, f: *mut f32) -> bool {
+fn get(l: *mut object.Look, what: u32) -> parameter.Value {
     match what {
-        gl.TEXTURE_MIN_FILTER => { *x = (*l).min }
-        gl.TEXTURE_MAG_FILTER => { *x = (*l).mag }
-        gl.TEXTURE_WRAP_S => { *x = (*l).wrap[0] }
-        gl.TEXTURE_WRAP_T => { *x = (*l).wrap[1] }
-        gl.TEXTURE_WRAP_R => { *x = (*l).wrap[2] }
-        gl.TEXTURE_COMPARE_MODE => { *x = (*l).compare_mode }
-        gl.TEXTURE_COMPARE_FUNC => { *x = (*l).compare }
-        gl.TEXTURE_MIN_LOD => {
-            *f = (*l).min_lod
-            *x = whole(*f)
-            return true
+        gl.TEXTURE_MIN_FILTER => { return parameter.of_word((*l).min) }
+        gl.TEXTURE_MAG_FILTER => { return parameter.of_word((*l).mag) }
+        gl.TEXTURE_WRAP_S => { return parameter.of_word((*l).wrap[0]) }
+        gl.TEXTURE_WRAP_T => { return parameter.of_word((*l).wrap[1]) }
+        gl.TEXTURE_WRAP_R => { return parameter.of_word((*l).wrap[2]) }
+        gl.TEXTURE_COMPARE_MODE => { return parameter.of_word((*l).compare_mode) }
+        gl.TEXTURE_COMPARE_FUNC => { return parameter.of_word((*l).compare) }
+        gl.TEXTURE_MIN_LOD => { return parameter.of_float((*l).min_lod) }
+        gl.TEXTURE_MAX_LOD => { return parameter.of_float((*l).max_lod) }
+        gl.TEXTURE_BORDER_COLOR => { return parameter.of_color(&(*l).border, (*l).has_whole_border) }
+        gl.TEXTURE_SRGB_DECODE_EXT => {
+            if (*l).keeps_srgb { return parameter.of_word(gl.SKIP_DECODE_EXT) }
+            return parameter.of_word(gl.DECODE_EXT)
         }
-        gl.TEXTURE_MAX_LOD => {
-            *f = (*l).max_lod
-            *x = whole(*f)
-            return true
-        }
-        _ => { return false }
+        _ => { return parameter.nothing() }
     }
-    *f = (*x) as f32
-    return true
 }

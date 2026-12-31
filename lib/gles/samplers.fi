@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/samplers.fi -- sampler objects: names, binding them to units, their parameters.
+import std.rt
+import gles.context
+import gles.gl
+import gles.look
+import gles.object
+import gles.parameter
+import gles.table
+
+export {
+    gen_samplers, delete_samplers, is_sampler, bind_sampler, sampler_parameteri, sampler_parameterf, sampler_parameteriv, sampler_parameterfv, sampler_parameter_iiv, sampler_parameter_iuiv,
+    get_sampler_parameteriv, get_sampler_parameterfv, get_sampler_parameter_iiv, get_sampler_parameter_iuiv, let_go,
+}
+
+fn gen_samplers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let list: *mut table.Table = &(*(*c).share).samplers
+    var i: usize = 0
+    while i < n as usize {
+        let s: *mut object.Sampler = object.sampler_new()
+        if s as u64 == 0 {
+            context.fail(c, gl.OUT_OF_MEMORY)
+            return
+        }
+        (*s).refs = 1
+        (*s).name = table.fresh(list)
+        (*s).look = object.look_new(gl.NEAREST_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT, gl.LEQUAL)
+        table.put(list, (*s).name, s as u64)
+        rt.st32(names, i, (*s).name)
+        i = i + 1
+    }
+}
+
+fn sampler(c: *mut context.Context, name: u32) -> *mut object.Sampler { return table.get(&(*(*c).share).samplers, name) as *mut object.Sampler }
+
+fn is_sampler(c: *mut context.Context, name: u32) -> bool { return sampler(c, name) as u64 != 0 }
+
+fn let_go(s: *mut object.Sampler) {
+    if s as u64 == 0 { return }
+    (*s).refs = (*s).refs - 1
+    if (*s).refs != 0 { return }
+    look.forget(&(*s).look)
+    object.sampler_free(s)
+}
+
+fn put_sampler(c: *mut context.Context, unit: usize, s: *mut object.Sampler) {
+    let old: *mut object.Sampler = (*c).unit[unit].sampler
+    if s as u64 != 0 { (*s).refs = (*s).refs + 1 }
+    (*c).unit[unit].sampler = s
+    let_go(old)
+    context.touch(c, context.TEXTURES)
+}
+
+fn bind_sampler(c: *mut context.Context, unit: u32, name: u32) {
+    if unit as usize >= context.UNITS {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if name != 0 && !is_sampler(c, name) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    put_sampler(c, unit as usize, sampler(c, name))
+}
+
+fn delete_samplers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let s: *mut object.Sampler = sampler(c, rt.ld32(names, i))
+        var unit: usize = 0
+        while s as u64 != 0 && unit < context.UNITS {
+            if (*c).unit[unit].sampler == s { put_sampler(c, unit, 0 as *mut object.Sampler) }
+            unit = unit + 1
+        }
+        if s as u64 != 0 { table.remove(&(*(*c).share).samplers, (*s).name) }
+        let_go(s)
+        i = i + 1
+    }
+}
+
+// ---- parameters
+
+fn set(c: *mut context.Context, name: u32, what: u32, form: u32, at: u64) {
+    let s: *mut object.Sampler = sampler(c, name)
+    if s as u64 == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var g: parameter.Given = parameter.given(form, at, look.parts(what))
+    let wrong: u32 = look.set(&(*s).look, what, &g)
+    if wrong != gl.NO_ERROR {
+        context.fail(c, wrong)
+        return
+    }
+    context.touch(c, context.TEXTURES)
+}
+
+fn sampler_parameteri(c: *mut context.Context, name: u32, what: u32, x: i32) {
+    var word: i32 = x
+    set(c, name, what, parameter.SCALAR_WHOLE, (&word) as u64)
+}
+
+fn sampler_parameterf(c: *mut context.Context, name: u32, what: u32, x: f32) {
+    var f: f32 = x
+    set(c, name, what, parameter.SCALAR_FLOAT, (&f) as u64)
+}
+
+fn sampler_parameteriv(c: *mut context.Context, name: u32, what: u32, x: u64) { set(c, name, what, parameter.WHOLE, x) }
+fn sampler_parameterfv(c: *mut context.Context, name: u32, what: u32, x: u64) { set(c, name, what, parameter.FLOATS, x) }
+fn sampler_parameter_iiv(c: *mut context.Context, name: u32, what: u32, x: u64) { set(c, name, what, parameter.SIGNED, x) }
+fn sampler_parameter_iuiv(c: *mut context.Context, name: u32, what: u32, x: u64) { set(c, name, what, parameter.UNSIGNED, x) }
+
+fn ask(c: *mut context.Context, name: u32, what: u32, form: u32, out: u64) {
+    let s: *mut object.Sampler = sampler(c, name)
+    if s as u64 == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var v: parameter.Value = look.get(&(*s).look, what)
+    if v.count == 0 { context.fail(c, gl.INVALID_ENUM) }
+    parameter.answer(&v, form, out)
+}
+
+fn get_sampler_parameteriv(c: *mut context.Context, name: u32, what: u32, out: u64) { ask(c, name, what, parameter.WHOLE, out) }
+fn get_sampler_parameterfv(c: *mut context.Context, name: u32, what: u32, out: u64) { ask(c, name, what, parameter.FLOATS, out) }
+fn get_sampler_parameter_iiv(c: *mut context.Context, name: u32, what: u32, out: u64) { ask(c, name, what, parameter.SIGNED, out) }
+fn get_sampler_parameter_iuiv(c: *mut context.Context, name: u32, what: u32, out: u64) { ask(c, name, what, parameter.UNSIGNED, out) }

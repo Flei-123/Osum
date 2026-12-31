@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/parameter.fi -- values of glTexParameter*, glSamplerParameter* and their questions: every call hands over the same things in its own form.
+import std.rt
+
+export { Given, Value, SCALAR_WHOLE, SCALAR_FLOAT, WHOLE, FLOATS, SIGNED, UNSIGNED, A_WHOLE_COLOR, given, word, number, color, nothing, of_word, of_float, of_color, answer, rounded }
+
+// forms: *iv, *fv, *Iiv, *Iuiv. A color is not handed over by the calls for a single value.
+const SCALAR_WHOLE: u32 = 0
+const SCALAR_FLOAT: u32 = 1
+const WHOLE: u32 = 2
+const FLOATS: u32 = 3
+const SIGNED: u32 = 4
+const UNSIGNED: u32 = 5
+
+const LARGEST: f64 = 2147483647.0 // stands for 1.0 in a color of whole numbers
+
+struct Given { form: u32, bits: [u32; 4] }
+
+// kind of a value: how `bits` are meant
+const A_WORD: u32 = 1
+const A_FLOAT: u32 = 2
+const A_COLOR: u32 = 3 // floats
+const A_WHOLE_COLOR: u32 = 4
+
+struct Value { kind: u32, count: usize, bits: [u32; 4] } // count: 0 = nobody knows this parameter
+
+fn float_of(bits: u32) -> f32 {
+    var b: u32 = bits
+    return *((&b) as u64 as *mut f32)
+}
+
+fn bits_of(x: f32) -> u32 {
+    var f: f32 = x
+    return rt.ld32((&f) as u64, 0)
+}
+
+fn rounded(f: f32) -> u32 {
+    if f < 0.0f { return (f - 0.5f) as i32 as% u32 }
+    return (f + 0.5f) as i64 as u32
+}
+
+// ---- from the application
+
+// parts: 4 for a color, else 1
+fn given(form: u32, at: u64, parts: usize) -> Given {
+    var g: Given = Given { form: form, bits: [0; 4] }
+    rt.mem_copy((&g.bits[0]) as u64, at, parts * 4)
+    return g
+}
+
+fn is_float(form: u32) -> bool { return form == SCALAR_FLOAT || form == FLOATS }
+
+fn word(g: *mut Given) -> u32 {
+    if is_float((*g).form) { return rounded(float_of((*g).bits[0])) }
+    return (*g).bits[0]
+}
+
+fn number(g: *mut Given) -> f32 {
+    if is_float((*g).form) { return float_of((*g).bits[0]) }
+    if (*g).form == UNSIGNED { return (*g).bits[0] as f32 }
+    return ((*g).bits[0] as% i32) as f32
+}
+
+fn color(g: *mut Given) -> Value {
+    if (*g).form == FLOATS { return of_color(&(*g).bits, false) }
+    if (*g).form != WHOLE { return of_color(&(*g).bits, true) }
+    var bits: [u32; 4] = [0; 4]
+    var k: usize = 0
+    while k < 4 {
+        bits[k] = bits_of((((*g).bits[k] as% i32) as f64 / LARGEST) as f32)
+        k = k + 1
+    }
+    return of_color(&bits, false)
+}
+
+// ---- to the application
+
+fn nothing() -> Value { return Value { kind: A_WORD, count: 0, bits: [0; 4] } }
+fn of_word(x: u32) -> Value { return Value { kind: A_WORD, count: 1, bits: [x, 0, 0, 0] } }
+fn of_float(x: f32) -> Value { return Value { kind: A_FLOAT, count: 1, bits: [bits_of(x), 0, 0, 0] } }
+
+fn of_color(bits: *mut [u32; 4], is_whole: bool) -> Value {
+    if is_whole { return Value { kind: A_WHOLE_COLOR, count: 4, bits: *bits } }
+    return Value { kind: A_COLOR, count: 4, bits: *bits }
+}
+
+fn as_float(kind: u32, bits: u32) -> u32 {
+    if kind == A_FLOAT || kind == A_COLOR { return bits }
+    return bits_of((bits as% i32) as f32)
+}
+
+fn as_whole(kind: u32, bits: u32) -> u32 {
+    if kind == A_FLOAT { return rounded(float_of(bits)) }
+    if kind == A_COLOR { return (float_of(bits) as f64 * LARGEST) as i64 as i32 as% u32 }
+    return bits
+}
+
+fn answer(v: *mut Value, form: u32, out: u64) {
+    var k: usize = 0
+    while k < (*v).count {
+        var x: u32 = (*v).bits[k]
+        if form == FLOATS { x = as_float((*v).kind, x) }
+        else if form == WHOLE || (*v).kind == A_FLOAT { x = as_whole((*v).kind, x) }
+        rt.st32(out, k, x)
+        k = k + 1
+    }
+}

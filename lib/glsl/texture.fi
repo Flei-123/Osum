@@ -27,6 +27,7 @@ const OPERAND_LOD: u32 = 2
 const OPERAND_GRAD: u32 = 4
 const OPERAND_OFFSET: u32 = 8 // a constant one
 const OPERAND_SAMPLE: u32 = 64
+const MOST: u32 = 4 // components of a vector
 const OP_GATHER: u32 = 96 // behind it the one that compares
 const OP_QUERY_SIZE: u32 = 104 // of images with one level
 
@@ -53,6 +54,15 @@ fn wrong(r: *mut Read) -> u32 {
     return 0
 }
 
+// says what a device needs for this kind of picture
+fn note_kind(u: *mut unit.Unit, ty: u32) {
+    let is_image: bool = types.is_image(ty)
+    if types.dimension(ty) == types.CUBE && types.flavor(ty) & types.ARRAYED != 0 {
+        if is_image { unit.needs(u, unit.KEEPS_CUBE_ARRAYS) } else { unit.needs(u, unit.READS_CUBE_ARRAYS) }
+    }
+    if types.dimension(ty) == types.BUFFER { if is_image { unit.needs(u, unit.KEEPS_ROWS) } else { unit.needs(u, unit.READS_ROWS) } }
+}
+
 fn ty_id(r: *mut Read, ty: u32) -> u32 { return shape.type_id((*r).u, ty, shape.PLAIN) }
 
 // pointer to the variable of a sampler
@@ -62,6 +72,7 @@ fn pointer_to(u: *mut unit.Unit, v: *mut value.Val) -> u32 {
         unit.fail(u, "a sampler is missing")
         return 0
     }
+    note_kind(u, (*v).ty)
     let s: *mut unit.Symbol = unit.symbol(u, k)
     let base: u32 = (*s).leaves + (*v).place.leaf
     if refer.sampler_count(&(*u).types, (*s).ty, (*v).place.leaf) == 1 { return base }
@@ -103,14 +114,15 @@ fn coordinates(r: *mut Read) {
     let is_shadow: bool = types.flavor((*r).sampler) & types.SHADOW != 0
     let proj: bool = (*r).how & PROJ != 0
     let n: u32 = (*r).dims + (types.flavor((*r).sampler) & types.ARRAYED != 0) as u32
-    var size: u32 = n + is_shadow as u32 + proj as u32
+    let is_apart: bool = is_shadow && n == MOST // what does not fit into four numbers has an argument of its own
+    var size: u32 = n + (is_shadow && !is_apart) as u32 + proj as u32
     if (*r).next >= (*(*r).list).len() { return }
     // a flat picture may be given with four coordinates as well, where the third counts for nothing
     if proj && n == 2 && !is_shadow && (*(*r).list)[(*r).next].ty == types.VEC4 { size = 4 }
     let all: u32 = argument(r, types.vector(types.FLOATS, size))
     if unit.failed((*r).u) { return }
     (*r).coordinate = first(r, all, size, n)
-    if is_shadow { (*r).reference = part(r, all, n) }
+    if is_apart { (*r).reference = argument(r, types.FLOAT) } else if is_shadow { (*r).reference = part(r, all, n) }
     if !proj { return }
     let q: u32 = part(r, all, size - 1)
     (*r).coordinate = divided(r, (*r).coordinate, n, q)
@@ -220,11 +232,11 @@ fn is_layered(r: *mut Read) -> u32 { return (types.flavor((*r).sampler) & types.
 
 fn fetch(r: *mut Read, image: u32) -> value.Val {
     let m: *mut module.Module = &(*(*r).u).m
-    (*r).coordinate = argument(r, types.vector(types.INTS, (*r).dims + is_layered(r)))
+    (*r).coordinate = argument(r, types.vector(types.INTS, types.axes((*r).sampler)))
     if is_multi((*r).sampler) {
         (*r).sample = argument(r, types.INT)
         (*r).operands = OPERAND_SAMPLE
-    } else {
+    } else if !is_row((*r).sampler) {
         (*r).level = argument(r, types.INT)
         (*r).operands = OPERAND_LOD
     }
@@ -243,13 +255,16 @@ fn size(r: *mut Read, image: u32) -> value.Val {
     let u: *mut unit.Unit = (*r).u
     let ty: u32 = types.vector(types.INTS, types.size_axes((*r).sampler))
     unit.needs(u, unit.ASKS_FOR_SIZE)
-    if is_multi((*r).sampler) { return value.result(ty, module.value(&(*u).m, OP_QUERY_SIZE, ty_id(r, ty), bare_image(r, image))) }
+    if is_multi((*r).sampler) || is_row((*r).sampler) { return value.result(ty, module.value(&(*u).m, OP_QUERY_SIZE, ty_id(r, ty), bare_image(r, image))) }
     let level: u32 = argument(r, types.INT)
     let bare: u32 = bare_image(r, image)
     return value.result(ty, module.value2(&(*u).m, spv.OP_IMAGESIZELOD, ty_id(r, ty), bare, level))
 }
 
 fn is_multi(sampler: u32) -> bool { return types.flavor(sampler) & types.MULTI != 0 }
+
+// pixels in a buffer, which have neither levels nor neighbours
+fn is_row(sampler: u32) -> bool { return types.dimension(sampler) == types.BUFFER }
 
 fn is_kind(letter: u32, sampler: u32) -> bool {
     match letter {
@@ -266,7 +281,7 @@ fn is_there(sampler: u32, how: u32) -> bool {
     let is_layered: bool = types.flavor(sampler) & types.ARRAYED != 0
     let is_shadow: bool = types.flavor(sampler) & types.SHADOW != 0
     if how & SIZE != 0 { return true }
-    if is_multi(sampler) { return how == FETCH }
+    if is_multi(sampler) || is_row(sampler) { return how == FETCH }
     if how & GATHER != 0 { return types.dimension(sampler) != types.D3 && !(is_cube && how & OFFSET != 0) }
     if how & FETCH != 0 && (is_cube || is_shadow) { return false }
     if how & OFFSET != 0 && (is_cube || (is_shadow && is_layered && how & GRAD == 0)) { return false }

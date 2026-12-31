@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gles/texparam.fi -- names of textures and samplers, binding them to units, their parameters.
+// lib/gles/texparam.fi -- names of textures, binding them to units, their parameters.
 import std.rt
 import gles.attach
 import gles.context
-import gles.formats
 import gles.gl
 import gles.imageunit
 import gles.look
 import gles.object
+import gles.parameter
 import gles.table
 import gles.texture
 
 export {
-    gen_textures, delete_textures, is_texture, bind_texture, active_texture, tex_parameteri, tex_parameterf, tex_parameteriv, tex_parameterfv, get_tex_parameteriv, get_tex_parameterfv,
-    gen_samplers, delete_samplers, is_sampler, bind_sampler, sampler_parameteri, sampler_parameterf, sampler_parameteriv, sampler_parameterfv, get_sampler_parameteriv, get_sampler_parameterfv, let_go_sampler,
+    gen_textures, delete_textures, is_texture, bind_texture, active_texture, tex_parameteri, tex_parameterf, tex_parameteriv, tex_parameterfv, tex_parameter_iiv, tex_parameter_iuiv,
+    get_tex_parameteriv, get_tex_parameterfv, get_tex_parameter_iiv, get_tex_parameter_iuiv,
 }
 
 fn gen(c: *mut context.Context, t: *mut table.Table, n: i32, names: u64) {
@@ -116,15 +116,6 @@ fn delete_textures(c: *mut context.Context, n: i32, names: u64) {
 
 fn is_swizzle(x: u32) -> bool { return (x >= gl.RED && x <= gl.ALPHA) || x == gl.ZERO || x == gl.ONE }
 
-fn set_level(c: *mut context.Context, t: *mut object.Texture, to: *mut u32, x: u32) {
-    if x as% i32 < 0 {
-        context.fail(c, gl.INVALID_VALUE)
-        return
-    }
-    *to = x
-    texture.changed(c, t)
-}
-
 // pictures of other programs have one level and end at their edge
 fn is_for_external(what: u32, x: u32) -> bool {
     if what == gl.TEXTURE_MIN_FILTER { return x == gl.NEAREST || x == gl.LINEAR }
@@ -132,209 +123,95 @@ fn is_for_external(what: u32, x: u32) -> bool {
     return true
 }
 
-fn set(c: *mut context.Context, target: u32, what: u32, x: u32, f: f32) {
-    let k: usize = texture.index_of(target)
-    if k == context.KINDS {
+// Parameters that say how texels are read count for samplers as well, the others belong to the texture. gl.NO_ERROR, or what is wrong
+fn set_own(c: *mut context.Context, t: *mut object.Texture, what: u32, x: u32) -> u32 {
+    let is_single: bool = (*t).kind == gl.TEXTURE_EXTERNAL_OES || texture.has_samples((*t).kind)
+    match what {
+        gl.TEXTURE_BASE_LEVEL => {
+            if x != 0 && is_single { return gl.INVALID_OPERATION }
+            if x as% i32 < 0 { return gl.INVALID_VALUE }
+            (*t).base = x
+        }
+        gl.TEXTURE_MAX_LEVEL => {
+            if x as% i32 < 0 { return gl.INVALID_VALUE }
+            (*t).max = x
+        }
+        gl.DEPTH_STENCIL_TEXTURE_MODE => {
+            if x != gl.DEPTH_COMPONENT && x != gl.STENCIL_INDEX { return gl.INVALID_ENUM }
+            (*t).sees_stencil = x == gl.STENCIL_INDEX
+        }
+        _ => {
+            if !is_swizzle(x) { return gl.INVALID_ENUM }
+            (*t).swizzle[(what - gl.TEXTURE_SWIZZLE_R) as usize] = x
+        }
+    }
+    texture.changed(c, t)
+    return gl.NO_ERROR
+}
+
+fn is_own(what: u32) -> bool {
+    return what == gl.TEXTURE_BASE_LEVEL || what == gl.TEXTURE_MAX_LEVEL || what == gl.DEPTH_STENCIL_TEXTURE_MODE || (what >= gl.TEXTURE_SWIZZLE_R && what <= gl.TEXTURE_SWIZZLE_A)
+}
+
+fn set_look(c: *mut context.Context, t: *mut object.Texture, what: u32, g: *mut parameter.Given) -> u32 {
+    if texture.has_samples((*t).kind) { return gl.INVALID_ENUM } // samples are never filtered
+    if (*t).kind == gl.TEXTURE_EXTERNAL_OES && !is_for_external(what, parameter.word(g)) { return gl.INVALID_ENUM }
+    context.touch(c, context.TEXTURES)
+    return look.set(&(*t).look, what, g)
+}
+
+fn set(c: *mut context.Context, target: u32, what: u32, form: u32, at: u64) {
+    if !texture.has_parameters(target) {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
     let t: *mut object.Texture = texture.bound(c, target)
-    if what == gl.TEXTURE_BASE_LEVEL && x != 0 && ((*t).kind == gl.TEXTURE_EXTERNAL_OES || (*t).kind == gl.TEXTURE_2D_MULTISAMPLE) {
-        context.fail(c, gl.INVALID_OPERATION)
-        return
-    }
-    if what == gl.TEXTURE_BASE_LEVEL {
-        set_level(c, t, &(*t).base, x)
-        return
-    }
-    if what == gl.TEXTURE_MAX_LEVEL {
-        set_level(c, t, &(*t).max, x)
-        return
-    }
-    if what == gl.DEPTH_STENCIL_TEXTURE_MODE {
-        if x != gl.DEPTH_COMPONENT && x != gl.STENCIL_INDEX {
-            context.fail(c, gl.INVALID_ENUM)
-            return
+    var g: parameter.Given = parameter.given(form, at, look.parts(what))
+    var wrong: u32 = gl.NO_ERROR
+    if is_own(what) { wrong = set_own(c, t, what, parameter.word(&g)) } else { wrong = set_look(c, t, what, &g) }
+    if wrong != gl.NO_ERROR { context.fail(c, wrong) }
+}
+
+fn tex_parameteri(c: *mut context.Context, target: u32, what: u32, x: i32) {
+    var word: i32 = x
+    set(c, target, what, parameter.SCALAR_WHOLE, (&word) as u64)
+}
+
+fn tex_parameterf(c: *mut context.Context, target: u32, what: u32, x: f32) {
+    var f: f32 = x
+    set(c, target, what, parameter.SCALAR_FLOAT, (&f) as u64)
+}
+
+fn tex_parameteriv(c: *mut context.Context, target: u32, what: u32, x: u64) { set(c, target, what, parameter.WHOLE, x) }
+fn tex_parameterfv(c: *mut context.Context, target: u32, what: u32, x: u64) { set(c, target, what, parameter.FLOATS, x) }
+fn tex_parameter_iiv(c: *mut context.Context, target: u32, what: u32, x: u64) { set(c, target, what, parameter.SIGNED, x) }
+fn tex_parameter_iuiv(c: *mut context.Context, target: u32, what: u32, x: u64) { set(c, target, what, parameter.UNSIGNED, x) }
+
+fn value_of(t: *mut object.Texture, what: u32) -> parameter.Value {
+    match what {
+        gl.TEXTURE_BASE_LEVEL => { return parameter.of_word((*t).base) }
+        gl.TEXTURE_MAX_LEVEL => { return parameter.of_word((*t).max) }
+        gl.DEPTH_STENCIL_TEXTURE_MODE => {
+            if (*t).sees_stencil { return parameter.of_word(gl.STENCIL_INDEX) }
+            return parameter.of_word(gl.DEPTH_COMPONENT)
         }
-        (*t).sees_stencil = x == gl.STENCIL_INDEX
-        texture.changed(c, t)
-        return
+        gl.TEXTURE_IMMUTABLE_FORMAT => { return parameter.of_word(((*t).fixed_levels != 0) as u32) }
+        gl.TEXTURE_IMMUTABLE_LEVELS => { return parameter.of_word((*t).fixed_levels) }
+        gl.REQUIRED_TEXTURE_IMAGE_UNITS_OES => { if (*t).kind == gl.TEXTURE_EXTERNAL_OES { return parameter.of_word(1) } }
+        _ => {}
     }
-    if what >= gl.TEXTURE_SWIZZLE_R && what <= gl.TEXTURE_SWIZZLE_A {
-        if !is_swizzle(x) {
-            context.fail(c, gl.INVALID_ENUM)
-            return
-        }
-        (*t).swizzle[(what - gl.TEXTURE_SWIZZLE_R) as usize] = x
-        texture.changed(c, t)
-        return
-    }
-    if (*t).kind == gl.TEXTURE_2D_MULTISAMPLE || ((*t).kind == gl.TEXTURE_EXTERNAL_OES && !is_for_external(what, x)) { // samples are never filtered
-        context.fail(c, gl.INVALID_ENUM)
-        return
-    }
-    let wrong: u32 = look.set(&(*t).look, what, x, f)
-    if wrong != gl.NO_ERROR {
-        context.fail(c, wrong)
-        return
-    }
-    context.touch(c, context.TEXTURES)
+    if what >= gl.TEXTURE_SWIZZLE_R && what <= gl.TEXTURE_SWIZZLE_A { return parameter.of_word((*t).swizzle[(what - gl.TEXTURE_SWIZZLE_R) as usize]) }
+    return look.get(&(*t).look, what)
 }
 
-fn ld_float(at: u64) -> f32 { return *(at as *mut f32) }
-
-fn tex_parameteri(c: *mut context.Context, target: u32, what: u32, x: i32) { set(c, target, what, x as% u32, x as f32) }
-fn tex_parameterf(c: *mut context.Context, target: u32, what: u32, x: f32) { set(c, target, what, look.whole(x), x) }
-fn tex_parameteriv(c: *mut context.Context, target: u32, what: u32, x: u64) { tex_parameteri(c, target, what, rt.ld32(x, 0) as% i32) }
-fn tex_parameterfv(c: *mut context.Context, target: u32, what: u32, x: u64) { tex_parameterf(c, target, what, ld_float(x)) }
-
-fn get(c: *mut context.Context, target: u32, what: u32, x: *mut u32, f: *mut f32) -> bool {
-    if texture.index_of(target) == context.KINDS {
-        context.fail(c, gl.INVALID_ENUM)
-        return false
-    }
-    let t: *mut object.Texture = texture.bound(c, target)
-    if look.get(&(*t).look, what, x, f) { return true }
-    if what == gl.TEXTURE_BASE_LEVEL { *x = (*t).base }
-    else if what == gl.TEXTURE_MAX_LEVEL { *x = (*t).max }
-    else if what >= gl.TEXTURE_SWIZZLE_R && what <= gl.TEXTURE_SWIZZLE_A { *x = (*t).swizzle[(what - gl.TEXTURE_SWIZZLE_R) as usize] }
-    else if what == gl.DEPTH_STENCIL_TEXTURE_MODE {
-        *x = gl.DEPTH_COMPONENT
-        if (*t).sees_stencil { *x = gl.STENCIL_INDEX }
-    }
-    else if what == gl.TEXTURE_IMMUTABLE_FORMAT { *x = ((*t).fixed_levels != 0) as u32 }
-    else if what == gl.REQUIRED_TEXTURE_IMAGE_UNITS_OES && target == gl.TEXTURE_EXTERNAL_OES { *x = 1 }
-    else if what == gl.TEXTURE_IMMUTABLE_LEVELS { *x = (*t).fixed_levels }
-    else {
-        context.fail(c, gl.INVALID_ENUM)
-        return false
-    }
-    *f = (*x) as f32
-    return true
+fn ask(c: *mut context.Context, target: u32, what: u32, form: u32, out: u64) {
+    var v: parameter.Value = parameter.nothing()
+    if texture.has_parameters(target) { v = value_of(texture.bound(c, target), what) }
+    if v.count == 0 { context.fail(c, gl.INVALID_ENUM) }
+    parameter.answer(&v, form, out)
 }
 
-fn get_tex_parameteriv(c: *mut context.Context, target: u32, what: u32, out: u64) {
-    var x: u32 = 0
-    var f: f32 = 0.0f
-    if get(c, target, what, &x, &f) { rt.st32(out, 0, x) }
-}
-
-fn get_tex_parameterfv(c: *mut context.Context, target: u32, what: u32, out: u64) {
-    var x: u32 = 0
-    var f: f32 = 0.0f
-    if get(c, target, what, &x, &f) { *(out as *mut f32) = f }
-}
-
-// ---- samplers
-
-fn gen_samplers(c: *mut context.Context, n: i32, names: u64) {
-    if n < 0 {
-        context.fail(c, gl.INVALID_VALUE)
-        return
-    }
-    let list: *mut table.Table = &(*(*c).share).samplers
-    var i: usize = 0
-    while i < n as usize {
-        let s: *mut object.Sampler = object.sampler_new()
-        if s as u64 == 0 {
-            context.fail(c, gl.OUT_OF_MEMORY)
-            return
-        }
-        (*s).refs = 1
-        (*s).name = table.fresh(list)
-        (*s).look = object.look_new(gl.NEAREST_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT, gl.LEQUAL)
-        table.put(list, (*s).name, s as u64)
-        rt.st32(names, i, (*s).name)
-        i = i + 1
-    }
-}
-
-fn sampler(c: *mut context.Context, name: u32) -> *mut object.Sampler { return table.get(&(*(*c).share).samplers, name) as *mut object.Sampler }
-
-fn is_sampler(c: *mut context.Context, name: u32) -> bool { return sampler(c, name) as u64 != 0 }
-
-fn let_go_sampler(s: *mut object.Sampler) {
-    if s as u64 == 0 { return }
-    (*s).refs = (*s).refs - 1
-    if (*s).refs != 0 { return }
-    look.forget(&(*s).look)
-    object.sampler_free(s)
-}
-
-fn put_sampler(c: *mut context.Context, unit: usize, s: *mut object.Sampler) {
-    let old: *mut object.Sampler = (*c).unit[unit].sampler
-    if s as u64 != 0 { (*s).refs = (*s).refs + 1 }
-    (*c).unit[unit].sampler = s
-    let_go_sampler(old)
-    context.touch(c, context.TEXTURES)
-}
-
-fn bind_sampler(c: *mut context.Context, unit: u32, name: u32) {
-    if unit as usize >= context.UNITS {
-        context.fail(c, gl.INVALID_VALUE)
-        return
-    }
-    if name != 0 && !is_sampler(c, name) {
-        context.fail(c, gl.INVALID_OPERATION)
-        return
-    }
-    put_sampler(c, unit as usize, sampler(c, name))
-}
-
-fn delete_samplers(c: *mut context.Context, n: i32, names: u64) {
-    if n < 0 {
-        context.fail(c, gl.INVALID_VALUE)
-        return
-    }
-    var i: usize = 0
-    while i < n as usize {
-        let s: *mut object.Sampler = sampler(c, rt.ld32(names, i))
-        var unit: usize = 0
-        while s as u64 != 0 && unit < context.UNITS {
-            if (*c).unit[unit].sampler == s { put_sampler(c, unit, 0 as *mut object.Sampler) }
-            unit = unit + 1
-        }
-        if s as u64 != 0 { table.remove(&(*(*c).share).samplers, (*s).name) }
-        let_go_sampler(s)
-        i = i + 1
-    }
-}
-
-fn set_sampler(c: *mut context.Context, name: u32, what: u32, x: u32, f: f32) {
-    let s: *mut object.Sampler = sampler(c, name)
-    if s as u64 == 0 {
-        context.fail(c, gl.INVALID_OPERATION)
-        return
-    }
-    let wrong: u32 = look.set(&(*s).look, what, x, f)
-    if wrong != gl.NO_ERROR {
-        context.fail(c, wrong)
-        return
-    }
-    context.touch(c, context.TEXTURES)
-}
-
-fn sampler_parameteri(c: *mut context.Context, name: u32, what: u32, x: i32) { set_sampler(c, name, what, x as% u32, x as f32) }
-fn sampler_parameterf(c: *mut context.Context, name: u32, what: u32, x: f32) { set_sampler(c, name, what, look.whole(x), x) }
-fn sampler_parameteriv(c: *mut context.Context, name: u32, what: u32, x: u64) { sampler_parameteri(c, name, what, rt.ld32(x, 0) as% i32) }
-fn sampler_parameterfv(c: *mut context.Context, name: u32, what: u32, x: u64) { sampler_parameterf(c, name, what, ld_float(x)) }
-
-fn ask_sampler(c: *mut context.Context, name: u32, what: u32, x: *mut u32, f: *mut f32) -> bool {
-    let s: *mut object.Sampler = sampler(c, name)
-    if s as u64 == 0 { context.fail(c, gl.INVALID_OPERATION) }
-    else if !look.get(&(*s).look, what, x, f) { context.fail(c, gl.INVALID_ENUM) }
-    else { return true }
-    return false
-}
-
-fn get_sampler_parameteriv(c: *mut context.Context, name: u32, what: u32, out: u64) {
-    var x: u32 = 0
-    var f: f32 = 0.0f
-    if ask_sampler(c, name, what, &x, &f) { rt.st32(out, 0, x) }
-}
-
-fn get_sampler_parameterfv(c: *mut context.Context, name: u32, what: u32, out: u64) {
-    var x: u32 = 0
-    var f: f32 = 0.0f
-    if ask_sampler(c, name, what, &x, &f) { *(out as *mut f32) = f }
-}
+fn get_tex_parameteriv(c: *mut context.Context, target: u32, what: u32, out: u64) { ask(c, target, what, parameter.WHOLE, out) }
+fn get_tex_parameterfv(c: *mut context.Context, target: u32, what: u32, out: u64) { ask(c, target, what, parameter.FLOATS, out) }
+fn get_tex_parameter_iiv(c: *mut context.Context, target: u32, what: u32, out: u64) { ask(c, target, what, parameter.SIGNED, out) }
+fn get_tex_parameter_iuiv(c: *mut context.Context, target: u32, what: u32, out: u64) { ask(c, target, what, parameter.UNSIGNED, out) }
