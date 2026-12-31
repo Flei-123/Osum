@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lseek(SEEK_DATA / SEEK_HOLE). Only files of the root file system know their holes; every other file is all data with
+// the one hole at its end.
+profile kernel
+
+import fs.file
+import fs.fs
+import fs.fs.fscextent
+import fs.inodeholders
+import fs.vfs
+import fs.vfsops
+import lib.errno
+import sys.sysconst
+import sys.sysuser
+
+export { handles, seek }
+
+fn handles(whence: u64) -> bool {
+    return whence == sysconst.SEEK_DATA || whence == sysconst.SEEK_HOLE
+}
+
+// The node of an open file on the root file system is its inode number.
+fn on_ofs(state: u64, of: u64) -> bool {
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_FILE {
+        return true
+    }
+    let m: u64 = file.open_mnt(state, of)
+    return kind == file.K_VFILE && m == 0 && vfs.type_of(state, m) == vfsops.FS_OFS
+}
+
+fn seek(state: u64, of: u64, off: u64, whence: u64, size: u64) -> u64 {
+    // a negative offset is a huge number here and lies behind every end
+    if off >= size {
+        return sysuser.neg(errno.E_NXIO)
+    }
+    let hole: bool = whence == sysconst.SEEK_HOLE
+    var pos: u64 = off
+    if hole {
+        pos = size
+    }
+    let ino: u64 = file.open_ino(state, of)
+    // Written pages of a shared mapping reach their blocks only later: such a file counts as all data.
+    if on_ofs(state, of) && !inodeholders.mapped(state, ino) {
+        pos = fscextent.next_edge(state, ino, off, size, hole)
+    }
+    if !hole && pos >= size {
+        return sysuser.neg(errno.E_NXIO)
+    }
+    file.open_set_off(state, of, pos)
+    return pos
+}
