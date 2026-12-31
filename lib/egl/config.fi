@@ -2,9 +2,11 @@
 // lib/egl/config.fi -- kinds of surfaces an application can choose from. A config is its number, counted from 1.
 import std.rt
 import egl.number as khr
+import egl.screen
+import wsi.fourcc
 import gles.gl
 
-export { NOTHING, Config, at, get, choose, COUNT }
+export { NOTHING, Config, is_config, at, get, choose, visual, COUNT }
 
 struct Config { color: u32, depth: u32, samples: u32 } // names of OpenGL formats, 0 = none
 
@@ -13,6 +15,9 @@ const DEPTHS: usize = 3
 const COUNT: usize = 24 // with one and with four samples each
 const DONT_CARE: i32 = -1
 const LARGEST: i32 = 16384
+
+// a handle of a configuration is its number
+fn is_config(x: u64) -> bool { return x != 0 && x <= COUNT as u64 }
 
 fn at(config: u32) -> Config {
     let i: usize = (config - 1) as usize
@@ -38,7 +43,22 @@ fn depth_bits(c: *mut Config) -> i32 {
 
 const NOTHING: i32 = 0x7FFFFFFF // there is no such attribute
 
-fn get(config: u32, what: i32) -> i32 {
+// name of a color format for desktops
+fn visual(color: u32) -> u32 {
+    match color {
+        gl.RGBA8 => { return fourcc.ARGB8888 }
+        gl.RGB8 => { return fourcc.XRGB8888 }
+        gl.RGB565 => { return fourcc.RGB565 }
+        _ => { return fourcc.ABGR2101010 }
+    }
+}
+
+fn surfaces(s: *mut screen.Screen, color: u32) -> i32 {
+    if screen.can_show(s, visual(color)) { return (khr.PBUFFER_BIT | khr.WINDOW_BIT) as i32 }
+    return khr.PBUFFER_BIT as i32
+}
+
+fn get(s: *mut screen.Screen, config: u32, what: i32) -> i32 {
     var c: Config = at(config)
     let bits: [i32; 4] = color_bits(c.color)
     match what as u32 {
@@ -54,7 +74,8 @@ fn get(config: u32, what: i32) -> i32 {
         khr.CONFIG_ID => { return config as i32 }
         khr.CONFIG_CAVEAT => { return khr.NONE as i32 }
         khr.COLOR_BUFFER_TYPE => { return khr.RGB_BUFFER as i32 }
-        khr.SURFACE_TYPE => { return khr.PBUFFER_BIT as i32 }
+        khr.SURFACE_TYPE => { return surfaces(s, c.color) }
+        khr.NATIVE_VISUAL_ID => { return visual(c.color) as% i32 }
         khr.RENDERABLE_TYPE => { return (khr.OPENGL_ES2_BIT | khr.OPENGL_ES3_BIT) as i32 }
         khr.CONFORMANT => { return (khr.OPENGL_ES2_BIT | khr.OPENGL_ES3_BIT) as i32 }
         khr.NATIVE_VISUAL_TYPE => { return khr.NONE as i32 }
@@ -70,12 +91,12 @@ fn get(config: u32, what: i32) -> i32 {
 
 // attributes that are the same for all
 fn plain(what: i32) -> i32 {
-    let zeros: [u32; 11] = [
-        khr.LUMINANCE_SIZE, khr.ALPHA_MASK_SIZE, khr.BIND_TO_TEXTURE_RGB, khr.BIND_TO_TEXTURE_RGBA, khr.LEVEL, khr.NATIVE_RENDERABLE, khr.NATIVE_VISUAL_ID, khr.TRANSPARENT_RED_VALUE,
+    let zeros: [u32; 10] = [
+        khr.LUMINANCE_SIZE, khr.ALPHA_MASK_SIZE, khr.BIND_TO_TEXTURE_RGB, khr.BIND_TO_TEXTURE_RGBA, khr.LEVEL, khr.NATIVE_RENDERABLE, khr.TRANSPARENT_RED_VALUE,
         khr.TRANSPARENT_GREEN_VALUE, khr.TRANSPARENT_BLUE_VALUE, khr.MATCH_NATIVE_PIXMAP,
     ]
     var i: usize = 0
-    while i < 11 {
+    while i < 10 {
         if zeros[i] == what as u32 { return 0 }
         i = i + 1
     }
@@ -102,12 +123,17 @@ fn is_ignored(what: u32) -> bool { return what == khr.MATCH_NATIVE_PIXMAP || wha
 
 struct Wish { config: u32, is_known: bool }
 
-fn is_chosen(config: u32, wishes: u64, is_known: *mut bool) -> bool {
+// Where there is a desktop, configs without windows are only for those who ask for something else.
+fn may_be_silent(s: *mut screen.Screen, config: u32, wishes: u64) -> bool {
+    return (*s).link as u64 == 0 || wish_of(wishes, khr.SURFACE_TYPE) != 0 || get(s, config, khr.SURFACE_TYPE as i32) as u32 & khr.WINDOW_BIT != 0
+}
+
+fn is_chosen(s: *mut screen.Screen, config: u32, wishes: u64, is_known: *mut bool) -> bool {
     var i: usize = 0
-    var chosen: bool = true
+    var chosen: bool = may_be_silent(s, config, wishes)
     while wishes != 0 && rt.ld32(wishes, i) != khr.NONE {
         let what: u32 = rt.ld32(wishes, i)
-        let have: i32 = get(config, what as i32)
+        let have: i32 = get(s, config, what as i32)
         if have == NOTHING { *is_known = false }
         if !is_ignored(what) && !fits(have, what, rt.ld32(wishes, i + 1) as% i32) { chosen = false }
         i = i + 2
@@ -126,31 +152,31 @@ fn wish_of(wishes: u64, what: u32) -> i32 {
 }
 
 // The order EGL asks for: more bits of the colors that were wished for first, then small buffers, few samples, little depth.
-fn rank(config: u32, wishes: u64) -> i64 {
+fn rank(s: *mut screen.Screen, config: u32, wishes: u64) -> i64 {
     let colors: [u32; 4] = [khr.RED_SIZE, khr.GREEN_SIZE, khr.BLUE_SIZE, khr.ALPHA_SIZE]
     var bits: i64 = 0
     var i: usize = 0
     while i < 4 {
-        if wish_of(wishes, colors[i]) > 0 { bits = bits + get(config, colors[i] as i32) as i64 }
+        if wish_of(wishes, colors[i]) > 0 { bits = bits + get(s, config, colors[i] as i32) as i64 }
         i = i + 1
     }
-    let size: i64 = get(config, khr.BUFFER_SIZE as i32) as i64
-    let samples: i64 = get(config, khr.SAMPLES as i32) as i64
-    let depth: i64 = get(config, khr.DEPTH_SIZE as i32) as i64
-    let stencil: i64 = get(config, khr.STENCIL_SIZE as i32) as i64
+    let size: i64 = get(s, config, khr.BUFFER_SIZE as i32) as i64
+    let samples: i64 = get(s, config, khr.SAMPLES as i32) as i64
+    let depth: i64 = get(s, config, khr.DEPTH_SIZE as i32) as i64
+    let stencil: i64 = get(s, config, khr.STENCIL_SIZE as i32) as i64
     return ((((64 - bits) * 64 + size) * 16 + samples) * 64 + depth) * 16 + stencil
 }
 
 // Writes up to `room` configs and returns how many there are; -1 = an attribute nobody knows.
-fn choose(wishes: u64, out: u64, room: i32) -> i32 {
+fn choose(s: *mut screen.Screen, wishes: u64, out: u64, room: i32) -> i32 {
     var list: [u32; 24] = [0; 24]
     var n: usize = 0
     var is_known: bool = true
     var config: u32 = 1
     while config <= COUNT as u32 {
-        if is_chosen(config, wishes, &is_known) {
+        if is_chosen(s, config, wishes, &is_known) {
             var k: usize = n
-            while k > 0 && rank(list[k - 1], wishes) > rank(config, wishes) {
+            while k > 0 && rank(s, list[k - 1], wishes) > rank(s, config, wishes) {
                 list[k] = list[k - 1]
                 k = k - 1
             }

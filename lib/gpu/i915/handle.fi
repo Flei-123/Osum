@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/i915/handle.fi -- buffers of the kernel by number, through a descriptor of the card. Nobody counts here: closing a number ends it.
+import gpu.i915.uapi
+
+export { make, map, close, from_fd, to_fd, wait_for_gpu }
+
+const DOMAIN_CPU: u32 = 1
+
+// a new buffer full of zeros; 0 = no memory
+fn make(card: i64, bytes: u64) -> u32 {
+    var arg: [u64; 2] = [bytes, 0]
+    if uapi.ioctl(card, uapi.IO_CREATE, (&arg[0]) as u64) != 0 { return 0 }
+    return uapi.low(arg[1])
+}
+
+// address for the CPU, 0 = refused
+fn map(card: i64, handle: u32, bytes: u64) -> u64 {
+    var arg: [u64; 4] = [handle as u64, 0, uapi.MMAP_WRITE_BACK, 0]
+    if uapi.ioctl(card, uapi.IO_MMAP_OFFSET, (&arg[0]) as u64) != 0 { return 0 }
+    return uapi.map(card, arg[1], bytes)
+}
+
+fn close(card: i64, handle: u32) {
+    var arg: u64 = handle as u64
+    uapi.ioctl(card, uapi.IO_GEM_CLOSE, (&arg) as u64)
+}
+
+// 0 = refused. The same buffer has the same number every time.
+fn from_fd(card: i64, fd: i64) -> u32 {
+    var arg: [u32; 3] = [0, 0, fd as u32]
+    if uapi.ioctl(card, uapi.IO_FROM_FD, (&arg[0]) as u64) != 0 { return 0 }
+    return arg[0]
+}
+
+// file descriptor of a dma-buf, which belongs to the caller; negative = refused
+fn to_fd(card: i64, handle: u32) -> i64 {
+    var arg: [u32; 3] = [handle, uapi.SHARE_READ_WRITE, 0xFFFFFFFF]
+    let rc: i64 = uapi.ioctl(card, uapi.IO_TO_FD, (&arg[0]) as u64)
+    if rc != 0 { return rc }
+    return arg[2] as i64
+}
+
+// until its work on the buffer is done, so that the CPU may read and write
+fn wait_for_gpu(card: i64, handle: u32) {
+    var arg: [u32; 3] = [handle, DOMAIN_CPU, DOMAIN_CPU]
+    uapi.ioctl(card, uapi.IO_SET_DOMAIN, (&arg[0]) as u64)
+}

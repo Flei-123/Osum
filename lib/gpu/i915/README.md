@@ -8,10 +8,11 @@ about drawing. Used by `lib/gpu/gfx` and `lib/vulkan`.
 | `uapi.fi` | ioctl numbers and structs |
 | `chip.fi` | PCI ids and unit sizes. Run on real hardware: 5916 (Kaby Lake) and 9A49 (Tiger Lake); the other ids follow the same tables |
 | `device.fi` | open device, context, list of all buffers |
+| `handle.fi` | buffers of the kernel by number, for `memory.fi` and `lib/gbm` |
 | `memory.fi` | buffers, sharing as dma-buf |
 | `pool.fi` | small pieces out of large buffers |
 | `submit.fi` | run a job, wait, count hangs |
-| `signal.fi` | tells that one job is done |
+| `signal.fi` | tells that one job is done, also other programs (sync files) |
 | `trace.fi` | writes the job of an offline device to a file for `tools/gpuref/decode.sh` |
 
 ## Rules

@@ -21,6 +21,7 @@ Translates shaders of OpenGL ES 2.0 and 3.0 (GLSL ES 1.00 and 3.00) into SPIR-V,
 | `expr.fi` `value.fi` `refer.fi` `construct.fi` `operate.fi` `logic.fi` | expressions |
 | `fold.fi` `foldmath.fi` | constant expressions |
 | `library.fi` `builtin.fi` `texture.fi` `predefined.fi` `limits.fi` | functions, variables and limits of the language |
+| `rows.fi` | which way the rows of the picture are counted |
 | `link.fi` | the two stages of a program: do they fit, which locations do they get |
 
 Rules:

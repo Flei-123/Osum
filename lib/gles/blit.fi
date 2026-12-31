@@ -5,9 +5,7 @@ import gpu.cpu.raster
 import vulkan.vkattach
 import vulkan.vkblit
 import vulkan.vkimage
-import vulkan.vkresolve
 import vulkan.vkscene
-import vulkan.vkview
 import gles.attach
 import gles.context
 import gles.formats
@@ -15,6 +13,8 @@ import gles.gl
 import gles.object
 import gles.picture
 import gles.quad
+import gles.rows
+import gles.single
 import gles.target
 import gles.transfer
 
@@ -53,7 +53,8 @@ fn cut_of(c: *mut context.Context, w: *mut Work, from: *mut attach.Image, to: *m
     let x: Span = inside((*w).from[0], (*w).from[2], (*w).to[0], (*w).to[2], (*from).w)
     let y: Span = inside((*w).from[1], (*w).from[3], (*w).to[1], (*w).to[3], (*from).h)
     var r: quad.Rect = common(quad.Rect { x: x.first, y: y.first, w: x.n, h: y.n }, quad.Rect { x: 0, y: 0, w: (*to).w as i32, h: (*to).h as i32 })
-    if (*c).cuts { r = common(r, quad.Rect { x: (*c).scissor[0], y: (*c).scissor[1], w: (*c).scissor[2], h: (*c).scissor[3] }) }
+    let s: [i32; 4] = rows.box((*c).drawing, &(*c).scissor)
+    if (*c).cuts { r = common(r, quad.Rect { x: s[0], y: s[1], w: s[2], h: s[3] }) }
     return r
 }
 
@@ -72,6 +73,17 @@ fn straighten(w: *mut Work) {
         i = i + 1
     }
 }
+
+// from the rows as the application counts them to those that are stored
+fn turn(c: *mut context.Context, w: *mut Work) {
+    let f: [i32; 4] = (*w).from
+    let t: [i32; 4] = (*w).to
+    (*w).from = [f[0], rows.stored((*c).reading, f[1], 0), f[2], rows.stored((*c).reading, f[3], 0)]
+    (*w).to = [t[0], rows.stored((*c).drawing, t[1], 0), t[2], rows.stored((*c).drawing, t[3], 0)]
+    straighten(w)
+}
+
+fn stays(w: *mut Work) -> bool { return (*w).from[0] == (*w).to[0] && (*w).from[1] == (*w).to[1] && (*w).from[2] == (*w).to[2] && (*w).from[3] == (*w).to[3] }
 
 fn is_shift(w: *mut Work) -> bool { return (*w).from[2] - (*w).from[0] == (*w).to[2] - (*w).to[0] && (*w).from[3] - (*w).from[1] == (*w).to[3] - (*w).to[1] }
 
@@ -114,30 +126,37 @@ fn scale_stencil(w: *mut Work, a: *mut attach.Image, b: *mut attach.Image) {
 }
 
 fn mix(w: *mut Work, a: *mut object.Attachment, b: *mut object.Attachment, aspect: u32) {
-    var from: vkview.View = vkview.aspect_of(attach.view_of(a), aspect)
-    var to: vkview.View = vkview.aspect_of(attach.view_of(b), aspect)
     let r: quad.Rect = (*w).cut
     var area: raster.Rect = raster.Rect { x0: r.x as i64, y0: r.y as i64, x1: (r.x + r.w) as i64 - 1, y1: (r.y + r.h) as i64 - 1 }
-    vkscene.finish()
-    vkresolve.mix(&from, &to, 0, &area)
+    single.mix(attach.view_of(a), attach.view_of(b), aspect, &area)
 }
 
 fn is_same_format(a: *mut attach.Image, b: *mut attach.Image) -> bool { return (*(*a).picture).stored == (*(*b).picture).stored && (*formats.at((*a).format)).base == (*formats.at((*b).format)).base }
+
+// both with one sample per pixel
+fn carry_out(c: *mut context.Context, w: *mut Work, a: *mut attach.Image, b: *mut attach.Image, aspect: u32) {
+    if is_shift(w) && is_same_format(a, b) { copy(w, a, b, aspect) }
+    else if aspect == vkimage.STENCIL { scale_stencil(w, a, b) }
+    else { scale(c, w, a, b, aspect) }
+}
 
 fn one(c: *mut context.Context, w: *mut Work, from: *mut object.Attachment, to: *mut object.Attachment, aspect: u32) {
     var a: attach.Image = attach.image_of(from)
     var b: attach.Image = attach.image_of(to)
     (*w).cut = cut_of(c, w, &a, &b)
     if (*w).cut.w == 0 || (*w).cut.h == 0 { return }
-    if a.samples > 1 {
+    if a.samples < 2 {
+        carry_out(c, w, &a, &b, aspect)
+        return
+    }
+    if stays(w) {
         mix(w, from, to, aspect)
         return
     }
-    if is_shift(w) && is_same_format(&a, &b) {
-        copy(w, &a, &b, aspect)
-        return
-    }
-    if aspect == vkimage.STENCIL { scale_stencil(w, &a, &b) } else { scale(c, w, &a, &b, aspect) }
+    // one of the two is stored upside down
+    a = single.flat(from, aspect)
+    if a.picture as u64 == 0 { context.fail(c, gl.OUT_OF_MEMORY) } else { carry_out(c, w, &a, &b, aspect) }
+    single.done(&a)
 }
 
 // ---- the call
@@ -182,7 +201,7 @@ fn error_of(c: *mut context.Context, w: *mut Work, what: u32, filter: u32) -> u3
     if target.status(c, (*c).reading) != gl.FRAMEBUFFER_COMPLETE || target.status(c, (*c).drawing) != gl.FRAMEBUFFER_COMPLETE { return gl.INVALID_FRAMEBUFFER_OPERATION }
     let mixes: bool = target.samples_of((*c).reading) > 1
     if target.samples_of((*c).drawing) > 1 { return gl.INVALID_OPERATION }
-    if mixes && ((*w).from[0] != (*w).to[0] || (*w).from[1] != (*w).to[1] || (*w).from[2] != (*w).to[2] || (*w).from[3] != (*w).to[3]) { return gl.INVALID_OPERATION }
+    if mixes && !stays(w) { return gl.INVALID_OPERATION }
     if what & gl.COLOR_BUFFER_BIT != 0 && !colors_fit(c, filter == gl.LINEAR, mixes) { return gl.INVALID_OPERATION }
     if what & gl.DEPTH_BUFFER_BIT != 0 && !formats_fit(c, object.PLACE_DEPTH) { return gl.INVALID_OPERATION }
     if what & gl.STENCIL_BUFFER_BIT != 0 && !formats_fit(c, object.PLACE_STENCIL) { return gl.INVALID_OPERATION }
@@ -210,7 +229,8 @@ fn blit_framebuffer(c: *mut context.Context, ax: i32, ay: i32, bx: i32, by: i32,
     }
     if size(ax, bx) == 0 || size(ay, by) == 0 || size(cx, dx) == 0 || size(cy, dy) == 0 { return }
     target.leave(c)
-    straighten(&w)
+    (*(*c).drawing).is_drawn = true
+    turn(c, &w)
     if what & gl.COLOR_BUFFER_BIT != 0 { colors(c, &w) }
     w.linear = false
     if what & gl.DEPTH_BUFFER_BIT != 0 { deep(c, &w, object.PLACE_DEPTH, vkimage.DEPTH) }

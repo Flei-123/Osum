@@ -2,11 +2,12 @@
 // lib/gpu/i915/memory.fi -- buffers that CPU and GPU see at the same time. The address on the GPU side is fixed when the buffer is made.
 
 import std.rt
+import gpu.i915.handle as handles
 import gpu.i915.uapi
 import gpu.i915.device
 import gpu.i915.trace
 
-export { Buffer, make, handle_of_fd, size_of_fd, adopt, export_fd, drop, nothing, CODE, STATE, DATA, CODE_BASE }
+export { Buffer, make, make_shared, handle_of_fd, size_of_fd, adopt, export_fd, drop, nothing, CODE, STATE, DATA, CODE_BASE }
 
 // zones: what the address must be near to
 const CODE: usize = 0
@@ -24,16 +25,8 @@ struct Buffer {
 
 fn nothing() -> Buffer { return Buffer { handle: 0, map: 0, at: 0, bytes: 0 } }
 
-fn map_handle(d: *mut device.Device, handle: u32, bytes: u64) -> u64 {
-    var arg: [u64; 4] = [handle as u64, 0, uapi.MMAP_WRITE_BACK, 0]
-    if uapi.ioctl((*d).fd, uapi.IO_MMAP_OFFSET, (&arg[0]) as u64) != 0 { return 0 }
-    return uapi.map((*d).fd, arg[1], bytes)
-}
-
 fn close_handle(d: *mut device.Device, handle: u32) {
-    if device.is_offline(d) { return }
-    var arg: u64 = handle as u64
-    uapi.ioctl((*d).fd, uapi.IO_GEM_CLOSE, (&arg) as u64)
+    if !device.is_offline(d) { handles.close((*d).fd, handle) }
 }
 
 fn place(d: *mut device.Device, map: u64, bytes: u64, zone: usize) -> u64 {
@@ -63,21 +56,24 @@ fn create_handle(d: *mut device.Device, bytes: u64) -> u32 {
         (*d).next_handle = (*d).next_handle + 1
         return (*d).next_handle - 1
     }
-    var arg: [u64; 2] = [bytes, 0]
-    if uapi.ioctl((*d).fd, uapi.IO_CREATE, (&arg[0]) as u64) != 0 { return 0 }
-    return uapi.low(arg[1])
+    return handles.make((*d).fd, bytes)
 }
 
-// the content starts as zero
-fn make(d: *mut device.Device, bytes: u64, zone: usize) -> Buffer {
+fn make_new(d: *mut device.Device, bytes: u64, zone: usize, shared: bool) -> Buffer {
     let size: u64 = (bytes + PAGE - 1) & ~(PAGE - 1)
     if (*d).lost || size == 0 || size < bytes { return nothing() }
     let handle: u32 = create_handle(d, size)
     if handle == 0 { return nothing() }
     var map: u64 = 0
-    if device.is_offline(d) { map = uapi.map_anonymous(size) } else { map = map_handle(d, handle, size) }
-    return enter(d, handle, map, size, zone, false)
+    if device.is_offline(d) { map = uapi.map_anonymous(size) } else { map = handles.map((*d).fd, handle, size) }
+    return enter(d, handle, map, size, zone, shared)
 }
+
+// the content starts as zero
+fn make(d: *mut device.Device, bytes: u64, zone: usize) -> Buffer { return make_new(d, bytes, zone, false) }
+
+// For export_fd. It is shared from the start, because jobs that were sent before its descriptor goes out have to hold up others, too.
+fn make_shared(d: *mut device.Device, bytes: u64) -> Buffer { return make_new(d, bytes, DATA, true) }
 
 fn drop(d: *mut device.Device, b: *mut Buffer) {
     if (*b).handle == 0 { return }
@@ -89,36 +85,19 @@ fn drop(d: *mut device.Device, b: *mut Buffer) {
 
 // ---- sharing with other processes
 
-fn mark_shared(d: *mut device.Device, handle: u32) {
-    var i: usize = 1
-    while i < (*d).count {
-        let entry: usize = i * device.LIST_WORDS
-        if rt.ld64((*d).list, entry) == handle as u64 {
-            rt.st64((*d).list, entry + 4, uapi.OBJECT_PINNED | uapi.OBJECT_48BIT | uapi.OBJECT_WRITE)
-        }
-        i = i + 1
-    }
-}
-
-// file descriptor of a dma-buf, negative = refused
+// file descriptor of a dma-buf, negative = refused. Only for buffers of make_shared
 fn export_fd(d: *mut device.Device, b: *mut Buffer) -> i64 {
     if device.is_offline(d) { return -1 }
-    var arg: [u32; 3] = [(*b).handle, uapi.SHARE_READ_WRITE, 0xFFFFFFFF]
-    let rc: i64 = uapi.ioctl((*d).fd, uapi.IO_TO_FD, (&arg[0]) as u64)
-    if rc != 0 { return rc }
-    mark_shared(d, (*b).handle)
-    return arg[2] as i64
+    return handles.to_fd((*d).fd, (*b).handle)
 }
 
 // 0 = refused. The same buffer has the same handle every time; closing it once ends it for everybody.
 fn handle_of_fd(d: *mut device.Device, fd: i64) -> u32 {
     if device.is_offline(d) || (*d).lost { return 0 }
-    var arg: [u32; 3] = [0, 0, fd as u32]
-    if uapi.ioctl((*d).fd, uapi.IO_FROM_FD, (&arg[0]) as u64) != 0 { return 0 }
-    return arg[0]
+    return handles.from_fd((*d).fd, fd)
 }
 
 fn size_of_fd(fd: i64) -> u64 { return uapi.length(fd) }
 
 // a buffer of somebody else, by a handle nobody here uses yet
-fn adopt(d: *mut device.Device, handle: u32, bytes: u64) -> Buffer { return enter(d, handle, map_handle(d, handle, bytes), bytes, DATA, true) }
+fn adopt(d: *mut device.Device, handle: u32, bytes: u64) -> Buffer { return enter(d, handle, handles.map((*d).fd, handle, bytes), bytes, DATA, true) }

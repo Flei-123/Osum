@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/surfaces.fi -- calls about surfaces: windows, pictures nobody sees, and what is known about them.
+import std.rt
+import std.vec
+import egl.config
+import egl.lists
+import egl.screen
+import egl.status
+import egl.surface
+import egl.window
+import egl.number as khr
+import gles.context
+
+export {
+    is_surface, has_windows, eglCreatePbufferSurface, eglDestroySurface, eglQuerySurface, eglSurfaceAttrib, eglCreateWindowSurface, eglCreatePlatformWindowSurface, eglCreatePlatformWindowSurfaceEXT,
+    eglCreatePixmapSurface, eglCreatePlatformPixmapSurface, eglCreatePlatformPixmapSurfaceEXT, eglCreatePbufferFromClientBuffer, eglBindTexImage, eglReleaseTexImage, eglCopyBuffers,
+}
+
+const LARGEST: u32 = 16384
+const UNKNOWN: u32 = 0xFFFFFFFF // EGL_UNKNOWN is no plain number in the header
+
+static mut SURFACES: Vec[u64] = Vec[u64].new()
+
+// 0 counts as well: none is a surface, too, for eglMakeCurrent
+fn is_surface(x: u64) -> bool { return x == 0 || lists.is_in(&SURFACES, x) }
+
+fn has_windows() -> bool {
+    var i: usize = 0
+    while i < SURFACES.len() {
+        if SURFACES[i] != 0 && (*(SURFACES[i] as *mut surface.Surface)).window as u64 != 0 { return true }
+        i = i + 1
+    }
+    return false
+}
+
+#[export_c]
+fn eglCreatePbufferSurface(screen: u64, which: u64, list: u64) -> u64 {
+    if !status.is_display(screen) { return 0 }
+    if !config.is_config(which) { return status.fail(khr.BAD_CONFIG) }
+    let w: u32 = lists.wish(list, khr.WIDTH, 0)
+    let h: u32 = lists.wish(list, khr.HEIGHT, 0)
+    if w > LARGEST || h > LARGEST { return status.fail(khr.BAD_PARAMETER) }
+    let s: *mut surface.Surface = surface.surface_new(which as u32, w, h, false)
+    if s as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
+    (*s).is_largest = lists.wish(list, khr.LARGEST_PBUFFER, 0) != 0
+    lists.add(&SURFACES, s as u64)
+    return s as u64
+}
+
+#[export_c]
+fn eglDestroySurface(screen: u64, x: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if !lists.is_in(&SURFACES, x) { return status.fail(khr.BAD_SURFACE) as u32 }
+    SURFACES.set(lists.place(&SURFACES, x), 0)
+    surface.surface_free(x as *mut surface.Surface)
+    return 1
+}
+
+// ---- windows
+
+fn window_error(s: *mut screen.Screen, which: u64, native: u64) -> u32 {
+    if !config.is_config(which) { return khr.BAD_CONFIG }
+    if config.get(s, which as u32, khr.SURFACE_TYPE as i32) as u32 & khr.WINDOW_BIT == 0 { return khr.BAD_MATCH }
+    if native == 0 { return khr.BAD_NATIVE_WINDOW }
+    if !window.is_free(native) { return khr.BAD_ALLOC }
+    return khr.SUCCESS
+}
+
+#[export_c]
+fn eglCreateWindowSurface(display: u64, which: u64, native: u64, list: u64) -> u64 {
+    if !status.is_display(display) { return 0 }
+    let on: *mut screen.Screen = screen.find(display)
+    let wrong: u32 = window_error(on, which, native)
+    if wrong != khr.SUCCESS { return status.fail(wrong) }
+    let s: *mut surface.Surface = surface.surface_for(which as u32)
+    if s as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
+    let color: u32 = config.at(which as u32).color
+    (*s).window = window.window_new((*on).link, native, color, config.visual(color), surface.on_resize as u64, s as u64)
+    if (*s).window as u64 == 0 {
+        surface.surface_free(s)
+        return status.fail(khr.BAD_ALLOC)
+    }
+    lists.add(&SURFACES, s as u64)
+    return s as u64
+}
+
+// The attributes only name things there is no choice about.
+#[export_c]
+fn eglCreatePlatformWindowSurface(display: u64, which: u64, native: u64, list: u64) -> u64 { return eglCreateWindowSurface(display, which, native, 0) }
+#[export_c]
+fn eglCreatePlatformWindowSurfaceEXT(display: u64, which: u64, native: u64, list: u64) -> u64 { return eglCreateWindowSurface(display, which, native, 0) }
+
+// ---- what is known
+
+fn age(s: *mut surface.Surface, out: u64) -> u32 {
+    let c: *mut context.Context = context.current()
+    if c as u64 == 0 || (*c).surface != s as u64 { return status.fail(khr.BAD_SURFACE) as u32 }
+    rt.st32(out, 0, 0)
+    if (*s).window as u64 == 0 { return 1 }
+    context.enter()
+    rt.st32(out, 0, surface.age(c, s))
+    context.leave(c)
+    return 1
+}
+
+#[export_c]
+fn eglQuerySurface(screen: u64, x: u64, what: u32, out: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if !lists.is_in(&SURFACES, x) { return status.fail(khr.BAD_SURFACE) as u32 }
+    let s: *mut surface.Surface = x as *mut surface.Surface
+    let size: [u32; 2] = surface.size(s)
+    match what {
+        khr.WIDTH => { rt.st32(out, 0, size[0]) }
+        khr.HEIGHT => { rt.st32(out, 0, size[1]) }
+        khr.CONFIG_ID => { rt.st32(out, 0, (*s).config) }
+        khr.LARGEST_PBUFFER => { rt.st32(out, 0, (*s).is_largest as u32) }
+        khr.RENDER_BUFFER => { rt.st32(out, 0, khr.BACK_BUFFER) }
+        khr.SWAP_BEHAVIOR => { if (*s).window as u64 != 0 { rt.st32(out, 0, khr.BUFFER_DESTROYED) } else { rt.st32(out, 0, khr.BUFFER_PRESERVED) } }
+        khr.MULTISAMPLE_RESOLVE => { rt.st32(out, 0, khr.MULTISAMPLE_RESOLVE_DEFAULT) }
+        khr.TEXTURE_FORMAT => { rt.st32(out, 0, khr.NO_TEXTURE) }
+        khr.TEXTURE_TARGET => { rt.st32(out, 0, khr.NO_TEXTURE) }
+        khr.MIPMAP_TEXTURE => { rt.st32(out, 0, 0) }
+        khr.MIPMAP_LEVEL => { rt.st32(out, 0, 0) }
+        khr.HORIZONTAL_RESOLUTION => { rt.st32(out, 0, UNKNOWN) }
+        khr.VERTICAL_RESOLUTION => { rt.st32(out, 0, UNKNOWN) }
+        khr.PIXEL_ASPECT_RATIO => { rt.st32(out, 0, UNKNOWN) }
+        khr.BUFFER_AGE_KHR => { return age(s, out) }
+        _ => { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
+    }
+    return 1
+}
+
+#[export_c]
+fn eglSurfaceAttrib(screen: u64, x: u64, what: u32, value: u32) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if !lists.is_in(&SURFACES, x) { return status.fail(khr.BAD_SURFACE) as u32 }
+    return 1
+}
+
+// ---- pixmaps, which only X11 has, and surfaces as textures
+
+#[export_c]
+fn eglCreatePixmapSurface(screen: u64, which: u64, pixmap: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_PIXMAP) }
+#[export_c]
+fn eglCreatePlatformPixmapSurface(screen: u64, which: u64, pixmap: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_PIXMAP) }
+#[export_c]
+fn eglCreatePlatformPixmapSurfaceEXT(screen: u64, which: u64, pixmap: u64, list: u64) -> u64 { return status.fail(khr.BAD_NATIVE_PIXMAP) }
+#[export_c]
+fn eglCreatePbufferFromClientBuffer(screen: u64, kind: u32, from: u64, which: u64, list: u64) -> u64 { return status.fail(khr.BAD_PARAMETER) }
+#[export_c]
+fn eglBindTexImage(screen: u64, x: u64, from: u32) -> u32 { return status.fail(khr.BAD_MATCH) as u32 }
+#[export_c]
+fn eglReleaseTexImage(screen: u64, x: u64, from: u32) -> u32 { return status.fail(khr.BAD_MATCH) as u32 }
+#[export_c]
+fn eglCopyBuffers(screen: u64, x: u64, pixmap: u64) -> u32 { return status.fail(khr.BAD_NATIVE_PIXMAP) as u32 }

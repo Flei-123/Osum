@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gbm/map.fi -- pixels of a buffer for the CPU: in place where they lie in rows, else through a copy.
+import std.rt
+import gbm.device
+import gbm.object
+import gpu.gfx.tile
+import gpu.i915.handle as kernel
+import gpu.pixel.format
+
+export { gbm_bo_map, gbm_bo_unmap, gbm_bo_write }
+
+const FOR_READING: u32 = 1
+const FOR_WRITING: u32 = 2
+
+// what an application holds until it gives the pixels back; rows: the copy, 0 = there is none
+struct Loan { rows: u64, bytes: usize, pitch: u64, part: tile.Part, writes: bool }
+
+// The whole buffer stays mapped as long as it is there. 0 = refused
+fn address(b: *mut object.Bo) -> u64 {
+    if (*b).at == 0 { (*b).at = kernel.map((*(*b).device).handles.fd, (*b).handle, (*b).bytes) }
+    if (*b).at == 0 { return 0 }
+    kernel.wait_for_gpu((*(*b).device).handles.fd, (*b).handle)
+    return (*b).at + (*b).offset
+}
+
+fn copy(b: *mut object.Bo, l: *mut Loan, store: bool) {
+    var order: tile.Layout = object.layout_of(b)
+    tile.copy(&order, address(b), (*l).part, (*l).rows, (*l).pitch, store)
+}
+
+#[export_c]
+fn gbm_bo_map(bo: u64, x: u32, y: u32, w: u32, h: u32, flags: u32, pitch: u64, keeper: u64) -> u64 {
+    let b: *mut object.Bo = bo as *mut object.Bo
+    if bo == 0 || w == 0 || h == 0 || x > (*b).w || w > (*b).w - x || y > (*b).h || h > (*b).h - y || address(b) == 0 { return device.refuse() }
+    let own: *mut Loan = rt.heap_alloc(size_of[Loan]()) as *mut Loan
+    if own as u64 == 0 { return device.refuse() }
+    let pixel: u64 = format.of((*b).stored).bytes as u64
+    var order: tile.Layout = object.layout_of(b)
+    *own = Loan { rows: 0, bytes: 0, pitch: (*b).pitch, part: tile.Part { x: x as u64 * pixel, y: y as u64, w: w as u64 * pixel, h: h as u64 }, writes: flags & FOR_WRITING != 0 }
+    var at: u64 = address(b) + y as u64 * (*b).pitch + x as u64 * pixel
+    if order.mode != tile.LINEAR {
+        (*own).pitch = w as u64 * pixel
+        (*own).bytes = ((*own).pitch * h as u64) as usize
+        (*own).rows = rt.heap_alloc((*own).bytes)
+        at = (*own).rows
+        if at == 0 {
+            rt.heap_free(own as u64, size_of[Loan]())
+            return device.refuse()
+        }
+        copy(b, own, false) // even without FOR_READING: what is not written has to stay
+    }
+    rt.st32(pitch, 0, (*own).pitch as u32)
+    rt.st64(keeper, 0, own as u64)
+    return at
+}
+
+#[export_c]
+fn gbm_bo_unmap(bo: u64, keeper: u64) {
+    if bo == 0 || keeper == 0 { return }
+    let own: *mut Loan = keeper as *mut Loan
+    if (*own).rows != 0 {
+        if (*own).writes { copy(bo as *mut object.Bo, own, true) }
+        rt.heap_free((*own).rows, (*own).bytes)
+    }
+    rt.heap_free(keeper, size_of[Loan]())
+}
+
+// Rows as gbm_bo_get_stride() says, from the first pixel on. 0 = done
+#[export_c]
+fn gbm_bo_write(bo: u64, from: u64, bytes: u64) -> i32 {
+    let b: *mut object.Bo = bo as *mut object.Bo
+    var order: tile.Layout = object.layout_of(b)
+    let at: u64 = address(b)
+    if at == 0 || order.mode != tile.LINEAR || bytes > (*b).bytes - (*b).offset {
+        device.refuse()
+        return -1
+    }
+    rt.mem_copy(at, from, bytes as usize)
+    return 0
+}

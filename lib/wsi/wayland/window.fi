@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wsi/wayland/window.fi -- one window: pictures go to the desktop, come back when it has read them, and the desktop sets the pace.
+import std.rt
+import wsi.wayland.client
+import wsi.wayland.link
+import wsi.wayland.protocol
+
+export { Window, Sent, Rect, window_new, window_free, sent_new, sent_free, show, wait_turn, wait_event, look }
+
+// queue: of its own, so that windows of several threads do not wait for each other; turn: the callback that says when to show the next picture
+struct Window { link: *mut link.Link, queue: u64, surface: u64, display: u64, version: u32, turn: u64 }
+
+// A buffer of the desktop. It is told about it by address, so the record must not move.
+struct Sent { buffer: u64, is_busy: bool }
+
+struct Rect { x: i32, y: i32, w: i32, h: i32 } // from the top left corner
+
+const EVERYTHING: u64 = 0x7FFFFFFF
+
+static mut BUFFER_CALLS: [u64; 1] = [0; 1]
+static mut TURN_CALLS: [u64; 1] = [0; 1]
+
+#[export_c]
+fn wsi_on_release(data: u64, buffer: u64) { (*(data as *mut Sent)).is_busy = false }
+
+#[export_c]
+fn wsi_on_turn(data: u64, callback: u64, time: u32) {
+    client.let_go(callback, client.NO_REQUEST)
+    (*(data as *mut Window)).turn = 0
+}
+
+// ---- windows
+
+// surface: the wl_surface of the application. 0 = no memory
+fn window_new(l: *mut link.Link, surface: u64) -> *mut Window {
+    let w: *mut Window = rt.heap_alloc(size_of[Window]()) as *mut Window
+    if w as u64 == 0 { return w }
+    BUFFER_CALLS = [rt.ld64(wsi_on_release as u64, 0)]
+    TURN_CALLS = [rt.ld64(wsi_on_turn as u64, 0)]
+    let queue: u64 = client.queue_new((*l).display)
+    *w = Window { link: l, queue: queue, surface: client.wrap(surface), display: client.wrap((*l).display), version: client.version_of(surface), turn: 0 }
+    if queue != 0 && (*w).surface != 0 && (*w).display != 0 {
+        client.set_queue((*w).surface, queue)
+        client.set_queue((*w).display, queue)
+        return w
+    }
+    window_free(w)
+    return 0 as *mut Window
+}
+
+// All buffers have to be gone before.
+fn window_free(w: *mut Window) {
+    if w as u64 == 0 { return }
+    client.let_go((*w).turn, client.NO_REQUEST)
+    client.unwrap((*w).surface)
+    client.unwrap((*w).display)
+    client.queue_free((*w).queue)
+    rt.heap_free(w as u64, size_of[Window]())
+}
+
+// ---- buffers
+
+// buffer: from link.from_*(). 0 = no memory
+fn sent_new(w: *mut Window, buffer: u64) -> *mut Sent {
+    let s: *mut Sent = rt.heap_alloc(size_of[Sent]()) as *mut Sent
+    if s as u64 == 0 { return s }
+    *s = Sent { buffer: buffer, is_busy: false }
+    client.set_queue(buffer, (*w).queue)
+    client.listen(buffer, (&BUFFER_CALLS[0]) as u64, s as u64)
+    return s
+}
+
+// The desktop keeps what it shows until it gets something else, even if the buffer is gone here.
+fn sent_free(s: *mut Sent) {
+    if s as u64 == 0 { return }
+    client.let_go((*s).buffer, protocol.BUFFER_DESTROY)
+    rt.heap_free(s as u64, size_of[Sent]())
+}
+
+// ---- time
+
+fn look(w: *mut Window) { client.dispatch_pending((*(*w).link).display, (*w).queue) }
+
+// Not every desktop sends a release on its own, but all of them answer a question. false = the connection is gone
+fn wait_event(w: *mut Window) -> bool { return client.round_trip((*(*w).link).display, (*w).queue) }
+
+// until the desktop wants the next picture
+fn wait_turn(w: *mut Window) -> bool {
+    var is_there: bool = true
+    while (*w).turn != 0 && is_there { is_there = client.dispatch((*(*w).link).display, (*w).queue) }
+    return is_there
+}
+
+// ---- showing a picture
+
+fn request(w: *mut Window, which: u32, args: *mut u64) { client.marshal((*w).surface, which, 0, (*w).version, args as u64) }
+
+fn attach(w: *mut Window, s: *mut Sent, dx: i32, dy: i32) {
+    let has_offset: bool = (*w).version >= protocol.OFFSET_SINCE
+    var where_to: [u64; 2] = [dx as% u32 as u64, dy as% u32 as u64]
+    if has_offset && (dx != 0 || dy != 0) { request(w, protocol.SURFACE_OFFSET, &where_to[0]) }
+    var args: [u64; 3] = [(*s).buffer, where_to[0], where_to[1]]
+    if has_offset { args = [(*s).buffer, 0, 0] }
+    request(w, protocol.SURFACE_ATTACH, &args[0])
+}
+
+// Old desktops only know rectangles in units of the window, which may be scaled; for them everything has changed.
+fn damage(w: *mut Window, changed: *mut Rect, n: usize) {
+    var all: [u64; 4] = [0, 0, EVERYTHING, EVERYTHING]
+    if n == 0 || (*w).version < protocol.DAMAGE_BUFFER_SINCE {
+        request(w, protocol.SURFACE_DAMAGE, &all[0])
+        return
+    }
+    var i: usize = 0
+    while i < n {
+        let r: *mut Rect = (changed as u64 + (i * size_of[Rect]()) as u64) as *mut Rect
+        var args: [u64; 4] = [(*r).x as% u32 as u64, (*r).y as% u32 as u64, (*r).w as% u32 as u64, (*r).h as% u32 as u64]
+        request(w, protocol.SURFACE_DAMAGE_BUFFER, &args[0])
+        i = i + 1
+    }
+}
+
+// Without a pace the next turn comes when the desktop has seen this picture; that keeps an application from running far ahead.
+fn ask_turn(w: *mut Window, paced: bool) {
+    var none: u64 = 0
+    if paced { (*w).turn = client.marshal((*w).surface, protocol.SURFACE_FRAME, client.known(client.CALLBACK), (*w).version, (&none) as u64) }
+    else { (*w).turn = client.marshal((*w).display, protocol.DISPLAY_SYNC, client.known(client.CALLBACK), client.version_of((*w).display), (&none) as u64) }
+    if (*w).turn != 0 { client.listen((*w).turn, (&TURN_CALLS[0]) as u64, w as u64) }
+}
+
+// changed: n rectangles, n = 0: everything; dx, dy: how far the corner of the window moves; paced: one picture per picture of the screen
+fn show(w: *mut Window, s: *mut Sent, changed: *mut Rect, n: usize, dx: i32, dy: i32, paced: bool) {
+    attach(w, s, dx, dy)
+    damage(w, changed, n)
+    if paced { ask_turn(w, true) }
+    (*s).is_busy = true
+    var none: u64 = 0
+    request(w, protocol.SURFACE_COMMIT, &none)
+    if !paced { ask_turn(w, false) }
+    client.flush((*(*w).link).display)
+}

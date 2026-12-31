@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gles/teximage.fi -- glTexImage*, glTexSubImage*, glTexStorage*: levels of textures and their pixels.
+import gles.client
 import gles.context
 import gles.formats
 import gles.gl
@@ -55,13 +56,13 @@ fn is_type(kind: u32) -> bool {
 // do the pixels go with the internal format
 fn match_pixels(number: u32, base: u32, kind: u32) -> bool {
     let r: *mut formats.Row = formats.at(number)
-    if formats.client(base, kind) == formats.NONE || !formats.takes(number, kind) { return false }
+    if client.format_of(base, kind) == formats.NONE || !client.takes(number, kind) { return false }
     if (*r).base == base { return true }
     return (*r).base == gl.BGRA_EXT && base == gl.RGBA
 }
 
 fn check_pixels(c: *mut context.Context, base: u32, kind: u32) -> bool {
-    let known: bool = is_type(kind) && formats.client_base(base)
+    let known: bool = is_type(kind) && client.is_layout(base)
     if !known { context.fail(c, gl.INVALID_ENUM) }
     return known
 }
@@ -82,7 +83,7 @@ fn check_format(c: *mut context.Context, t: *mut object.Texture, internal: u32, 
 
 // ---- levels
 
-// a picture of this texture where the level has its place already
+// A picture of this texture where the level has its place already. What an EGLImage shows must not become another picture.
 fn home_of(t: *mut object.Texture, level: u32, number: u32, w: u32, h: u32, d: u32) -> *mut object.Picture {
     let stored: u32 = (*formats.at(number)).stored
     var depth: u32 = texture.slices_of(t, d)
@@ -90,7 +91,7 @@ fn home_of(t: *mut object.Texture, level: u32, number: u32, w: u32, h: u32, d: u
     while i < (object.FACES * object.LEVELS) as u32 {
         let x: *mut object.Level = &(*t).level[i as usize]
         let p: *mut object.Picture = (*x).picture
-        if p as u64 != 0 && (*p).stored == stored && level < (*p).levels && (*x).at == i % object.LEVELS as u32 {
+        if p as u64 != 0 && !(*p).is_shared && (*p).stored == stored && level < (*p).levels && (*x).at == i % object.LEVELS as u32 {
             var there: u32 = (*p).slices
             if texture.is_volume(t) { there = texture.size_at(there, level) }
             if texture.size_at((*p).w, level) == w && texture.size_at((*p).h, level) == h && there == depth { return picture.hold(p) }
@@ -107,7 +108,7 @@ fn place_for(t: *mut object.Texture, level: u32, number: u32, w: u32, h: u32, d:
     let known: *mut object.Picture = home_of(t, level, number, w, h, d)
     if known as u64 != 0 { return known }
     if level == 0 { return texture.home_new(t, number, w, h, d, 1) }
-    var full: object.Level = object.Level { picture: known, at: 0, w: w << level, h: h << level, d: d, format: number }
+    var full: object.Level = object.Level { picture: known, at: 0, slice: 0, w: w << level, h: h << level, d: d, format: number }
     if texture.is_volume(t) { full.d = d << level }
     if has_first(t) { full = (*t).level[0] }
     let fits: bool = texture.size_at(full.w, level) == w && texture.size_at(full.h, level) == h && full.format == number
@@ -134,7 +135,7 @@ fn define(c: *mut context.Context, t: *mut object.Texture, face: u32, level: u32
         }
     }
     let same: bool = p == old && (*x).at == at && (*x).format == number
-    *x = object.Level { picture: p, at: at, w: w, h: h, d: d, format: number }
+    *x = object.Level { picture: p, at: at, slice: 0, w: w, h: h, d: d, format: number }
     picture.let_go(old)
     if !same { texture.changed(c, t) }
     if !same && (*t).is_attached { target.leave(c) }
@@ -147,7 +148,7 @@ fn fill(c: *mut context.Context, t: *mut object.Texture, face: u32, level: u32, 
     if s.at == 0 { return }
     let x: *mut object.Level = object.level_of(t, face, level)
     if (*t).is_attached { target.leave(c) }
-    if !unpack.upload(c, (*x).picture, (*x).at, face, box, &s) { context.fail(c, gl.OUT_OF_MEMORY) }
+    if !unpack.upload(c, (*x).picture, (*x).at, (*x).slice + face, box, &s) { context.fail(c, gl.OUT_OF_MEMORY) }
 }
 
 fn image(c: *mut context.Context, target: u32, level: i32, internal: u32, w: i32, h: i32, d: i32, border: i32, base: u32, kind: u32, data: u64) {
@@ -245,11 +246,11 @@ fn give_levels(t: *mut object.Texture, home: *mut object.Picture, number: u32, d
         let level: u32 = i % object.LEVELS as u32
         let x: *mut object.Level = &(*t).level[i as usize]
         let old: *mut object.Picture = (*x).picture
-        *x = object.Level { picture: 0 as *mut object.Picture, at: 0, w: 0, h: 0, d: 0, format: number }
+        *x = object.Level { picture: 0 as *mut object.Picture, at: 0, slice: 0, w: 0, h: 0, d: 0, format: number }
         if i / (object.LEVELS as u32) < faces && level < (*home).levels {
             var deep: u32 = d
             if texture.is_volume(t) { deep = texture.size_at(d, level) }
-            *x = object.Level { picture: picture.hold(home), at: level, w: texture.size_at((*home).w, level), h: texture.size_at((*home).h, level), d: deep, format: number }
+            *x = object.Level { picture: picture.hold(home), at: level, slice: 0, w: texture.size_at((*home).w, level), h: texture.size_at((*home).h, level), d: deep, format: number }
         }
         picture.let_go(old)
         i = i + 1

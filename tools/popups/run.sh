@@ -37,5 +37,5 @@ AUDIT_MKFS_EXTRA="/bin/explorer=$DESIGNBUILD/popupdemo.elf" bash tools/design/au
     drehbuch="$(pwd)/tools/popups/session.txt" > "$dir.log" 2>&1
 python3 -I tools/popups/check_session.py "$dir" | tee "$dir.checks"
 count "$dir.checks"
-# 16 checks per scale and 4 of the session: fewer means a run was cut short
-summary_emit "$pass" "$fail" 36
+# 16 checks per scale and 8 of the session: fewer means a run was cut short
+summary_emit "$pass" "$fail" 40

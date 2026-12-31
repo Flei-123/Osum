@@ -11,12 +11,12 @@ import gles.stream
 import gles.table
 
 export {
-    Context, Share, Unit, Pixels, Test, Mixing, Stencil, Raster, context_new, context_free, share_new, share_free, enter, leave, bind, current, fail, touch, UNITS, SPANS, KINDS, LOOK, INPUT, TARGET, TEXTURES, BLOCKS, PROGRAM, EVERYTHING,
+    Context, Share, Unit, Pixels, Test, Mixing, Stencil, Raster, context_new, context_free, share_new, share_free, enter, leave, take_turn, give_turn, bind, note_error, last_error, current, fail, touch, UNITS, SPANS, KINDS, LOOK, INPUT, TARGET, TEXTURES, BLOCKS, PROGRAM, EVERYTHING,
 }
 
 const UNITS: usize = 32
 const SPANS: usize = 24 // of uniform buffers
-const KINDS: usize = 4 // of textures: 2D, cube, 3D, 2D array
+const KINDS: usize = 5 // of textures: 2D, cube, 3D, 2D array, external
 
 // what has to be told to the renderer before the next draw
 const LOOK: u32 = 1
@@ -30,7 +30,7 @@ const EVERYTHING: u32 = 63
 // objects that several contexts may see
 struct Share { refs: u32, buffers: table.Table, textures: table.Table, samplers: table.Table, renderbuffers: table.Table, programs: table.Table, syncs: Vec[u64] }
 
-struct Unit { bound: [*mut object.Texture; 4], sampler: *mut object.Sampler }
+struct Unit { bound: [*mut object.Texture; 5], sampler: *mut object.Sampler }
 
 struct Pixels { alignment: u32, row: u32, height: u32, skip_pixels: u32, skip_rows: u32, skip_images: u32 }
 
@@ -62,6 +62,7 @@ struct Context {
     version: u32, // the application asked for: 2 or 3
     config: u32, // see lib/egl/config.fi
     surface: u64, // of EGL, 0 = none
+    screen: u64, // display of EGL
     was_current: bool,
     is_current: bool, // in some thread
     is_dropped: bool, // eglDestroyContext while it was current
@@ -76,7 +77,7 @@ struct Context {
     may_repeat: bool, // nothing but uniforms has changed since the last draw
     stream: stream.Stream,
     turn: u64, // of the stream when the renderer was told where things lie in it
-    blank: [*mut object.Texture; 4], // black ones for shaders whose own texture is not complete
+    blank: [*mut object.Texture; 5], // black ones for shaders whose own texture is not complete
     index_type: u32,
     // state of the application
     viewport: [i32; 4],
@@ -109,7 +110,7 @@ struct Context {
     value_kind: [u32; 16], // GL_FLOAT, GL_INT, GL_UNSIGNED_INT
     unit: [Unit; 32],
     active: u32,
-    nothing: [*mut object.Texture; 4], // textures with the name 0
+    nothing: [*mut object.Texture; 5], // textures with the name 0
     program: *mut object.Program,
     renderbuffer: *mut object.Renderbuffer,
     framebuffers: table.Table,
@@ -149,11 +150,11 @@ fn share_free(s: *mut Share) {
 
 // ---- threads. Each has its place by the address of its own data; places are only written by their thread.
 
-const THREADS: usize = 256 // a power of two
+const THREADS: usize = 1024 // a power of two
 
-struct Seat { thread: u64, context: u64 }
+struct Seat { thread: u64, context: u64, mistake: u32 } // mistake: of EGL, 0 = none
 
-static mut SEATS: [Seat; 256] = [Seat { thread: 0, context: 0 }; 256]
+static mut SEATS: [Seat; 1024] = [Seat { thread: 0, context: 0, mistake: 0 }; 1024]
 static mut USERS: u32 = 0 // contexts that are current somewhere
 static mut BUSY: u64 = 0
 
@@ -181,10 +182,29 @@ fn current() -> *mut Context {
     return (*s).context as *mut Context
 }
 
-fn bind(c: *mut Context) {
+// the seat of this thread, which has one from now on
+fn own_seat() -> *mut Seat {
     let id: u64 = thread()
     var s: *mut Seat = seat_of(id)
     while (*s).thread != id && __atomic_swap(&(*s).thread, 0 as u64, id) != 0 as u64 { s = seat_of(id) }
+    return s
+}
+
+// for EGL, whose errors belong to the thread; 0 = there is none
+fn note_error(code: u32) {
+    if code == 0 && (*seat_of(thread())).thread == 0 { return } // most threads never make a mistake
+    (*own_seat()).mistake = code
+}
+
+fn last_error() -> u32 {
+    let id: u64 = thread()
+    let s: *mut Seat = seat_of(id)
+    if (*s).thread != id { return 0 }
+    return (*s).mistake
+}
+
+fn bind(c: *mut Context) {
+    let s: *mut Seat = own_seat()
     if (*s).context == 0 && c as u64 != 0 { USERS = USERS + 1 }
     if (*s).context != 0 && c as u64 == 0 { USERS = USERS - 1 }
     (*s).context = c as u64
@@ -202,6 +222,27 @@ fn enter() -> *mut Context {
 fn leave(c: *mut Context) {
     if !(*c).holds_turn { return }
     (*c).holds_turn = false
+    __atomic_swap(&BUSY, 1 as u64, 0 as u64)
+}
+
+// The same for calls that need no context but change what contexts share. true = a context has the turn, else it counts as one until
+// give_turn(), so that a single context waits as well.
+fn take_turn() -> bool {
+    if current() as u64 != 0 {
+        enter()
+        return true
+    }
+    while __atomic_swap(&BUSY, 0 as u64, 1 as u64) != 0 as u64 {}
+    USERS = USERS + 1
+    return false
+}
+
+fn give_turn(by_context: bool) {
+    if by_context {
+        leave(current())
+        return
+    }
+    USERS = USERS - 1
     __atomic_swap(&BUSY, 1 as u64, 0 as u64)
 }
 

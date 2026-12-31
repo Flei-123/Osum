@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/rows.fi -- which way the rows of the picture are counted. OpenGL counts them from the bottom, and most pictures are stored like
+// that. Those of windows start with the top row, so they are drawn upside down. A uniform the program fills by itself tells the shader
+// which of the two it is: y = factor * row + first.
+import glsl.module
+import glsl.names
+import glsl.refer
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { declare, is_port, turn_inputs, turn_slope }
+
+const NAME: str = "rows of the picture" // no shader can write that
+const BI_POINTCOORD: u32 = 16
+const HALF: u32 = 0x3F000000
+
+fn declare(u: *mut unit.Unit) {
+    let name: u32 = names.known(&(*u).names, NAME)
+    var p: unit.Port = unit.port_new(unit.P_UNIFORM, name, types.VEC2)
+    p.flags = unit.BUILT_IN
+    p.precision = unit.HIGH
+    (*u).ports.push(p)
+    var s: unit.Symbol = unit.new_symbol(name, unit.V_UNIFORM, types.VEC2)
+    s.port = (*u).ports.len() as u32
+    s.flags = unit.READ_ONLY
+    unit.declare(u, s)
+}
+
+fn is_port(u: *mut unit.Unit, p: *mut unit.Port) -> bool { return (*p).kind == unit.P_UNIFORM && unit.is_named(u, (*p).name, NAME) }
+
+// id of the vector (factor, first)
+fn numbers(u: *mut unit.Unit) -> u32 {
+    var v: value.Val = refer.refer(u, unit.find(u, names.known(&(*u).names, NAME)))
+    return value.load(u, &v)
+}
+
+fn float2(u: *mut unit.Unit, op: u32, a: u32, b: u32) -> u32 { return module.value2(&(*u).m, op, shape.type_id(u, types.FLOAT, shape.PLAIN), a, b) }
+
+fn built_in(u: *mut unit.Unit, ty: u32, which: u32) -> u32 { return shape.load(u, ty, shape.built_in(u, ty, spv.SC_INPUT, which)) }
+
+// writes `raw` with another y to the variable the shader reads
+fn put(u: *mut unit.Unit, to: u32, ty: u32, raw: u32, y: u32) {
+    let m: *mut module.Module = &(*u).m
+    module.two(m, spv.OP_STORE, to, module.value3(m, spv.OP_COMPOSITEINSERT, shape.type_id(u, ty, shape.PLAIN), y, raw, 1))
+}
+
+// in front of main(): gl_FragCoord and gl_PointCoord, which counts from the top of the point
+fn turn_inputs(u: *mut unit.Unit) {
+    if (*u).point == 0 && (*u).pixel == 0 { return }
+    let both: u32 = numbers(u)
+    let factor: u32 = value.extract(u, both, types.FLOAT, 0)
+    if (*u).pixel != 0 {
+        let raw: u32 = built_in(u, types.VEC4, spv.BI_FRAGCOORD)
+        let turned: u32 = float2(u, spv.OP_FMUL, factor, value.extract(u, raw, types.FLOAT, 1))
+        put(u, (*u).pixel, types.VEC4, raw, float2(u, spv.OP_FADD, turned, value.extract(u, both, types.FLOAT, 1)))
+    }
+    if (*u).point != 0 {
+        let raw: u32 = built_in(u, types.VEC2, BI_POINTCOORD)
+        let half: u32 = shape.float_constant(u, HALF)
+        let from_middle: u32 = float2(u, spv.OP_FSUB, half, value.extract(u, raw, types.FLOAT, 1))
+        put(u, (*u).point, types.VEC2, raw, float2(u, spv.OP_FADD, half, float2(u, spv.OP_FMUL, factor, from_middle)))
+    }
+}
+
+// dFdy: the difference to the next row that is stored becomes the one to the next row above
+fn turn_slope(u: *mut unit.Unit, id: u32, ty: u32) -> u32 {
+    let factor: u32 = value.extract(u, numbers(u), types.FLOAT, 0)
+    let result: u32 = shape.type_id(u, ty, shape.PLAIN)
+    if types.is_scalar(ty) { return module.value2(&(*u).m, spv.OP_FMUL, result, id, factor) }
+    return module.value2(&(*u).m, spv.OP_VECTORTIMESSCALAR, result, id, factor)
+}

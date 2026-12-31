@@ -4,6 +4,7 @@ import std.vec
 import glsl.function
 import glsl.module
 import glsl.names
+import glsl.rows
 import glsl.shape
 import glsl.types
 import glsl.unit
@@ -16,7 +17,6 @@ const VERSION: u32 = 0x00010000
 const CAP_IMAGE_QUERY: u32 = 50
 const CAP_SAMPLED_ARRAYS: u32 = 29 // of images, indexed at run time
 const HALF: u32 = 0x3F000000
-const ONE: u32 = 0x3F800000
 
 // ---- what stands around main()
 
@@ -37,36 +37,14 @@ fn end_function(u: *mut unit.Unit) {
     vec_clear[u32](&(*m).code)
 }
 
-fn built_in(u: *mut unit.Unit, ty: u32, class: u32, which: u32) -> u32 {
-    let id: u32 = module.variable(&(*u).m, shape.pointer(u, ty, class, shape.PLAIN), class)
-    module.decorate_value(&(*u).m, id, spv.DEC_BUILTIN, which)
-    (*u).interface.push(id)
-    return id
-}
-
-fn load(u: *mut unit.Unit, ty: u32, id: u32) -> u32 { return module.value(&(*u).m, spv.OP_LOAD, shape.type_id(u, ty, shape.PLAIN), id) }
-
-const BI_POINTCOORD: u32 = 16
-
-// Row 0 of a picture is its lowest one in OpenGL, but points are counted from the top.
-fn turn_point(u: *mut unit.Unit) {
-    if (*u).point == 0 { return }
-    let m: *mut module.Module = &(*u).m
-    let raw: u32 = load(u, types.VEC2, built_in(u, types.VEC2, spv.SC_INPUT, BI_POINTCOORD))
-    let float: u32 = shape.type_id(u, types.FLOAT, shape.PLAIN)
-    let x: u32 = value.extract(u, raw, types.FLOAT, 0)
-    let y: u32 = module.value2(m, spv.OP_FSUB, float, shape.float_constant(u, ONE), value.extract(u, raw, types.FLOAT, 1))
-    module.two(m, spv.OP_STORE, (*u).point, module.value2(m, spv.OP_COMPOSITECONSTRUCT, shape.type_id(u, types.VEC2, shape.PLAIN), x, y))
-}
-
 // The depth runs from -w to w in OpenGL, from 0 to w below.
 fn place_vertex(u: *mut unit.Unit) {
     if (*u).position == 0 { return }
     let m: *mut module.Module = &(*u).m
-    let out: u32 = built_in(u, types.VEC4, spv.SC_OUTPUT, spv.BI_POSITION)
+    let out: u32 = shape.built_in(u, types.VEC4, spv.SC_OUTPUT, spv.BI_POSITION)
     if (*u).position_invariant { module.decorate(m, out, spv.DEC_INVARIANT) }
     let float: u32 = shape.type_id(u, types.FLOAT, shape.PLAIN)
-    let p: u32 = load(u, types.VEC4, (*u).position)
+    let p: u32 = shape.load(u, types.VEC4, (*u).position)
     (*u).captured = module.fresh(m)
     shape.pointer(u, types.VEC4, spv.SC_PRIVATE, shape.PLAIN) // for capture_position()
     module.two(m, spv.OP_STORE, (*u).captured, p)
@@ -90,7 +68,7 @@ fn entry(u: *mut unit.Unit, main: u32) {
     module.one(m, spv.OP_LABEL, module.fresh(m))
     append(&(*m).code, &(*u).initial_locals)
     append(&(*m).code, &(*u).initial)
-    turn_point(u)
+    if (*u).stage == unit.FRAGMENT { rows.turn_inputs(u) }
     module.value(m, spv.OP_FUNCTIONCALL, module.VOID_ID, main)
     place_vertex(u)
     end_function(u)

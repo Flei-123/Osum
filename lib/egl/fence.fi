@@ -1,98 +1,170 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/egl/fence.fi -- fences of EGL: jobs of the GPU, like those of OpenGL.
+// lib/egl/fence.fi -- fences of EGL: jobs of the GPU, like those of OpenGL, or sync files, which go from program to program.
 import std.rt
-import gpu.gfx.ring
-import vulkan.vkscene
-import vulkan.intel.engine
+import egl.lists
 import egl.status
 import egl.number as khr
 import gles.context
 import gles.gpu
+import gles.shared
 import gles.target
+import gpu.gfx.ring
+import gpu.i915.uapi
+import vulkan.vkscene
+import vulkan.intel.engine
 
-export { eglCreateSync, eglCreateSyncKHR, eglDestroySync, eglDestroySyncKHR, eglClientWaitSync, eglClientWaitSyncKHR, eglWaitSync, eglWaitSyncKHR, eglGetSyncAttrib, eglGetSyncAttribKHR }
+export {
+    eglCreateSync, eglCreateSyncKHR, eglDestroySync, eglDestroySyncKHR, eglClientWaitSync, eglClientWaitSyncKHR, eglWaitSync, eglWaitSyncKHR, eglGetSyncAttrib, eglGetSyncAttribKHR,
+    eglDupNativeFenceFDANDROID,
+}
 
-struct Fence { job: u64 }
+struct Fence { job: u64, file: i64 } // file: the descriptor of a sync file, negative = a job of this program
 
 const LONGEST: u64 = 0x7FFFFFFFFFFFFFFF
+const FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
+const MILLISECOND: u64 = 1000000
+const NO_FILE: u32 = 0xFFFFFFFF // EGL_NO_NATIVE_FENCE_FD_ANDROID
 
-fn job_of(sync: u64) -> u64 { return (*(sync as *mut Fence)).job }
+fn at(sync: u64) -> *mut Fence { return sync as *mut Fence }
 
-#[export_c]
-fn eglCreateSync(screen: u64, kind: u32, list: u64) -> u64 {
-    if !status.is_display(screen) { return 0 }
-    if kind != khr.SYNC_FENCE { return status.fail(khr.BAD_PARAMETER) }
+// ---- making
+
+fn fence_new(job: u64, file: i64) -> u64 {
+    let own: u64 = rt.heap_alloc(size_of[Fence]())
+    if own == 0 { return status.fail(khr.BAD_ALLOC) }
+    *at(own) = Fence { job: job, file: file }
+    return own
+}
+
+// after everything the context has drawn; is_file: other programs get it
+fn after_drawing(is_file: bool) -> u64 {
     let c: *mut context.Context = context.enter()
     if c as u64 == 0 { return status.fail(khr.BAD_MATCH) }
     target.carry_out_clears(c)
     vkscene.finish()
-    let at: u64 = rt.heap_alloc(size_of[Fence]())
-    if at != 0 { (*(at as *mut Fence)).job = gpu.now() }
+    var file: i64 = -1
+    if is_file && engine.complete() { file = engine.file_of(engine.last_job()) }
+    let job: u64 = gpu.now()
     context.leave(c)
-    if at == 0 { return status.fail(khr.BAD_ALLOC) }
-    return at
+    if is_file && file < 0 { return status.fail(khr.BAD_ALLOC) }
+    return fence_new(job, file)
+}
+
+fn create(screen: u64, kind: u32, given: u32) -> u64 {
+    if !status.is_display(screen) { return 0 }
+    if kind == khr.SYNC_FENCE { return after_drawing(false) }
+    if kind != khr.SYNC_NATIVE_FENCE_ANDROID || !shared.can_share() { return status.fail(khr.BAD_PARAMETER) }
+    if given == NO_FILE { return after_drawing(true) }
+    return fence_new(gpu.never(), given as i64) // the descriptor belongs to the fence now
 }
 
 #[export_c]
-fn eglCreateSyncKHR(screen: u64, kind: u32, list: u64) -> u64 { return eglCreateSync(screen, kind, list) }
+fn eglCreateSync(screen: u64, kind: u32, list: u64) -> u64 { return create(screen, kind, lists.wide_wish(list, true, khr.SYNC_NATIVE_FENCE_FD_ANDROID, NO_FILE as u64) as u32) }
+#[export_c]
+fn eglCreateSyncKHR(screen: u64, kind: u32, list: u64) -> u64 { return create(screen, kind, lists.wish(list, khr.SYNC_NATIVE_FENCE_FD_ANDROID, NO_FILE)) }
 
 #[export_c]
 fn eglDestroySync(screen: u64, sync: u64) -> u32 {
     if !status.is_display(screen) { return 0 }
     if sync == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
+    if (*at(sync)).file >= 0 { uapi.close((*at(sync)).file) }
     rt.heap_free(sync, size_of[Fence]())
     return 1
 }
-
 #[export_c]
 fn eglDestroySyncKHR(screen: u64, sync: u64) -> u32 { return eglDestroySync(screen, sync) }
+
+// a new descriptor, which belongs to the application; -1 = there is none
+#[export_c]
+fn eglDupNativeFenceFDANDROID(screen: u64, sync: u64) -> i32 {
+    if !status.is_display(screen) { return -1 }
+    var fd: i64 = -1
+    if sync != 0 && (*at(sync)).file >= 0 { fd = uapi.duplicate((*at(sync)).file) }
+    if fd >= 0 { return fd as i32 }
+    status.fail(khr.BAD_PARAMETER)
+    return -1
+}
+
+// ---- waiting
+
+fn is_busy(sync: u64) -> bool {
+    if (*at(sync)).file >= 0 { return !uapi.wait_readable((*at(sync)).file, 0) }
+    return gpu.is_busy((*at(sync)).job)
+}
+
+fn send_work() {
+    let c: *mut context.Context = context.enter()
+    if c as u64 == 0 { return }
+    engine.complete()
+    context.leave(c)
+}
+
+// false = still busy after that time
+fn wait(sync: u64, nanoseconds: u64) -> bool {
+    var time: u64 = nanoseconds
+    if time > LONGEST { time = LONGEST }
+    if (*at(sync)).file < 0 { return engine.wait((*at(sync)).job, time as i64) != ring.RUNNING }
+    if nanoseconds == FOREVER { return uapi.wait_readable((*at(sync)).file, uapi.FOREVER) }
+    let milliseconds: u64 = time / MILLISECOND + (time % MILLISECOND != 0) as u64
+    if milliseconds > 0x7FFFFFFF { return uapi.wait_readable((*at(sync)).file, uapi.FOREVER) }
+    return uapi.wait_readable((*at(sync)).file, milliseconds as i64)
+}
 
 #[export_c]
 fn eglClientWaitSync(screen: u64, sync: u64, flags: u32, nanoseconds: u64) -> u32 {
     if !status.is_display(screen) { return 0 }
     if sync == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
-    if !gpu.is_busy(job_of(sync)) { return khr.CONDITION_SATISFIED }
-    let c: *mut context.Context = context.enter()
-    if c as u64 != 0 {
-        engine.complete()
-        context.leave(c)
-    }
-    var time: u64 = nanoseconds
-    if time > LONGEST { time = LONGEST }
-    if engine.wait(job_of(sync), time as i64) == ring.RUNNING { return khr.TIMEOUT_EXPIRED }
-    return khr.CONDITION_SATISFIED
+    if !is_busy(sync) { return khr.CONDITION_SATISFIED }
+    send_work()
+    if wait(sync, nanoseconds) { return khr.CONDITION_SATISFIED }
+    return khr.TIMEOUT_EXPIRED
 }
-
 #[export_c]
 fn eglClientWaitSyncKHR(screen: u64, sync: u64, flags: u32, nanoseconds: u64) -> u32 { return eglClientWaitSync(screen, sync, flags, nanoseconds) }
 
-// all contexts share one stream of commands
+// All contexts share one stream of commands, so only another program can be late.
 #[export_c]
-fn eglWaitSync(screen: u64, sync: u64, flags: u32) -> u32 { return status.is_display(screen) as u32 }
+fn eglWaitSync(screen: u64, sync: u64, flags: u32) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if sync == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
+    if (*at(sync)).file >= 0 { uapi.wait_readable((*at(sync)).file, uapi.FOREVER) }
+    return 1
+}
 #[export_c]
 fn eglWaitSyncKHR(screen: u64, sync: u64, flags: u32) -> u32 { return eglWaitSync(screen, sync, flags) }
 
+// ---- questions
+
 // 0 = there is no such question
 fn answer(sync: u64, what: u32) -> u32 {
-    if what == khr.SYNC_TYPE { return khr.SYNC_FENCE }
-    if what == khr.SYNC_CONDITION { return khr.SYNC_PRIOR_COMMANDS_COMPLETE }
-    if what != khr.SYNC_STATUS { return 0 }
-    if gpu.is_busy(job_of(sync)) { return khr.UNSIGNALED }
-    return khr.SIGNALED
+    let is_file: bool = (*at(sync)).file >= 0
+    match what {
+        khr.SYNC_TYPE => { if is_file { return khr.SYNC_NATIVE_FENCE_ANDROID } return khr.SYNC_FENCE }
+        khr.SYNC_CONDITION => { if is_file { return khr.SYNC_NATIVE_FENCE_SIGNALED_ANDROID } return khr.SYNC_PRIOR_COMMANDS_COMPLETE }
+        khr.SYNC_STATUS => { if is_busy(sync) { return khr.UNSIGNALED } return khr.SIGNALED }
+        _ => { return 0 }
+    }
+}
+
+// 0 = the call has failed
+fn ask(screen: u64, sync: u64, what: u32) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if sync == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
+    let x: u32 = answer(sync, what)
+    if x == 0 { status.fail(khr.BAD_ATTRIBUTE) }
+    return x
 }
 
 #[export_c]
 fn eglGetSyncAttrib(screen: u64, sync: u64, what: u32, out: u64) -> u32 {
-    if !status.is_display(screen) { return 0 }
-    if sync == 0 || answer(sync, what) == 0 { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
-    rt.st64(out, 0, answer(sync, what) as u64)
-    return 1
+    let x: u32 = ask(screen, sync, what)
+    if x != 0 { rt.st64(out, 0, x as u64) }
+    return (x != 0) as u32
 }
 
 #[export_c]
 fn eglGetSyncAttribKHR(screen: u64, sync: u64, what: u32, out: u64) -> u32 {
-    if !status.is_display(screen) { return 0 }
-    if sync == 0 || answer(sync, what) == 0 { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
-    rt.st32(out, 0, answer(sync, what))
-    return 1
+    let x: u32 = ask(screen, sync, what)
+    if x != 0 { rt.st32(out, 0, x) }
+    return (x != 0) as u32
 }

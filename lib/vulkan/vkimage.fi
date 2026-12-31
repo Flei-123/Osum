@@ -47,18 +47,20 @@ const SIDE: usize = 14 // see intel/sides.fi, 0 = no notes
 const MODE: u64 = 0xFF
 const ROWS_OLD: u64 = 0x100
 const TILES_OLD: u64 = 0x200
+const OPEN: u64 = 0x400 // see Shape
 
 const PLAIN_ALIGNMENT: u64 = 16
 
-struct Shape { width: u32, height: u32, levels: u32, slices: u32, samples: u32, volume: bool, format: u32, tiles: bool, rows: Rows }
+// open: somebody else reads or writes the pixels as well
+struct Shape { width: u32, height: u32, levels: u32, slices: u32, samples: u32, volume: bool, format: u32, tiles: bool, rows: Rows, open: bool }
 
-// what somebody else decided about an image without tiles: units from one row to the next, 0 = as many as it is wide, and bytes in front
+// what somebody else decided about an image: units from one row to the next, 0 = as many as it is wide, and bytes in front
 struct Rows { across: u32, start: u64 }
 
 // a rectangle on one level of one slice, in units
 struct Part { level: u32, slice: u32, x: u32, y: u32, w: u32, h: u32 }
 
-fn shape_flat(w: u32, h: u32, f: u32) -> Shape { return Shape { width: w, height: h, levels: 1, slices: 1, samples: 1, volume: false, format: f, tiles: true, rows: rows_plain() } }
+fn shape_flat(w: u32, h: u32, f: u32) -> Shape { return Shape { width: w, height: h, levels: 1, slices: 1, samples: 1, volume: false, format: f, tiles: true, rows: rows_plain(), open: false } }
 fn rows_plain() -> Rows { return Rows { across: 0, start: 0 } }
 
 fn get(h: u64, field: usize) -> u64 { return vkobj.obj_get(h, vkobj.K_IMAGE, field) }
@@ -145,8 +147,8 @@ fn create_one(s: *mut Shape, f: u32) -> u64 {
     set(image, FORMAT, f as u64)
     set(image, ACROSS, (*s).rows.across as u64)
     set(image, START, (*s).rows.start)
-    set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD)
-    if get(image, STATE) & MODE == tile.Y as u64 && (*s).levels == 1 && (*s).slices == 1 { set(image, SIDE, sides.side_new(f, (*s).width, (*s).height, (*s).samples)) }
+    set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD | OPEN * (*s).open as u64)
+    if get(image, STATE) & MODE == tile.Y as u64 && (*s).levels == 1 && (*s).slices == 1 && !(*s).open { set(image, SIDE, sides.side_new(f, (*s).width, (*s).height, (*s).samples)) }
     return image
 }
 
@@ -217,7 +219,7 @@ fn free_with_memory(h: u64) {
 
 // ---- pixels
 
-fn mark(h: u64, old: u64) { set(h, STATE, get(h, STATE) & MODE | old) }
+fn mark(h: u64, old: u64) { set(h, STATE, get(h, STATE) & (MODE | OPEN) | old) }
 
 fn copy_sheet(h: u64, s: *mut sheet.Sheet, rows: u64, store: bool) {
     var l: tile.Layout = layout_of(h)
@@ -266,7 +268,8 @@ fn rows_for_cpu(h: u64, writes: bool) -> u64 {
         if rows == 0 { return 0 }
         set(h, ROWS, rows)
     }
-    if get(h, STATE) & ROWS_OLD != 0 {
+    let is_strange: bool = get(h, STATE) & (OPEN | TILES_OLD) == OPEN // nobody says when the tiles change
+    if get(h, STATE) & ROWS_OLD != 0 || is_strange {
         if !exchange(h, false) { return 0 }
         mark(h, 0)
     }

@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wsi/wayland/client.fi -- the libwayland-client of the application. Its objects come from there, so requests have to go through the
+// same copy; it is looked up while the program runs, because this library must not need any other one.
+
+export {
+    is_there, marshal, listen, version_of, let_go, wrap, unwrap, set_queue, queue_new, queue_free, round_trip, dispatch, dispatch_pending, flush, connect, disconnect,
+    NO_REQUEST, known, DISPLAY, REGISTRY, CALLBACK, BUFFER, SHM, POOL,
+}
+
+const NO_REQUEST: u32 = 0xFFFFFFFF // the object just goes away
+
+const LAZY: i32 = 1
+const DESTROYS: u32 = 1 // WL_MARSHAL_FLAG_DESTROY
+
+// interfaces of the core, which are data of the library
+const DISPLAY: usize = 0
+const REGISTRY: usize = 1
+const CALLBACK: usize = 2
+const BUFFER: usize = 3
+const SHM: usize = 4
+const POOL: usize = 5
+const MARSHAL: usize = 6
+const LISTEN: usize = 7
+const VERSION: usize = 8
+const DESTROY: usize = 9
+const WRAP: usize = 10
+const UNWRAP: usize = 11
+const SET_QUEUE: usize = 12
+const QUEUE_NEW: usize = 13
+const QUEUE_FREE: usize = 14
+const ROUND_TRIP: usize = 15
+const DISPATCH: usize = 16
+const DISPATCH_PENDING: usize = 17
+const FLUSH: usize = 18
+const CONNECT: usize = 19
+const DISCONNECT: usize = 20
+const NAMES: usize = 21
+
+static mut AT: [u64; 21] = [0; 21]
+static mut IS_LOADED: bool = false
+
+// Without link_lib they stay open symbols, and the C library that is there already answers.
+#[allow_escape]
+extern fn dlopen(name: u64, flags: i32) -> u64;
+#[allow_escape]
+extern fn dlsym(library: u64, name: u64) -> u64;
+
+fn name_of(i: usize) -> str {
+    match i {
+        0 => { return "wl_display_interface\0" }
+        1 => { return "wl_registry_interface\0" }
+        2 => { return "wl_callback_interface\0" }
+        3 => { return "wl_buffer_interface\0" }
+        4 => { return "wl_shm_interface\0" }
+        5 => { return "wl_shm_pool_interface\0" }
+        6 => { return "wl_proxy_marshal_array_flags\0" }
+        7 => { return "wl_proxy_add_listener\0" }
+        8 => { return "wl_proxy_get_version\0" }
+        9 => { return "wl_proxy_destroy\0" }
+        10 => { return "wl_proxy_create_wrapper\0" }
+        11 => { return "wl_proxy_wrapper_destroy\0" }
+        12 => { return "wl_proxy_set_queue\0" }
+        13 => { return "wl_display_create_queue\0" }
+        14 => { return "wl_event_queue_destroy\0" }
+        15 => { return "wl_display_roundtrip_queue\0" }
+        16 => { return "wl_display_dispatch_queue\0" }
+        17 => { return "wl_display_dispatch_queue_pending\0" }
+        18 => { return "wl_display_flush\0" }
+        19 => { return "wl_display_connect\0" }
+        _ => { return "wl_display_disconnect\0" }
+    }
+}
+
+// Applications load the library themselves or are linked against it; both times this is the same copy.
+fn load() {
+    let library: u64 = dlopen("libwayland-client.so.0\0".p as u64, LAZY)
+    var i: usize = 0
+    while library != 0 && i < NAMES {
+        AT[i] = dlsym(library, name_of(i).p as u64)
+        if AT[i] == 0 { return }
+        i = i + 1
+    }
+    IS_LOADED = library != 0
+}
+
+fn is_there() -> bool {
+    if !IS_LOADED { load() }
+    return IS_LOADED
+}
+
+fn known(which: usize) -> u64 { return AT[which] }
+
+// a function of the library as a function value, which is the address of a word with the address of the code
+fn at(which: usize) -> u64 { return (&AT[which]) as u64 }
+
+// ---- requests. args: values of wl_argument, 8 bytes each; the place of a new object stays 0
+
+// interface = 0: no object is made. Returns the new object.
+fn marshal(proxy: u64, request: u32, interface: u64, version: u32, args: u64) -> u64 {
+    let call: fn(u64, u32, u64, u32, u32, u64) -> u64 = at(MARSHAL) as fn(u64, u32, u64, u32, u32, u64) -> u64
+    return call(proxy, request, interface, version, 0, args)
+}
+
+// the last request of an object
+fn let_go(proxy: u64, request: u32) {
+    if proxy == 0 { return }
+    var none: u64 = 0
+    let call: fn(u64, u32, u64, u32, u32, u64) -> u64 = at(MARSHAL) as fn(u64, u32, u64, u32, u32, u64) -> u64
+    if request != NO_REQUEST {
+        call(proxy, request, 0, version_of(proxy), DESTROYS, (&none) as u64)
+        return
+    }
+    let destroy: fn(u64) = at(DESTROY) as fn(u64)
+    destroy(proxy)
+}
+
+// calls: a table with the address of one function per event
+fn listen(proxy: u64, calls: u64, data: u64) {
+    let call: fn(u64, u64, u64) -> i32 = at(LISTEN) as fn(u64, u64, u64) -> i32
+    call(proxy, calls, data)
+}
+
+fn version_of(proxy: u64) -> u32 {
+    let call: fn(u64) -> u32 = at(VERSION) as fn(u64) -> u32
+    return call(proxy)
+}
+
+// ---- queues. Events of objects that are made through a wrapper wait in its queue, so nobody else dispatches them.
+
+fn wrap(proxy: u64) -> u64 {
+    let call: fn(u64) -> u64 = at(WRAP) as fn(u64) -> u64
+    return call(proxy)
+}
+
+fn unwrap(wrapper: u64) {
+    if wrapper == 0 { return }
+    let call: fn(u64) = at(UNWRAP) as fn(u64)
+    call(wrapper)
+}
+
+fn set_queue(proxy: u64, queue: u64) {
+    let call: fn(u64, u64) = at(SET_QUEUE) as fn(u64, u64)
+    call(proxy, queue)
+}
+
+fn queue_new(display: u64) -> u64 {
+    let call: fn(u64) -> u64 = at(QUEUE_NEW) as fn(u64) -> u64
+    return call(display)
+}
+
+fn queue_free(queue: u64) {
+    if queue == 0 { return }
+    let call: fn(u64) = at(QUEUE_FREE) as fn(u64)
+    call(queue)
+}
+
+// All three: false = the connection is gone.
+fn on_queue(which: usize, display: u64, queue: u64) -> bool {
+    let call: fn(u64, u64) -> i32 = at(which) as fn(u64, u64) -> i32
+    return call(display, queue) >= 0
+}
+
+fn round_trip(display: u64, queue: u64) -> bool { return on_queue(ROUND_TRIP, display, queue) }
+fn dispatch(display: u64, queue: u64) -> bool { return on_queue(DISPATCH, display, queue) }
+fn dispatch_pending(display: u64, queue: u64) -> bool { return on_queue(DISPATCH_PENDING, display, queue) }
+
+// ---- the connection
+
+fn flush(display: u64) {
+    let call: fn(u64) -> i32 = at(FLUSH) as fn(u64) -> i32
+    call(display)
+}
+
+// to the desktop the environment names; 0 = there is none
+fn connect() -> u64 {
+    let call: fn(u64) -> u64 = at(CONNECT) as fn(u64) -> u64
+    return call(0)
+}
+
+fn disconnect(display: u64) {
+    let call: fn(u64) = at(DISCONNECT) as fn(u64)
+    call(display)
+}

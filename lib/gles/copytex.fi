@@ -5,31 +5,13 @@ import gles.context
 import gles.formats
 import gles.gl
 import gles.object
-import gles.picture
 import gles.quad
-import gles.target
+import gles.single
 import gles.teximage
 import gles.texture
 import gles.transfer
 
 export { copy_tex_image_2d, copy_tex_sub_image_2d, copy_tex_sub_image_3d }
-
-// the color that is read. format NONE = the call has failed
-fn color_read(c: *mut context.Context) -> attach.Image {
-    let f: *mut object.Framebuffer = (*c).reading
-    var k: usize = 0
-    if (*f).read >= gl.COLOR_ATTACHMENT0 { k = ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
-    var x: attach.Image = attach.image_of(&(*f).at[k])
-    if !target.is_ready(c, f) {
-        x.format = formats.NONE
-        return x
-    }
-    if (*f).read == gl.NONE || x.format == formats.NONE || x.samples > 1 {
-        context.fail(c, gl.INVALID_OPERATION)
-        x.format = formats.NONE
-    }
-    return x
-}
 
 fn has(from: *mut formats.Row, to: *mut formats.Row) -> bool {
     var k: usize = 0
@@ -82,9 +64,12 @@ fn move_into(c: *mut context.Context, from: *mut attach.Image, r0: Rect, l: *mut
     r.h = low(r.h, (*from).h as i32 - r.y)
     if r.w <= 0 || r.h <= 0 { return }
     let to: quad.Rect = quad.Rect { x: x, y: y, w: r.w, h: r.h }
+    var source: [f32; 4] = [r.x as f32, r.y as f32, r.w as f32, r.h as f32]
+    let height: i32 = (*(*c).reading).rows
+    if height != 0 { source = [r.x as f32, (height - r.y) as f32, r.w as f32, -(r.h as f32)] }
     var m: transfer.Move = transfer.Move {
         from: transfer.End { picture: (*from).picture, level: (*from).level, slice: (*from).slice, w: (*from).w, h: (*from).h }, order: order_for(formats.at((*from).format), formats.at((*l).format)),
-        source: [r.x as f32, r.y as f32, r.w as f32, r.h as f32], to: transfer.End { picture: (*l).picture, level: (*l).at, slice: slice, w: (*l).w, h: (*l).h }, rect: to, cut: to,
+        source: source, to: transfer.End { picture: (*l).picture, level: (*l).at, slice: (*l).slice + slice, w: (*l).w, h: (*l).h }, rect: to, cut: to,
         aspect: transfer.COLOR, linear: false,
     }
     if !transfer.run(c, &m) { context.fail(c, gl.OUT_OF_MEMORY) }
@@ -114,20 +99,19 @@ fn copy_tex_image_2d(c: *mut context.Context, what: u32, level: i32, internal: u
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    var from: attach.Image = color_read(c)
+    var from: attach.Image = single.color_read(c) // it stays, even if it is the level that is defined anew
     if from.format == formats.NONE { return }
     let number: u32 = sized_like(internal, from.format)
     if !fits(from.format, number) || (*t).fixed_levels != 0 {
         context.fail(c, gl.INVALID_OPERATION)
+        single.done(&from)
         return
     }
-    target.leave(c)
     let face: u32 = texture.face_of(what)
-    let kept: *mut object.Picture = picture.hold(from.picture) // the framebuffer may read from the level that is defined anew
     let made: bool = teximage.define(c, t, face, level as u32, number, w as u32, h as u32, 1)
     if !made { context.fail(c, gl.OUT_OF_MEMORY) }
     if made && w != 0 && h != 0 { move_into(c, &from, Rect { x: x, y: y, w: w, h: h }, object.level_of(t, face, level as u32), face, 0, 0) }
-    picture.let_go(kept)
+    single.done(&from)
 }
 
 fn part(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, tz: i32, x: i32, y: i32, w: i32, h: i32) {
@@ -143,14 +127,12 @@ fn part(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, tz: i3
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    var from: attach.Image = color_read(c)
+    var from: attach.Image = single.color_read(c)
     if from.format == formats.NONE { return }
-    if !fits(from.format, (*into).format) {
-        context.fail(c, gl.INVALID_OPERATION)
-        return
-    }
-    target.leave(c)
-    if w != 0 && h != 0 { move_into(c, &from, Rect { x: x, y: y, w: w, h: h }, into, face + tz as u32, tx, ty) }
+    let is_fit: bool = fits(from.format, (*into).format)
+    if !is_fit { context.fail(c, gl.INVALID_OPERATION) }
+    if is_fit && w != 0 && h != 0 { move_into(c, &from, Rect { x: x, y: y, w: w, h: h }, into, face + tz as u32, tx, ty) }
+    single.done(&from)
 }
 
 fn copy_tex_sub_image_2d(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, x: i32, y: i32, w: i32, h: i32) {

@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gbm/buffer.fi -- buffers of the kernel by their handles. Whoever gets the same buffer twice through one descriptor of the card has the
+// same handle twice, and closing it once ends it for both: so each device counts who uses a handle.
+import std.vec
+import gpu.i915.handle as kernel
+
+export { Handles, handles_new, handles_free, make, enter, leave }
+
+struct User { handle: u32, count: u32 }
+
+struct Handles { fd: i64, lock: u64, users: Vec[User] } // fd: of the card, which belongs to the application
+
+fn handles_new(fd: i64) -> Handles { return Handles { fd: fd, lock: 0, users: Vec[User].new() } }
+fn handles_free(h: *mut Handles) { vec_free[User](&(*h).users) }
+
+fn note(h: *mut Handles, handle: u32) {
+    var free: usize = (*h).users.len()
+    var i: usize = 0
+    while i < (*h).users.len() {
+        let u: *mut User = vec_elem_ptr[User](&(*h).users, i)
+        if (*u).count == 0 { free = i }
+        else if (*u).handle == handle {
+            (*u).count = (*u).count + 1
+            return
+        }
+        i = i + 1
+    }
+    if free < (*h).users.len() { (*h).users.set(free, User { handle: handle, count: 1 }) } else { (*h).users.push(User { handle: handle, count: 1 }) }
+}
+
+// a new buffer full of zeros; 0 = no memory
+fn make(h: *mut Handles, bytes: u64) -> u32 {
+    let handle: u32 = kernel.make((*h).fd, bytes)
+    if handle == 0 { return 0 }
+    thread_lock(&(*h).lock)
+    note(h, handle)
+    thread_unlock(&(*h).lock)
+    return handle
+}
+
+// the buffer behind a descriptor, which stays with the application; 0 = refused
+fn enter(h: *mut Handles, fd: i64) -> u32 {
+    thread_lock(&(*h).lock)
+    let handle: u32 = kernel.from_fd((*h).fd, fd)
+    if handle != 0 { note(h, handle) }
+    thread_unlock(&(*h).lock)
+    return handle
+}
+
+fn leave(h: *mut Handles, handle: u32) {
+    thread_lock(&(*h).lock)
+    var i: usize = 0
+    while i < (*h).users.len() {
+        let u: *mut User = vec_elem_ptr[User](&(*h).users, i)
+        if (*u).handle == handle && (*u).count != 0 {
+            (*u).count = (*u).count - 1
+            if (*u).count == 0 { kernel.close((*h).fd, handle) }
+        }
+        i = i + 1
+    }
+    thread_unlock(&(*h).lock)
+}

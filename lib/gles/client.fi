@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/client.fi -- pixels applications hand over, as formats of lib/gpu/pixel/format.fi, and which internal formats take them.
+import gpu.pixel.format
+import gles.formats
+import gles.gl
+
+export { format_of, is_layout, takes, step, D24_S8, F32_S8, UINT_DEPTH }
+
+// pixels that no picture has
+const D24_S8: u32 = 0x10000
+const F32_S8: u32 = 0x10001
+const UINT_DEPTH: u32 = 0x10002
+
+fn step_of(kind: u32) -> u32 {
+    match kind {
+        gl.UNSIGNED_BYTE => { return 0 }
+        gl.BYTE => { return 1 }
+        gl.UNSIGNED_SHORT => { return 2 }
+        gl.SHORT => { return 3 }
+        gl.UNSIGNED_INT => { return 4 }
+        gl.INT => { return 5 }
+        gl.HALF_FLOAT => { return 6 }
+        gl.HALF_FLOAT_OES => { return 6 }
+        gl.FLOAT => { return 7 }
+        _ => { return 8 }
+    }
+}
+
+// bytes of the unit a type consists of; data in a buffer starts at a multiple of it
+fn step(kind: u32) -> u32 {
+    match step_of(kind) {
+        0 => { return 1 }
+        1 => { return 1 }
+        2 => { return 2 }
+        3 => { return 2 }
+        6 => { return 2 }
+        8 => { if kind == gl.UNSIGNED_SHORT_5_6_5 || kind == gl.UNSIGNED_SHORT_4_4_4_4 || kind == gl.UNSIGNED_SHORT_5_5_5_1 { return 2 } return 4 }
+        _ => { return 4 }
+    }
+}
+
+// n components of the same kind; whole: they stay whole numbers
+fn even(n: u32, kind: u32, whole: bool) -> u32 {
+    let first: [u32; 4] = [9, 16, 23, 37]
+    let of_16: [u32; 4] = [70, 77, 84, 91]
+    let of_32: [u32; 4] = [98, 101, 104, 107]
+    let i: usize = (n - 1) as usize
+    match step_of(kind) {
+        0 => { return first[i] + 4 * whole as u32 }
+        1 => { return first[i] + 1 + 4 * whole as u32 }
+        2 => { if whole { return of_16[i] + 4 } return formats.NONE }
+        3 => { if whole { return of_16[i] + 5 } return formats.NONE }
+        4 => { if whole { return of_32[i] } return formats.NONE }
+        5 => { if whole { return of_32[i] + 1 } return formats.NONE }
+        6 => { if whole { return formats.NONE } return of_16[i] + 6 }
+        7 => { if whole { return formats.NONE } return of_32[i] + 2 }
+        _ => { return formats.NONE }
+    }
+}
+
+fn packed(layout: u32, kind: u32) -> u32 {
+    match kind {
+        gl.UNSIGNED_SHORT_5_6_5 => { if layout == gl.RGB { return 4 } }
+        gl.UNSIGNED_SHORT_4_4_4_4 => { if layout == gl.RGBA { return 2 } }
+        gl.UNSIGNED_SHORT_5_5_5_1 => { if layout == gl.RGBA { return 6 } }
+        gl.UNSIGNED_INT_2_10_10_10_REV => {
+            if layout == gl.RGBA { return 64 }
+            if layout == gl.RGBA_INTEGER { return 68 }
+        }
+        gl.UNSIGNED_INT_10F_11F_11F_REV => { if layout == gl.RGB { return 122 } }
+        gl.UNSIGNED_INT_5_9_9_9_REV => { if layout == gl.RGB { return 123 } }
+        gl.UNSIGNED_INT_24_8 => { if layout == gl.DEPTH_STENCIL { return D24_S8 } }
+        gl.FLOAT_32_UNSIGNED_INT_24_8_REV => { if layout == gl.DEPTH_STENCIL { return F32_S8 } }
+        _ => {}
+    }
+    return formats.NONE
+}
+
+fn deep_client(kind: u32) -> u32 {
+    if kind == gl.UNSIGNED_SHORT { return format.D16_UNORM }
+    if kind == gl.UNSIGNED_INT { return UINT_DEPTH }
+    if kind == gl.FLOAT { return format.D32_SFLOAT }
+    return formats.NONE
+}
+
+// how pixels of this layout and type lie in the memory of the application; formats.NONE = there is no such pair
+fn format_of(layout: u32, kind: u32) -> u32 {
+    if step_of(kind) == 8 { return packed(layout, kind) }
+    match layout {
+        gl.RGBA => { return even(4, kind, false) }
+        gl.RGBA_INTEGER => { return even(4, kind, true) }
+        gl.RGB => { return even(3, kind, false) }
+        gl.RGB_INTEGER => { return even(3, kind, true) }
+        gl.RG => { return even(2, kind, false) }
+        gl.RG_INTEGER => { return even(2, kind, true) }
+        gl.RED => { return even(1, kind, false) }
+        gl.RED_INTEGER => { return even(1, kind, true) }
+        gl.LUMINANCE => { return even(1, kind, false) }
+        gl.ALPHA => { return even(1, kind, false) }
+        gl.LUMINANCE_ALPHA => { return even(2, kind, false) }
+        gl.BGRA_EXT => { if kind == gl.UNSIGNED_BYTE { return format.BGRA8_UNORM } return formats.NONE }
+        gl.DEPTH_COMPONENT => { return deep_client(kind) }
+        _ => { return formats.NONE }
+    }
+}
+
+fn is_half(kind: u32) -> bool { return kind == gl.HALF_FLOAT || kind == gl.HALF_FLOAT_OES }
+
+fn takes_deep(r: *mut formats.Row, kind: u32) -> bool {
+    match (*r).name {
+        gl.DEPTH_COMPONENT16 => { return kind == gl.UNSIGNED_SHORT || kind == gl.UNSIGNED_INT }
+        gl.DEPTH_COMPONENT24 => { return kind == gl.UNSIGNED_INT }
+        gl.DEPTH_COMPONENT32F => { return kind == gl.FLOAT }
+        gl.DEPTH24_STENCIL8 => { return kind == gl.UNSIGNED_INT_24_8 }
+        _ => { return kind == gl.FLOAT_32_UNSIGNED_INT_24_8_REV }
+    }
+}
+
+// components of the same size
+fn takes_even(r: *mut formats.Row, kind: u32) -> bool {
+    let has: u32 = format.of((*r).stored).kind
+    let signed: bool = has == format.SINT || has == format.SNORM
+    match (*r).bits[0] | (*r).bits[3] {
+        8 => { if signed { return kind == gl.BYTE } return kind == gl.UNSIGNED_BYTE }
+        16 => {
+            if has == format.FLOAT { return is_half(kind) || kind == gl.FLOAT }
+            if signed { return kind == gl.SHORT }
+            return kind == gl.UNSIGNED_SHORT
+        }
+        _ => {
+            if has == format.FLOAT { return kind == gl.FLOAT }
+            if signed { return kind == gl.INT }
+            return kind == gl.UNSIGNED_INT
+        }
+    }
+}
+
+// the types of pixels an internal format can be filled with
+fn takes(number: u32, kind: u32) -> bool {
+    let r: *mut formats.Row = formats.at(number)
+    if !formats.is_color(r) { return takes_deep(r, kind) }
+    match (*r).name {
+        gl.RGB565 => { return kind == gl.UNSIGNED_BYTE || kind == gl.UNSIGNED_SHORT_5_6_5 }
+        gl.RGBA4 => { return kind == gl.UNSIGNED_BYTE || kind == gl.UNSIGNED_SHORT_4_4_4_4 }
+        gl.RGB5_A1 => { return kind == gl.UNSIGNED_BYTE || kind == gl.UNSIGNED_SHORT_5_5_5_1 || kind == gl.UNSIGNED_INT_2_10_10_10_REV }
+        gl.RGB10_A2 => { return kind == gl.UNSIGNED_INT_2_10_10_10_REV }
+        gl.RGB10_A2UI => { return kind == gl.UNSIGNED_INT_2_10_10_10_REV }
+        gl.R11F_G11F_B10F => { return kind == gl.UNSIGNED_INT_10F_11F_11F_REV || is_half(kind) || kind == gl.FLOAT }
+        gl.RGB9_E5 => { return kind == gl.UNSIGNED_INT_5_9_9_9_REV || is_half(kind) || kind == gl.FLOAT }
+        _ => { return takes_even(r, kind) }
+    }
+}
+
+// is this a layout at all
+fn is_layout(layout: u32) -> bool { return format_of(layout, gl.UNSIGNED_BYTE) != formats.NONE || layout == gl.DEPTH_COMPONENT || layout == gl.DEPTH_STENCIL }

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/device.fi -- the graphics card behind the displays, for programs that open it themselves, and the name of the driver.
+import std.rt
+import egl.number as khr
+import egl.status
+import gpu.i915.uapi
+import vulkan.intel.engine
+
+export { eglQueryDevicesEXT, eglQueryDeviceStringEXT, eglQueryDeviceAttribEXT, eglQueryDisplayAttribEXT, eglQueryDisplayAttribKHR, eglGetDisplayDriverName, eglGetDisplayDriverConfig, is_device }
+
+const THE_ONE: u64 = 1 // there is one, with or without a card
+const DECIMAL_0: u8 = 48
+const RENDER_NODE: usize = 0 // places in PATHS
+const CARD_NODE: usize = 1
+
+static mut PATHS: [[u8; 24]; 2] = [[0; 24]; 2]
+
+fn is_device(x: u64) -> bool { return x == THE_ONE }
+
+#[export_c]
+fn eglQueryDevicesEXT(room: i32, out: u64, count: u64) -> u32 {
+    if count == 0 || (room <= 0 && out != 0) { return status.fail(khr.BAD_PARAMETER) as u32 }
+    if out != 0 { rt.st64(out, 0, THE_ONE) }
+    rt.st32(count, 0, 1)
+    return 1
+}
+
+// writes start and number as a C string
+fn name_node(which: usize, start: str, number: u64) -> u64 {
+    var i: usize = 0
+    while i < start.n {
+        PATHS[which][i] = start[i]
+        i = i + 1
+    }
+    var step: u64 = 1
+    while number / step >= 10 { step = step * 10 }
+    while step != 0 {
+        PATHS[which][i] = DECIMAL_0 + (number / step % 10) as u8
+        step = step / 10
+        i = i + 1
+    }
+    PATHS[which][i] = 0
+    return (&PATHS[which][0]) as u64
+}
+
+const RENDER_START: u64 = 128 // number of the first node for drawing; the one of the display has 128 less
+
+// The lower eight bits of a device number are the number of the node.
+fn render_node() -> u64 { return name_node(RENDER_NODE, "/dev/dri/renderD", engine.node_number() & 0xFF) }
+
+// Some kernels count the cards from 1, whatever the number for drawing is.
+fn card_node() -> u64 {
+    var number: u64 = (engine.node_number() & 0xFF) - RENDER_START
+    let path: u64 = name_node(CARD_NODE, "/dev/dri/card", number)
+    if uapi.device_number(path) != 0 { return path }
+    return name_node(CARD_NODE, "/dev/dri/card", number + 1)
+}
+
+#[export_c]
+fn eglQueryDeviceStringEXT(x: u64, what: u32) -> u64 {
+    if !is_device(x) { return status.fail(khr.BAD_DEVICE_EXT) }
+    let has_card: bool = engine.node_number() != 0
+    if what == khr.EXTENSIONS && has_card { return "EGL_EXT_device_drm EGL_EXT_device_drm_render_node\0".p as u64 }
+    if what == khr.EXTENSIONS { return "EGL_MESA_device_software\0".p as u64 }
+    if what == khr.DRM_RENDER_NODE_FILE_EXT && has_card { return render_node() }
+    if what == khr.DRM_DEVICE_FILE_EXT && has_card { return card_node() }
+    return status.fail(khr.BAD_PARAMETER)
+}
+
+#[export_c]
+fn eglQueryDeviceAttribEXT(x: u64, what: i32, out: u64) -> u32 { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
+
+#[export_c]
+fn eglQueryDisplayAttribEXT(screen: u64, what: i32, out: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if what as u32 != khr.DEVICE_EXT { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
+    rt.st64(out, 0, THE_ONE)
+    return 1
+}
+#[export_c]
+fn eglQueryDisplayAttribKHR(screen: u64, what: i32, out: u64) -> u32 { return eglQueryDisplayAttribEXT(screen, what, out) }
+
+// the names Mesa has for its drivers, by which programs know what to expect
+#[export_c]
+fn eglGetDisplayDriverName(screen: u64) -> u64 {
+    if !status.is_display(screen) { return 0 }
+    return "nunatak\0".p as u64
+}
+// a list of settings; there are none
+#[export_c]
+fn eglGetDisplayDriverConfig(screen: u64) -> u64 { return 0 }

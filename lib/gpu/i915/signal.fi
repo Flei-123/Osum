@@ -7,7 +7,7 @@ import std.time
 import gpu.i915.uapi
 import gpu.i915.device
 
-export { make, drop, wait }
+export { make, drop, wait, to_file, file_of_nothing }
 
 const FOREVER: i64 = 0x7FFFFFFFFFFFFFFF
 
@@ -38,4 +38,23 @@ fn wait(d: *mut device.Device, signal: u32, nanoseconds: i64) -> bool {
     if nanoseconds > 0 { until = deadline(nanoseconds) }
     var arg: [u64; 4] = [(&handle) as u64, until as% u64, 1, 0]
     return uapi.ioctl((*d).fd, uapi.IO_SIGNAL_WAIT, (&arg[0]) as u64) == 0
+}
+
+// A sync file: a descriptor that becomes readable once the job is done to which the signal was last given. Negative = refused
+fn to_file(d: *mut device.Device, signal: u32) -> i64 {
+    if signal == 0 || device.is_offline(d) { return -1 }
+    var arg: [u32; 4] = [signal, uapi.SIGNAL_AS_FILE, 0xFFFFFFFF, 0]
+    let rc: i64 = uapi.ioctl((*d).fd, uapi.IO_SIGNAL_TO_FD, (&arg[0]) as u64)
+    if rc != 0 { return rc }
+    return arg[2] as i64
+}
+
+// the same for a job that was done long ago
+fn file_of_nothing(d: *mut device.Device) -> i64 {
+    if device.is_offline(d) { return -1 }
+    var arg: [u32; 2] = [0, uapi.SIGNAL_SET]
+    if uapi.ioctl((*d).fd, uapi.IO_SIGNAL_CREATE, (&arg[0]) as u64) != 0 { return -1 }
+    let fd: i64 = to_file(d, arg[0])
+    drop(d, arg[0])
+    return fd
 }
