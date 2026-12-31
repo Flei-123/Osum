@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Look checks of tools/settingsglass: `sources <tree>`, `pictures <dark page 24> <800x600 page 24> <150 % page 1>`, or
-# `shape <German page 24 at 125 %>`.
+# `shape <German page 24 at 125 %>`, or `radius <page 0 without a radius line> <radius 8> <radius 20>`.
 import pathlib
 import sys
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 PLATE_SPOT = (900, 175)     # inside the first plate of page 24, right of its words
 BARE_SPOT = (1170, 175)     # the padding of the pane beside that plate
@@ -64,9 +64,24 @@ def shape(page):
     return found
 
 
+def same(first, second):
+    return ImageChops.difference(Image.open(first).convert("RGB"), Image.open(second).convert("RGB")).getbbox() is None
+
+
+def radius(untouched, design, wide):
+    found = []
+    if not same(untouched, design):
+        found.append("the radius a device has by default changes the look")
+    if same(design, wide):
+        found.append("the corner radius of the theme changes nothing")
+    return found
+
+
 def main():
     if sys.argv[1] == "sources":
         found = old_drawing(pathlib.Path(sys.argv[2]))
+    elif sys.argv[1] == "radius":
+        found = radius(*sys.argv[2:5])
     elif sys.argv[1] == "shape":
         found = shape(sys.argv[2])
     else:

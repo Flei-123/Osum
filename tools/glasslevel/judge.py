@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from check import read_ppm  # noqa: E402
 
 # The Settings window covers x 20..1200 of 1280x800: a strip of the side list below its last entry, no text in it.
-WINDOW = (40, 560, 150, 120)
+WINDOW = (40, 640, 150, 60)
 # Without glass that strip is --solid of dark.fss (#1a2740 to #0f1727) under the side list's wash: these are its bounds
 # per channel, with room for the dithering of the gradient. Anything shining through leaves them.
 SOLID_SIDE = ((9, 30), (17, 40), (30, 66))

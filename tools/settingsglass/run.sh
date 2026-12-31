@@ -21,6 +21,11 @@ $RUN 1 mode=dark res=1920x1080 scale=1.5 out="$T/scaled" > "$T/scaled.log" 2>&1 
 $CHECK pictures "$T/dark/page-24.png" "$T/low/page-24.png" "$T/scaled/page-1.png" && ok "plates of rows, window inside the screen" || bad "look in the pictures"
 $RUN 24 mode=dark res=1920x1080 scale=1.25 lang=de out="$T/shape" > "$T/shape.log" 2>&1 || cat "$T/shape.log"
 $CHECK shape "$T/shape/page-24.png" && ok "square header, whole first letters" || bad "shape of the page elements"
+for r in "" 8 20; do
+    $RUN 0 mode=dark res=1280x800 ${r:+radius=$r} out="$T/radius$r" > "$T/radius$r.log" 2>&1 || cat "$T/radius$r.log"
+done
+$CHECK radius "$T/radius/page-0.png" "$T/radius8/page-0.png" "$T/radius20/page-0.png" \
+    && ok "the corner radius reaches the page, the default look stays" || bad "corner radius"
 grep -ha 'fuiscene: page sheet:' "$T"/*/page-*.log && bad "the style sheet has errors" || ok "the style sheets load clean"
 
 echo "== counter-proofs =="
