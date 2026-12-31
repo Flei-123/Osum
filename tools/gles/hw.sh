@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/gles/hw.sh DEVICE [EVERY] -- the conformance cases of the gate on the GPU of an OrientOS device over the bridge: every EVERYth, default 1 = all.
-#   Exit 1 when a case fails, crashes or is missing for a reason that is not in not-offered.txt. All 62000 take about 40 minutes.
+#   Exit 1 when a case fails, crashes or is missing for a reason that is not in not-offered.txt. hw-known.txt: cases that Mesa
+#   fails on an Intel GPU of generation 9 as well (level of detail of volumes). All 62000 take about 20 minutes.
 #   ONLY=gpu: what the GPU path cannot do yet fails instead of going to the CPU. DEQP_BUILD: the suite for musl (tools/mesa/deqp-build.sh).
 #   The suite stays on the device, the first copy takes ten minutes. Nothing else may use the GPU of the device meanwhile.
 set -euo pipefail
@@ -57,7 +58,9 @@ until hw_run "/bin/cat $ON_DEVICE.round/log" 20 | grep -q '^ROUND DONE'; do
 done
 script "cd $ON_DEVICE.round; cat cases.gles2.results cases.gles3.results | awk -F'\t' '{ n[\$1]++ } \$1 == \"NotSupported\" { why[\$3]++ } \$1 !~ /^(Pass|NotSupported|QualityWarning|CompatibilityWarning|Waiver)\$/ { print \"WRONG \" \$0 } END { for (k in n) print \"TOTAL\", k, n[k]; for (k in why) print \"REASON\", k }'
 /bin/busybox rm -r $ON_DEVICE.round $ON_DEVICE.tgz $ON_DEVICE.sh" 60 > "$D/answer"
-grep '^TOTAL\|^WRONG' "$D/answer" || { cat "$D/answer"; exit 1; }
-grep '^REASON' "$D/answer" | grep -vFf tools/gles/not-offered.txt | sed 's/^REASON/WRONG not offered:/' > "$D/unknown" || true
-cat "$D/unknown"
-! grep -q '^WRONG' "$D/answer" && [ ! -s "$D/unknown" ]
+grep -q '^TOTAL' "$D/answer" || { cat "$D/answer"; exit 1; }
+grep '^TOTAL' "$D/answer"
+grep '^WRONG' "$D/answer" | grep -vwFf tools/gles/hw-known.txt > "$D/wrong" || true
+grep '^REASON' "$D/answer" | grep -vFf tools/gles/not-offered.txt | sed 's/^REASON/WRONG not offered:/' >> "$D/wrong" || true
+cat "$D/wrong"
+[ ! -s "$D/wrong" ]

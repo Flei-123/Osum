@@ -30,6 +30,7 @@ const MSG_LOAD_ZERO: u32 = 26
 const EIGHT_LANES: u32 = 0x20000 // twice that is sixteen
 const LONGEST: u32 = 11 // registers of a message
 const COMPONENT_SHIFT: u32 = 16 // in word 2 of the header
+const LEFT_OUT_SHIFT: u32 = 12 // ... components that do not come back
 const SAMPLERS: u32 = 0xFFFFFFE0 // bits of word 3 that belong to the address of the samplers
 const GROUP: u32 = 16 // samplers a message can name; further ones need another address
 const GROUP_BYTES: u32 = 256
@@ -43,7 +44,7 @@ struct Read {
     is_cube: bool,
 }
 
-struct Request { sampler: u32, message: u32, first: u32, registers: u32 } // first: register behind the header
+struct Request { sampler: u32, message: u32, components: u32, first: u32, registers: u32 } // components: that come back; first: register behind the header
 
 fn is_zero(g: *mut gen.Gen, v: u32) -> bool {
     return v == op.NONE || (prog.ins_op((*g).p, v) == op.OP_CONST && (prog.ins_imm((*g).p, v) & 0x7FFFFFFF) == 0)
@@ -104,11 +105,13 @@ fn push(g: *mut gen.Gen, q: *mut Request, v: u32, ty: u32) {
     if v == op.NONE { gen.one(g, inst.MOV, to, inst.imm(ty, 0)) } else { gen.one(g, inst.MOV, to, gen.src(g, v, inst.F)) }
 }
 
+// With a header the length of the answer alone does not say what comes back: a sampler that has more to write than fits hangs the GPU.
 fn header(g: *mut gen.Gen, q: *mut Request, r: *mut Read) {
     var bits: u32 = (*r).offsets
     if is_gather(r) { bits = bits | (((*r).mode - prog.TEX_GATHER) << COMPONENT_SHIFT) }
     let group: u32 = (*q).sampler / GROUP
     if bits == 0 && group == 0 { return }
+    bits = bits | (((15 << (*q).components) & 15) << LEFT_OUT_SHIFT)
     let start: *mut inst.Inst = gen.one(g, inst.MOV, inst.grf(gen.MESSAGE, inst.UD), inst.grf(0, inst.UD))
     (*start).size = 8
     (*start).all_lanes = true
@@ -154,8 +157,8 @@ fn cube(g: *mut gen.Gen, q: *mut Request, r: *mut Read) {
     if (*r).at[3] != op.NONE { push(g, q, (*r).at[3], inst.F) }
 }
 
-fn request(g: *mut gen.Gen, r: *mut Read, sampler: u32) -> Request {
-    var q: Request = Request { sampler: sampler, message: message_of(g, r), first: 0, registers: 0 }
+fn request(g: *mut gen.Gen, r: *mut Read, sampler: u32, components: u32) -> Request {
+    var q: Request = Request { sampler: sampler, message: message_of(g, r), components: components, first: 0, registers: 0 }
     if (*r).mode == prog.TEX_FETCH {
         load(g, &q, r)
         return q
@@ -178,22 +181,21 @@ fn sample(g: *mut gen.Gen, i: u32) {
     var r: Read = read_of(g, i)
     // the sampler does not see what a shader has just written
     if r.mode == prog.TEX_READ || r.mode == prog.TEX_QUERY && (*g).stage != gen.PIXEL { gen.refuse(g, gen.E_UNSUPPORTED) }
-    let q: Request = request(g, &r, gen.sampler_of(g, (imm >> 8) & 255))
+    let q: Request = request(g, &r, gen.sampler_of(g, (imm >> 8) & 255), components_of(g, i))
     let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.grf(gen.RESULT, inst.UD), inst.grf(gen.MESSAGE, inst.UD))
     (*x).function = inst.SF_SAMPLER
     (*x).desc = gen.surface_of(g, imm & 255, true) | ((q.sampler % GROUP) << 8) | (q.message << 12) | (EIGHT_LANES * (*g).wide)
     (*x).header = q.first != 0
     (*x).a_len = q.registers
-    (*x).dst_len = 4 * (*g).wide
-    target(g, i, x)
+    (*x).dst_len = q.components * (*g).wide
+    let home: u32 = alloc.group_of((*g).r, i)
+    if home != alloc.NOWHERE { (*x).dst = inst.grf((*g).values + home * (*g).wide, inst.UD) }
 }
 
-// Where the components arrive: at home when they have neighbouring registers, otherwise in RESULT, from where each one is fetched.
-fn target(g: *mut gen.Gen, i: u32, x: *mut inst.Inst) {
-    let first: u32 = alloc.group_of((*g).r, i)
-    if first == alloc.NOWHERE { return }
-    (*x).dst = inst.grf((*g).values + first * (*g).wide, inst.UD)
-    (*x).dst_len = alloc.group_size((*g).r, i) * (*g).wide
+// Components arrive at home when they have neighbouring registers, otherwise all of them in RESULT, from where each one is fetched.
+fn components_of(g: *mut gen.Gen, i: u32) -> u32 {
+    if alloc.group_of((*g).r, i) == alloc.NOWHERE { return 4 }
+    return alloc.group_size((*g).r, i)
 }
 
 fn emit(g: *mut gen.Gen, i: u32) -> bool {

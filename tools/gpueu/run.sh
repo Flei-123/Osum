@@ -72,6 +72,7 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random groupplace texture.fi 's/first \* (\*g).wide, inst.UD)/first, inst.UD)/' &
     mutant uniforms inverse arith.fi 's|1.0f / \*((&bits)|2.0f / *((\&bits)|' &
     mutant stages samplergroup texture.fi 's/^const GROUP_BYTES: u32 = 256/const GROUP_BYTES: u32 = 128/' &
+    mutant stages leftout texture.fi 's/^const LEFT_OUT_SHIFT: u32 = 12/const LEFT_OUT_SHIFT: u32 = 24/' &
     mutant stages secondcolor pixel.fi 's/ahead + 4, slots.SECOND_COLOR/ahead + 4, 0/' &
     mutant stages headermask pixel.fi 's/if (\*(\*g).out).discards { gen.once.*$//' &
     mutant stages target9 pixel.fi 's/inst.imm(inst.UD, target)/inst.imm(inst.UD, 0)/' &
