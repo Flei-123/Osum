@@ -114,12 +114,19 @@ for any app yet (S-010), so "same rules" includes that gap.
 
 ### On-device install, current state (31.12.2026)
 
-`kernel/user/foreigninst.fi` + `lib/foreignpkg` (gate `tools/foreignpkg/run.sh`, host) inspect a `.deb` or
-type 2 AppImage, ask with name, origin and size, install below `~/apps/<name>/` for that user only, and
-uninstall. Set-id files, devices, `..`/absolute paths and escaping links refuse the whole package.
-It is not yet in the image and has no file-type handler: starting an installed program as the session
-user is open (`lxapp start` is root only, and only root creates `/run/xfx-<uid>`). This per-user layout
-differs from section 2 (system-wide `/apps`); start must still go through `lxrun`, not a second launcher.
+A double-click on a `.deb` or type 2 AppImage opens `kernel/user/foreigninst.fi` (`etc/handlers.conf`). It asks with
+name, origin and size and writes an ordinary app bundle `~/apps/<name>.osp/` (`start` = `#!/bin/lxapp`, `lx.app`,
+`INFO`, `origin.meta`, `root/`) for that user only. The start menu lists `~/apps` next to `/apps`, `lxapp` starts it
+with the same code as a Store app, and it is removed from the menu's "Uninstall" or by double-clicking the package
+again. Set-id files, devices, `..`/absolute paths, escaping links, names taken by `/apps` and packages without a
+program are refused.
+
+`lxapp start` runs as the session user for every caller: a root caller prepares the session and then drops to that
+user. Per-user files live in `/run/xfx-<uid>/` (created at sign-in): the wayd record, the app's pid and log.
+
+Limits: a `.deb` keeps its files below `root/`, so a program with compiled-in `/usr/share/...` paths does not find its
+data (AppImages are relocatable). The runtime `runtime-glibc-debian13` must be installed from the Store; the installer
+and a start from the menu say so. Icons are letter tiles, Settings > Apps does not list these bundles.
 
 ## 8. Electron apps (VSCodium)
 

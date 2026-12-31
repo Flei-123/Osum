@@ -57,12 +57,12 @@ def elf_stub():
     return bytes(head)
 
 
-def appimage(path, mode):
+def appimage(path, mode, program=b"#!/bin/sh\necho demo\n"):
     with tempfile.TemporaryDirectory() as work:
         root = os.path.join(work, "root")
         os.makedirs(root)
         with open(os.path.join(root, "AppRun"), "wb") as handle:
-            handle.write(b"#!/bin/sh\necho demo\n")
+            handle.write(program)
         os.chmod(os.path.join(root, "AppRun"), mode)
         image = os.path.join(work, "image.sqfs")
         subprocess.run(["mksquashfs", root, image, "-noappend", "-quiet", "-no-progress"], check=True,
