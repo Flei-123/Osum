@@ -55,8 +55,8 @@ mutant() { # <name> <file below lib/glsl> <sed expression>
     mutant order qualifier.fi 's/rank <= last {/false {/' &
     mutant invariant refer.fi 's/unit.INVARIANT != 0/unit.INVARIANT == 99/' &
     mutant blocks packing.fi 's/if rules \& TIGHT != 0 { return x }//' &
-    mutant shared atomic.fi 's/!expr.is_writable(u, to)/false/' &
-    mutant counters counter.fi 's/unit.fail(u, "another counter lies there")//' &
+    mutant shared atomic.fi 's/!value.is_writable(u, to)/false/' &
+    mutant counters counter.fi 's/unit.fail(u, "another counter is there already")//' &
     mutant pictures image.fi 's/access \& types.READ_ONLY != 0/false/' &
     mutant formats refer.fi 's/if p.format != 0 {/if false {/' &
     mutant depth assemble.fi 's/spv.MODE_ORIGINUPPERLEFT/spv.MODE_DEPTHREPLACING/' &
