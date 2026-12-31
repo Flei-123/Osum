@@ -12,7 +12,7 @@ import glsl.words
 
 export {
     Unit, unit_new, unit_free, new_symbol, port_new, port, Symbol, Function, Param, Port, Exits, VERTEX, FRAGMENT, V_LOCAL, V_CONST, V_TYPE, V_FUNCTION, V_UNIFORM, V_BLOCK, V_MEMBER, V_INPUT, V_OUTPUT, V_BLOCK_NAME, P_INPUT, P_OUTPUT, P_UNIFORM,
-    P_SAMPLER, P_BLOCK, READ_ONLY, FLAT, CENTROID, INVARIANT, BUILT_IN, WRITTEN, ROWS, FIXED, NO_LOCATION, LOW, MEDIUM, HIGH, kind, ahead, next, accept, expect, failed, fail, fail_at, line, name, token, before, effect, is_named, open_scope, close_scope, declare,
+    P_SAMPLER, P_BLOCK, READ_ONLY, FLAT, CENTROID, INVARIANT, BUILT_IN, WRITTEN, ROWS, FIXED, NO_LOCATION, STD140, SHARED, PACKED, LOW, MEDIUM, HIGH, kind, ahead, next, accept, expect, failed, fail, fail_at, line, name, token, before, effect, is_named, open_scope, close_scope, declare,
     find, symbol, is_new, D_IN, D_OUT, D_INOUT,
 }
 
@@ -47,6 +47,11 @@ const ROWS: u32 = 64 // matrices lie row by row
 const FIXED: u32 = 128 // a constant expression whose value is only known at run time
 
 const NO_LOCATION: u32 = 0xFFFFFFFF
+
+// Port.packing
+const SHARED: u32 = 1
+const PACKED: u32 = 2
+const STD140: u32 = 3
 
 const LOW: u32 = 1
 const MEDIUM: u32 = 2
@@ -90,6 +95,7 @@ struct Port {
     leaf: u32, // and which of its samplers
     count: u32, // elements; P_BLOCK: of the array of blocks, 0 = it is none
     instance: u32, // P_BLOCK: name of the instance, 0 = none
+    packing: u32, // P_BLOCK: the layout the shader asks for; all are std140
 }
 
 struct Precisions { of: [u32; 8] }
@@ -111,6 +117,7 @@ struct Unit {
     symbols: Vec[Symbol],
     top: Vec[u32], // by name: the symbol in sight + 1
     scopes: Vec[u32], // number of symbols when each one began
+    joined: usize, // depth of a scope that cannot declare the names of the one around it again: the body of a loop
     functions: Vec[Function],
     params: Vec[Param],
     calls: Vec[u32], // pairs of functions: who, whom
@@ -119,6 +126,7 @@ struct Unit {
     outer: Vec[Precisions], // those outside of the scopes around here
     said: u32, // precision in front of the declaration at hand
     block_rows: bool, // layout(row_major) for all blocks
+    block_packing: u32,
     default_type: u32, // ids of the block with the uniforms outside of blocks
     default_block: u32,
     default_bytes: u32,
@@ -146,8 +154,8 @@ struct Unit {
 fn unit_new(stage: u32) -> Unit {
     return Unit {
         stage: stage, version: 100, extensions: 0, names: names.names_new(), log: log.log_new(), tokens: Vec[scan.Token].new(), at: 0, types: types.types_new(), m: module.module_new(), pool: Vec[u32].new(),
-        symbols: Vec[Symbol].new(), top: Vec[u32].new(), scopes: Vec[u32].new(), functions: Vec[Function].new(), params: Vec[Param].new(), calls: Vec[u32].new(), ports: Vec[Port].new(), precision: [0; 8], outer: Vec[Precisions].new(), said: 0,
-        block_rows: false, default_type: 0, default_block: 0, default_bytes: 0, default_members: Vec[u32].new(), interface: Vec[u32].new(), queries: false, sampler_arrays: false, sets_depth: false, entry: 0, captured_at: NO_LOCATION, captured: 0, position: 0, point: 0, builtins: Vec[u32].new(), initial: Vec[u32].new(), initial_locals: Vec[u32].new(), effects: 0, function: 0, returned: false, exits: Exits { on_break: 0, on_continue: 0 }, in_switch: false,
+        symbols: Vec[Symbol].new(), top: Vec[u32].new(), scopes: Vec[u32].new(), joined: 0, functions: Vec[Function].new(), params: Vec[Param].new(), calls: Vec[u32].new(), ports: Vec[Port].new(), precision: [0; 8], outer: Vec[Precisions].new(), said: 0,
+        block_rows: false, block_packing: SHARED, default_type: 0, default_block: 0, default_bytes: 0, default_members: Vec[u32].new(), interface: Vec[u32].new(), queries: false, sampler_arrays: false, sets_depth: false, entry: 0, captured_at: NO_LOCATION, captured: 0, position: 0, point: 0, builtins: Vec[u32].new(), initial: Vec[u32].new(), initial_locals: Vec[u32].new(), effects: 0, function: 0, returned: false, exits: Exits { on_break: 0, on_continue: 0 }, in_switch: false,
     }
 }
 
@@ -260,8 +268,10 @@ fn symbol(u: *mut Unit, k: u32) -> *mut Symbol { return vec_elem_ptr[Symbol](&(*
 // may this scope declare the name
 fn is_new(u: *mut Unit, n: u32) -> bool {
     let k: u32 = find(u, n)
-    if k == 0 || (*u).scopes.len() == 0 { return k == 0 }
-    return k - 1 < (*u).scopes[(*u).scopes.len() - 1]
+    let depth: usize = (*u).scopes.len()
+    if k == 0 || depth == 0 { return k == 0 }
+    if depth == (*u).joined { return k - 1 < (*u).scopes[depth - 2] }
+    return k - 1 < (*u).scopes[depth - 1]
 }
 
 fn new_symbol(name: u32, k: u32, ty: u32) -> Symbol {
@@ -269,7 +279,7 @@ fn new_symbol(name: u32, k: u32, ty: u32) -> Symbol {
 }
 
 fn port_new(k: u32, name: u32, ty: u32) -> Port {
-    return Port { kind: k, name: name, ty: ty, precision: 0, flags: 0, id: 0, location: NO_LOCATION, offset: 0, owner: 0, leaf: 0, count: 0, instance: 0 }
+    return Port { kind: k, name: name, ty: ty, precision: 0, flags: 0, id: 0, location: NO_LOCATION, offset: 0, owner: 0, leaf: 0, count: 0, instance: 0, packing: 0 }
 }
 
 // k: as symbols keep it

@@ -23,7 +23,7 @@ struct Qualifiers {
     location: u32,
     rows: u32, // 0 = not said, 1 = column_major, 2 = row_major
     has_layout: bool,
-    any: bool,
+    packing: u32, // of a block, 0 = not said
 }
 
 // ---- qualifiers
@@ -38,7 +38,10 @@ fn layout_word(u: *mut unit.Unit, q: *mut Qualifiers) {
     }
     else if names.is(k, n, "row_major") { (*q).rows = 2 }
     else if names.is(k, n, "column_major") { (*q).rows = 1 }
-    else if !(names.is(k, n, "std140") || names.is(k, n, "shared") || names.is(k, n, "packed")) { unit.fail_at(u, n, "is no layout") }
+    else if names.is(k, n, "shared") { (*q).packing = unit.SHARED }
+    else if names.is(k, n, "packed") { (*q).packing = unit.PACKED }
+    else if names.is(k, n, "std140") { (*q).packing = unit.STD140 }
+    else { unit.fail_at(u, n, "is no layout") }
 }
 
 fn layout(u: *mut unit.Unit, q: *mut Qualifiers) {
@@ -51,19 +54,27 @@ fn layout(u: *mut unit.Unit, q: *mut Qualifiers) {
     unit.expect(u, b')', "')' is missing")
 }
 
-fn one_storage(u: *mut unit.Unit, q: *mut Qualifiers, k: u32) {
-    if (*q).storage != 0 { unit.fail(u, "two qualifiers that exclude each other") }
-    (*q).storage = k
+// The order is part of the grammar, and there is only one of each kind.
+fn rank_of(k: u32) -> u32 {
+    match k {
+        words.INVARIANT => { return 1 }
+        words.LAYOUT => { return 2 }
+        words.FLAT => { return 3 }
+        words.SMOOTH => { return 3 }
+        words.CENTROID => { return 4 }
+        words.PRECISE => { return 6 }
+        _ => { return 5 }
+    }
 }
 
 fn take_qualifier(u: *mut unit.Unit, q: *mut Qualifiers, t: scan.Token) -> bool {
     match t.kind {
-        words.CONST => { one_storage(u, q, t.kind) }
-        words.ATTRIBUTE => { one_storage(u, q, t.kind) }
-        words.VARYING => { one_storage(u, q, t.kind) }
-        words.UNIFORM => { one_storage(u, q, t.kind) }
-        words.IN => { one_storage(u, q, t.kind) }
-        words.OUT => { one_storage(u, q, t.kind) }
+        words.CONST => { (*q).storage = t.kind }
+        words.ATTRIBUTE => { (*q).storage = t.kind }
+        words.VARYING => { (*q).storage = t.kind }
+        words.UNIFORM => { (*q).storage = t.kind }
+        words.IN => { (*q).storage = t.kind }
+        words.OUT => { (*q).storage = t.kind }
         words.PRECISE => { (*q).precision = t.value }
         words.CENTROID => { (*q).flags = (*q).flags | unit.CENTROID }
         words.FLAT => { (*q).flags = (*q).flags | unit.FLAT }
@@ -76,13 +87,13 @@ fn take_qualifier(u: *mut unit.Unit, q: *mut Qualifiers, t: scan.Token) -> bool 
 }
 
 fn qualifiers(u: *mut unit.Unit) -> Qualifiers {
-    var q: Qualifiers = Qualifiers { storage: 0, flags: 0, precision: 0, location: unit.NO_LOCATION, rows: 0, has_layout: false, any: false }
+    var q: Qualifiers = Qualifiers { storage: 0, flags: 0, precision: 0, location: unit.NO_LOCATION, rows: 0, has_layout: false, packing: 0 }
+    var last: u32 = 0
     while !unit.failed(u) {
-        let complete: bool = q.precision != 0
         if !take_qualifier(u, &q, unit.token(u)) { break }
-        // the order is part of the grammar
-        if complete || (q.any && unit.kind(u) == words.INVARIANT) { unit.fail(u, "these qualifiers stand in the wrong order") }
-        q.any = true
+        let rank: u32 = rank_of(unit.kind(u))
+        if rank <= last { unit.fail(u, "these qualifiers exclude each other or stand in the wrong order") }
+        last = rank
         if unit.next(u).kind == words.LAYOUT { layout(u, &q) }
     }
     return q
@@ -116,7 +127,7 @@ fn plain_variable(u: *mut unit.Unit, q: *mut Qualifiers, n: u32, ty0: u32, p: u3
     if has_value { v = initial_value(u, &ty) }
     let is_const: bool = (*q).storage == words.CONST
     if is_const && !has_value { unit.fail_at(u, n, "a constant needs a value") }
-    if is_const && !v.fixed && (*u).version < 300 { unit.fail_at(u, n, "the value must be a constant expression") }
+    if is_const && !v.fixed { unit.fail_at(u, n, "the value must be a constant expression") }
     if types.is_array(ty) && types.length(&(*u).types, ty) == 0 { unit.fail_at(u, n, "the length is missing") }
     if ty == types.VOID || types.has_opaque(&(*u).types, ty) { unit.fail_at(u, n, "no variable can be of this type") }
     name_is_free(u, n)
@@ -146,6 +157,21 @@ fn is_input(u: *mut unit.Unit, storage: u32) -> bool {
     return storage == words.IN || storage == words.ATTRIBUTE || (storage == words.VARYING && (*u).stage == unit.FRAGMENT)
 }
 
+// before 3.00 both shaders had to say it
+fn may_be_invariant(u: *mut unit.Unit, input: bool) -> bool { return !input || ((*u).stage == unit.FRAGMENT && (*u).version < 300) }
+
+// between the stages structures go neither in arrays nor with something inside that has parts of its own
+fn is_too_deep(t: *mut types.Types, ty: u32) -> bool {
+    if types.is_array(ty) { return types.is_struct(types.element(t, ty)) }
+    var i: u32 = 0
+    while types.is_struct(ty) && i < types.struct_of(t, ty).count {
+        let of: u32 = types.member_at(t, ty, i).ty
+        if types.is_array(of) || types.is_struct(of) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fn check_interface(u: *mut unit.Unit, q: *mut Qualifiers, n: u32, ty0: u32) {
     let t: *mut types.Types = &(*u).types
     var ty: u32 = ty0
@@ -153,11 +179,13 @@ fn check_interface(u: *mut unit.Unit, q: *mut Qualifiers, n: u32, ty0: u32) {
     let inside: bool = is_input(u, (*q).storage) == ((*u).stage == unit.FRAGMENT) // between the two stages
     if types.has_base(t, ty, types.BOOLS) || types.has_opaque(t, ty) || ty == types.VOID { unit.fail_at(u, n, "this type cannot go in or out") }
     if (*u).version < 300 && !(types.is_plain(ty) && types.base(ty) == types.FLOATS) { unit.fail_at(u, n, "only floats can go in or out") }
+    if (*q).flags & unit.INVARIANT != 0 && !may_be_invariant(u, is_input(u, (*q).storage)) { unit.fail_at(u, n, "an input cannot be invariant") }
     if (*q).storage == words.ATTRIBUTE && (*u).stage != unit.VERTEX { unit.fail_at(u, n, "only vertices have attributes") }
     if inside {
         let whole: bool = types.has_base(t, ty, types.INTS) || types.has_base(t, ty, types.UINTS)
         if whole && (*q).flags & unit.FLAT == 0 { unit.fail_at(u, n, "whole numbers must be flat") }
         if (*q).location != unit.NO_LOCATION { unit.fail_at(u, n, "no location is allowed here") }
+        if is_too_deep(t, ty0) { unit.fail_at(u, n, "this type cannot go in or out") }
         return
     }
     if (*q).flags & (unit.FLAT | unit.CENTROID) != 0 { unit.fail_at(u, n, "nothing is interpolated here") }
@@ -219,7 +247,7 @@ fn block_members(u: *mut unit.Unit, rows: u32, list: *mut Vec[types.Member]) {
     unit.open_scope(u)
     while unit.kind(u) != b'}' && !unit.failed(u) {
         let q: Qualifiers = qualifiers(u)
-        if q.flags != 0 || q.location != unit.NO_LOCATION || (q.storage != 0 && q.storage != words.UNIFORM) { unit.fail(u, "this does not go with a member") }
+        if q.flags != 0 || q.location != unit.NO_LOCATION || q.packing != 0 || (q.storage != 0 && q.storage != words.UNIFORM) { unit.fail(u, "this does not go with a member") }
         (*u).said = q.precision
         var by_rows: bool = rows == 2
         if q.rows != 0 { by_rows = q.rows == 2 }
@@ -244,8 +272,11 @@ fn block_names(u: *mut unit.Unit, ty: u32, port: u32) {
 
 fn block(u: *mut unit.Unit, q: *mut Qualifiers) {
     let n: u32 = unit.name(u)
+    if (*q).flags != 0 || (*q).location != unit.NO_LOCATION { unit.fail_at(u, n, "this does not go with a block") }
     var rows: u32 = (*q).rows
     if rows == 0 && (*u).block_rows { rows = 2 }
+    var packing: u32 = (*q).packing
+    if packing == 0 { packing = (*u).block_packing }
     unit.expect(u, b'{', "'{' is missing")
     var list: Vec[types.Member] = Vec[types.Member].new()
     block_members(u, rows, &list)
@@ -260,12 +291,13 @@ fn block(u: *mut unit.Unit, q: *mut Qualifiers) {
     }
     let ty: u32 = types.struct_new(&(*u).types, n, list.len() as u32)
     vec_free[types.Member](&list)
-    if !unit.failed(u) { place_block(u, n, ty) }
+    if !unit.failed(u) { place_block(u, n, ty, packing) }
     unit.expect(u, b';', "';' is missing")
 }
 
-fn place_block(u: *mut unit.Unit, n: u32, ty: u32) {
+fn place_block(u: *mut unit.Unit, n: u32, ty: u32, packing: u32) {
     var p: unit.Port = unit.port_new(unit.P_BLOCK, n, ty)
+    p.packing = packing
     // no other block may have the name, but it is not one that expressions know
     var named: unit.Symbol = unit.new_symbol(n, unit.V_BLOCK_NAME, ty)
     named.port = (*u).ports.len() as u32 + 1
@@ -298,12 +330,20 @@ fn default_precision(u: *mut unit.Unit) {
     if ty == types.INT { (*u).precision[types.UINTS as usize] = p }
 }
 
+fn is_invariant_kind(u: *mut unit.Unit, k: u32) -> bool { return k == unit.V_OUTPUT || (k == unit.V_INPUT && may_be_invariant(u, true)) }
+
+// layout(...) uniform;
+fn block_defaults(u: *mut unit.Unit, q: *mut Qualifiers) {
+    if (*q).rows != 0 { (*u).block_rows = (*q).rows == 2 }
+    if (*q).packing != 0 { (*u).block_packing = (*q).packing }
+}
+
 // invariant gl_Position, color;
 fn invariants(u: *mut unit.Unit) {
     while !unit.failed(u) {
         let n: u32 = unit.name(u)
         let k: u32 = unit.find(u, n)
-        if k == 0 || ((*unit.symbol(u, k)).kind != unit.V_OUTPUT && (*unit.symbol(u, k)).kind != unit.V_INPUT) { unit.fail_at(u, n, "only outputs can be invariant") }
+        if k == 0 || !is_invariant_kind(u, (*unit.symbol(u, k)).kind) { unit.fail_at(u, n, "only outputs can be invariant") }
         if unit.failed(u) { return }
         let s: *mut unit.Symbol = unit.symbol(u, k)
         (*s).flags = (*s).flags | unit.INVARIANT
@@ -351,7 +391,7 @@ fn global(u: *mut unit.Unit) {
     }
     var q: Qualifiers = qualifiers(u)
     if q.flags == unit.INVARIANT && q.storage == 0 && unit.kind(u) == words.NAME { invariants(u) }
-    else if q.storage == words.UNIFORM && unit.accept(u, b';') { if q.rows != 0 { (*u).block_rows = q.rows == 2 } }
+    else if q.storage == words.UNIFORM && unit.accept(u, b';') { block_defaults(u, &q) }
     else if q.storage == words.UNIFORM && unit.kind(u) == words.NAME && unit.ahead(u, 1) == b'{' { block(u, &q) }
     else { typed(u, &q) }
 }

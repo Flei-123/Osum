@@ -6,6 +6,7 @@
 import std.vec
 import glsl.expr
 import glsl.module
+import glsl.refer
 import glsl.shape
 import glsl.texture
 import glsl.types
@@ -57,25 +58,20 @@ fn by_reference(p: *mut unit.Param) -> bool { return (*p).direction != unit.D_IN
 // samplers: a pointer for each one in the type
 fn push_samplers(u: *mut unit.Unit, v: *mut value.Val) {
     let t: *mut types.Types = &(*u).types
-    if types.is_sampler((*v).ty) {
-        module.arg(&(*u).m, texture.pointer_to(u, v))
+    if (*v).place.symbol == 0 {
+        unit.fail(u, "a sampler is missing")
         return
     }
-    if types.is_array((*v).ty) {
-        // only a variable as a whole has a pointer that covers all elements
-        if (*v).place.symbol == 0 || (*unit.symbol(u, (*v).place.symbol)).ty != (*v).ty || !types.is_sampler(types.element(t, (*v).ty)) {
-            unit.fail(u, "this array of samplers cannot be passed on")
-            return
-        }
-        module.arg(&(*u).m, (*unit.symbol(u, (*v).place.symbol)).leaves)
-        return
-    }
+    let s: *mut unit.Symbol = unit.symbol(u, (*v).place.symbol)
     var i: u32 = 0
-    while i < types.struct_of(t, (*v).ty).count {
-        if types.has_opaque(t, types.member_at(t, (*v).ty, i).ty) {
-            var m: value.Val = value.member(u, v, i)
-            push_samplers(u, &m)
-        }
+    while i < types.opaques(t, (*v).ty) && !unit.failed(u) {
+        var part: value.Val = *v
+        part.place.leaf = part.place.leaf + i
+        part.ty = refer.sampler_type(t, (*v).ty, i)
+        let count: u32 = refer.sampler_count(t, (*v).ty, i)
+        if count == refer.sampler_count(t, (*s).ty, part.place.leaf) { module.arg(&(*u).m, (*s).leaves + part.place.leaf) }
+        else if count == 1 { module.arg(&(*u).m, texture.pointer_to(u, &part)) }
+        else { unit.fail(u, "only a whole array of samplers can be passed on") }
         i = i + 1
     }
 }

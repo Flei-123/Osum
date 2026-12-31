@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gles/fixed.fi -- the state of OpenGL as the fixed state of the renderer, whose numbers are those of Vulkan.
+import std.rt
 import gpu.cpu.setup
 import gpu.cpu.state
 import vulkan.vkcpudraw
@@ -16,7 +17,10 @@ import gles.target
 export { settle, topology_of }
 
 const POINTS: u32 = 0 // VkPrimitiveTopology
-const FAN: u32 = 5
+const LINE_STRIP: u32 = 2
+
+// A unit has to be visible in every depth format; a step of the renderer can vanish when the depth is rounded. Mesa doubles it for the same reason.
+const UNIT: f32 = 2.0f
 
 const F_ZERO: u32 = 0 // VkBlendFactor
 const F_ONE: u32 = 1
@@ -27,6 +31,7 @@ const F_SATURATE: u32 = 14
 // GL_LINE_LOOP becomes a strip with one more index, see draw.fi
 fn topology_of(mode: u32) -> u32 {
     if mode < gl.LINE_LOOP { return mode }
+    if mode == gl.LINE_LOOP { return LINE_STRIP }
     return mode - 1
 }
 
@@ -161,6 +166,20 @@ fn rectangles(c: *mut context.Context, s: *mut vkrender.State) {
     (*s).has_scissor = (*c).cuts
 }
 
+// gl_DepthRange of the shaders: near, far and their distance
+fn show_depth_range(c: *mut context.Context) {
+    let p: *mut object.Program = (*c).program
+    let now: [f32; 3] = [(*c).range[0], (*c).range[1], (*c).range[1] - (*c).range[0]]
+    var stage: usize = 0
+    while p as u64 != 0 && (*p).is_linked && stage < object.STAGES {
+        if (*p).depth_range[stage] != object.NOWHERE {
+            rt.mem_copy((*p).shadow[stage] + (*p).depth_range[stage] as u64, (&now[0]) as u64, 12)
+            (*p).is_dirty[stage] = true
+        }
+        stage = stage + 1
+    }
+}
+
 // The numbers are of the context, the strides stay as inputs.gather() found them.
 fn settle(c: *mut context.Context) {
     (*c).dirty = (*c).dirty & ~context.LOOK
@@ -178,9 +197,11 @@ fn settle(c: *mut context.Context) {
     (*f).cull = cull_of(r)
     (*f).discard = (*r).discards
     (*f).bias.on = (*r).is_biased
-    (*f).bias.constant = (*r).units
+    (*f).bias.constant = (*r).units * UNIT
+    (*f).pixel.depth_clamp = (*r).is_biased
     (*f).bias.slope = (*r).slope
     rectangles(c, (*c).state)
+    show_depth_range(c)
     (*(*c).state).settled = false
     vkcpudraw.forget(&(*(*c).state).last)
 }

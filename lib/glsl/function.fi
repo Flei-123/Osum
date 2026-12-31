@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/glsl/function.fi -- declaring and defining functions.
 import std.vec
+import glsl.builtin
 import glsl.call
 import glsl.declare
 import glsl.library
 import glsl.module
 import glsl.names
+import glsl.refer
 import glsl.shape
 import glsl.statement
 import glsl.types
 import glsl.typing
 import glsl.unit
+import glsl.value
 import glsl.words
 import spirv.spv
 
@@ -79,17 +82,11 @@ fn parameters(u: *mut unit.Unit, symbols: *mut Vec[unit.Symbol]) {
 
 // ---- the function in the module
 
-// Samplers come as a pointer each. ids: gets one per parameter of the module; what: their types
+// Samplers come as a pointer each, like the variables of a uniform. what: gets their types
 fn sampler_parameters(u: *mut unit.Unit, ty: u32, what: *mut Vec[u32]) {
-    let t: *mut types.Types = &(*u).types
-    if types.is_sampler(ty) || types.is_array(ty) {
-        (*what).push(shape.pointer(u, ty, spv.SC_UNIFORMCONSTANT, shape.PLAIN))
-        return
-    }
     var i: u32 = 0
-    while i < types.struct_of(t, ty).count {
-        let of: u32 = types.member_at(t, ty, i).ty
-        if types.has_opaque(t, of) { sampler_parameters(u, of, what) }
+    while i < types.opaques(&(*u).types, ty) {
+        (*what).push(refer.sampler_pointer(u, ty, i))
         i = i + 1
     }
 }
@@ -242,6 +239,21 @@ fn check_name(u: *mut unit.Unit, n: u32) {
     if k == 0 { unit.declare(u, unit.new_symbol(n, unit.V_FUNCTION, 0)) }
 }
 
+// 1.00 allows other parameters for a name of the language, but not the same
+fn is_of_the_language(u: *mut unit.Unit, n: u32, symbols: *mut Vec[unit.Symbol]) -> bool {
+    let line: u32 = library.find(u, n)
+    if line == 0 { return false }
+    var list: Vec[value.Val] = Vec[value.Val].new()
+    var i: usize = 0
+    while i < (*symbols).len() {
+        list.push(value.result((*symbols)[i].ty, 0))
+        i = i + 1
+    }
+    let found: bool = builtin.has_form(line, &list)
+    vec_free[value.Val](&list)
+    return found
+}
+
 fn known_again(u: *mut unit.Unit, k: u32, result: u32, first: u32) {
     let f: *mut unit.Function = vec_elem_ptr[unit.Function](&(*u).functions, k as usize)
     if (*f).result != result { unit.fail_at(u, (*f).name, "was declared with another result") }
@@ -267,6 +279,7 @@ fn function(u: *mut unit.Unit, result: u32, said: u32) {
     if names.is(&(*u).names, n, "main") && (result != types.VOID || symbols.len() != 0) { unit.fail(u, "main takes nothing and gives nothing") }
     if unit.failed(u) { return }
     var k: u32 = call.find_exact(u, n, first, symbols.len() as u32)
+    if is_of_the_language(u, n, &symbols) { unit.fail_at(u, n, "is a function of the language") }
     if k != 0 && (*u).version < 300 && unit.kind(u) == b';' { unit.fail_at(u, n, "is declared twice") }
     if k != 0 { known_again(u, k - 1, result, first) } else {
         let id: u32 = module.fresh(&(*u).m)

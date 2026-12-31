@@ -139,6 +139,8 @@ fn options(r: *mut Read) {
         (*r).operands = (*r).operands | OPERAND_LOD
     }
     else if (*r).next < (*(*r).list).len() {
+        // the comparison takes the place where the bias would be
+        if types.flavor((*r).sampler) & types.SHADOW != 0 && is_layered(r) != 0 { wrong(r) }
         (*r).bias = argument(r, types.FLOAT)
         (*r).operands = (*r).operands | OPERAND_BIAS
     }
@@ -209,7 +211,29 @@ fn size(r: *mut Read, image: u32) -> value.Val {
     return value.result(ty, module.value2(&(*u).m, spv.OP_IMAGESIZELOD, ty_id(r, ty), bare, level))
 }
 
-fn call(u: *mut unit.Unit, how: u32, list: *mut Vec[value.Val]) -> value.Val {
+fn is_kind(letter: u32, sampler: u32) -> bool {
+    match letter {
+        b'2' => { return types.dimension(sampler) == types.D2 && types.flavor(sampler) & (types.ARRAYED | types.SHADOW) == 0 }
+        b'c' => { return types.dimension(sampler) == types.CUBE }
+        b'3' => { return types.dimension(sampler) == types.D3 }
+        _ => { return true }
+    }
+}
+
+// the combinations the language leaves out
+fn is_there(sampler: u32, how: u32) -> bool {
+    let is_cube: bool = types.dimension(sampler) == types.CUBE
+    let is_layered: bool = types.flavor(sampler) & types.ARRAYED != 0
+    let is_shadow: bool = types.flavor(sampler) & types.SHADOW != 0
+    if how & SIZE != 0 { return true }
+    if how & FETCH != 0 && (is_cube || is_shadow) { return false }
+    if how & OFFSET != 0 && (is_cube || (is_shadow && is_layered && how & GRAD == 0)) { return false }
+    if how & PROJ != 0 && (is_cube || is_layered) { return false }
+    return !(how & LOD != 0 && is_shadow && (is_cube || is_layered))
+}
+
+// kind: see library.fi
+fn call(u: *mut unit.Unit, kind: u32, how: u32, list: *mut Vec[value.Val]) -> value.Val {
     var r: Read = Read { u: u, how: how, list: list, next: 1, sampler: 0, dims: 2, coordinate: 0, reference: 0, operands: 0, bias: 0, level: 0, dx: 0, dy: 0, offset: 0 }
     if (*list).len() < 2 {
         wrong(&r)
@@ -219,6 +243,7 @@ fn call(u: *mut unit.Unit, how: u32, list: *mut Vec[value.Val]) -> value.Val {
     r.sampler = (*s).ty
     if types.dimension(r.sampler) != types.D2 { r.dims = 3 }
     let pointer: u32 = pointer_to(u, s)
+    if !unit.failed(u) && !(is_kind(kind, r.sampler) && is_there(r.sampler, how)) { wrong(&r) }
     if unit.failed(u) { return value.nothing() }
     let image: u32 = module.value(&(*u).m, spv.OP_LOAD, ty_id(&r, r.sampler), pointer)
     var v: value.Val = value.nothing()
