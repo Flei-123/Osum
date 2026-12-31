@@ -61,6 +61,13 @@ Measured 23.12.2026 in QEMU KVM, glibc runtime `runtime-glibc-debian13`, softwar
 | xarchiver (archiver) | untested | broken at last run, fix not re-tested | - | - | - | - | - | GUI apps table below |
 | GIMP / Krita, Inkscape, Thunderbird, VS Code / VSCodium, Electron chat, VLC | untested | untested | untested | untested | untested | untested | untested | no run (VSCodium needs `--no-sandbox`) |
 
+Measured 31.12.2026 in QEMU (`lxstore/gate` with `LXDEB_APPS=libreoffice` 10/0: install through the store, start, stop, removal; `deskapps`: Writer `.docx` and Impress ok, GridCraft's save left no file in this run; `deskappshare` 6/0: LibreOffice keeps running while a second app starts and stops).
+
+### Blender (31.12.2026, QEMU): does not start yet
+
+* Debian 13 `blender` is built for X11 only (`GHOST: failed to initialize display for back-end(s): ['X11']` without Xwayland). Its set also needs `libavcodec61` and `libjack-jackd2-0` (excluded from the glibc runtime) and the `libblas`/`liblapack` alternatives links.
+* The official blender.org 4.3.2 build is refused by the ELF loader: `elf: refused, reason 15 outside the user region`. It is a non-PIE binary at 0x400000 with about 180 MiB in memory; the low window ends at 0x4000000 at most (`kernel/sched/proc/proclow.fi`).
+
 Harness notes: on a loaded host the LibreOffice window can take longer than the probe waits, so keys are lost (raise the wait column, here 420 s) and the boot self-tests may end the run early (`GUIAPPS_KARGS="nosched noproc nofs"`).
 
 Messages in Firefox's log that are harmless: `CanCreateUserNamespace() clone() failure: EINVAL` (same answer as a Linux kernel without user namespaces, Firefox then runs without that sandbox layer) and dbus-daemon `Failed to set fd limit to 65536` (the hard limit here is 4096, `ksproc.MAX_FD`).
@@ -93,7 +100,7 @@ What this means for our packages: they carry the unmodified official `.deb` payl
 |---|---|---|
 | Firefox | QEMU green (F3-F8); HP start hangs the device (r4) | gate.sh, reports 22.11. |
 | GTK4 hello / glib | 16/3 | tools/gtk/run.sh |
-| Wine notepad | red (E2) | r15, wine-gate.sh |
+| Wine notepad | works except Alt+F4 (31.12.) | r60, wine-notepad.sh |
 | CLI tools (busybox, bash, python, git, gcc, node, perl, ruby, php, nginx, redis, ffmpeg, vim, htop, ...) | 134 probes, 3 expected red (ip-link, unshare-user, bwrap-run) | apps-gate.sh, apps-expected-red.txt |
 
 ## Store packages

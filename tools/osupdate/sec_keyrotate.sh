@@ -34,7 +34,7 @@ python3 tools/module/resign.py "$K30/tampered" "$K30/pk/edudemo" --seed "$NEWSEE
     && bad "resign.py blessed a tampered package" || ok "counter-proof: resign.py refuses a tampered package"
 cp "$K30/sig.keep" "$K30/pk/edudemo/driver.inf.sig"
 
-pubt "$K30/img" "$K30/feed" dev --count 200 --drivers "$K30/resigned" --gz \
+MODULE_KEYS=tools/module/keys.release pubt "$K30/img" "$K30/feed" dev --count 200 --drivers "$K30/resigned" --gz \
     && ok "update published: release kernel + re-signed package" || { cat "$OUT/pub.log"; bad "publish keyrot"; }
 
 # the old device: basis disk with the old kernel in slot A

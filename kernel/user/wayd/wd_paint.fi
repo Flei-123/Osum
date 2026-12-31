@@ -14,7 +14,7 @@ import wayd.wd_subtree
 import wayd.wd_view
 import wayd.wd_dragicon
 
-export { rd32_at, see_through, sync_window_alpha, paint_begin, blit_sub, blit_around, blit_done }
+export { rd32_at, see_through, sync_window_alpha, paint_begin, blend_row, blit_around }
 
 static mut paint_blend: bool = false
 
@@ -53,10 +53,6 @@ fn sync_window_alpha(c: u64, sid: u64, win: u64, created: bool) {
     if wd_xdgnav.popup_of(c, sid) != 0 || wd_dragicon.is_icon(c, sid) {
         ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_PIXEL_ALPHA, see_through(c, sid) as u64)
     }
-}
-
-fn fill_colour(win: u64, x: u64, y: u64, run: u64, colour: u64) {
-    kcall.sys4(wd_wmcall.WM_FILL, win, (x << 16) | y, (run << 16) | 1, colour)
 }
 
 fn rd32_at(p: u64) -> u64 {
@@ -143,43 +139,31 @@ fn shade(raw: u64, x: i64, y: i64) -> u64 {
     return window_pixel(wl_backdrop.over(source, wl_backdrop.sample(x, y)))
 }
 
-fn extends_run(raw: u64, next: u64) -> bool {
-    if paint_blend {
-        return next == raw && (raw >> 24) == 255
-    }
-    return (next & 0xFFFFFF) == (raw & 0xFFFFFF)
-}
-
 // Only an ARGB buffer (paint_blend) has holes: the fourth byte of an XRGB pixel is undefined and often 0.
 fn drawn(raw: u64) -> bool {
     return !paint_blend || (raw >> 24) != 0
 }
 
-fn blit_sub(win: u64, src: u64, w: u64, h: u64, stride: u64, ox: i64, oy: i64, cw: u64, ch: u64) {
-    var y: u64 = 0
-    while y < h {
-        let dy: i64 = oy + (y as i64)
-        if dy >= 0 && (dy as u64) < ch {
-            var x: u64 = 0
-            while x < w {
-                let dx: i64 = ox + (x as i64)
-                let raw: u64 = rd32_at(src + y * stride + x * 4)
-                if dx >= 0 && (dx as u64) < cw && drawn(raw) {
-                    let px: u64 = shade(raw, dx, dy)
-                    var run: u64 = 1
-                    while x + run < w && (dx + (run as i64)) < (cw as i64)
-                        && drawn(rd32_at(src + y * stride + (x + run) * 4))
-                        && extends_run(raw, rd32_at(src + y * stride + (x + run) * 4)) {
-                        run = run + 1
-                    }
-                    fill_colour(win, dx as u64, dy as u64, run, px)
-                    x = x + run
-                } else {
-                    x = x + 1
-                }
-            }
+// The blended pixels of one row, as wide as a window can be.
+const LINE_PIXELS: u64 = 8192
+static mut line: [u32; 8192] = [0 as u32; 8192]
+
+// Pixels x0..x1 of one window row, blended over the layers below; `row` is the address of the pixel at window x 0.
+fn blend_row(win: u64, row: u64, x0: u64, x1: u64, y: u64) {
+    let out: u64 = (&line[0 as usize]) as u64
+    var x: u64 = x0
+    while x < x1 {
+        var n: u64 = 0
+        while x + n < x1 && n < LINE_PIXELS && drawn(rd32_at(row + (x + n) * 4)) {
+            line[n as usize] = shade(rd32_at(row + (x + n) * 4), (x + n) as i64, y as i64) as u32
+            n = n + 1
         }
-        y = y + 1
+        if n == 0 {
+            x = x + 1
+        } else {
+            let _b: u64 = wl_blit.blit_deferred(win, x, y, n, 1, out - x * 4 - y * LINE_PIXELS * 4, LINE_PIXELS * 4)
+            x = x + n
+        }
     }
 }
 
@@ -203,17 +187,12 @@ fn blit_band(win: u64, x0: u64, y0: u64, x1: u64, y1: u64, origin: u64, stride: 
     }
 }
 
-// One compose for all the rectangles and bands blit_around copied (they are deferred blits).
-fn blit_done(win: u64) {
-    wl_blit.compose(win)
-}
-
 // Copy `region` of a parent surface (origin = its pixel at window 0,0) but leave out `cover`, the rectangle an
 // opaque child repaints right afterwards, apart from its corner boxes (`insets`: left, top, right, bottom packed
 // like wd_subpaint.cover_insets; rounded corners are transparent and need the parent's pixels). Writing the
 // parent's pixels under the child showed them for a moment: Firefox's toplevel is black under its content
 // subsurface, and each toplevel commit (focus change when the start menu opens) flashed the whole window black.
-// The bands are deferred blits, the caller composes once with blit_done.
+// The bands are deferred blits, wd_compose shows them.
 fn blit_around(win: u64, region: u64, cover: u64, insets: u64, origin: u64, stride: u64) {
     let x0: u64 = region >> 48
     let y0: u64 = (region >> 32) & 0xFFFF

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Files without a name that a descriptor or a mapping still holds. The file system marks them on disk and keeps their
+// blocks; this module remembers which ones wait. It is a leaf so that the descriptor and mapping layers can report a
+// release without importing the file system.
+profile kernel
+
+export { ORPHAN_NLINK, SLOTS, bind_holder, held, add, remove, ino_at, note_release, take_released }
+
+// Link count on disk of an orphan. Zero cannot serve: inodes of old volumes may carry it while they have a name.
+const ORPHAN_NLINK: u64 = 0xFFFFFFFF
+const SLOTS: u64 = 512
+
+// Changed only with the fs lock held; note_release merely reads it, a stale read costs one more reap pass.
+static mut waiting: [u64; 512] = [0 as u64; 512]
+static mut released: [u64; 1] = [0 as u64; 1]
+static mut holder: [u64; 1] = [0 as u64; 1]
+
+fn bind_holder(probe: u64) {
+    holder[0] = probe
+}
+
+// True while anything still reaches the inode without a name.
+fn held(state: u64, ino: u64) -> bool {
+    if holder[0] == 0 {
+        return false
+    }
+    let probe: fn(u64, u64) -> bool = holder[0] as fn(u64, u64) -> bool
+    return probe(state, ino)
+}
+
+fn slot_of(ino: u64) -> u64 {
+    var k: u64 = 0
+    while k < SLOTS {
+        if waiting[k as usize] == ino {
+            return k
+        }
+        k = k + 1
+    }
+    return SLOTS
+}
+
+// False = no room: the orphan then stays on disk until the sweep of a later mount.
+fn add(ino: u64) -> bool {
+    let k: u64 = slot_of(0)
+    if k == SLOTS {
+        return false
+    }
+    waiting[k as usize] = ino
+    return true
+}
+
+fn remove(k: u64) {
+    waiting[k as usize] = 0
+}
+
+fn ino_at(k: u64) -> u64 {
+    return waiting[k as usize]
+}
+
+// A descriptor or mapping of `ino` went away.
+fn note_release(ino: u64) {
+    if ino != 0 && slot_of(ino) != SLOTS {
+        released[0] = 1
+    }
+}
+
+fn take_released() -> bool {
+    if released[0] == 0 {
+        return false
+    }
+    released[0] = 0
+    return true
+}

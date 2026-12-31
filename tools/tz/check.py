@@ -20,13 +20,25 @@ def run(inp):
 
 tab = [l for l in run("table\n") if l]
 zones = []
+ianas = {}
 for l in tab:
     idx, rest = l.split(" ", 1)
     reg, rest = rest.split(" ", 1)
-    name, base, rule = rest.split("|")
+    name, base, rule, iana = rest.split("|")
+    ianas[name] = iana
     zones.append((int(idx), reg, name, int(base), int(rule)))
 ok(len(zones) >= 70, "table has %d zones" % len(zones))
 ok(all(n in ids for _, _, n, _, _ in zones), "every table name is a curated IANA zone")
+ok(all(ianas[n] == ids[n] for _, _, n, _, _ in zones), "every zone names its IANA identifier")
+
+def conf_zone(base, rule, text):
+    return run("conf %d %d %s\n" % (base, rule, text))[0]
+ok(conf_zone(60, 1, "offset=60|rule=eu|zone=Vienna|") == "Europe/Vienna", "settings: the chosen zone wins")
+ok(conf_zone(60, 1, "zone=Vienna") == "Europe/Vienna", "settings: a last line without a newline counts")
+ok(conf_zone(60, 1, "timezone=Vienna|") == "Europe/Paris", "settings: only a line that starts with zone= counts")
+ok(conf_zone(0, 0, "zone=Vienna|") == "UTC", "settings: a stale zone name loses against the running clock")
+ok(conf_zone(60, 1, "offset=60|rule=eu|") == "Europe/Paris", "settings: without a name the first zone of the same clock")
+ok(conf_zone(61, 0, "offset=61|") == "", "settings: a clock no zone matches has no name")
 ok(any(n == "Vienna" and b == 60 and r == 1 for _, _, n, b, r in zones), "Vienna = +60 min, EU rule")
 ok(any(n == "New York" and b == -300 and r == 2 for _, _, n, b, r in zones), "New York = -300 min, US rule")
 ok(any(n == "Sydney" and b == 600 and r == 3 for _, _, n, b, r in zones), "Sydney = +600 min, AU rule")

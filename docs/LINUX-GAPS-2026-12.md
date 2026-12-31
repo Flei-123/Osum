@@ -11,6 +11,9 @@ Of 378 behaviours that work on the reference host, 195 work here (51.6 %). The n
 so use it as a ratchet, not as "half of all apps run". Syscall numbers alone: 311 of 364 probed answer. After r2091: 200 of 378 (52.9 %).
 After r2093 (limits): 215 of 378 (56.9 %); the `l_*` lines were re-measured, the other areas not.
 
+31.12.2026, whole probe re-measured with the reference run of the same binary (377 behaviours work there): 237 before
+this round (62.9 %), 246 after it (65.3 %). Count only the probes that pass on both sides. The table below is the old split.
+
 | area | works | of |
 |---|---|---|
 | paths under /proc | 97 | 132 |
@@ -29,7 +32,12 @@ After r2093 (limits): 215 of 378 (56.9 %); the `l_*` lines were re-measured, the
 
 | finding | measured | consequence |
 |---|---|---|
-| No page cache behind writable `MAP_SHARED` file mappings | `read()` does not see a store, the mapping does not see a `write()`, and `munmap` writes the stale page back: the `write()` is LOST | data loss in databases and anything that mixes both; suspect for the wineserver seqlock assert (r862), not proven |
+| none open from this measurement | | |
+
+Fixed 31.12. (`tools/unterbau/t_unlinked.c`): a file read after `unlink` was empty (now kept until the last descriptor
+or mapping goes, `fs/inodepin.fi`, `fs/fs/fscorphan.fi`); a large writable shared mapping was read into memory at once
+and hung the machine (now by page fault, `sys/filemap.fi`); `ftruncate`/`fallocate` refused sizes over 4 GiB; shared
+mappings are coherent with `read`/`write` since `docs/MMAP-SHARED.md`.
 
 Fixed since the measurement (r2091, `t_linuxdeep` holds them): `clone(CLONE_NEW*)` and `CLONE_FILES` outside a thread group
 are refused with EINVAL instead of faked, `CLONE_FS` shares cwd/root/umask, `CLONE_PIDFD` returns a pidfd, timerfd and POSIX
@@ -59,9 +67,7 @@ Still fixed:
 | resource | here | Linux | why still so |
 |---|---|---|---|
 | path length | 1000 bytes (`ipc/uio.fi`), working directory 462 | 4096 | two paths share one page per CPU, many callers assume it |
-| `ftruncate`, file size | 4 GiB check; the OFS format itself has 512-byte blocks and three levels of 64 pointers (about 130 MiB, not measured) | 16 TiB (ext4) | on-disk format and file system write path |
 | address space reservation | 255 GiB | 128 TiB | user space is one top-level page table slot |
-| writable shared file mapping | 8 MiB | address space | needs the page cache |
 | bound UDP ports in the network stack | 32 (`lib/net/stack.fi: UDP_SOCK`, found by reading, not measured) | 64 K | static queues in the stack |
 
 ## 3. Missing building blocks and who is waiting for them

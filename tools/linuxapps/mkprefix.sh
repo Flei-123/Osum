@@ -2,7 +2,7 @@
 set -uo pipefail
 WD=${1:?workdir}
 DEST=${PREFIX_DEST:-/opt/pfx}
-ROOT=$WD/root
+ROOT=${PREFIX_ROOT:-$WD/root}
 OUT=$ROOT$DEST
 WINE_DLLS=/usr/lib/wine
 rm -rf "$OUT"

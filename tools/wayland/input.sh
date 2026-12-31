@@ -64,20 +64,7 @@ else
     bad "the kernel does not build"; tail -5 "$TMPD/k.txt" | sed 's/^/        /'
     echo "WL-INPUT: $pass passed, $fail failed"; exit 1
 fi
-# protocol glue for wp_viewporter + zxdg_decoration_manager_v1 (generated from the installed XML, like xdg-shell in $WLB)
-GEN="$TMPD/gen"; mkdir -p "$GEN"; WPX=/usr/share/wayland-protocols
-for pr in "$WPX/stable/viewporter/viewporter.xml" "$WPX/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" assets/wayland/cursor-shape-v1.xml; do
-    b=$(basename "$pr" .xml); wayland-scanner client-header "$pr" "$GEN/$b-client-protocol.h" 2>>"$TMPD/gen.txt"
-    wayland-scanner private-code "$pr" "$GEN/$b-protocol.c" 2>>"$TMPD/gen.txt"
-done
-wayland-scanner client-header assets/wayland/server-decoration.xml "$GEN/server-decoration-client-protocol.h" 2>>"$TMPD/gen.txt"
-wayland-scanner private-code assets/wayland/server-decoration.xml "$GEN/server-decoration-protocol.c" 2>>"$TMPD/gen.txt"
-if [ -f "$WLB/musl-root/lib/libwayland-client.a" ] && musl-gcc -static -O2 -nostartfiles \
-        -T tools/foreign/osum.ld -Wl,--build-id=none -D_GNU_SOURCE \
-        -I"$WLB/musl-root/include" -I"$WLB/wayland-1.21.0/gen" -I"$GEN" -o "$TMPD/wlin" \
-        tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/wlin.c \
-        "$WLB/wayland-1.21.0/gen/xdg-shell-protocol.c" "$GEN/viewporter-protocol.c" "$GEN/xdg-decoration-unstable-v1-protocol.c" "$GEN/server-decoration-protocol.c" "$GEN/cursor-shape-v1-protocol.c" \
-        -L"$WLB/musl-root/lib" -lwayland-client -lffi 2>"$TMPD/wl.txt"; then
+if bash tools/wayland/build-wlin.sh "$TMPD"; then
     ok "wlin: a Wayland program, libwayland-client + xdg-shell, static musl"
 else
     bad "wlin does not build (needs $WLB, docs/RUNDE-WAYLAND.md 9)"

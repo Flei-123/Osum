@@ -175,6 +175,7 @@ echo rc=$?
 /bin/xfxt exists /run/xfx-1000/wayland-0
 echo @@log
 cat /var/log/xfx.log
+cat /var/log/wayd.log
 echo @@end
 SCRIPT
 
@@ -345,8 +346,9 @@ hasnot "$M" nonroot 'xfx: started' "uid 1000 cannot start firefox without the se
 has "$M" nonroot 'firefox=running' "refused calls did not stop firefox"
 has "$M" stop 'xfx: stopped' "stop reports stopped"
 has "$M" stop 'firefox=stopped' "status after stop"
-hasnot "$M" stop 'proc (firefox|wayd) ' "firefox and wayd gone after stop"
-has "$M" stop 'exists=no' "socket removed after stop"
+hasnot "$M" stop 'proc firefox ' "firefox gone after stop"
+has "$M" stop 'proc wayd ' "the session display server stays for other Linux apps"
+has "$M" stop 'exists=yes' "session socket stays after stop"
 has "$M" log 'xfxstub: wayd uid=1000' "wayd ran as uid 1000"
 has "$M" log 'xfxstub: /usr/lib/firefox/firefox uid=1000 home=/home/tester xdg=/run/xfx-1000 args=5' "firefox ran as uid 1000 with session env and 5 args"
 has "$M" log 'sha256 ok, extracting' "sha verified before extraction"

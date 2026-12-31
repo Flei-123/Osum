@@ -44,7 +44,11 @@ def main():
     assert shared == ["libshared"], shared
     assert sorted(own["appa"]) == ["appa", "libonlya"], own
     assert own["appb"] == ["appb"], own
-    print("3 checks")
+    assert mkpkgs.extra_files("appa", root, root) == []
+    with open(os.path.join(root, "appa.sh"), "w") as handle:
+        handle.write('touch "$1/made"; echo made\n')
+    assert mkpkgs.extra_files("appa", root, root) == ["made"]
+    print("5 checks")
 
 
 main()

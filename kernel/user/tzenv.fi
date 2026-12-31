@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The time zone of the desktop, announced to Linux apps as TZ=<IANA name>.
+// Without it a browser reports UTC, which websites treat as the mark of a bot: YouTube stops such a video after a minute.
+profile kernel
+
+import ulib
+import tz.tz
+import xfxio
+
+export { append }
+
+const CONF_CAP: u64 = 256
+
+static mut s_conf: [u8; 15] = "/etc/time.conf\0"
+static mut s_key: [u8; 4] = "TZ=\0"
+
+fn current_zone() -> u64 {
+    let base: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TZBASE, 0, 0)
+    let rule: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TZRULE, 0, 0)
+    if ulib.bad(base) || ulib.bad(rule) {
+        return tz.NONE_ZONE
+    }
+    var conf: [u8; 256] = [0 as u8; 256]
+    let text: u64 = (&conf[0 as usize]) as u64
+    var n: u64 = xfxio.read_text((&s_conf[0 as usize]) as u64, text, CONF_CAP)
+    if n == ulib.EOF {
+        n = 0
+    }
+    return tz.zone_of_conf(text, n, tz.to_wrapped(base, tz.west_bit(rule)), tz.rule_of_arg(rule))
+}
+
+// A clock setting that no zone of the table matches announces nothing: a wrong zone would shift every time an app shows.
+fn append(env: u64, at: u64) -> u64 {
+    let zone: u64 = current_zone()
+    if zone == tz.NONE_ZONE {
+        return at
+    }
+    var pair: [u8; 48] = [0 as u8; 48]
+    let out: u64 = (&pair[0 as usize]) as u64
+    let n: u64 = ulib.strcpy(out, (&s_key[0 as usize]) as u64)
+    let _l: u64 = tz.zone_iana(zone, out + n)
+    return xfxio.env_put(env, at, out)
+}

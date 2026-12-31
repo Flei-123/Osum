@@ -27,7 +27,7 @@ SRC="$TMPD/src"
 mkdir -p "$SRC"
 cp -r kernel/user/. "$SRC/"; cp tools/xfx/*.fi "$SRC/"
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s does not assemble"
-PROGS="sh echo cat sleep tar lxapp xfxt xfxstub"
+PROGS="sh echo cat sleep tar lxapp xfx xfxt xfxstub"
 for p in $PROGS; do
     "$FIRNC" "$SRC/$p.fi" -o "$TMPD/$p.o" >"$TMPD/e$p" 2>&1 || { bad "firnc fails on $p.fi"; head -6 "$TMPD/e$p"; continue; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F0.u_start" -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null || { bad "ld fails on $p"; continue; }
@@ -71,6 +71,8 @@ echo rc=$?
 /bin/lxapp linuxrt start
 echo rc=$?
 echo @@start
+/bin/xfxt zone 60 1
+/bin/echo zone=Vienna > /etc/time.conf
 /bin/lxapp stubapp start
 echo rc=$?
 /bin/lxapp stubapp status
@@ -96,17 +98,43 @@ echo @@bad
 /bin/xfxt exists /usr/share/lx/badapp.installed
 /bin/lxapp badapp start
 echo rc=$?
+echo @@one
+/bin/lxapp stubapp start
+/bin/xfxt procs
+/bin/lxapp otherapp install
+/bin/xfxt waitfor /run/lx-otherapp.install done 120
+echo @@two
+/bin/lxapp otherapp start
+echo rc=$?
+/bin/xfx start
+echo rc=$?
+/bin/xfxt procs
+echo @@closed
+/bin/xfx stop
+/bin/lxapp otherapp stop
+/bin/xfxt procs
+echo @@stale
+/bin/echo 99999 1000 > /run/wayd-1000
+/bin/lxapp otherapp start
+echo rc=$?
+cat /run/wayd-1000
+echo
 echo @@log
+cat /var/log/wayd.log
+echo @@applog
 cat /var/log/lx-stubapp.log
+echo @@xfxlog
+cat /var/log/xfx.log
 echo @@end
 SCRIPT
 
-DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /lib/ /apps/ /apps/stubapp.osp/ /apps/linuxrt.osp/ /apps/badapp.osp/ /home/@755:0:0 /home/tester/@700:1000:1000"
+DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /lib/ /usr/lib/ /usr/lib/firefox/ /usr/share/xfx/ /apps/ /apps/stubapp.osp/ /apps/otherapp.osp/ /apps/linuxrt.osp/ /apps/badapp.osp/ /home/@755:0:0 /home/tester/@700:1000:1000"
 BASE=""
-for p in sh echo cat sleep tar lxapp xfxt; do BASE="$BASE /bin/$p=$TMPD/$p.elf"; done
+for p in sh echo cat sleep tar lxapp xfx xfxt; do BASE="$BASE /bin/$p=$TMPD/$p.elf"; done
 BASE="$BASE /bin/wayd=$TMPD/xfxstub.elf /etc/passwd=$TMPD/passwd@644:0:0 /etc/group=$TMPD/group@644:0:0"
+BASE="$BASE /usr/lib/firefox/firefox=$TMPD/xfxstub.elf /usr/share/xfx/installed=$TMPD/xfx.installed@644:0:0 /usr/share/xfx/user.js=$TMPD/user.js@644:0:0"
 PKG=""
-for app in stubapp linuxrt badapp; do
+for app in stubapp otherapp linuxrt badapp; do
     PKG="$PKG /apps/$app.osp/lx.app=$TMPD/$app.lx.app@644:0:0 /apps/$app.osp/lx.manifest=$TMPD/$app.manifest@644:0:0"
     for part in "$TMPD"/$app.part*; do PKG="$PKG /usr/share/lx/$app.tar.${part##*.}=$part@644:0:0"; done
 done
@@ -141,13 +169,31 @@ has "$M" start 'exists=yes' "pid file written"
 has "$M" twice 'already running' "second start refused"
 has "$M" stop 'lx: stopped' "stop reports stopped"
 has "$M" stop 'state=stopped' "status after stop"
-hasnot "$M" stop 'proc (stubapp|wayd) ' "app and wayd gone after stop"
+hasnot "$M" stop 'proc stubapp ' "app gone after stop"
+has "$M" stop 'proc wayd ' "the session display server stays after an app stops"
 has "$M" restart 'lx: started uid=1000' "restart works"
 has "$M" bad 'waitfor=ok' "tampered package ends in failed"
 has "$M" bad 'installed=no install=failed' "failed status"
 [ "$(seg "$M" bad | grep -ac 'exists=no')" = 2 ] && ok "tampered package extracted nothing" || bad "tampered package left files"
 has "$M" bad 'not installed' "tampered package cannot start"
-has "$M" log 'xfxstub: wayd uid=1000' "wayd logged under the app log"
-has "$M" log 'xfxstub: stubapp uid=1000 home=/home/tester xdg=/run/xfx-1000 args=3' "app got argv from lx.app and the session env"
+# Starting or closing one Linux app must not take the display away from another (LibreOffice died with Firefox's start).
+wayd_of() { seg "$M" "$1" | sed -n 's/.*proc wayd  *uid=1000 pid=\([0-9]*\).*/\1/p'; }
+first=$(wayd_of one)
+[ -n "$first" ] && [ "$(wayd_of two)" = "$first" ] && ok "two more apps (lx and Firefox) use the running wayd" || bad "wayd changed: '$first' -> '$(wayd_of two | tr '\n' ' ')'"
+has "$M" two 'xfx: started uid=1000' "Firefox starts next to Linux apps"
+has "$M" two 'proc stubapp ' "the first app survives the later starts"
+has "$M" two 'proc otherapp ' "the second app runs"
+[ -n "$first" ] && [ "$(wayd_of closed)" = "$first" ] && ok "closing apps leaves the server running" || bad "closing an app ended or replaced wayd"
+has "$M" closed 'proc stubapp ' "closing other apps leaves the first one running"
+hasnot "$M" closed 'proc (firefox|otherapp) ' "the closed apps are gone"
+has "$M" stale 'lx: started' "a stale server record does not block a start"
+hasnot "$M" stale '^99999 ' "a stale server record is replaced"
+has "$M" log 'xfxstub: wayd uid=1000' "wayd logs to its own file"
+# One way to the display: only waydsession.fi may start or end the server.
+strays=$(grep -lE '"(/bin/)?wayd\\0"' kernel/user/*.fi | grep -vx 'kernel/user/waydsession.fi')
+[ -z "$strays" ] && ok "no launcher handles wayd on its own" || bad "wayd handled outside waydsession.fi: $strays"
+has "$M" applog 'xfxstub: stubapp uid=1000 home=/home/tester xdg=/run/xfx-1000 args=3' "app got argv from lx.app and the session env"
+has "$M" applog 'xfxstub: stubapp .* tz=Europe/Vienna' "the app knows the time zone of the desktop"
+has "$M" xfxlog 'xfxstub: /usr/lib/firefox/firefox .* tz=Europe/Vienna' "Firefox knows the time zone of the desktop"
 echo "LXAPP: $pass passed, $fail failed"
 [ "$fail" = 0 ]

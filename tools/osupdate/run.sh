@@ -237,9 +237,11 @@ bash tools/kernel/recommit.sh "$OUT/k.mb.elf" "$NEW" "$OUT/img-new/osum.mb" > /d
     && ok "new kernel prepared (commit $NEW)" || bad "patching the kernel failed"
 cp "$OUT/k.mb" "$OUT/img-old/osum.mb"
 KSHA=$(sha256sum "$OUT/img-new/osum.mb" | cut -d' ' -f1)
+MODULE_KEYS=tools/module/keys.test
 pubt() { # <imgdir> <feed> <channel> [args] -- signed with the test key the image trusts
     local i=$1 f=$2 c=$3; shift 3
-    python3 tools/ota/publish_system.py "$i" "$f" "$c" --key "$OUT/geheim.key" "$@" > "$OUT/pub.log" 2>&1
+    python3 tools/ota/publish_system.py "$i" "$f" "$c" --key "$OUT/geheim.key" \
+        --module-keys "$MODULE_KEYS" "$@" > "$OUT/pub.log" 2>&1
 }
 printf 'Gate build: new kernel, patched commit %s\n' "$NEW" > "$OUT/notes.txt"
 # the running /bin/ota itself is part of the overlay (byte-identical copy): rename of a running program

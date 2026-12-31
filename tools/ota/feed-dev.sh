@@ -64,6 +64,8 @@ ARGS=(--count "$COUNT" --gz --notes "$T/notes.txt" --name "${BRAND_PRODUCT} $CHA
 if [ -n "$(ls -A "$T/ovl")" ]; then ARGS+=(--overlay "$T/ovl"); fi
 if [ -n "${OVL_LINKS:-}" ]; then ARGS+=(--links "$OVL_LINKS"); fi
 # Driver packages are part of the stand: an installed one is renewed with the kernel it was built from.
+# The --product kernel above trusts the release key only (all signing tools read OSUM_MODULE_SEED).
+export OSUM_MODULE_SEED=${OSUM_MODULE_SEED:-$(python3 tools/module/signkey.py seed release)}
 DRIVERS=${FEED_DRIVERS:-$T/drivers}
 if [ -z "${FEED_DRIVERS:-}" ]; then
     "${HEAVY:-/root/jarvis/bin/heavy}" bash compat/linuxkpi/syspkgs.sh "$DRIVERS" > "$T/drivers.log" 2>&1 || { tail -20 "$T/drivers.log"; exit 1; }

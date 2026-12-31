@@ -7,6 +7,10 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
   A popup rises through `WS_TRANSIENT` (`wd_popup.raise_window`); keys it borrows go to the toplevel surface.
 - `wd_paint`, `wd_subpaint` – client pixels into windows. An ARGB popup or drag icon is a per-pixel-alpha window (the
   window server blends it with whatever is behind); only surfaces of one tree are composed here. Gate: `waylandpopup`.
+- `wd_alphablit` – a child surface into its window: opaque pixels as rectangles, only pixels with alpha one by one (Firefox:
+  the rounded corners). Gate: `wayzerocopy`, phase `rounded`.
+- `wd_compose` – the one compose per round of the event loop, after the clients got their answers. Nothing else in wayd
+  composes or damages a whole window.
 - `wd_deco` – who draws the title bar, from the protocol only (no app list): `zxdg_toplevel_decoration_v1.set_mode`,
   `org_kde_kwin_server_decoration.request_mode`, and client side when a window negotiates neither. Applied at commit.
 - `wd_toplevel` – xdg_toplevel requests on the window: move, resize, maximize, minimize (WM_STATE `WS_GRAB`, ...).

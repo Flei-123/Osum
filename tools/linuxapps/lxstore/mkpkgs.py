@@ -24,6 +24,7 @@ EXCLUDED = {"apk-tools", "alpine-keys", "alpine-baselayout", "alpine-baselayout-
 SKIP_PREFIXES = ("var/cache", "var/lib", "lib/apk", "etc/apk", "usr/include", "usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/locale")
 REGISTRY = os.path.join(ROOT, "tools", "linuxapps", "store-apps.tsv")
 ICON_REGISTRY = os.path.join(ROOT, "tools", "svg", "apps.tsv")
+EXTRA_HOOKS = os.path.join(ROOT, "tools", "linuxapps", "store-extra")
 APP_COLUMNS = ("name", "title", "summary", "category", "icon", "keys", "command", "env")
 DEB_COLUMNS = APP_COLUMNS + ("source",)
 
@@ -83,6 +84,15 @@ def files_of(packages, names, root):
             if not path.startswith(SKIP_PREFIXES) and (os.path.islink(full) or os.path.isfile(full)):
                 out.add(path)
     return sorted(out)
+
+
+def extra_files(name, root, hooks=EXTRA_HOOKS):
+    """Files a package needs beyond its apk closure: an optional hook <name>.sh creates them and lists them."""
+    hook = os.path.join(hooks, name + ".sh")
+    if not os.path.isfile(hook):
+        return []
+    listing = subprocess.run(["bash", hook, root], check=True, stdout=subprocess.PIPE, text=True).stdout
+    return [line for line in listing.splitlines() if line]
 
 
 def make_tar(root, files, tar_path):
@@ -194,7 +204,8 @@ def main():
         counts = {RUNTIME: build_package(runtime, RUNTIME_CONFIG, [], runtime_tar, args, work, args.out)}
         for app in apps:
             tar_path = os.path.join(work, app["name"] + ".tar")
-            make_tar(args.root, files_of(packages, own[app["name"]], args.root), tar_path)
+            files = files_of(packages, own[app["name"]], args.root) + extra_files(app["name"], args.root)
+            make_tar(args.root, sorted(set(files)), tar_path)
             counts[app["name"]] = build_package(dict(app, version=args.version), app_config(app), [RUNTIME], tar_path, args, work, args.out)
         if args.key:
             sign(args.out, args.key)

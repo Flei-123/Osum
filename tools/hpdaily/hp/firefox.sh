@@ -1,4 +1,3 @@
-FX_LOG=/var/log/xfx.log
 FX_POLL_S=2
 
 fx_status() {
@@ -51,10 +50,11 @@ fx_stop_if_running() {
     done
 }
 
+# The session's wayd may already be running (shared by all Linux apps), so look for the process, not for a log line.
 fx_wait_ready() {
-    local mark=$1 limit=${2:-60} waited=0
+    local limit=${1:-60} waited=0
     while [ "$waited" -lt "$limit" ]; do
-        if [ "$($BB tail -c +$(( mark + 1 )) "$FX_LOG" 2>/dev/null | $BB grep -c 'wayd: ready on')" -gt 0 ]; then
+        if [ -n "$($BB pgrep -o wayd)" ]; then
             echo "$waited"
             return 0
         fi
@@ -85,9 +85,8 @@ fx_load() {
     local label=$1 url=$2 deadline=${3:-120}
     phase "ff_$label"
     echo "$url" > /etc/xfx.url
-    local mark rx0 t0 ready_s
+    local rx0 t0 ready_s
     fx_stop_if_running
-    mark=$($BB wc -c < "$FX_LOG" 2>/dev/null | $BB awk '{ print $1 + 0 }')
     rx0=$(rx_total)
     t0=$(up_cs)
     ( /bin/xfx start > "$OUT/xfx_start_$label.log" 2>&1 < /dev/null & )
@@ -97,7 +96,7 @@ fx_load() {
         kv "ff_${label}_state" no_session
         return 0
     fi
-    ready_s=$(fx_wait_ready "$mark" 60)
+    ready_s=$(fx_wait_ready 60)
     kv "ff_${label}_url" "$url"
     kv "ff_${label}_wayd_ready_s" "$ready_s"
     local root
