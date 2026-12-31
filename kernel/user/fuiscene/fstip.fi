@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Tooltips: which control the pointer rests on, when the card appears and how it is painted inside its window.
+
+import fuiscene.fsax
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiapp
+import uikit.uitext
+import libc.text
+import fui.navnum
+import fui.theme
+
+export { tip, tip_hide, tip_move, tip_tick, tip_pending, tip_text, tip_w, tip_x, tip_y, tip_keep_inside, tip_goes_out, tip_paint }
+
+const TIP_MAX: u64 = 40
+
+static mut tip_cur: u64 = 0
+
+static mut tip_t0: u64 = 0
+
+static mut tip_on: bool = false
+
+static mut tip_px: u64 = 0
+
+static mut tip_py: u64 = 0
+
+static mut tip_inside: bool = false
+
+// The window whose control armed the tooltip: the state is one per program, the pointer is in one window only.
+static mut tip_win: u64 = 0
+
+fn tip(key: u64, text: u64) {
+    fsax.ax_action(key, text)
+    var k: u64 = 0
+    while k < fsbase.tip_n {
+        if fsbase.tip_keys[(k) as usize] == key {
+            fsbase.tip_txts[(k) as usize] = text
+            return
+        }
+        k = k + 1
+    }
+    if fsbase.tip_n < TIP_MAX {
+        fsbase.tip_keys[(fsbase.tip_n) as usize] = key
+        fsbase.tip_txts[(fsbase.tip_n) as usize] = text
+        fsbase.tip_n = fsbase.tip_n + 1
+    }
+}
+
+fn tip_find(key: u64) -> u64 {
+    var k: u64 = 0
+    while k < fsbase.tip_n {
+        if fsbase.tip_keys[(k) as usize] == key {
+            return fsbase.tip_txts[(k) as usize]
+        }
+        k = k + 1
+    }
+    return 0
+}
+
+fn tip_hide() {
+    if tip_win != fsbase.w_cur {
+        return
+    }
+    if tip_on {
+        tip_on = false
+        fscore.touch()
+    }
+    tip_cur = 0
+}
+
+fn tip_move(x: u64, y: u64) {
+    tip_px = x
+    tip_py = y
+    if tip_win != fsbase.w_cur {
+        tip_win = fsbase.w_cur
+        tip_cur = 0
+        tip_on = false
+    }
+    let k: u64 = fscore.key_at(x, y)
+    if k != tip_cur {
+        tip_cur = k
+        tip_t0 = fuiapp.now_ms()
+        if tip_on {
+            tip_on = false
+            fscore.touch()
+        }
+    }
+}
+
+fn tip_tick() {
+    if tip_cur == 0 || tip_on || tip_win != fsbase.w_cur || fsbase.S.s_paints == 0 || fsbase.S.s_pop_open || fsbase.S.s_dlg_open {
+        return
+    }
+    if fuiapp.now_ms() >= tip_t0 + 450 && tip_find(tip_cur) != 0 {
+        tip_on = true
+        fscore.touch()
+    }
+}
+
+// An armed tooltip appears by time alone, so its window has to be pumped without any event.
+fn tip_pending(win: u64) -> bool {
+    return tip_win == win && tip_cur != 0 && !tip_on && tip_find(tip_cur) != 0
+}
+
+// The tooltip card of the control under the resting pointer, in window coordinates. It may reach past the window:
+// then `fstipout` shows it in its own window.
+fn tip_text() -> u64 {
+    if !tip_on || tip_win != fsbase.w_cur {
+        return 0
+    }
+    return tip_find(tip_cur)
+}
+
+fn tip_px_size() -> u64 {
+    return fscore.sp(13)
+}
+
+fn tip_w() -> u64 {
+    let txt: u64 = tip_text()
+    return uitext.text_w(uitext.F_UI, tip_px_size(), txt, text.length(txt)) + fscore.sp(20)
+}
+
+fn tip_h() -> u64 {
+    return fscore.sp(28)
+}
+
+fn tip_x() -> u64 {
+    return tip_px + fscore.sp(12)
+}
+
+fn tip_y() -> u64 {
+    return tip_py + fscore.sp(22)
+}
+
+fn tip_fits() -> bool {
+    return tip_x() + tip_w() <= fuiapp.width() && tip_y() + tip_h() <= fuiapp.height()
+}
+
+// true = no tooltip window to be had: keep the card inside the program window.
+fn tip_keep_inside() {
+    tip_inside = true
+}
+
+fn tip_goes_out() -> bool {
+    return tip_text() != 0 && !tip_inside && !tip_fits()
+}
+
+fn tip_paint() {
+    let txt: u64 = tip_text()
+    if txt == 0 || tip_goes_out() {
+        return
+    }
+    let w: u64 = tip_w()
+    let h: u64 = tip_h()
+    var x: u64 = tip_x()
+    var y: u64 = tip_y()
+    if x + w > fuiapp.width() {
+        x = 0
+        if fuiapp.width() > w {
+            x = fuiapp.width() - w
+        }
+    }
+    if y + h > fuiapp.height() {
+        y = 0
+        if tip_py > h + fscore.sp(6) {
+            y = tip_py - h - fscore.sp(6)
+        }
+    }
+    fuiapp.panel(x, y, w, h)
+    let t: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
+    fscore.two_text(x + fscore.sp(10), navnum.mid_base(y, h, tip_px_size()), w - fscore.sp(14), txt, tip_px_size(),
+        false, (*t).text | 4278190080 as u32)
+}
