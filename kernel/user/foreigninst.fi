@@ -9,7 +9,10 @@ import std.rt
 import std.fs
 import ulib
 import xfxio
-import dialog
+import libc.octets
+import services.svcosum
+import services.svcrules
+import services.dlgproto
 import foreigntext
 import userdata.udpath
 import foreignpkg.judge
@@ -44,19 +47,36 @@ fn append_number(out: *mut rt.Buf, value: u64) {
     rt.buf_push(out, 48 as u8 + (value % 10) as u8)
 }
 
-fn show_line(kind: u64, severity: u64, title: str, text: str) -> u64 {
+// The session's dialog service, not the kernel's trusted dialog: that one answers root only.
+fn show(confirm: bool, title: str, text: str) -> bool {
     var t: rt.Buf = rt.buf_new()
     var b: rt.Buf = rt.buf_new()
     append(&t, title)
     rt.buf_push(&t, 0 as u8)
     append(&b, text)
     rt.buf_push(&b, 0 as u8)
-    return dialog.show(kind, severity, rt.buf_ptr(&t), rt.buf_ptr(&b), 0)
+    var answer: [u8; 8] = [0 as u8; 8]
+    let out: u64 = (&answer[0 as usize]) as u64
+    var status: u64 = 0
+    if confirm {
+        status = svcosum.confirm(rt.buf_ptr(&t), rt.buf_ptr(&b), out)
+    } else {
+        status = svcosum.message(0, rt.buf_ptr(&t), rt.buf_ptr(&b), 0, out)
+    }
+    return status == svcrules.OK && octets.le32(out) == dlgproto.ANSWER_OK
+}
+
+fn note(title: str, text: str) {
+    let _seen: bool = show(false, title, text)
 }
 
 fn fail(text: str) -> u64 {
-    show_line(dialog.KIND_MESSAGE, dialog.SEV_ERROR, foreigntext.title(), text)
+    note(foreigntext.title(), text)
     return EXIT_FAILED
+}
+
+fn asked(text: str) -> bool {
+    return show(true, foreigntext.title(), text)
 }
 
 fn confirmed(p: *mut package.Package, path: str) -> bool {
@@ -77,7 +97,7 @@ fn confirmed(p: *mut package.Package, path: str) -> bool {
         append_number(&b, ((*p).bytes + MIB - 1) / MIB)
         append(&b, foreigntext.question())
         let text: str = str { p: rt.ptr_of(rt.buf_ptr(&b)), n: rt.buf_len(&b) }
-        return show_line(dialog.KIND_CONFIRM, dialog.SEV_WARNING, foreigntext.title(), text) == dialog.ANSWER_YES
+        return asked(text)
     }
 }
 
@@ -108,10 +128,6 @@ fn note_fs(ok: *mut bool) -> bool {
     return false
 }
 
-fn asked(text: str) -> bool {
-    return show_line(dialog.KIND_CONFIRM, dialog.SEV_WARNING, foreigntext.title(), text) == dialog.ANSWER_YES
-}
-
 fn base_text() -> str {
     return text_of((&base_dir[0 as usize]) as u64)
 }
@@ -120,7 +136,7 @@ fn uninstall(name: str) -> u64 {
     if userdir.remove_installed(base_text(), name) != userdir.DONE {
         return fail(foreigntext.not_removed())
     }
-    show_line(dialog.KIND_MESSAGE, dialog.SEV_INFO, foreigntext.removed(), name)
+    note(foreigntext.removed(), name)
     return EXIT_OK
 }
 
@@ -136,7 +152,7 @@ fn report_installed(name: str) {
         append(&b, foreigntext.runtime_missing())
     }
     let text: str = str { p: rt.ptr_of(rt.buf_ptr(&b)), n: rt.buf_len(&b) }
-    show_line(dialog.KIND_MESSAGE, dialog.SEV_INFO, foreigntext.installed(), text)
+    note(foreigntext.installed(), text)
 }
 
 fn install_result(result: u32, name: str) -> u64 {
@@ -185,6 +201,8 @@ fn remove(name: str) -> u64 {
 }
 
 fn u_start(args: u64) -> u64 {
+    var app: [u8; 12] = "foreigninst\0"
+    let _bound: u64 = svcosum.set_app((&app[0 as usize]) as u64, 11)
     var usage: [u8; 51] = "usage: foreigninst <file> | foreigninst remove <n>\0"
     var verb: [u8; 7] = "remove\0"
     let count: u64 = ulib.arg_count(args)

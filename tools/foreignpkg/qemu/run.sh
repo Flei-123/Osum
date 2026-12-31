@@ -10,7 +10,7 @@ ROOT=$(pwd)
 . tools/lib/firnenv.sh
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-OUT=${FOREIGNPKG_OUT:-$T/out}; mkdir -p "$OUT"
+OUT=${FOREIGNPKG_OUT:-$T/out}; mkdir -p "$OUT"; rm -f "$OUT"/*.ppm "$OUT"/*.png "$OUT"/serial.txt
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
