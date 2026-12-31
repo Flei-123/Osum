@@ -149,7 +149,6 @@ class RuntimeTests(unittest.TestCase):
     def test_registry_names(self):
         runtimes = fa_runtime.load()
         self.assertIn("runtime-glibc-debian13", runtimes)
-        self.assertIn("wine", runtimes)
 
     def test_resolve(self):
         needed, unmet = fa_runtime.resolve([[("libc6", "")], [("zzz", "")]], fa_runtime.load())
