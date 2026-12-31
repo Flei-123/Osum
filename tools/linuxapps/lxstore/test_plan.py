@@ -59,7 +59,9 @@ def main():
         raise AssertionError("a missing extra apk was accepted")
     except SystemExit as error:
         assert "absent" in str(error), error
-    print("7 checks")
+    shared, own = mkpkgs.plan({"musl": {"deps": [], "provides": []}, "solo": {"deps": ["musl"], "provides": []}}, [{"name": "solo"}])
+    assert shared == ["musl"] and own["solo"] == ["solo"], (shared, own)
+    print("8 checks")
 
 
 main()

@@ -22,6 +22,8 @@ RUNTIME_CONFIG = "kind=runtime\nproc=linuxrt\ncheck=/lib/ld-musl-x86_64.so.1\n"
 BIN_DIR = "/usr/bin"
 PROC_NAME_MAX = 8
 EXCLUDED = {"apk-tools", "alpine-keys", "alpine-baselayout", "alpine-baselayout-data", "scanelf", "ssl_client", "busybox", "busybox-binsh", "busybox-suid"}
+# The runtime is checked for the C library, so it has to hold it even when only one app is built.
+RUNTIME_BASE = {"musl"}
 SKIP_PREFIXES = ("var/cache", "var/lib", "lib/apk", "etc/apk", "usr/include", "usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/locale")
 REGISTRY = os.path.join(ROOT, "tools", "linuxapps", "store-apps.tsv")
 ICON_REGISTRY = os.path.join(ROOT, "tools", "svg", "apps.tsv")
@@ -91,7 +93,7 @@ def plan(packages, apps, hooks=EXTRA_HOOKS):
     for name, members in closures.items():
         for member in members:
             users.setdefault(member, set()).add(name)
-    shared = sorted(p for p, who in users.items() if len(who) > 1)
+    shared = sorted(p for p, who in users.items() if len(who) > 1 or p in RUNTIME_BASE)
     own = {name: [p for p in members if p not in shared] for name, members in closures.items()}
     return shared, own
 

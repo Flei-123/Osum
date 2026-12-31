@@ -32,11 +32,12 @@ ok "Wine package and signed feed"
 
 echo "== 3. guest =="
 TESTS=$WD/root/usr/share/wine
+# busybox is part of the system image (tools/usbimg, BBSH), not of the package; winerun is a script for it.
 # No window manager: with one, the store's confirmation is a dialog that `act confirm` cannot answer. Windows are
 # covered by ../../wine-gate.sh and tools/wayland/fit.sh.
 gate_boot tools/linuxapps/lxstore/gate/wine-guest.sh "" "" \
     /users/tester/hello.exe="$TESTS/hello.exe" /users/tester/hello.msi="$TESTS/hello.msi" \
-    /t/wait.sh=tools/linuxapps/lxstore/gate/wine-wait.sh
+    /t/wait.sh=tools/linuxapps/lxstore/gate/wine-wait.sh /bin/busybox="$WD/root/bin/busybox"
 
 echo "== 4. verdict =="
 grep -qa '^==FINISHED==' "$T/guest.clean" && ok "the guest finished" || bad "the guest did not finish"
