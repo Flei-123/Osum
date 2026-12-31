@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/life.fi -- making contexts and taking them apart.
+import std.rt
+import vulkan.vkimage
+import vulkan.vkrender
+import vulkan.vkstate
+import gles.attach
+import gles.buffer
+import gles.context
+import gles.feedback
+import gles.formats
+import gles.framebuffer
+import gles.gl
+import gles.object
+import gles.picture
+import gles.program
+import gles.query
+import gles.shader
+import gles.state
+import gles.stream
+import gles.sync
+import gles.table
+import gles.target
+import gles.teximage
+import gles.texparam
+import gles.texture
+import gles.vertexarray
+
+export { context_new, context_free }
+
+// ---- shared objects
+
+fn each(t: *mut table.Table, drop: fn(u64)) {
+    var i: usize = 0
+    while i < table.count(t) {
+        let x: u64 = table.at(t, i)
+        if x != 0 { drop(x) }
+        i = i + 1
+    }
+    table.table_free(t)
+}
+
+fn drop_buffer(x: u64) { buffer.let_go(x as *mut object.Buffer) }
+fn drop_texture(x: u64) { texture.let_go(x as *mut object.Texture) }
+fn drop_sampler(x: u64) { texparam.let_go_sampler(x as *mut object.Sampler) }
+fn drop_renderbuffer(x: u64) { attach.let_go_renderbuffer(x as *mut object.Renderbuffer) }
+fn drop_feedback(x: u64) { feedback.let_go(x as *mut object.Feedback) }
+fn drop_query(x: u64) { query.let_go(x as *mut object.Query) }
+fn drop_framebuffer(x: u64) { framebuffer.let_go(x as *mut object.Framebuffer) }
+fn drop_vertex_array(x: u64) { vertexarray.let_go(x as *mut object.VertexArray) }
+
+const SHADER_BIT: u64 = 1 // see shader.fi
+
+fn drop_programs(c: *mut context.Context, t: *mut table.Table) {
+    var i: usize = 0
+    while i < table.count(t) {
+        let x: u64 = table.at(t, i)
+        i = i + 1
+        if x == 0 { continue }
+        if x & SHADER_BIT != 0 { shader.delete_shader(c, (*((x - SHADER_BIT) as *mut object.Shader)).name) } else { program.delete_program(c, (*(x as *mut object.Program)).name) }
+    }
+    table.table_free(t)
+}
+
+fn drop_share(c: *mut context.Context) {
+    let s: *mut context.Share = (*c).share
+    (*s).refs = (*s).refs - 1
+    if (*s).refs != 0 { return }
+    drop_programs(c, &(*s).programs)
+    each(&(*s).buffers, drop_buffer)
+    each(&(*s).textures, drop_texture)
+    each(&(*s).samplers, drop_sampler)
+    each(&(*s).renderbuffers, drop_renderbuffer)
+    context.share_free(s)
+}
+
+// ---- textures every context has
+
+// one black texel on every side, for shaders whose own texture is not complete
+fn blank_new(c: *mut context.Context, k: usize) -> *mut object.Texture {
+    let t: *mut object.Texture = texture.texture_new(0)
+    if t as u64 == 0 { return t }
+    (*t).kind = texture.kind_at(k)
+    (*t).look = object.look_new(gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE, gl.LEQUAL)
+    let texel: stream.Place = stream.take(&(*c).stream, 64, 64)
+    if texel.at == 0 { return t }
+    rt.st32(texel.at, 0, 0xFF000000)
+    var face: u32 = 0
+    while face < texture.faces_of(t) {
+        if teximage.define(c, t, face, 0, formats.sized(gl.RGBA8, gl.UNSIGNED_BYTE), 1, 1, 1) {
+            var to: picture.Place = picture.Place { level: 0, slice: face, x: 0, y: 0, w: 1, h: 1 }
+            picture.put((*object.level_of(t, face, 0)).picture, vkimage.COLOR, &to, texel.buffer, texel.offset, 64)
+        }
+        face = face + 1
+    }
+    return t
+}
+
+fn plain_textures(c: *mut context.Context) {
+    var k: usize = 0
+    while k < context.KINDS {
+        (*c).nothing[k] = texture.texture_new(0)
+        if (*c).nothing[k] as u64 != 0 { (*(*c).nothing[k]).kind = texture.kind_at(k) }
+        (*c).blank[k] = blank_new(c, k)
+        k = k + 1
+    }
+}
+
+// ---- contexts
+
+fn is_whole(c: *mut context.Context) -> bool {
+    return (*c).share as u64 != 0 && (*c).state as u64 != 0 && (*c).plain_array as u64 != 0 && (*c).window as u64 != 0 && (*c).plain_feedback as u64 != 0
+}
+
+fn plain_values(c: *mut context.Context) {
+    var k: usize = 0
+    while k < object.ATTRIBUTES {
+        (*c).value[k] = [0, 0, 0, 0x3F800000]
+        (*c).value_kind[k] = gl.FLOAT
+        k = k + 1
+    }
+}
+
+// other: a context to share objects with, or 0. Returns 0 when there is no memory
+fn context_new(version: u32, other: *mut context.Context) -> *mut context.Context {
+    let c: *mut context.Context = context.context_new()
+    if c as u64 == 0 { return c }
+    (*c).version = version
+    if other as u64 != 0 {
+        (*c).share = (*other).share
+        (*(*c).share).refs = (*(*c).share).refs + 1
+    } else { (*c).share = context.share_new() }
+    (*c).state = vkrender.rs_new() as *mut vkrender.State
+    (*c).stream = stream.stream_new()
+    (*c).vertex_arrays = table.table_new()
+    (*c).framebuffers = table.table_new()
+    (*c).queries = table.table_new()
+    (*c).feedbacks = table.table_new()
+    (*c).plain_array = vertexarray.array_new(0)
+    (*c).window = framebuffer.framebuffer_new(0)
+    (*c).plain_feedback = object.feedback_new()
+    if !is_whole(c) { return 0 as *mut context.Context }
+    (*c).vertex_array = (*c).plain_array
+    (*c).drawing = (*c).window
+    (*c).reading = (*c).window
+    (*c).feedback = (*c).plain_feedback
+    (*c).fixed = vkstate.fixed_new()
+    (*(*c).state).own = &(*c).fixed
+    state.plain(c)
+    plain_values(c)
+    plain_textures(c)
+    (*c).dirty = context.EVERYTHING
+    return c
+}
+
+fn unbind_all(c: *mut context.Context) {
+    program.use_program(c, 0)
+    var k: usize = 0
+    while k < context.UNITS {
+        var i: usize = 0
+        while i < context.KINDS {
+            texture.let_go((*c).unit[k].bound[i])
+            i = i + 1
+        }
+        texparam.let_go_sampler((*c).unit[k].sampler)
+        k = k + 1
+    }
+    let buffers: [*mut object.Buffer; 7] = [(*c).array_buffer, (*c).copy_read, (*c).copy_write, (*c).pack_buffer, (*c).unpack_buffer, (*c).uniform_buffer, (*c).capture_buffer]
+    k = 0
+    while k < 7 {
+        buffer.let_go(buffers[k])
+        k = k + 1
+    }
+    k = 0
+    while k < context.SPANS {
+        buffer.let_go((*c).uniform_span[k].buffer)
+        k = k + 1
+    }
+}
+
+fn context_free(c: *mut context.Context) {
+    (*c).captures = false
+    target.leave(c)
+    sync.finish(c)
+    unbind_all(c)
+    each(&(*c).vertex_arrays, drop_vertex_array)
+    each(&(*c).framebuffers, drop_framebuffer)
+    each(&(*c).queries, drop_query)
+    each(&(*c).feedbacks, drop_feedback)
+    vertexarray.let_go((*c).plain_array)
+    framebuffer.let_go((*c).window)
+    feedback.let_go((*c).plain_feedback)
+    var k: usize = 0
+    while k < context.KINDS {
+        texture.let_go((*c).nothing[k])
+        texture.let_go((*c).blank[k])
+        k = k + 1
+    }
+    drop_share(c)
+    stream.stream_free(&(*c).stream)
+    vkrender.rs_free((*c).state as u64)
+    context.context_free(c)
+}

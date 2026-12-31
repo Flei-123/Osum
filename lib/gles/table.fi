@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/table.fi -- names of OpenGL objects -> objects. Applications may choose a name themselves, so any number is possible.
+import std.vec
+
+export { Table, table_new, table_free, get, is_taken, put, fresh, remove, count, at }
+
+const RESERVED: u64 = 1 // given out, but nothing has been bound to it yet
+const NEAR: u32 = 65536
+
+struct Far { name: u32, object: u64 }
+
+struct Table {
+    near: Vec[u64], // by name
+    far: Vec[Far],
+    lowest: u32, // no name below is free
+}
+
+fn table_new() -> Table { return Table { near: Vec[u64].new(), far: Vec[Far].new(), lowest: 1 } }
+
+fn table_free(t: *mut Table) {
+    vec_free[u64](&(*t).near)
+    vec_free[Far](&(*t).far)
+}
+
+fn raw(t: *mut Table, name: u32) -> u64 {
+    if (name as usize) < (*t).near.len() { return (*t).near[name as usize] }
+    var i: usize = 0
+    while name >= NEAR && i < (*t).far.len() {
+        if (*t).far[i].name == name { return (*t).far[i].object }
+        i = i + 1
+    }
+    return 0
+}
+
+// 0 = there is no object
+fn get(t: *mut Table, name: u32) -> u64 {
+    let object: u64 = raw(t, name)
+    if object == RESERVED { return 0 }
+    return object
+}
+
+fn is_taken(t: *mut Table, name: u32) -> bool { return raw(t, name) != 0 }
+
+fn put_far(t: *mut Table, name: u32, object: u64) {
+    var i: usize = 0
+    while i < (*t).far.len() {
+        if (*t).far[i].name == name {
+            vec_elem_ptr[Far](&(*t).far, i).object = object
+            return
+        }
+        i = i + 1
+    }
+    (*t).far.push(Far { name: name, object: object })
+}
+
+fn put(t: *mut Table, name: u32, object: u64) {
+    if name >= NEAR {
+        put_far(t, name, object)
+        return
+    }
+    while (*t).near.len() <= name as usize { (*t).near.push(0) }
+    (*t).near[name as usize] = object
+}
+
+// the lowest name nobody has; it is taken from now on
+fn fresh(t: *mut Table) -> u32 {
+    while is_taken(t, (*t).lowest) { (*t).lowest = (*t).lowest + 1 }
+    let name: u32 = (*t).lowest
+    put(t, name, RESERVED)
+    return name
+}
+
+fn remove(t: *mut Table, name: u32) {
+    if !is_taken(t, name) { return }
+    put(t, name, 0)
+    if name < (*t).lowest { (*t).lowest = name }
+}
+
+// for walks over all objects
+fn count(t: *mut Table) -> usize { return (*t).near.len() + (*t).far.len() }
+
+fn at(t: *mut Table, i: usize) -> u64 {
+    var object: u64 = 0
+    if i < (*t).near.len() { object = (*t).near[i] } else { object = (*t).far[i - (*t).near.len()].object }
+    if object == RESERVED { return 0 }
+    return object
+}

@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/texture.fi -- texture objects: which one is bound, and what a shader sees of it. The levels may come one by one and in any size;
+// before a draw those that fit together are brought into one picture.
+import vulkan.vkimage
+import gles.context
+import gles.formats
+import gles.gl
+import gles.gpu
+import gles.object
+import gles.picture
+
+export { is_face, faces_of, index_of, kind_at, face_of, bound, hold, let_go, texture_new, changed, chain, size_at, slices_of, settle, home_new, is_volume }
+
+// place of a target in Unit.bound, KINDS = none
+fn index_of(target: u32) -> usize {
+    match target {
+        gl.TEXTURE_2D => { return 0 }
+        gl.TEXTURE_CUBE_MAP => { return 1 }
+        gl.TEXTURE_3D => { return 2 }
+        gl.TEXTURE_2D_ARRAY => { return 3 }
+        _ => { return context.KINDS }
+    }
+}
+
+fn kind_at(index: usize) -> u32 {
+    let kinds: [u32; 4] = [gl.TEXTURE_2D, gl.TEXTURE_CUBE_MAP, gl.TEXTURE_3D, gl.TEXTURE_2D_ARRAY]
+    return kinds[index]
+}
+
+// targets for the six faces of a cube -> the cube; faces: 0..5, 0 for everything else
+fn is_face(target: u32) -> bool { return target >= gl.TEXTURE_CUBE_MAP_POSITIVE_X && target <= gl.TEXTURE_CUBE_MAP_NEGATIVE_Z }
+
+fn face_of(target: u32) -> u32 {
+    if is_face(target) { return target - gl.TEXTURE_CUBE_MAP_POSITIVE_X }
+    return 0
+}
+
+// the texture of a target of glTexImage*; 0 = no such target
+fn bound(c: *mut context.Context, target: u32) -> *mut object.Texture {
+    var kind: u32 = target
+    if is_face(target) { kind = gl.TEXTURE_CUBE_MAP }
+    let k: usize = index_of(kind)
+    if k == context.KINDS { return 0 as *mut object.Texture }
+    let t: *mut object.Texture = (*c).unit[(*c).active as usize].bound[k]
+    if t as u64 != 0 { return t }
+    return (*c).nothing[k]
+}
+
+// ---- life
+
+fn texture_new(name: u32) -> *mut object.Texture {
+    let t: *mut object.Texture = object.texture_new()
+    if t as u64 == 0 { return t }
+    (*t).refs = 1
+    (*t).name = name
+    (*t).look = object.look_new(gl.NEAREST_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT, gl.LEQUAL)
+    (*t).max = 1000
+    (*t).swizzle = [gl.RED, gl.GREEN, gl.BLUE, gl.ALPHA]
+    (*t).number = 1
+    return t
+}
+
+fn hold(t: *mut object.Texture) -> *mut object.Texture {
+    if t as u64 != 0 { (*t).refs = (*t).refs + 1 }
+    return t
+}
+
+fn let_go(t: *mut object.Texture) {
+    if t as u64 == 0 { return }
+    (*t).refs = (*t).refs - 1
+    if (*t).refs != 0 { return }
+    var i: usize = 0
+    while i < object.FACES * object.LEVELS {
+        picture.let_go((*t).level[i].picture)
+        i = i + 1
+    }
+    gpu.bury_view((*t).view, gpu.now())
+    object.texture_free(t)
+}
+
+// levels or parameters are others now
+fn changed(c: *mut context.Context, t: *mut object.Texture) {
+    (*t).number = (*t).number + 1
+    context.touch(c, context.TEXTURES)
+}
+
+// ---- sizes
+
+fn size_at(size: u32, level: u32) -> u32 {
+    let s: u32 = size >> level
+    if s == 0 { return 1 }
+    return s
+}
+
+// levels down to one pixel
+fn chain(w: u32, h: u32, d: u32) -> u32 {
+    var most: u32 = w
+    if h > most { most = h }
+    if d > most { most = d }
+    var n: u32 = 1
+    while most > 1 {
+        most = most >> 1
+        n = n + 1
+    }
+    return n
+}
+
+fn is_volume(t: *mut object.Texture) -> bool { return (*t).kind == gl.TEXTURE_3D }
+
+fn slices_of(t: *mut object.Texture, d: u32) -> u32 {
+    if (*t).kind == gl.TEXTURE_CUBE_MAP { return 6 }
+    return d
+}
+
+fn faces_of(t: *mut object.Texture) -> u32 {
+    if (*t).kind == gl.TEXTURE_CUBE_MAP { return 6 }
+    return 1
+}
+
+fn depth_at(t: *mut object.Texture, d: u32, level: u32) -> u32 {
+    if is_volume(t) { return size_at(d, level) }
+    return d
+}
+
+// is a level what `first` says it has to be; steps: levels between them
+fn follows(t: *mut object.Texture, first: *mut object.Level, x: *mut object.Level, steps: u32) -> bool {
+    return (*x).picture as u64 != 0 && (*x).format == (*first).format && (*x).w == size_at((*first).w, steps) && (*x).h == size_at((*first).h, steps) && (*x).d == depth_at(t, (*first).d, steps)
+}
+
+fn all_follow(t: *mut object.Texture, base: u32, level: u32) -> bool {
+    let first: *mut object.Level = object.level_of(t, 0, base)
+    var face: u32 = 0
+    while face < faces_of(t) {
+        if !follows(t, first, object.level_of(t, face, level), level - base) { return false }
+        face = face + 1
+    }
+    return true
+}
+
+// ---- one picture for all levels
+
+// memory for level 0 of size w, h, d and those behind it
+fn home_new(t: *mut object.Texture, number: u32, w: u32, h: u32, d: u32, levels: u32) -> *mut object.Picture {
+    return picture.picture_new((*formats.at(number)).stored, w, h, slices_of(t, d), levels, is_volume(t), 1)
+}
+
+fn move_plane(from: *mut object.Level, to: *mut object.Picture, level: u32, first: u32, aspect: u32) {
+    var z: u32 = 0
+    while z < (*from).d {
+        var a: picture.Place = picture.Place { level: (*from).at, slice: first + z, x: 0, y: 0, w: (*from).w, h: (*from).h }
+        var b: picture.Place = picture.Place { level: level, slice: first + z, x: 0, y: 0, w: (*from).w, h: (*from).h }
+        picture.copy((*from).picture, &a, to, &b, aspect)
+        z = z + 1
+    }
+}
+
+fn move_level(x: *mut object.Level, to: *mut object.Picture, level: u32, face: u32) {
+    if (*x).picture == to { return }
+    let aspects: u32 = picture.aspects_of((*to).stored)
+    if aspects & (vkimage.COLOR | vkimage.DEPTH) != 0 { move_plane(x, to, level, face, aspects & (vkimage.COLOR | vkimage.DEPTH)) }
+    if aspects & vkimage.STENCIL != 0 { move_plane(x, to, level, face, vkimage.STENCIL) }
+    picture.let_go((*x).picture)
+    (*x).picture = picture.hold(to)
+    (*x).at = level
+}
+
+fn gather(t: *mut object.Texture, base: u32, last: u32) -> bool {
+    let first: *mut object.Level = object.level_of(t, 0, base)
+    var w: u32 = (*first).w << base
+    var h: u32 = (*first).h << base
+    var d: u32 = (*first).d
+    if is_volume(t) { d = d << base }
+    let home: *mut object.Picture = home_new(t, (*first).format, w, h, d, last + 1)
+    if home as u64 == 0 { return false }
+    var level: u32 = base
+    while level <= last {
+        var face: u32 = 0
+        while face < faces_of(t) {
+            move_level(object.level_of(t, face, level), home, level, face)
+            face = face + 1
+        }
+        level = level + 1
+    }
+    picture.let_go(home)
+    return true
+}
+
+fn is_together(t: *mut object.Texture, base: u32, last: u32) -> bool {
+    let first: *mut object.Level = object.level_of(t, 0, base)
+    var level: u32 = base
+    while level <= last {
+        var face: u32 = 0
+        while face < faces_of(t) {
+            let x: *mut object.Level = object.level_of(t, face, level)
+            if (*x).picture != (*first).picture || (*x).at != (*first).at + level - base { return false }
+            face = face + 1
+        }
+        level = level + 1
+    }
+    return true
+}
+
+// ---- what a shader sees
+
+fn view_kind(t: *mut object.Texture) -> u32 {
+    match (*t).kind {
+        gl.TEXTURE_CUBE_MAP => { return picture.KIND_CUBE }
+        gl.TEXTURE_3D => { return picture.KIND_3D }
+        gl.TEXTURE_2D_ARRAY => { return picture.KIND_ARRAY }
+        _ => { return picture.KIND_2D }
+    }
+}
+
+const ZERO: u32 = 1 // VkComponentSwizzle
+const ONE: u32 = 2
+
+fn swizzle_of(t: *mut object.Texture, number: u32) -> [u32; 4] {
+    let plain: [u32; 4] = formats.swizzle(formats.at(number))
+    var r: [u32; 4] = [ZERO; 4]
+    var k: usize = 0
+    while k < 4 {
+        let x: u32 = (*t).swizzle[k]
+        if x == gl.ONE { r[k] = ONE }
+        else if x != gl.ZERO { r[k] = plain[(x - gl.RED) as usize] }
+        k = k + 1
+    }
+    return r
+}
+
+fn aspect_seen(stored: u32) -> u32 {
+    let all: u32 = picture.aspects_of(stored)
+    if all & vkimage.DEPTH != 0 { return vkimage.DEPTH }
+    return all
+}
+
+fn base_of(t: *mut object.Texture) -> u32 {
+    var base: u32 = (*t).base
+    if (*t).fixed_levels != 0 && base >= (*t).fixed_levels { base = (*t).fixed_levels - 1 }
+    return base
+}
+
+fn last_of(t: *mut object.Texture, base: u32) -> u32 {
+    let first: *mut object.Level = object.level_of(t, 0, base)
+    var d: u32 = 1
+    if is_volume(t) { d = (*first).d }
+    var last: u32 = base + chain((*first).w, (*first).h, d) - 1
+    if (*t).fixed_levels != 0 && last >= (*t).fixed_levels { last = (*t).fixed_levels - 1 }
+    if (*t).max < last { last = (*t).max }
+    return last
+}
+
+fn examine(t: *mut object.Texture) {
+    (*t).is_complete = false
+    (*t).has_chain = false
+    let base: u32 = base_of(t)
+    if base >= object.LEVELS as u32 || (*object.level_of(t, 0, base)).picture as u64 == 0 { return }
+    let first: *mut object.Level = object.level_of(t, 0, base)
+    if !all_follow(t, base, base) || ((*t).kind == gl.TEXTURE_CUBE_MAP && (*first).w != (*first).h) { return }
+    var last: u32 = last_of(t, base)
+    if last < base || last >= object.LEVELS as u32 { return }
+    (*t).has_chain = true
+    var level: u32 = base + 1
+    while level <= last {
+        if !all_follow(t, base, level) { (*t).has_chain = false }
+        level = level + 1
+    }
+    if !(*t).has_chain { last = base }
+    if !is_together(t, base, last) && !gather(t, base, last) { return }
+    var order: [u32; 4] = swizzle_of(t, (*first).format)
+    (*t).view = picture.view_new((*first).picture, view_kind(t), aspect_seen((*(*first).picture).stored), &order, (*first).at, last - base + 1, 0, (*(*first).picture).slices)
+    (*t).is_complete = (*t).view != 0
+}
+
+// Brings view, is_complete and has_chain up to date.
+fn settle(t: *mut object.Texture) {
+    if (*t).view_number == (*t).number { return }
+    gpu.bury_view((*t).view, gpu.now())
+    (*t).view = 0
+    examine(t)
+    (*t).view_number = (*t).number
+}

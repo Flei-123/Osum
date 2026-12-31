@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/shape.fi -- types and constants as the module knows them.
+//
+// A type in a uniform block is not the one a variable has: its members have places, and there is no bool, only whole numbers.
+import std.vec
+import glsl.module
+import glsl.packing
+import glsl.types
+import glsl.unit
+import spirv.spv
+
+export { PLAIN, BY_COLUMNS, BY_ROWS, type_id, pointer, constant, int_constant, uint_constant, float_constant, bool_constant, stored, member_index, splat_constant, block_type, default_block, image_type }
+
+// how the matrices of a type lie
+const PLAIN: u32 = 0
+const BY_COLUMNS: u32 = 1
+const BY_ROWS: u32 = 2
+
+const K_TYPE: u32 = 1 // + form
+const K_IMAGE: u32 = 4
+const K_POINTER: u32 = 16 // + form, + 4 * class
+const K_NUMBER: u32 = 100 // + base
+const K_LIST: u32 = 110
+
+// the type that holds a value of this one in memory
+fn stored(ty: u32, form: u32) -> u32 {
+    if form != PLAIN && types.is_plain(ty) && types.base(ty) == types.BOOLS { return types.vector(types.UINTS, types.rows(ty)) }
+    return ty
+}
+
+fn make(u: *mut unit.Unit, op: u32, n: usize, a: u32, b: u32, c: u32) -> u32 {
+    var w: [u32; 3] = [a, b, c]
+    return module.new_type(&(*u).m, op, 0, n, &w)
+}
+
+// of the texture without its sampler
+fn image_type(u: *mut unit.Unit, sampler: u32) -> u32 {
+    // where the picture comes from makes no difference here, but two equal types must not be there twice
+    let ty: u32 = types.sampler(types.flavor(sampler) & (types.EXTERNAL - 1))
+    let key: u64 = module.scalar_key(K_TYPE + K_IMAGE, ty)
+    let there: u32 = module.known(&(*u).m, key)
+    if there != 0 { return there }
+    let id: u32 = image(u, ty)
+    module.keep(&(*u).m, key, id)
+    return id
+}
+
+fn image(u: *mut unit.Unit, ty: u32) -> u32 {
+    let f: u32 = types.flavor(ty)
+    let of: u32 = type_id(u, types.vector(types.sampled(ty), 1), PLAIN)
+    let id: u32 = module.fresh(&(*u).m)
+    let g: *mut Vec[u32] = &(*u).m.globals
+    let at: usize = module.start(g, spv.OP_TYPEIMAGE)
+    (*g).push(id)
+    (*g).push(of)
+    (*g).push(1 + types.dimension(ty)) // plane, volume, cube
+    (*g).push((f & types.SHADOW != 0) as u32)
+    (*g).push((f & types.ARRAYED != 0) as u32)
+    (*g).push(0)
+    (*g).push(1)
+    (*g).push(0)
+    module.finish(g, at)
+    return id
+}
+
+fn scalar(u: *mut unit.Unit, base: u32) -> u32 {
+    match base {
+        types.FLOATS => { return make(u, spv.OP_TYPEFLOAT, 1, 32, 0, 0) }
+        types.INTS => { return make(u, spv.OP_TYPEINT, 2, 32, 1, 0) }
+        types.UINTS => { return make(u, spv.OP_TYPEINT, 2, 32, 0, 0) }
+        types.BOOLS => { return make(u, spv.OP_TYPEBOOL, 0, 0, 0, 0) }
+        _ => { return module.VOID_ID }
+    }
+}
+
+// Number of a member among those that lie in memory; samplers lie elsewhere.
+fn member_index(u: *mut unit.Unit, ty: u32, member: u32, form: u32) -> u32 {
+    if form == PLAIN { return member }
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < member {
+        n = n + types.has_plain(&(*u).types, types.member_at(&(*u).types, ty, i).ty) as u32
+        i = i + 1
+    }
+    return n
+}
+
+fn of_member(m: types.Member, form: u32) -> u32 { if form == BY_COLUMNS && m.row_major { return BY_ROWS } return form }
+
+fn decorate_member(u: *mut unit.Unit, id: u32, index: u32, what: u32, x: u32, has_value: bool) {
+    let d: *mut Vec[u32] = &(*u).m.decorations
+    let at: usize = module.start(d, spv.OP_MEMBERDECORATE)
+    (*d).push(id)
+    (*d).push(index)
+    (*d).push(what)
+    if has_value { (*d).push(x) }
+    module.finish(d, at)
+}
+
+fn has_matrix(t: *mut types.Types, ty: u32) -> bool {
+    var of: u32 = ty
+    while types.is_array(of) { of = types.element(t, of) }
+    return types.is_matrix(of)
+}
+
+fn place_member(u: *mut unit.Unit, id: u32, k: u32, ty: u32, at: u32, form: u32) {
+    decorate_member(u, id, k, spv.DEC_OFFSET, at, true)
+    if !has_matrix(&(*u).types, ty) { return }
+    decorate_member(u, id, k, spv.DEC_MATRIXSTRIDE, packing.matrix_stride(), true)
+    if form == BY_ROWS { decorate_member(u, id, k, spv.DEC_ROWMAJOR, 0, false) } else { decorate_member(u, id, k, spv.DEC_COLMAJOR, 0, false) }
+}
+
+fn place_members(u: *mut unit.Unit, id: u32, ty: u32, form: u32) {
+    let t: *mut types.Types = &(*u).types
+    var i: u32 = 0
+    while i < types.struct_of(t, ty).count {
+        let m: types.Member = types.member_at(t, ty, i)
+        let k: u32 = member_index(u, ty, i, form)
+        if types.has_plain(t, m.ty) { place_member(u, id, k, m.ty, packing.member_offset(t, ty, i, form == BY_ROWS), of_member(m, form)) }
+        i = i + 1
+    }
+}
+
+fn structure(u: *mut unit.Unit, ty: u32, form: u32) -> u32 {
+    let t: *mut types.Types = &(*u).types
+    var members: Vec[u32] = Vec[u32].new()
+    var i: u32 = 0
+    while i < types.struct_of(t, ty).count {
+        let m: types.Member = types.member_at(t, ty, i)
+        if form == PLAIN || types.has_plain(t, m.ty) { members.push(type_id(u, m.ty, of_member(m, form))) }
+        i = i + 1
+    }
+    let id: u32 = module.fresh(&(*u).m)
+    let g: *mut Vec[u32] = &(*u).m.globals
+    let at: usize = module.start(g, spv.OP_TYPESTRUCT)
+    (*g).push(id)
+    var k: usize = 0
+    while k < members.len() {
+        (*g).push(members[k])
+        k = k + 1
+    }
+    module.finish(g, at)
+    vec_free[u32](&members)
+    if form != PLAIN { place_members(u, id, ty, form) }
+    return id
+}
+
+fn build(u: *mut unit.Unit, ty: u32, form: u32) -> u32 {
+    let t: *mut types.Types = &(*u).types
+    if types.is_struct(ty) { return structure(u, ty, form) }
+    if types.is_array(ty) {
+        let of: u32 = types.element(t, ty)
+        let id: u32 = make(u, spv.OP_TYPEARRAY, 2, type_id(u, of, form), uint_constant(u, types.length(t, ty)), 0)
+        if form != PLAIN && !types.is_sampler(of) { module.decorate_value(&(*u).m, id, spv.DEC_ARRAYSTRIDE, packing.stride(t, of, form == BY_ROWS)) }
+        return id
+    }
+    if types.is_sampler(ty) { return make(u, spv.OP_TYPESAMPLEDIMAGE, 1, image_type(u, ty), 0, 0) }
+    if types.is_matrix(ty) { return make(u, spv.OP_TYPEMATRIX, 2, type_id(u, types.column(ty), PLAIN), types.columns(ty), 0) }
+    if types.is_vector(ty) { return make(u, spv.OP_TYPEVECTOR, 2, type_id(u, types.component(ty), PLAIN), types.rows(ty), 0) }
+    return scalar(u, types.base(ty))
+}
+
+fn type_id(u: *mut unit.Unit, ty0: u32, form0: u32) -> u32 {
+    var ty: u32 = stored(ty0, form0)
+    if types.is_sampler(ty) { ty = types.sampler(types.flavor(ty) & (types.EXTERNAL - 1)) }
+    var form: u32 = form0
+    if !types.is_struct(ty) && !types.is_array(ty) { form = PLAIN }
+    let key: u64 = module.scalar_key(K_TYPE + form, ty)
+    let there: u32 = module.known(&(*u).m, key)
+    if there != 0 { return there }
+    let id: u32 = build(u, ty, form)
+    module.keep(&(*u).m, key, id)
+    return id
+}
+
+fn pointer(u: *mut unit.Unit, ty0: u32, class: u32, form0: u32) -> u32 {
+    var ty: u32 = stored(ty0, form0)
+    if types.is_sampler(ty) { ty = types.sampler(types.flavor(ty) & (types.EXTERNAL - 1)) }
+    var form: u32 = form0
+    if !types.is_struct(ty) && !types.is_array(ty) { form = PLAIN }
+    let key: u64 = module.scalar_key(K_POINTER + form + class * 4, ty)
+    let there: u32 = module.known(&(*u).m, key)
+    if there != 0 { return there }
+    let id: u32 = make(u, spv.OP_TYPEPOINTER, 2, class, type_id(u, ty, form), 0)
+    module.keep(&(*u).m, key, id)
+    return id
+}
+
+// Type of a uniform block's variable. Blocks in an array each have memory of their own, so that array has no stride.
+fn block_type(u: *mut unit.Unit, ty: u32) {
+    let t: *mut types.Types = &(*u).types
+    var block: u32 = ty
+    if types.is_array(ty) { block = types.element(t, ty) }
+    let id: u32 = type_id(u, block, BY_COLUMNS)
+    module.decorate(&(*u).m, id, spv.DEC_BLOCK)
+    if block == ty { return }
+    let list: u32 = make(u, spv.OP_TYPEARRAY, 2, id, uint_constant(u, types.length(t, ty)), 0)
+    module.keep(&(*u).m, module.scalar_key(K_TYPE + BY_COLUMNS, ty), list)
+}
+
+// the block with the uniforms outside of blocks, once all of them are known
+fn default_block(u: *mut unit.Unit) {
+    var ids: Vec[u32] = Vec[u32].new()
+    let list: *mut Vec[u32] = &(*u).default_members
+    var i: usize = 0
+    while i < (*list).len() {
+        ids.push(type_id(u, (*list)[i], BY_COLUMNS))
+        i = i + 2
+    }
+    let id: u32 = module.fresh(&(*u).m)
+    let g: *mut Vec[u32] = &(*u).m.globals
+    let at: usize = module.start(g, spv.OP_TYPESTRUCT)
+    (*g).push(id)
+    i = 0
+    while i < ids.len() {
+        (*g).push(ids[i])
+        i = i + 1
+    }
+    module.finish(g, at)
+    module.decorate(&(*u).m, id, spv.DEC_BLOCK)
+    i = 0
+    while i < ids.len() {
+        place_member(u, id, i as u32, (*list)[2 * i], (*list)[2 * i + 1], BY_COLUMNS)
+        i = i + 1
+    }
+    vec_free[u32](&ids)
+    module.variable_at(&(*u).m, (*u).default_block, make(u, spv.OP_TYPEPOINTER, 2, spv.SC_UNIFORM, id, 0), spv.SC_UNIFORM)
+}
+
+// ---- constants
+
+fn number(u: *mut unit.Unit, base: u32, bits: u32) -> u32 {
+    let key: u64 = module.scalar_key(K_NUMBER + base, bits)
+    let there: u32 = module.known(&(*u).m, key)
+    if there != 0 { return there }
+    var w: [u32; 3] = [bits, 0, 0]
+    let ty: u32 = type_id(u, types.vector(base, 1), PLAIN)
+    var id: u32 = 0
+    if base != types.BOOLS { id = module.new_type(&(*u).m, spv.OP_CONSTANT, ty, 1, &w) }
+    else if bits != 0 { id = module.new_type(&(*u).m, spv.OP_CONSTANTTRUE, ty, 0, &w) }
+    else { id = module.new_type(&(*u).m, spv.OP_CONSTANTFALSE, ty, 0, &w) }
+    module.keep(&(*u).m, key, id)
+    return id
+}
+
+fn int_constant(u: *mut unit.Unit, x: i32) -> u32 { return number(u, types.INTS, x as% u32) }
+fn uint_constant(u: *mut unit.Unit, x: u32) -> u32 { return number(u, types.UINTS, x) }
+fn float_constant(u: *mut unit.Unit, bits: u32) -> u32 { return number(u, types.FLOATS, bits) }
+fn bool_constant(u: *mut unit.Unit, x: bool) -> u32 { return number(u, types.BOOLS, x as u32) }
+
+fn list_constant(u: *mut unit.Unit, ty: u32, parts: *mut Vec[u32]) -> u32 {
+    var chain: u32 = module.chain_key(&(*u).m, 0, ty)
+    var i: usize = 0
+    while i < (*parts).len() {
+        chain = module.chain_key(&(*u).m, chain, (*parts)[i])
+        i = i + 1
+    }
+    let key: u64 = module.scalar_key(K_LIST, chain)
+    let there: u32 = module.known(&(*u).m, key)
+    if there != 0 { return there }
+    let type_of: u32 = type_id(u, ty, PLAIN)
+    let id: u32 = module.fresh(&(*u).m)
+    let g: *mut Vec[u32] = &(*u).m.globals
+    let at: usize = module.start(g, spv.OP_CONSTANTCOMPOSITE)
+    (*g).push(type_of)
+    (*g).push(id)
+    i = 0
+    while i < (*parts).len() {
+        (*g).push((*parts)[i])
+        i = i + 1
+    }
+    module.finish(g, at)
+    module.keep(&(*u).m, key, id)
+    return id
+}
+
+// at: place in the pool
+fn constant(u: *mut unit.Unit, ty: u32, at: usize) -> u32 {
+    if types.is_scalar(ty) { return number(u, types.base(ty), (*u).pool[at]) }
+    let t: *mut types.Types = &(*u).types
+    var parts: Vec[u32] = Vec[u32].new()
+    var from: usize = at
+    var n: u32 = types.columns(ty)
+    if types.is_array(ty) { n = types.length(t, ty) }
+    if types.is_struct(ty) { n = types.struct_of(t, ty).count }
+    if types.is_vector(ty) { n = types.rows(ty) }
+    var i: u32 = 0
+    while i < n {
+        var part: u32 = 0
+        if types.is_struct(ty) { part = types.member_at(t, ty, i).ty } else { part = types.step_into(t, ty) }
+        parts.push(constant(u, part, from))
+        from = from + types.scalars(t, part) as usize
+        i = i + 1
+    }
+    let id: u32 = list_constant(u, ty, &parts)
+    vec_free[u32](&parts)
+    return id
+}
+
+// a vector whose components are all the same constant
+fn splat_constant(u: *mut unit.Unit, ty: u32, id: u32) -> u32 {
+    if types.is_scalar(ty) { return id }
+    var parts: Vec[u32] = Vec[u32].new()
+    var i: u32 = 0
+    while i < types.rows(ty) {
+        parts.push(id)
+        i = i + 1
+    }
+    let r: u32 = list_constant(u, ty, &parts)
+    vec_free[u32](&parts)
+    return r
+}

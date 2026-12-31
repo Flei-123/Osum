@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/glsl/run.fi -- run <file.vert|file.frag> ...: translates each file with lib/glsl into <file>.spv; what is wrong with it goes to
+// the standard output. The exit code is 1 if one of them was refused.
+import std.io
+import std.rt
+import std.vec
+import accept
+import glsl.assemble
+import glsl.compile
+import glsl.link
+import glsl.unit
+import spirv.spv
+
+fn length(at: u64) -> usize {
+    var n: usize = 0
+    while rt.ld8(at, n) != 0 { n = n + 1 }
+    return n
+}
+
+// the letter behind the last dot
+fn stage_of(path: u64) -> u32 {
+    var stage: u32 = unit.VERTEX
+    var i: usize = 0
+    while i < length(path) {
+        if rt.ld8(path, i) as u32 == b'.' { if rt.ld8(path, i + 1) as u32 == b'f' { stage = unit.FRAGMENT } else { stage = unit.VERTEX } }
+        i = i + 1
+    }
+    return stage
+}
+
+// a place for everything that has none, as a program would give it
+fn place(u: *mut unit.Unit, link_words: *mut Vec[u32]) {
+    var location: u32 = 0
+    var binding: u32 = 1
+    if (*u).default_block != 0 {
+        link.decorate(link_words, (*u).default_block, spv.DEC_DESCRIPTORSET, 0)
+        link.decorate(link_words, (*u).default_block, spv.DEC_BINDING, 0)
+    }
+    var i: usize = 0
+    while i < (*u).ports.len() {
+        let p: unit.Port = (*u).ports[i]
+        if p.id != 0 && (p.kind == unit.P_INPUT || p.kind == unit.P_OUTPUT) {
+            link.decorate(link_words, p.id, spv.DEC_LOCATION, location)
+            location = location + link.slots(&(*u).types, p.ty)
+        }
+        if p.id != 0 && (p.kind == unit.P_SAMPLER || p.kind == unit.P_BLOCK) {
+            link.decorate(link_words, p.id, spv.DEC_DESCRIPTORSET, 0)
+            link.decorate(link_words, p.id, spv.DEC_BINDING, binding)
+            binding = binding + 1
+        }
+        i = i + 1
+    }
+}
+
+fn write(path: u64, u: *mut unit.Unit) -> bool {
+    var name: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&name, path, length(path))
+    rt.buf_push_bytes(&name, ".spv\0".p as u64, 5)
+    var words: Vec[u32] = Vec[u32].new()
+    var link_words: Vec[u32] = Vec[u32].new()
+    place(u, &link_words)
+    assemble.words(u, &link_words, &words)
+    let at: u64 = vec_elem_ptr[u32](&words, 0) as u64
+    let ok: bool = io.write_file(rt.buf_ptr(&name), at, words.len() * 4) && accept.accept(at, words.len(), (*u).stage)
+    vec_free[u32](&words)
+    vec_free[u32](&link_words)
+    rt.buf_free(&name)
+    return ok
+}
+
+fn translate(path: u64) -> bool {
+    var text: rt.Buf = rt.buf_new()
+    if !rt.read_file(path, &text) { return false }
+    var u: unit.Unit = unit.unit_new(stage_of(path))
+    compile.compile(&u, rt.buf_ptr(&text), rt.buf_len(&text))
+    var ok: bool = !unit.failed(&u)
+    if ok { ok = write(path, &u) } else {
+        rt.write_everything(1, path, length(path))
+        rt.write_everything(1, ": ".p as u64, 2)
+        rt.write_everything(1, rt.buf_ptr(&u.log.text), rt.buf_len(&u.log.text))
+    }
+    unit.unit_free(&u)
+    rt.buf_free(&text)
+    return ok
+}
+
+fn main(start: u64) -> i32 {
+    var bad: i32 = 0
+    var i: usize = 1
+    while i < rt.arg_count(start) {
+        if !translate(rt.arg_ptr(start, i)) { bad = 1 }
+        i = i + 1
+    }
+    return bad
+}

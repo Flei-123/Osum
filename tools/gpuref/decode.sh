@@ -8,5 +8,5 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 bash "$here/tool.sh" "$here/decode.c" "$W"
 for f in "$@"; do
     cp "$f" "$W/job"
-    bash "$here/run.sh" "$W" /work/tool /work/job > "$f.txt"
+    bash "$here/inside.sh" "$W" /work/tool /work/job > "$f.txt"
 done

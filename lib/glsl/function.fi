@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/function.fi -- declaring and defining functions.
+import std.vec
+import glsl.builtin
+import glsl.call
+import glsl.declare
+import glsl.library
+import glsl.module
+import glsl.names
+import glsl.refer
+import glsl.shape
+import glsl.statement
+import glsl.types
+import glsl.typing
+import glsl.unit
+import glsl.value
+import glsl.words
+import spirv.spv
+
+export { function, function_type, keep_initial }
+
+const K_FUNCTION: u32 = 130
+
+// What was written outside of functions gives variables their values; it runs in front of main().
+fn keep_initial(u: *mut unit.Unit) {
+    let m: *mut module.Module = &(*u).m
+    var i: usize = 0
+    while i < (*m).code.len() {
+        (*u).initial.push((*m).code[i])
+        i = i + 1
+    }
+    i = 0
+    while i < (*m).locals.len() {
+        (*u).initial_locals.push((*m).locals[i])
+        i = i + 1
+    }
+    vec_clear[u32](&(*m).code)
+    vec_clear[u32](&(*m).locals)
+}
+
+// ---- parameters
+
+fn direction(u: *mut unit.Unit, is_const: bool) -> u32 {
+    if unit.accept(u, words.IN) { return unit.D_IN }
+    if is_const { return unit.D_IN }
+    if unit.accept(u, words.OUT) { return unit.D_OUT }
+    if unit.accept(u, words.INOUT) { return unit.D_INOUT }
+    return unit.D_IN
+}
+
+fn parameter(u: *mut unit.Unit, symbols: *mut Vec[unit.Symbol]) {
+    let is_const: bool = unit.accept(u, words.CONST)
+    let way: u32 = direction(u, is_const)
+    let said: u32 = typing.precision(u)
+    if !typing.is_type(u) || unit.kind(u) == words.STRUCT { unit.fail(u, "a type is missing") }
+    var ty: u32 = typing.specifier(u)
+    if (*u).version >= 300 { ty = typing.brackets(u, ty, false) }
+    var name: u32 = 0
+    if unit.kind(u) == words.NAME {
+        name = unit.name(u)
+        ty = typing.brackets(u, ty, false)
+    }
+    let p: u32 = typing.check_precision(u, ty, said)
+    if ty == types.VOID || (way != unit.D_IN && types.has_opaque(&(*u).types, ty)) { unit.fail(u, "no parameter can be of this type") }
+    var s: unit.Symbol = unit.new_symbol(name, unit.V_LOCAL, ty)
+    s.class = spv.SC_FUNCTION
+    s.precision = p
+    if is_const { s.flags = unit.READ_ONLY }
+    (*symbols).push(s)
+    (*u).params.push(unit.Param { ty: ty, direction: way, precision: p, read_only: is_const })
+}
+
+fn parameters(u: *mut unit.Unit, symbols: *mut Vec[unit.Symbol]) {
+    unit.expect(u, b'(', "'(' is missing")
+    if unit.kind(u) == words.TYPE && unit.token(u).value == types.VOID && unit.ahead(u, 1) == b')' { unit.next(u) }
+    while unit.kind(u) != b')' && !unit.failed(u) {
+        parameter(u, symbols)
+        if !unit.accept(u, b',') { break }
+    }
+    unit.expect(u, b')', "')' is missing")
+}
+
+// ---- the function in the module
+
+// Samplers come as a pointer each, like the variables of a uniform. what: gets their types
+fn sampler_parameters(u: *mut unit.Unit, ty: u32, what: *mut Vec[u32]) {
+    var i: u32 = 0
+    while i < types.opaques(&(*u).types, ty) {
+        (*what).push(refer.sampler_pointer(u, ty, i))
+        i = i + 1
+    }
+}
+
+fn parameter_types(u: *mut unit.Unit, f: *mut unit.Function, what: *mut Vec[u32]) {
+    var i: u32 = 0
+    while i < (*f).count {
+        var p: unit.Param = (*u).params[((*f).first + i) as usize]
+        if types.has_opaque(&(*u).types, p.ty) { sampler_parameters(u, p.ty, what) }
+        else if call.by_reference(&p) { (*what).push(shape.pointer(u, p.ty, spv.SC_FUNCTION, shape.PLAIN)) }
+        else { (*what).push(shape.type_id(u, p.ty, shape.PLAIN)) }
+        i = i + 1
+    }
+}
+
+fn function_type(u: *mut unit.Unit, result: u32, what: *mut Vec[u32]) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    var chain: u32 = module.chain_key(m, 0, result)
+    var i: usize = 0
+    while i < (*what).len() {
+        chain = module.chain_key(m, chain, (*what)[i])
+        i = i + 1
+    }
+    let key: u64 = module.scalar_key(K_FUNCTION, chain)
+    if module.known(m, key) != 0 { return module.known(m, key) }
+    let id: u32 = module.fresh(m)
+    let at: usize = module.start(&(*m).globals, spv.OP_TYPEFUNCTION)
+    (*m).globals.push(id)
+    (*m).globals.push(result)
+    i = 0
+    while i < (*what).len() {
+        (*m).globals.push((*what)[i])
+        i = i + 1
+    }
+    module.finish(&(*m).globals, at)
+    module.keep(m, key, id)
+    return id
+}
+
+fn opaque_count(u: *mut unit.Unit, ty: u32) -> u32 { return types.opaques(&(*u).types, ty) }
+
+// head of the function; ids: one per parameter of the module, one after the other
+fn head(u: *mut unit.Unit, f: *mut unit.Function, what: *mut Vec[u32]) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    let result: u32 = shape.type_id(u, (*f).result, shape.PLAIN)
+    let ty: u32 = function_type(u, result, what)
+    let to: *mut Vec[u32] = &(*m).functions
+    let at: usize = module.start(to, spv.OP_FUNCTION)
+    (*to).push(result)
+    (*to).push((*f).id)
+    (*to).push(0)
+    (*to).push(ty)
+    module.finish(to, at)
+    let first: u32 = (*m).next
+    var i: usize = 0
+    while i < (*what).len() {
+        let p: usize = module.start(to, spv.OP_FUNCTIONPARAMETER)
+        (*to).push((*what)[i])
+        (*to).push(module.fresh(m))
+        module.finish(to, p)
+        i = i + 1
+    }
+    return first
+}
+
+// what a parameter is called inside; those that come as values may be written to, so they get a variable
+fn bind(u: *mut unit.Unit, f: *mut unit.Function, symbols: *mut Vec[unit.Symbol], first: u32) {
+    var id: u32 = first
+    var i: usize = 0
+    while i < (*symbols).len() {
+        var s: unit.Symbol = (*symbols)[i]
+        var p: unit.Param = (*u).params[(*f).first as usize + i]
+        if types.has_opaque(&(*u).types, s.ty) {
+            s.leaves = id
+            s.flags = unit.READ_ONLY
+            id = id + opaque_count(u, s.ty)
+        } else {
+            s.id = id
+            if !call.by_reference(&p) {
+                s.id = module.variable(&(*u).m, shape.pointer(u, s.ty, spv.SC_FUNCTION, shape.PLAIN), spv.SC_FUNCTION)
+                module.two(&(*u).m, spv.OP_STORE, s.id, id)
+            }
+            id = id + 1
+        }
+        if s.name != 0 {
+            declare.name_is_free(u, s.name)
+            unit.declare(u, s)
+        }
+        i = i + 1
+    }
+}
+
+fn append(to: *mut Vec[u32], from: *mut Vec[u32]) {
+    var i: usize = 0
+    while i < (*from).len() {
+        (*to).push((*from)[i])
+        i = i + 1
+    }
+    vec_clear[u32](from)
+}
+
+// the end of a function that does not return by itself
+fn finish(u: *mut unit.Unit, f: *mut unit.Function) {
+    let m: *mut module.Module = &(*u).m
+    if !(*m).dead {
+        if (*f).result == types.VOID { module.plain_args(m, spv.OP_RETURN, module.args(m)) }
+        else { module.one(m, spv.OP_RETURNVALUE, module.with_args(m, spv.OP_UNDEF, shape.type_id(u, (*f).result, shape.PLAIN), module.args(m))) }
+    }
+    let to: *mut Vec[u32] = &(*m).functions
+    let at: usize = module.start(to, spv.OP_LABEL)
+    (*to).push(module.fresh(m))
+    module.finish(to, at)
+    append(to, &(*m).locals)
+    append(to, &(*m).code)
+    let end: usize = module.start(to, spv.OP_FUNCTIONEND)
+    module.finish(to, end)
+    (*m).dead = false
+}
+
+fn body(u: *mut unit.Unit, k: u32, symbols: *mut Vec[unit.Symbol]) {
+    let f: *mut unit.Function = vec_elem_ptr[unit.Function](&(*u).functions, k as usize)
+    if (*f).defined { unit.fail_at(u, (*f).name, "is defined twice") }
+    (*f).defined = true
+    keep_initial(u)
+    (*u).function = k + 1
+    var what: Vec[u32] = Vec[u32].new()
+    parameter_types(u, f, &what)
+    let first: u32 = head(u, f, &what)
+    vec_free[u32](&what)
+    unit.open_scope(u)
+    bind(u, f, symbols, first)
+    unit.expect(u, b'{', "'{' is missing")
+    // since 3.00 parameters and body share one scope
+    if (*u).version < 300 { unit.open_scope(u) }
+    statement.list(u)
+    if (*u).version < 300 { unit.close_scope(u) }
+    unit.expect(u, b'}', "'}' is missing")
+    unit.close_scope(u)
+    finish(u, f)
+    (*u).function = 0
+}
+
+// ---- declaration
+
+fn check_name(u: *mut unit.Unit, n: u32) {
+    if names.starts_with(&(*u).names, n, "gl_") { unit.fail_at(u, n, "names with gl_ belong to the language") }
+    if library.find(u, n) != 0 && (*u).version >= 300 { unit.fail_at(u, n, "is a function of the language") }
+    let k: u32 = unit.find(u, n)
+    if k != 0 && (*unit.symbol(u, k)).kind != unit.V_FUNCTION { unit.fail_at(u, n, "is declared twice") }
+    if k == 0 { unit.declare(u, unit.new_symbol(n, unit.V_FUNCTION, 0)) }
+}
+
+// 1.00 allows other parameters for a name of the language, but not the same
+fn is_of_the_language(u: *mut unit.Unit, n: u32, symbols: *mut Vec[unit.Symbol]) -> bool {
+    let line: u32 = library.find(u, n)
+    if line == 0 { return false }
+    var list: Vec[value.Val] = Vec[value.Val].new()
+    var i: usize = 0
+    while i < (*symbols).len() {
+        list.push(value.result((*symbols)[i].ty, 0))
+        i = i + 1
+    }
+    let found: bool = builtin.has_form(line, &list)
+    vec_free[value.Val](&list)
+    return found
+}
+
+fn known_again(u: *mut unit.Unit, k: u32, result: u32, first: u32) {
+    let f: *mut unit.Function = vec_elem_ptr[unit.Function](&(*u).functions, k as usize)
+    if (*f).result != result { unit.fail_at(u, (*f).name, "was declared with another result") }
+    var i: u32 = 0
+    while i < (*f).count {
+        let old: unit.Param = (*u).params[((*f).first + i) as usize]
+        let new: unit.Param = (*u).params[(first + i) as usize]
+        if old.direction != new.direction || old.read_only != new.read_only { unit.fail_at(u, (*f).name, "was declared with other parameters") }
+        i = i + 1
+    }
+}
+
+// the result has been read, the name comes next
+fn function(u: *mut unit.Unit, result: u32, said: u32) {
+    let n: u32 = unit.name(u)
+    let p: u32 = typing.check_precision(u, result, said)
+    if types.has_opaque(&(*u).types, result) { unit.fail_at(u, n, "samplers cannot be a result") }
+    if (*u).version < 300 && types.has_array(&(*u).types, result) { unit.fail_at(u, n, "arrays cannot be a result") }
+    check_name(u, n)
+    var symbols: Vec[unit.Symbol] = Vec[unit.Symbol].new()
+    let first: u32 = (*u).params.len() as u32
+    parameters(u, &symbols)
+    if names.is(&(*u).names, n, "main") && (result != types.VOID || symbols.len() != 0) { unit.fail(u, "main takes nothing and gives nothing") }
+    if unit.failed(u) { return }
+    var k: u32 = call.find_exact(u, n, first, symbols.len() as u32)
+    if is_of_the_language(u, n, &symbols) { unit.fail_at(u, n, "is a function of the language") }
+    if k != 0 && (*u).version < 300 && unit.kind(u) == b';' { unit.fail_at(u, n, "is declared twice") }
+    if k != 0 { known_again(u, k - 1, result, first) } else {
+        let id: u32 = module.fresh(&(*u).m)
+        (*u).functions.push(unit.Function { name: n, result: result, precision: p, first: first, count: symbols.len() as u32, id: id, defined: false, called: false, line: unit.line(u) })
+        k = (*u).functions.len() as u32
+    }
+    if !unit.accept(u, b';') { body(u, k - 1, &symbols) }
+    vec_free[unit.Symbol](&symbols)
+}

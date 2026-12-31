@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * tools/vulkan/gl/bench.c -- frame times of OpenGL ES 3 scenes that look like what browsers and games do, without a window.
+ *   bench --pictures PREFIX       draws ten frames of every scene and keeps the last one in PREFIX.<scene>
+ *   bench --compare PREFIX PREFIX    exit 1 when two pictures differ by more than rounding
  *   bench [scene]    "GL renderer <name>", then per scene "GL bench <scene> <ms per frame>" and "GL sum <scene> <checksum of the picture>".
  * Loads the libraries itself, so one program measures every driver the environment selects. Called by ../hwgl.sh. */
 #include <dlfcn.h>
@@ -16,7 +18,7 @@
 enum { W = 1920, H = 1080, WARM = 5, LEAST_FRAMES = 10, MOST_FRAMES = 400 };
 static const double SECONDS = 1.0;
 
-typedef struct { const char *name; void (*make)(void); void (*frame)(int n); } Scene;
+typedef struct { const char *name; void (*make)(void); void (*frame)(int n); int only_picture; } Scene;
 
 static double now(void)
 {
@@ -99,13 +101,15 @@ static void screen(void)
 }
 
 #include "scenes.h"
+#include "pictures.h"
 
-static void checksum(const char *name)
+static void checksum(const char *name, const char *prefix)
 {
     uint32_t *p = malloc(W * H * 4), sum = 2166136261u;
     glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, p);
     for (int i = 0; i < W * H; i++) sum = (sum ^ p[i]) * 16777619u;
     printf("GL sum %s %08x\n", name, sum);
+    if (prefix) keep_picture(prefix, name, p);
     free(p);
 }
 
@@ -129,30 +133,57 @@ static double pace(const Scene *s, int first, int frames)
     return (now() - t) / frames;
 }
 
-static void measure(const Scene *s)
+static void begin(const Scene *s)
 {
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     s->make();
+}
+
+static void end(const Scene *s, const char *prefix)
+{
+    checksum(s->name, prefix);
+    if (glGetError()) printf("GL error in %s\n", s->name);
+    fflush(stdout);
+}
+
+static void draw_picture(const Scene *s, const char *prefix)
+{
+    begin(s);
+    pace(s, 0, PICTURE_FRAMES);
+    end(s, prefix);
+}
+
+static void measure(const Scene *s)
+{
+    begin(s);
     const double once = pace(s, 0, WARM);
     int frames = (int)(SECONDS / once);
     if (frames < LEAST_FRAMES) frames = LEAST_FRAMES;
     if (frames > MOST_FRAMES) frames = MOST_FRAMES;
     printf("GL bench %s %.3f\n", s->name, pace(s, WARM, frames) * 1000);
     s->frame(0);
-    checksum(s->name);
-    if (glGetError()) printf("GL error in %s\n", s->name);
-    fflush(stdout);
+    end(s, 0);
+}
+
+static int compare(const char *a, const char *b)
+{
+    int same = 1;
+    for (size_t i = 0; i < sizeof SCENES / sizeof SCENES[0]; i++) same &= compare_pictures(a, b, SCENES[i].name);
+    return !same;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--compare")) return compare(argv[2], argv[3]);
+    const char *prefix = argc == 3 && !strcmp(argv[1], "--pictures") ? argv[2] : 0;
     load_calls();
     open_context();
     printf("GL renderer %s | %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
     screen();
     for (size_t i = 0; i < sizeof SCENES / sizeof SCENES[0]; i++)
-        if (argc < 2 || !strcmp(argv[1], SCENES[i].name)) measure(&SCENES[i]);
+        if (prefix) draw_picture(&SCENES[i], prefix);
+        else if (!SCENES[i].only_picture && (argc < 2 || !strcmp(argv[1], SCENES[i].name))) measure(&SCENES[i]);
     puts("GL DONE");
     return 0;
 }

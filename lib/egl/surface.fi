@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/surface.fi -- surfaces: pictures that belong to no context and are the framebuffer 0 of the one that draws to them.
+import std.rt
+import egl.config
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+import gles.renderbuffer
+import gles.target
+
+export { Surface, surface_new, surface_free, connect }
+
+// refs: the application, and the context that draws to it
+struct Surface { refs: u32, config: u32, w: u32, h: u32, color: *mut object.Renderbuffer, depth: *mut object.Renderbuffer, is_largest: bool }
+
+fn part(name: u32, w: u32, h: u32, samples: u32) -> *mut object.Renderbuffer {
+    if name == 0 { return 0 as *mut object.Renderbuffer }
+    let r: *mut object.Renderbuffer = renderbuffer.renderbuffer_new(0)
+    var n: u32 = samples
+    if n == 0 { n = 1 }
+    if r as u64 != 0 && renderbuffer.define(r, formats.sized(name, gl.UNSIGNED_BYTE), w, h, n) { return r }
+    attach.let_go_renderbuffer(r)
+    return 0 as *mut object.Renderbuffer
+}
+
+// 0 = no memory
+fn surface_new(number: u32, w: u32, h: u32) -> *mut Surface {
+    let s: *mut Surface = object.zeroed(size_of[Surface]()) as *mut Surface
+    if s as u64 == 0 { return s }
+    let c: config.Config = config.at(number)
+    *s = Surface { refs: 1, config: number, w: w, h: h, color: part(c.color, w, h, c.samples), depth: part(c.depth, w, h, c.samples), is_largest: false }
+    if w == 0 || h == 0 || ((*s).color as u64 != 0 && ((*s).depth as u64 != 0 || c.depth == 0)) { return s }
+    surface_free(s)
+    return 0 as *mut Surface
+}
+
+fn surface_free(s: *mut Surface) {
+    if s as u64 == 0 { return }
+    (*s).refs = (*s).refs - 1
+    if (*s).refs != 0 { return }
+    attach.let_go_renderbuffer((*s).color)
+    attach.let_go_renderbuffer((*s).depth)
+    rt.heap_free(s as u64, size_of[Surface]())
+}
+
+fn put(a: *mut object.Attachment, r: *mut object.Renderbuffer) {
+    attach.release(a)
+    if r as u64 == 0 { return }
+    (*r).refs = (*r).refs + 1
+    (*a).kind = gl.FRAMEBUFFER_DEFAULT
+    (*a).renderbuffer = r
+}
+
+// makes a surface the framebuffer 0 of a context; s = 0: it has none
+fn connect(c: *mut context.Context, s: *mut Surface) {
+    let f: *mut object.Framebuffer = (*c).window
+    if (*c).attached == (*f).number { target.leave(c) }
+    let none: *mut object.Renderbuffer = 0 as *mut object.Renderbuffer
+    if s as u64 != 0 {
+        (*s).refs = (*s).refs + 1
+        put(&(*f).at[0], (*s).color)
+        put(&(*f).at[object.PLACE_DEPTH], (*s).depth)
+        if config.at((*s).config).depth == gl.DEPTH24_STENCIL8 { put(&(*f).at[object.PLACE_STENCIL], (*s).depth) }
+    } else {
+        put(&(*f).at[0], none)
+        put(&(*f).at[object.PLACE_DEPTH], none)
+        put(&(*f).at[object.PLACE_STENCIL], none)
+    }
+    surface_free((*c).surface as *mut Surface)
+    (*c).surface = s as u64
+    attach.changed(f)
+    context.touch(c, context.TARGET)
+}

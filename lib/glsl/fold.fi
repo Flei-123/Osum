@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/fold.fi -- arithmetic on numbers the translator knows.
+import std.math
+import glsl.types
+import glsl.words
+
+export { arithmetic, compare, convert, negated }
+
+fn f(bits: u32) -> f32 { return math.math_f32(bits) }
+fn bits(x: f32) -> u32 { return math.math_bits32(x) }
+
+fn float_arithmetic(op: u32, a: f32, b: f32) -> f32 {
+    match op {
+        b'+' => { return a + b }
+        b'-' => { return a - b }
+        b'*' => { return a * b }
+        _ => { return a / b }
+    }
+}
+
+// Dividing by zero is not defined, but must not end the translator either.
+fn divided(op: u32, a: u32, b: u32, signed: bool) -> u32 {
+    if b == 0 { return 0xFFFFFFFF }
+    if !signed {
+        if op == b'/' { return a / b }
+        return a % b
+    }
+    if b == 0xFFFFFFFF { if op == b'/' { return 0 -% a } return 0 }
+    if op == b'/' { return ((a as% i32) / (b as% i32)) as% u32 }
+    return ((a as% i32) % (b as% i32)) as% u32
+}
+
+fn whole_arithmetic(op: u32, a: u32, b: u32, signed: bool) -> u32 {
+    match op {
+        b'+' => { return a +% b }
+        b'-' => { return a -% b }
+        b'*' => { return a *% b }
+        b'&' => { return a & b }
+        b'|' => { return a | b }
+        b'^' => { return a ^ b }
+        words.SHL => { return a << (b & 31) }
+        words.SHR => { if signed { return ((a as% i32) >> (b & 31) as i32) as% u32 } return a >> (b & 31) }
+        _ => { return divided(op, a, b, signed) }
+    }
+}
+
+fn arithmetic(op: u32, base: u32, a: u32, b: u32) -> u32 {
+    if base == types.FLOATS { return bits(float_arithmetic(op, f(a), f(b))) }
+    return whole_arithmetic(op, a, b, base == types.INTS)
+}
+
+fn less(base: u32, a: u32, b: u32) -> bool {
+    if base == types.FLOATS { return f(a) < f(b) }
+    if base == types.INTS { return (a as% i32) < (b as% i32) }
+    return a < b
+}
+
+fn equal(base: u32, a: u32, b: u32) -> bool {
+    if base == types.FLOATS { return f(a) == f(b) }
+    return a == b
+}
+
+fn compare(op: u32, base: u32, a: u32, b: u32) -> bool {
+    match op {
+        b'<' => { return less(base, a, b) }
+        b'>' => { return less(base, b, a) }
+        words.LE => { return less(base, a, b) || equal(base, a, b) }
+        words.GE => { return less(base, b, a) || equal(base, a, b) }
+        words.EQ => { return equal(base, a, b) }
+        _ => { return !equal(base, a, b) }
+    }
+}
+
+fn negated(base: u32, a: u32) -> u32 {
+    if base == types.FLOATS { return a ^ 0x80000000 }
+    return 0 -% a
+}
+
+fn to_whole(x: f32, signed: bool) -> u32 {
+    if x != x { return 0 }
+    if x >= 4294967296.0f { return 0xFFFFFFFF }
+    if signed && x >= 2147483648.0f { return 0x7FFFFFFF }
+    if x <= -2147483648.0f { return 0x80000000 }
+    return (x as i64) as% u32
+}
+
+fn convert(from: u32, to: u32, a: u32) -> u32 {
+    if from == to { return a }
+    if to == types.BOOLS { if from == types.FLOATS { return (f(a) != 0.0f) as u32 } return (a != 0) as u32 }
+    if to == types.FLOATS {
+        if from == types.INTS { return bits((a as% i32) as f32) }
+        return bits(a as f32)
+    }
+    if from == types.FLOATS { return to_whole(f(a), to == types.INTS) }
+    return a
+}

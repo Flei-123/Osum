@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/texture.fi -- reading textures.
+//
+// All functions are one with switches: divide by the last coordinate, choose the level, move by whole texels, give the slopes.
+import std.vec
+import glsl.module
+import glsl.refer
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { call, pointer_to }
+
+const PROJ: u32 = 1
+const LOD: u32 = 2
+const OFFSET: u32 = 4
+const GRAD: u32 = 8
+const FETCH: u32 = 16
+const SIZE: u32 = 32
+
+const OPERAND_BIAS: u32 = 1
+const OPERAND_LOD: u32 = 2
+const OPERAND_GRAD: u32 = 4
+const OPERAND_OFFSET: u32 = 8 // a constant one
+
+struct Read {
+    u: *mut unit.Unit,
+    how: u32,
+    list: *mut Vec[value.Val],
+    next: usize, // argument that comes next
+    sampler: u32, // type
+    dims: u32, // coordinates without the layer
+    coordinate: u32,
+    reference: u32,
+    operands: u32, // which ones there are
+    bias: u32,
+    level: u32,
+    dx: u32,
+    dy: u32,
+    offset: u32,
+}
+
+fn wrong(r: *mut Read) -> u32 {
+    unit.fail((*r).u, "no function of that name takes these arguments")
+    return 0
+}
+
+fn ty_id(r: *mut Read, ty: u32) -> u32 { return shape.type_id((*r).u, ty, shape.PLAIN) }
+
+// pointer to the variable of a sampler
+fn pointer_to(u: *mut unit.Unit, v: *mut value.Val) -> u32 {
+    let k: u32 = (*v).place.symbol
+    if k == 0 || !types.is_sampler((*v).ty) {
+        unit.fail(u, "a sampler is missing")
+        return 0
+    }
+    let s: *mut unit.Symbol = unit.symbol(u, k)
+    let base: u32 = (*s).leaves + (*v).place.leaf
+    if refer.sampler_count(&(*u).types, (*s).ty, (*v).place.leaf) == 1 { return base }
+    var at: u32 = shape.int_constant(u, (*v).place.element as i32)
+    if (*v).place.computed != 0 {
+        at = module.value2(&(*u).m, spv.OP_IADD, shape.type_id(u, types.INT, shape.PLAIN), (*v).place.computed, at)
+    }
+    return module.value2(&(*u).m, spv.OP_ACCESSCHAIN, shape.pointer(u, (*v).ty, spv.SC_UNIFORMCONSTANT, shape.PLAIN), base, at)
+}
+
+// the next argument, 0 = it is of another type
+fn argument(r: *mut Read, ty: u32) -> u32 {
+    if (*r).next >= (*(*r).list).len() || (*(*r).list)[(*r).next].ty != ty { return wrong(r) }
+    (*r).next = (*r).next + 1
+    return value.load((*r).u, vec_elem_ptr[value.Val]((*r).list, (*r).next - 1))
+}
+
+fn part(r: *mut Read, id: u32, k: u32) -> u32 { return value.extract((*r).u, id, types.FLOAT, k) }
+
+fn first(r: *mut Read, id: u32, from: u32, n: u32) -> u32 {
+    if from == n { return id }
+    let m: *mut module.Module = &(*(*r).u).m
+    let at: usize = module.args(m)
+    module.arg(m, id)
+    module.arg(m, id)
+    var i: u32 = 0
+    while i < n {
+        module.arg(m, i)
+        i = i + 1
+    }
+    return module.with_args(m, spv.OP_VECTORSHUFFLE, ty_id(r, types.vector(types.FLOATS, n)), at)
+}
+
+fn divided(r: *mut Read, id: u32, n: u32, q: u32) -> u32 {
+    let u: *mut unit.Unit = (*r).u
+    let one: u32 = module.value2(&(*u).m, spv.OP_FDIV, ty_id(r, types.FLOAT), shape.float_constant(u, 0x3F800000), q)
+    return module.value2(&(*u).m, spv.OP_VECTORTIMESSCALAR, ty_id(r, types.vector(types.FLOATS, n)), id, one)
+}
+
+// Behind the coordinates come the layer, what a shadow is compared with and the divisor, as far as there are any.
+fn coordinates(r: *mut Read) {
+    let is_shadow: bool = types.flavor((*r).sampler) & types.SHADOW != 0
+    let proj: bool = (*r).how & PROJ != 0
+    let n: u32 = (*r).dims + (types.flavor((*r).sampler) & types.ARRAYED != 0) as u32
+    var size: u32 = n + is_shadow as u32 + proj as u32
+    if (*r).next >= (*(*r).list).len() { return }
+    // a flat picture may be given with four coordinates as well, where the third counts for nothing
+    if proj && n == 2 && !is_shadow && (*(*r).list)[(*r).next].ty == types.VEC4 { size = 4 }
+    let all: u32 = argument(r, types.vector(types.FLOATS, size))
+    if unit.failed((*r).u) { return }
+    (*r).coordinate = first(r, all, size, n)
+    if is_shadow { (*r).reference = part(r, all, n) }
+    if !proj { return }
+    let q: u32 = part(r, all, size - 1)
+    (*r).coordinate = divided(r, (*r).coordinate, n, q)
+    if is_shadow { (*r).reference = module.value2(&(*(*r).u).m, spv.OP_FDIV, ty_id(r, types.FLOAT), (*r).reference, q) }
+}
+
+fn offset(r: *mut Read) {
+    if (*r).how & OFFSET == 0 || unit.failed((*r).u) { return }
+    if (*r).next < (*(*r).list).len() && !(*(*r).list)[(*r).next].fixed { unit.fail((*r).u, "the offset must be a constant expression") }
+    (*r).offset = argument(r, types.vector(types.INTS, (*r).dims))
+    (*r).operands = (*r).operands | OPERAND_OFFSET
+}
+
+fn options(r: *mut Read) {
+    if (*r).how & LOD != 0 {
+        (*r).level = argument(r, types.FLOAT)
+        (*r).operands = OPERAND_LOD
+    }
+    if (*r).how & GRAD != 0 {
+        (*r).dx = argument(r, types.vector(types.FLOATS, (*r).dims))
+        (*r).dy = argument(r, types.vector(types.FLOATS, (*r).dims))
+        (*r).operands = OPERAND_GRAD
+    }
+    offset(r)
+    if (*r).how & (LOD | GRAD) != 0 || unit.failed((*r).u) { return }
+    if (*(*r).u).stage != unit.FRAGMENT {
+        // only pixels have neighbours that tell the level
+        (*r).level = shape.float_constant((*r).u, 0)
+        (*r).operands = (*r).operands | OPERAND_LOD
+    }
+    else if (*r).next < (*(*r).list).len() {
+        // the comparison takes the place where the bias would be
+        if types.flavor((*r).sampler) & types.SHADOW != 0 && is_layered(r) != 0 { wrong(r) }
+        (*r).bias = argument(r, types.FLOAT)
+        (*r).operands = (*r).operands | OPERAND_BIAS
+    }
+}
+
+fn push_operands(r: *mut Read) {
+    let m: *mut module.Module = &(*(*r).u).m
+    if (*r).operands == 0 { return }
+    module.arg(m, (*r).operands)
+    if (*r).bias != 0 { module.arg(m, (*r).bias) }
+    if (*r).level != 0 { module.arg(m, (*r).level) }
+    if (*r).dx != 0 {
+        module.arg(m, (*r).dx)
+        module.arg(m, (*r).dy)
+    }
+    if (*r).offset != 0 { module.arg(m, (*r).offset) }
+}
+
+fn sample(r: *mut Read, image: u32) -> value.Val {
+    let m: *mut module.Module = &(*(*r).u).m
+    let explicit: bool = (*r).operands & (OPERAND_LOD | OPERAND_GRAD) != 0
+    let at: usize = module.args(m)
+    module.arg(m, image)
+    module.arg(m, (*r).coordinate)
+    var code: u32 = spv.OP_IMAGESAMPLEIMPLICIT
+    if explicit { code = spv.OP_IMAGESAMPLEEXPLICIT }
+    var ty: u32 = types.vector(types.sampled((*r).sampler), 4)
+    if (*r).reference != 0 {
+        module.arg(m, (*r).reference)
+        code = code + spv.OP_IMAGESAMPLEDREFIMPLICIT - spv.OP_IMAGESAMPLEIMPLICIT
+        ty = types.FLOAT
+    }
+    push_operands(r)
+    return value.result(ty, module.with_args(m, code, ty_id(r, ty), at))
+}
+
+fn bare_image(r: *mut Read, image: u32) -> u32 {
+    let u: *mut unit.Unit = (*r).u
+    return module.value(&(*u).m, spv.OP_IMAGE, shape.image_type(u, (*r).sampler), image)
+}
+
+fn is_layered(r: *mut Read) -> u32 { return (types.flavor((*r).sampler) & types.ARRAYED != 0) as u32 }
+
+fn fetch(r: *mut Read, image: u32) -> value.Val {
+    let m: *mut module.Module = &(*(*r).u).m
+    (*r).coordinate = argument(r, types.vector(types.INTS, (*r).dims + is_layered(r)))
+    (*r).level = argument(r, types.INT)
+    (*r).operands = OPERAND_LOD
+    offset(r)
+    if unit.failed((*r).u) { return value.nothing() }
+    let bare: u32 = bare_image(r, image)
+    let at: usize = module.args(m)
+    module.arg(m, bare)
+    module.arg(m, (*r).coordinate)
+    push_operands(r)
+    let ty: u32 = types.vector(types.sampled((*r).sampler), 4)
+    return value.result(ty, module.with_args(m, spv.OP_IMAGEFETCH, ty_id(r, ty), at))
+}
+
+fn size(r: *mut Read, image: u32) -> value.Val {
+    let u: *mut unit.Unit = (*r).u
+    let level: u32 = argument(r, types.INT)
+    var n: u32 = (*r).dims + is_layered(r)
+    if types.dimension((*r).sampler) == types.CUBE { n = 2 }
+    let ty: u32 = types.vector(types.INTS, n)
+    (*u).queries = true
+    let bare: u32 = bare_image(r, image)
+    return value.result(ty, module.value2(&(*u).m, spv.OP_IMAGESIZELOD, ty_id(r, ty), bare, level))
+}
+
+fn is_kind(letter: u32, sampler: u32) -> bool {
+    match letter {
+        b'2' => { return types.dimension(sampler) == types.D2 && types.flavor(sampler) & (types.ARRAYED | types.SHADOW) == 0 }
+        b'c' => { return types.dimension(sampler) == types.CUBE }
+        b'3' => { return types.dimension(sampler) == types.D3 }
+        _ => { return true }
+    }
+}
+
+// the combinations the language leaves out
+fn is_there(sampler: u32, how: u32) -> bool {
+    let is_cube: bool = types.dimension(sampler) == types.CUBE
+    let is_layered: bool = types.flavor(sampler) & types.ARRAYED != 0
+    let is_shadow: bool = types.flavor(sampler) & types.SHADOW != 0
+    if how & SIZE != 0 { return true }
+    if how & FETCH != 0 && (is_cube || is_shadow) { return false }
+    if how & OFFSET != 0 && (is_cube || (is_shadow && is_layered && how & GRAD == 0)) { return false }
+    if how & PROJ != 0 && (is_cube || is_layered) { return false }
+    return !(how & LOD != 0 && is_shadow && (is_cube || is_layered))
+}
+
+// kind: see library.fi
+fn call(u: *mut unit.Unit, kind: u32, how: u32, list: *mut Vec[value.Val]) -> value.Val {
+    var r: Read = Read { u: u, how: how, list: list, next: 1, sampler: 0, dims: 2, coordinate: 0, reference: 0, operands: 0, bias: 0, level: 0, dx: 0, dy: 0, offset: 0 }
+    if (*list).len() < 2 {
+        wrong(&r)
+        return value.nothing()
+    }
+    let s: *mut value.Val = vec_elem_ptr[value.Val](list, 0)
+    r.sampler = (*s).ty
+    if types.dimension(r.sampler) != types.D2 { r.dims = 3 }
+    let pointer: u32 = pointer_to(u, s)
+    if !unit.failed(u) && !(is_kind(kind, r.sampler) && is_there(r.sampler, how)) { wrong(&r) }
+    if unit.failed(u) { return value.nothing() }
+    let image: u32 = module.value(&(*u).m, spv.OP_LOAD, ty_id(&r, r.sampler), pointer)
+    var v: value.Val = value.nothing()
+    if how & FETCH != 0 { v = fetch(&r, image) }
+    else if how & SIZE != 0 { v = size(&r, image) }
+    else {
+        coordinates(&r)
+        options(&r)
+        if !unit.failed(u) { v = sample(&r, image) }
+    }
+    if r.next != (*list).len() { wrong(&r) }
+    return v
+}

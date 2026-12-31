@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/framebuffer.fi -- framebuffer objects: names, binding, attaching, which colors are drawn and read.
+import std.rt
+import gles.attach
+import gles.context
+import gles.gl
+import gles.limits
+import gles.object
+import gles.picture
+import gles.renderbuffer
+import gles.table
+import gles.target
+import gles.texture
+
+export {
+    framebuffer_new, let_go, bound, place_of, gen_framebuffers, delete_framebuffers, is_framebuffer, bind_framebuffer, check_framebuffer_status, framebuffer_texture_2d, framebuffer_texture_layer,
+    framebuffer_renderbuffer, draw_buffers, read_buffer, invalidate_framebuffer, invalidate_sub_framebuffer,
+}
+
+// ---- life
+
+fn framebuffer_new(name: u32) -> *mut object.Framebuffer {
+    let f: *mut object.Framebuffer = object.framebuffer_new()
+    if f as u64 == 0 { return f }
+    (*f).name = name
+    (*f).draw[0] = gl.COLOR_ATTACHMENT0
+    if name == 0 { (*f).draw[0] = gl.BACK }
+    (*f).read = (*f).draw[0]
+    attach.changed(f)
+    return f
+}
+
+fn let_go(f: *mut object.Framebuffer) {
+    var i: usize = 0
+    while i < object.PLACES {
+        attach.release(&(*f).at[i])
+        i = i + 1
+    }
+    object.framebuffer_free(f)
+}
+
+fn gen_framebuffers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st32(names, i, table.fresh(&(*c).framebuffers))
+        i = i + 1
+    }
+}
+
+fn is_framebuffer(c: *mut context.Context, name: u32) -> bool { return table.get(&(*c).framebuffers, name) != 0 }
+
+fn named(c: *mut context.Context, name: u32) -> *mut object.Framebuffer {
+    if name == 0 { return (*c).window }
+    let t: *mut table.Table = &(*c).framebuffers
+    if table.get(t, name) == 0 {
+        let f: *mut object.Framebuffer = framebuffer_new(name)
+        if f as u64 != 0 { table.put(t, name, f as u64) }
+        return f
+    }
+    return table.get(t, name) as *mut object.Framebuffer
+}
+
+fn is_target(what: u32) -> bool { return what == gl.FRAMEBUFFER || what == gl.DRAW_FRAMEBUFFER || what == gl.READ_FRAMEBUFFER }
+
+fn bind(c: *mut context.Context, what: u32, f: *mut object.Framebuffer) {
+    if what != gl.READ_FRAMEBUFFER && (*c).drawing != f {
+        (*c).drawing = f
+        context.touch(c, context.TARGET)
+    }
+    if what != gl.DRAW_FRAMEBUFFER { (*c).reading = f }
+}
+
+fn bind_framebuffer(c: *mut context.Context, what: u32, name: u32) {
+    if !is_target(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let f: *mut object.Framebuffer = named(c, name)
+    if f as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    bind(c, what, f)
+}
+
+fn delete_framebuffers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let name: u32 = rt.ld32(names, i)
+        let f: *mut object.Framebuffer = table.get(&(*c).framebuffers, name) as *mut object.Framebuffer
+        if name != 0 { table.remove(&(*c).framebuffers, name) }
+        if f as u64 != 0 {
+            if (*c).attached == (*f).number { target.leave(c) }
+            if f == (*c).drawing { bind(c, gl.DRAW_FRAMEBUFFER, (*c).window) }
+            if f == (*c).reading { bind(c, gl.READ_FRAMEBUFFER, (*c).window) }
+            let_go(f)
+        }
+        i = i + 1
+    }
+}
+
+// ---- attaching
+
+// 0 = the call has failed
+fn bound(c: *mut context.Context, what: u32) -> *mut object.Framebuffer {
+    if !is_target(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return 0 as *mut object.Framebuffer
+    }
+    if what == gl.READ_FRAMEBUFFER { return (*c).reading }
+    return (*c).drawing
+}
+
+// first place of an attachment point, PLACES = there is none
+fn place_of(point: u32) -> usize {
+    if point >= gl.COLOR_ATTACHMENT0 && point < gl.COLOR_ATTACHMENT0 + object.COLORS as u32 { return (point - gl.COLOR_ATTACHMENT0) as usize }
+    if point == gl.DEPTH_ATTACHMENT || point == gl.DEPTH_STENCIL_ATTACHMENT { return object.PLACE_DEPTH }
+    if point == gl.STENCIL_ATTACHMENT { return object.PLACE_STENCIL }
+    return object.PLACES
+}
+
+fn is_far_color(point: u32) -> bool { return point >= gl.COLOR_ATTACHMENT0 && point < gl.COLOR_ATTACHMENT0 + 32 }
+
+// the framebuffer something may be attached to; 0 = the call has failed
+fn open_for(c: *mut context.Context, what: u32, point: u32) -> *mut object.Framebuffer {
+    let f: *mut object.Framebuffer = bound(c, what)
+    if f as u64 == 0 { return f }
+    if place_of(point) == object.PLACES {
+        if is_far_color(point) { context.fail(c, gl.INVALID_OPERATION) } else { context.fail(c, gl.INVALID_ENUM) }
+        return 0 as *mut object.Framebuffer
+    }
+    if (*f).name == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return 0 as *mut object.Framebuffer
+    }
+    return f
+}
+
+fn put(place: *mut object.Attachment, a: *mut object.Attachment) {
+    texture.hold((*a).texture)
+    if (*a).renderbuffer as u64 != 0 { (*(*a).renderbuffer).refs = (*(*a).renderbuffer).refs + 1 }
+    attach.release(place)
+    *place = *a
+}
+
+fn attach_to(c: *mut context.Context, f: *mut object.Framebuffer, point: u32, a: *mut object.Attachment) {
+    if (*c).attached == (*f).number { target.leave(c) }
+    let k: usize = place_of(point)
+    put(&(*f).at[k], a)
+    if point == gl.DEPTH_STENCIL_ATTACHMENT { put(&(*f).at[object.PLACE_STENCIL], a) }
+    attach.changed(f)
+    if f == (*c).drawing { context.touch(c, context.TARGET) }
+}
+
+fn nothing() -> object.Attachment {
+    return object.Attachment { kind: gl.NONE, texture: 0 as *mut object.Texture, renderbuffer: 0 as *mut object.Renderbuffer, level: 0, face: 0, layer: 0, view: 0, picture: 0 as *mut object.Picture }
+}
+
+fn attach_texture(c: *mut context.Context, f: *mut object.Framebuffer, point: u32, t: *mut object.Texture, face: u32, level: u32, layer: u32) {
+    var a: object.Attachment = nothing()
+    a.kind = gl.TEXTURE
+    a.texture = t
+    a.face = face
+    a.level = level
+    a.layer = layer
+    (*t).is_attached = true
+    attach_to(c, f, point, &a)
+}
+
+fn texture_named(c: *mut context.Context, name: u32) -> *mut object.Texture { return table.get(&(*(*c).share).textures, name) as *mut object.Texture }
+
+fn has_level(t: *mut object.Texture, level: i32) -> bool {
+    var most: u32 = limits.SIZE
+    if (*t).kind == gl.TEXTURE_3D { most = limits.SIZE_3D }
+    return level >= 0 && level < object.LEVELS as i32 && (1 as u32) << (level as u32) <= most
+}
+
+fn framebuffer_texture_2d(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32, level: i32) {
+    let f: *mut object.Framebuffer = open_for(c, what, point)
+    if f as u64 == 0 { return }
+    if name == 0 {
+        var a: object.Attachment = nothing()
+        attach_to(c, f, point, &a)
+        return
+    }
+    let is_face: bool = kind >= gl.TEXTURE_CUBE_MAP_POSITIVE_X && kind <= gl.TEXTURE_CUBE_MAP_NEGATIVE_Z
+    if kind != gl.TEXTURE_2D && !is_face {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let t: *mut object.Texture = texture_named(c, name)
+    if t as u64 == 0 || ((*t).kind == gl.TEXTURE_CUBE_MAP) != is_face || (!is_face && (*t).kind != gl.TEXTURE_2D) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if !has_level(t, level) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    attach_texture(c, f, point, t, texture.face_of(kind), level as u32, 0)
+}
+
+fn framebuffer_texture_layer(c: *mut context.Context, what: u32, point: u32, name: u32, level: i32, layer: i32) {
+    let f: *mut object.Framebuffer = open_for(c, what, point)
+    if f as u64 == 0 { return }
+    if name == 0 {
+        var a: object.Attachment = nothing()
+        attach_to(c, f, point, &a)
+        return
+    }
+    let t: *mut object.Texture = texture_named(c, name)
+    if t as u64 == 0 || ((*t).kind != gl.TEXTURE_3D && (*t).kind != gl.TEXTURE_2D_ARRAY) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if layer < 0 || layer as u32 >= limits.LAYERS || !has_level(t, level) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    attach_texture(c, f, point, t, 0, level as u32, layer as u32)
+}
+
+fn framebuffer_renderbuffer(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32) {
+    let f: *mut object.Framebuffer = open_for(c, what, point)
+    if f as u64 == 0 { return }
+    if kind != gl.RENDERBUFFER {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    var a: object.Attachment = nothing()
+    if name != 0 {
+        a.kind = gl.RENDERBUFFER
+        a.renderbuffer = renderbuffer.named(c, name)
+        if a.renderbuffer as u64 == 0 {
+            context.fail(c, gl.INVALID_OPERATION)
+            return
+        }
+    }
+    attach_to(c, f, point, &a)
+}
+
+fn check_framebuffer_status(c: *mut context.Context, what: u32) -> u32 {
+    let f: *mut object.Framebuffer = bound(c, what)
+    if f as u64 == 0 { return 0 }
+    return target.status(c, f)
+}
+
+// ---- which colors
+
+fn is_color_name(x: u32) -> bool { return x == gl.NONE || x == gl.BACK || is_far_color(x) }
+
+fn draw_buffers(c: *mut context.Context, n: i32, list: u64) {
+    if n < 0 || n as usize > object.COLORS {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let f: *mut object.Framebuffer = (*c).drawing
+    if (*f).name == 0 && n != 1 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let x: u32 = rt.ld32(list, i)
+        if !is_color_name(x) {
+            context.fail(c, gl.INVALID_ENUM)
+            return
+        }
+        var fits: bool = x == gl.NONE || x == gl.COLOR_ATTACHMENT0 + i as u32
+        if (*f).name == 0 { fits = x == gl.NONE || x == gl.BACK }
+        if !fits {
+            context.fail(c, gl.INVALID_OPERATION)
+            return
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < object.COLORS {
+        (*f).draw[i] = gl.NONE
+        if i < n as usize { (*f).draw[i] = rt.ld32(list, i) }
+        i = i + 1
+    }
+    context.touch(c, context.LOOK)
+}
+
+fn read_buffer(c: *mut context.Context, x: u32) {
+    if !is_color_name(x) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let f: *mut object.Framebuffer = (*c).reading
+    var fits: bool = x == gl.NONE || (x >= gl.COLOR_ATTACHMENT0 && x < gl.COLOR_ATTACHMENT0 + object.COLORS as u32)
+    if (*f).name == 0 { fits = x == gl.NONE || x == gl.BACK }
+    if !fits {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    (*f).read = x
+}
+
+// ---- pixels nobody needs any more: only a hint, but a wrong one has to fail
+
+fn invalidate_framebuffer(c: *mut context.Context, what: u32, n: i32, list: u64) { invalidate_sub_framebuffer(c, what, n, list, 0, 0, 0, 0) }
+
+fn invalidate_sub_framebuffer(c: *mut context.Context, what: u32, n: i32, list: u64, x: i32, y: i32, w: i32, h: i32) {
+    let f: *mut object.Framebuffer = bound(c, what)
+    if f as u64 == 0 { return }
+    if n < 0 || w < 0 || h < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let point: u32 = rt.ld32(list, i)
+        if (*f).name == 0 {
+            if point != gl.COLOR && point != gl.DEPTH && point != gl.STENCIL {
+                context.fail(c, gl.INVALID_ENUM)
+                return
+            }
+        } else if place_of(point) == object.PLACES {
+            if is_far_color(point) {
+                context.fail(c, gl.INVALID_OPERATION)
+                return
+            }
+            context.fail(c, gl.INVALID_ENUM)
+            return
+        }
+        i = i + 1
+    }
+}

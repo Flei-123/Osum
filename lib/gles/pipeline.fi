@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/pipeline.fi -- the two shaders of a program as a pipeline of the driver. Only the shaders count: the fixed state comes with each
+// draw (vkrender.State.own), the vertex input by vkpipe.set_input.
+import std.rt
+import std.vec
+import glsl.assemble
+import glsl.unit
+import vulkan.vkpipe
+import vulkan.vkscene
+import vulkan.vkshader
+import vulkan.intel.engine
+
+export { build, free }
+
+const STAGE_VERTEX: u32 = 1 // VkShaderStageFlagBits
+const STAGE_PIXEL: u32 = 16
+const STAGE_BYTES: usize = 48 // VkPipelineShaderStageCreateInfo
+
+fn module_of(u: *mut unit.Unit, link_words: *mut Vec[u32]) -> u64 {
+    var words: Vec[u32] = Vec[u32].new()
+    assemble.words(u, link_words, &words)
+    var info: [u64; 5] = [0; 5]
+    info[3] = words.len() as u64 * 4
+    info[4] = vec_elem_ptr[u32](&words, 0) as u64
+    var module: u64 = 0
+    vkshader.vkCreateShaderModule(0, (&info[0]) as u64, 0, (&module) as u64)
+    vec_free[u32](&words)
+    return module
+}
+
+fn describe(stages: u64, k: usize, bit: u32, module: u64) {
+    let at: u64 = stages + (k * STAGE_BYTES) as u64
+    rt.st32(at, 5, bit)
+    rt.st64(at, 3, module)
+}
+
+// 0 = the driver does not take the shaders
+fn build(vertex: *mut unit.Unit, vertex_links: *mut Vec[u32], pixel: *mut unit.Unit, pixel_links: *mut Vec[u32]) -> u64 {
+    let modules: [u64; 2] = [module_of(vertex, vertex_links), module_of(pixel, pixel_links)]
+    var stages: [u64; 12] = [0; 12]
+    describe((&stages[0]) as u64, 0, STAGE_VERTEX, modules[0])
+    describe((&stages[0]) as u64, 1, STAGE_PIXEL, modules[1])
+    var info: [u64; 18] = [0; 18]
+    rt.st32((&info[0]) as u64, 5, 2)
+    info[3] = (&stages[0]) as u64
+    var pipe: u64 = 0
+    vkpipe.vkCreateGraphicsPipelines(0, 0, 1, (&info[0]) as u64, 0, (&pipe) as u64)
+    vkshader.vkDestroyShaderModule(0, modules[0], 0)
+    vkshader.vkDestroyShaderModule(0, modules[1], 0)
+    return pipe
+}
+
+// Programs are deleted rarely, so whoever still draws with it is simply waited for.
+fn free(pipe: u64) {
+    if pipe == 0 { return }
+    vkscene.finish()
+    engine.finish()
+    vkpipe.vkDestroyPipeline(0, pipe, 0)
+}

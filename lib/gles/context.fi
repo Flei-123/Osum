@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/context.fi -- everything an OpenGL context remembers, and which one belongs to the thread that calls.
+import std.rt
+import std.vec
+import vulkan.vkrender
+import vulkan.vkstate
+import vulkan.intel.repeats
+import gles.gl
+import gles.object
+import gles.stream
+import gles.table
+
+export {
+    Context, Share, Unit, Pixels, Test, Mixing, Stencil, Raster, context_new, context_free, share_new, share_free, enter, leave, bind, current, fail, touch, UNITS, SPANS, KINDS, LOOK, INPUT, TARGET, TEXTURES, BLOCKS, PROGRAM, EVERYTHING,
+}
+
+const UNITS: usize = 32
+const SPANS: usize = 24 // of uniform buffers
+const KINDS: usize = 4 // of textures: 2D, cube, 3D, 2D array
+
+// what has to be told to the renderer before the next draw
+const LOOK: u32 = 1
+const INPUT: u32 = 2
+const TARGET: u32 = 4
+const TEXTURES: u32 = 8
+const BLOCKS: u32 = 16
+const PROGRAM: u32 = 32
+const EVERYTHING: u32 = 63
+
+// objects that several contexts may see
+struct Share { refs: u32, buffers: table.Table, textures: table.Table, samplers: table.Table, renderbuffers: table.Table, programs: table.Table, syncs: Vec[u64] }
+
+struct Unit { bound: [*mut object.Texture; 4], sampler: *mut object.Sampler }
+
+struct Pixels { alignment: u32, row: u32, height: u32, skip_pixels: u32, skip_rows: u32, skip_images: u32 }
+
+struct Test { compare: u32, reference: i32, mask: u32, fail: u32, depth_fail: u32, pass: u32, write_mask: u32 }
+
+struct Stencil { is_on: bool, front: Test, back: Test }
+
+struct Mixing { is_on: bool, src: u32, dst: u32, op: u32, src_alpha: u32, dst_alpha: u32, op_alpha: u32, constant: [f32; 4] }
+
+struct Raster {
+    culls: bool,
+    cull: u32,
+    front: u32,
+    is_biased: bool,
+    slope: f32,
+    units: f32,
+    width: f32, // of lines
+    restarts: bool,
+    discards: bool,
+    dithers: bool,
+    alpha_covers: bool,
+    covers: bool,
+    coverage: f32,
+    inverts: bool,
+}
+
+struct Context {
+    share: *mut Share,
+    version: u32, // the application asked for: 2 or 3
+    config: u32, // see lib/egl/config.fi
+    surface: u64, // of EGL, 0 = none
+    was_current: bool,
+    is_current: bool, // in some thread
+    is_dropped: bool, // eglDestroyContext while it was current
+    failure: u32, // for glGetError
+    holds_turn: bool, // see enter()
+    dirty: u32,
+    state: *mut vkrender.State,
+    fixed: vkstate.Fixed,
+    quad: vkstate.Fixed, // of rectangles this library draws itself, see quad.fi
+    descriptors: [u64; 256], // see vulkan/vkslots.fi: 32 slots of the vertices, then 32 of the pixels
+    run: repeats.Run,
+    may_repeat: bool, // nothing but uniforms has changed since the last draw
+    stream: stream.Stream,
+    turn: u64, // of the stream when the renderer was told where things lie in it
+    blank: [*mut object.Texture; 4], // black ones for shaders whose own texture is not complete
+    index_type: u32,
+    // state of the application
+    viewport: [i32; 4],
+    range: [f32; 2],
+    scissor: [i32; 4],
+    cuts: bool,
+    raster: Raster,
+    mixing: Mixing,
+    color_mask: u32, // bits r g b a
+    tests_depth: bool,
+    depth_compare: u32,
+    writes_depth: bool,
+    stencil: Stencil,
+    clear_color: [f32; 4],
+    clear_depth: f32,
+    clear_stencil: i32,
+    // bound objects
+    array_buffer: *mut object.Buffer,
+    copy_read: *mut object.Buffer,
+    copy_write: *mut object.Buffer,
+    pack_buffer: *mut object.Buffer,
+    unpack_buffer: *mut object.Buffer,
+    uniform_buffer: *mut object.Buffer,
+    uniform_span: [object.Span; 24],
+    capture_buffer: *mut object.Buffer,
+    vertex_arrays: table.Table,
+    vertex_array: *mut object.VertexArray,
+    plain_array: *mut object.VertexArray, // name 0
+    value: [[u32; 4]; 16], // of attributes without an array
+    value_kind: [u32; 16], // GL_FLOAT, GL_INT, GL_UNSIGNED_INT
+    unit: [Unit; 32],
+    active: u32,
+    nothing: [*mut object.Texture; 4], // textures with the name 0
+    program: *mut object.Program,
+    renderbuffer: *mut object.Renderbuffer,
+    framebuffers: table.Table,
+    drawing: *mut object.Framebuffer,
+    reading: *mut object.Framebuffer,
+    window: *mut object.Framebuffer, // name 0
+    attached: u64, // number of the framebuffer the renderer has, 0 = none
+    pack: Pixels,
+    unpack: Pixels,
+    // queries and transform feedback, see query.fi and feedback.fi
+    queries: table.Table,
+    query: [*mut object.Query; 2], // that run: samples, primitives
+    feedbacks: table.Table,
+    feedback: *mut object.Feedback, // bound
+    plain_feedback: *mut object.Feedback, // name 0
+    captures: bool, // the bound one runs and is not paused
+    hint_mipmap: u32,
+    hint_derivative: u32,
+}
+
+// ---- memory: all zeros, 0 = there is none
+
+fn context_new() -> *mut Context { return object.zeroed(size_of[Context]()) as *mut Context }
+fn context_free(c: *mut Context) { rt.heap_free(c as u64, size_of[Context]()) }
+
+fn share_new() -> *mut Share {
+    let s: *mut Share = object.zeroed(size_of[Share]()) as *mut Share
+    if s as u64 == 0 { return s }
+    *s = Share { refs: 1, buffers: table.table_new(), textures: table.table_new(), samplers: table.table_new(), renderbuffers: table.table_new(), programs: table.table_new(), syncs: Vec[u64].new() }
+    return s
+}
+
+fn share_free(s: *mut Share) {
+    vec_free[u64](&(*s).syncs)
+    rt.heap_free(s as u64, size_of[Share]())
+}
+
+// ---- threads. Each has its place by the address of its own data; places are only written by their thread.
+
+const THREADS: usize = 256 // a power of two
+
+struct Seat { thread: u64, context: u64 }
+
+static mut SEATS: [Seat; 256] = [Seat { thread: 0, context: 0 }; 256]
+static mut USERS: u32 = 0 // contexts that are current somewhere
+static mut BUSY: u64 = 0
+
+fn thread() -> u64 {
+    var id: u64 = 0
+    unsafe { asm("mov rax, fs:[0]; mov [rdi], rax", in("rdi") (&id) as u64, clobber("rax"), clobber("memory")) }
+    return id
+}
+
+fn seat_of(id: u64) -> *mut Seat {
+    var i: usize = ((id >> 12) ^ (id >> 21)) as usize % THREADS
+    var n: usize = 0
+    while SEATS[i].thread != id && SEATS[i].thread != 0 && n < THREADS {
+        i = (i + 1) % THREADS
+        n = n + 1
+    }
+    return &SEATS[i]
+}
+
+// 0 = this thread has none
+fn current() -> *mut Context {
+    let id: u64 = thread()
+    let s: *mut Seat = seat_of(id)
+    if (*s).thread != id { return 0 as *mut Context }
+    return (*s).context as *mut Context
+}
+
+fn bind(c: *mut Context) {
+    let id: u64 = thread()
+    var s: *mut Seat = seat_of(id)
+    while (*s).thread != id && __atomic_swap(&(*s).thread, 0 as u64, id) != 0 as u64 { s = seat_of(id) }
+    if (*s).context == 0 && c as u64 != 0 { USERS = USERS + 1 }
+    if (*s).context != 0 && c as u64 == 0 { USERS = USERS - 1 }
+    (*s).context = c as u64
+}
+
+// Around every call of an application, see calls.fi. The GPU has one stream of commands, so threads take turns.
+fn enter() -> *mut Context {
+    let c: *mut Context = current()
+    if c as u64 == 0 || USERS < 2 { return c }
+    while __atomic_swap(&BUSY, 0 as u64, 1 as u64) != 0 as u64 {}
+    (*c).holds_turn = true
+    return c
+}
+
+fn leave(c: *mut Context) {
+    if !(*c).holds_turn { return }
+    (*c).holds_turn = false
+    __atomic_swap(&BUSY, 1 as u64, 0 as u64)
+}
+
+// ---- for the calls
+
+fn fail(c: *mut Context, code: u32) { if (*c).failure == gl.NO_ERROR { (*c).failure = code } }
+
+fn touch(c: *mut Context, what: u32) {
+    (*c).dirty = (*c).dirty | what
+    (*c).may_repeat = false
+}

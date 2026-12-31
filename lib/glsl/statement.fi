@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/statement.fi -- statements.
+//
+// What stands behind a return, break or the like never runs. It is read, because it may be wrong, but nothing is written for it.
+import std.vec
+import glsl.declare
+import glsl.expr
+import glsl.loops
+import glsl.logic
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import glsl.words
+import spirv.spv
+
+export { list, statement, scoped }
+
+// ---- jumps
+
+fn leave(u: *mut unit.Unit) {
+    let f: unit.Function = (*u).functions[(*u).function as usize - 1]
+    if unit.kind(u) == b';' {
+        if f.result != types.VOID { unit.fail(u, "the function must return a value") }
+        module.plain_args(&(*u).m, spv.OP_RETURN, module.args(&(*u).m))
+    } else {
+        var v: value.Val = expr.expression(u)
+        if !unit.failed(u) && (v.ty != f.result || f.result == types.VOID) { unit.fail(u, "the function returns another type") }
+        module.one(&(*u).m, spv.OP_RETURNVALUE, value.load(u, &v))
+    }
+    module.end_block(&(*u).m)
+}
+
+fn discard(u: *mut unit.Unit) {
+    if (*u).stage != unit.FRAGMENT { unit.fail(u, "only pixels can be discarded") }
+    module.plain_args(&(*u).m, spv.OP_KILL, module.args(&(*u).m))
+    module.end_block(&(*u).m)
+}
+
+fn jump(u: *mut unit.Unit, to: u32) {
+    if to == 0 { unit.fail(u, "there is nothing here to leave or to continue") }
+    module.branch(&(*u).m, to)
+}
+
+// ---- choices
+
+fn choice(u: *mut unit.Unit) {
+    unit.expect(u, b'(', "'(' is missing")
+    var c: value.Val = expr.condition(u)
+    unit.expect(u, b')', "')' is missing")
+    if unit.failed(u) { return }
+    var f: logic.Fork = logic.split(u, c.id)
+    scoped(u)
+    logic.middle(u, &f)
+    if unit.accept(u, words.ELSE) { scoped(u) }
+    logic.close(u, &f)
+}
+
+// Cases as they come up: the instruction that jumps to them stands in front of their code, so it is written last.
+struct Cases { base: u32, list: Vec[u32], otherwise: u32, last: u32 } // pairs of number and label; last: label that has no code yet
+
+fn has_case(c: *mut Cases, x: u32) -> bool {
+    var i: usize = 0
+    while i < (*c).list.len() {
+        if (*c).list[i] == x { return true }
+        i = i + 2
+    }
+    return false
+}
+
+fn case_label(u: *mut unit.Unit, c: *mut Cases) -> u32 {
+    if (*c).last == 0 {
+        (*c).last = module.fresh(&(*u).m)
+        module.label(&(*u).m, (*c).last)
+    }
+    return (*c).last
+}
+
+fn one_case(u: *mut unit.Unit, c: *mut Cases) {
+    if unit.accept(u, words.DEFAULT) {
+        if (*c).otherwise != 0 { unit.fail(u, "default is there twice") }
+        (*c).otherwise = case_label(u, c)
+    } else {
+        unit.next(u)
+        var v: value.Val = expr.constant(u)
+        if !unit.failed(u) && (!types.is_scalar(v.ty) || types.base(v.ty) != (*c).base || v.known == 0) { unit.fail(u, "a case is a number of the same type as the switch") }
+        if unit.failed(u) { return }
+        let x: u32 = value.pool_at(u, &v, 0)
+        if has_case(c, x) { unit.fail(u, "this case is there twice") }
+        (*c).list.push(x)
+        (*c).list.push(case_label(u, c))
+    }
+    unit.expect(u, b':', "':' is missing")
+}
+
+fn case_code(u: *mut unit.Unit, c: *mut Cases) {
+    var count: u32 = 0
+    while unit.kind(u) != b'}' && !unit.failed(u) {
+        if unit.kind(u) == words.CASE || unit.kind(u) == words.DEFAULT { one_case(u, c) }
+        else {
+            if (*c).list.len() == 0 && (*c).otherwise == 0 { unit.fail(u, "code in front of the first case") }
+            (*c).last = 0
+            count = count + 1
+            statement(u)
+        }
+        if unit.kind(u) == b'}' && (*c).last != 0 { unit.fail(u, "a case without a statement") }
+    }
+}
+
+fn write_switch(u: *mut unit.Unit, selector: u32, c: *mut Cases, merge: u32) {
+    let m: *mut module.Module = &(*u).m
+    module.two(m, spv.OP_SELECTIONMERGE, merge, 0)
+    let from: usize = module.args(m)
+    module.arg(m, selector)
+    if (*c).otherwise != 0 { module.arg(m, (*c).otherwise) } else { module.arg(m, merge) }
+    var i: usize = 0
+    while i < (*c).list.len() {
+        module.arg(m, (*c).list[i])
+        i = i + 1
+    }
+    module.plain_args(m, spv.OP_SWITCH, from)
+}
+
+fn selection(u: *mut unit.Unit) {
+    let m: *mut module.Module = &(*u).m
+    unit.expect(u, b'(', "'(' is missing")
+    var v: value.Val = expr.expression(u)
+    if !unit.failed(u) && (!types.is_scalar(v.ty) || !types.is_whole(v.ty)) { unit.fail(u, "a switch needs a whole number") }
+    let selector: u32 = value.load(u, &v)
+    unit.expect(u, b')', "')' is missing")
+    unit.expect(u, b'{', "'{' is missing")
+    if unit.failed(u) { return }
+    var c: Cases = Cases { base: types.base(v.ty), list: Vec[u32].new(), otherwise: 0, last: 0 }
+    let merge: u32 = module.fresh(m)
+    let before: unit.Exits = (*u).exits
+    (*u).exits.on_break = merge
+    let from: usize = module.code_length(m)
+    module.end_block(m)
+    unit.open_scope(u)
+    case_code(u, &c)
+    unit.close_scope(u)
+    let ended: bool = (*m).dead
+    var part: Vec[u32] = module.take_code(m, from)
+    (*m).dead = (*m).muted
+    write_switch(u, selector, &c, merge)
+    module.put_code(m, &part)
+    (*m).dead = ended
+    module.label(m, merge)
+    (*u).exits = before
+    vec_free[u32](&part)
+    vec_free[u32](&c.list)
+    unit.expect(u, b'}', "'}' is missing")
+}
+
+// ---- any statement
+
+fn compound(u: *mut unit.Unit) {
+    unit.open_scope(u)
+    list(u)
+    unit.close_scope(u)
+    unit.expect(u, b'}', "'}' is missing")
+}
+
+fn end(u: *mut unit.Unit) { unit.expect(u, b';', "';' is missing") }
+
+fn simple(u: *mut unit.Unit) {
+    if unit.accept(u, words.RETURN) { leave(u) }
+    else if unit.accept(u, words.DISCARD) { discard(u) }
+    else if unit.accept(u, words.BREAK) { jump(u, (*u).exits.on_break) }
+    else if unit.accept(u, words.CONTINUE) { jump(u, (*u).exits.on_continue) }
+    else if unit.kind(u) != b';' { expr.expression(u) }
+    end(u)
+}
+
+fn any(u: *mut unit.Unit) {
+    if unit.accept(u, b'{') { compound(u) }
+    else if unit.accept(u, words.IF) { choice(u) }
+    else if unit.accept(u, words.SWITCH) { selection(u) }
+    else if unit.accept(u, words.FOR) { loops.for_loop(u) }
+    else if unit.accept(u, words.WHILE) { loops.while_loop(u) }
+    else if unit.accept(u, words.DO) { loops.do_loop(u) }
+    else if declare.begins(u) { declare.local(u) }
+    else { simple(u) }
+}
+
+fn statement(u: *mut unit.Unit) {
+    let m: *mut module.Module = &(*u).m
+    if (*m).muted || !(*m).dead {
+        any(u)
+        return
+    }
+    (*m).muted = true
+    any(u)
+    (*m).muted = false
+    (*m).dead = true
+}
+
+// a statement with names of its own, even without braces
+fn scoped(u: *mut unit.Unit) {
+    if unit.accept(u, b'{') {
+        compound(u)
+        return
+    }
+    unit.open_scope(u)
+    statement(u)
+    unit.close_scope(u)
+}
+
+fn list(u: *mut unit.Unit) { while unit.kind(u) != b'}' && !unit.failed(u) { statement(u) } }

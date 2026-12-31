@@ -20,7 +20,7 @@ import vulkan.vkvariant
 import vulkan.intel.shaders
 import gpu.gfx.program
 
-export { vkCreateGraphicsPipelines, vkDestroyPipeline, Pipe, Attribute, pipe_of, MAX_ATTRIBUTES }
+export { vkCreateGraphicsPipelines, vkDestroyPipeline, Pipe, Attribute, Input, pipe_of, set_input, MAX_ATTRIBUTES }
 
 const SAMPLES: f32 = 4.0f // of a pixel, when there are more than one
 const INFO_BYTES: u64 = 144
@@ -46,6 +46,7 @@ struct Pipe {
     open: u64, // states left to commands
     nattributes: usize,
     attributes: [Attribute; 16],
+    borrows: bool, // the loaders of the attributes belong to vkattribute.shared()
     per_instance: [bool; 16],
     divisor: [u32; 16], // instances that share an element
     viewport: [f32; 6],
@@ -122,6 +123,28 @@ fn read_vertex_input(p: *mut Pipe, vi: u64) -> bool {
         (*p).nattributes = i as usize + 1
         i = i + 1
     }
+    return true
+}
+
+// one attribute, alone in its binding: the number of the attribute is the number of the binding
+struct Input { location: u32, format: u32, stride: u32, divisor: u32 } // divisor: 0 = another element for every vertex
+
+// For somebody whose vertex input changes between draws; the pipeline came without any. false = a format nobody can read
+fn set_input(p: *mut Pipe, list: *mut Input, n: usize) -> bool {
+    (*p).borrows = true
+    (*p).nattributes = 0
+    var i: usize = 0
+    while i < n {
+        let from: Input = *((list as u64 + (i * size_of[Input]()) as u64) as *mut Input)
+        let loader: *mut vkattribute.Loader = vkattribute.shared(from.format)
+        if loader as u64 == 0 { return false }
+        (*p).attributes[i] = Attribute { location: from.location, binding: i as u32, format: from.format, offset: 0, loader: *loader }
+        (*p).fixed.stride[i] = from.stride
+        (*p).per_instance[i] = from.divisor != 0
+        (*p).divisor[i] = from.divisor
+        i = i + 1
+    }
+    (*p).nattributes = n
     return true
 }
 
@@ -231,7 +254,7 @@ fn read_fixed_state(p: *mut Pipe, info: u64) {
 fn free_pipe(p: *mut Pipe) {
     if (*p).has_vertex { vktextured.close(&(*p).vertex) }
     var i: usize = 0
-    while i < (*p).nattributes {
+    while i < (*p).nattributes && !(*p).borrows {
         vkattribute.close(&(*p).attributes[i].loader)
         i = i + 1
     }

@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/construct.fi -- vec4(...), int(...), mat3(...), Struct(...), float[](...).
+import std.vec
+import glsl.fold
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import glsl.words
+import spirv.spv
+
+export { construct, convert }
+
+const ONE: u32 = 0x3F800000
+
+// ---- between bases, component by component
+
+fn choose(u: *mut unit.Unit, ty: u32, id: u32) -> u32 {
+    var one: u32 = 1
+    if types.base(ty) == types.FLOATS { one = ONE }
+    (*u).pool.push(one)
+    let yes: u32 = shape.constant(u, types.component(ty), (*u).pool.len() - 1)
+    (*u).pool.push(0)
+    let no: u32 = shape.constant(u, types.component(ty), (*u).pool.len() - 1)
+    return module.value3(&(*u).m, spv.OP_SELECT, shape.type_id(u, ty, shape.PLAIN), id, shape.splat_constant(u, ty, yes), shape.splat_constant(u, ty, no))
+}
+
+fn is_not_zero(u: *mut unit.Unit, from: u32, ty: u32, id: u32) -> u32 {
+    var code: u32 = spv.OP_INOTEQUAL
+    if types.base(from) == types.FLOATS { code = spv.OP_FUNORDNOTEQUAL }
+    (*u).pool.push(0)
+    let zero: u32 = shape.constant(u, types.component(from), (*u).pool.len() - 1)
+    return module.value2(&(*u).m, code, shape.type_id(u, ty, shape.PLAIN), id, shape.splat_constant(u, from, zero))
+}
+
+fn conversion(from: u32, to: u32) -> u32 {
+    if to == types.FLOATS { if from == types.INTS { return spv.OP_CONVERTSTOF } return spv.OP_CONVERTUTOF }
+    if from != types.FLOATS { return spv.OP_BITCAST }
+    if to == types.INTS { return spv.OP_CONVERTFTOS }
+    return spv.OP_CONVERTFTOU
+}
+
+// a scalar or vector with another base
+fn convert(u: *mut unit.Unit, id: u32, from: u32, base: u32) -> u32 {
+    if types.base(from) == base { return id }
+    let ty: u32 = types.vector(base, types.rows(from))
+    if types.base(from) == types.BOOLS { return choose(u, ty, id) }
+    if base == types.BOOLS { return is_not_zero(u, from, ty, id) }
+    return module.value(&(*u).m, conversion(types.base(from), base), shape.type_id(u, ty, shape.PLAIN), id)
+}
+
+// ---- all arguments known
+
+fn fold_list(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
+    let at: usize = (*u).pool.len()
+    let n: usize = types.scalars(&(*u).types, ty) as usize
+    var k: usize = 0
+    while k < (*list).len() {
+        var i: u32 = 0
+        let from: u32 = (*list)[k].ty
+        while i < types.scalars(&(*u).types, from) && (*u).pool.len() < at + n {
+            var x: u32 = value.pool_at(u, vec_elem_ptr[value.Val](list, k), i)
+            if types.is_plain(from) && types.is_plain(ty) { x = fold.convert(types.base(from), types.base(ty), x) }
+            (*u).pool.push(x)
+            i = i + 1
+        }
+        k = k + 1
+    }
+    return value.known_value(ty, at)
+}
+
+// i: number of a component, column by column
+fn is_beside_diagonal(ty: u32, i: u32) -> bool { return types.is_matrix(ty) && i / types.rows(ty) != i % types.rows(ty) }
+
+fn fold_same(u: *mut unit.Unit, ty: u32, v: *mut value.Val) -> value.Val {
+    let x: u32 = fold.convert(types.base((*v).ty), types.base(ty), value.pool_at(u, v, 0))
+    let at: usize = (*u).pool.len()
+    var i: u32 = 0
+    while i < types.rows(ty) * types.columns(ty) {
+        if is_beside_diagonal(ty, i) { (*u).pool.push(0) } else { (*u).pool.push(x) }
+        i = i + 1
+    }
+    return value.known_value(ty, at)
+}
+
+fn fold_matrix(u: *mut unit.Unit, ty: u32, v: *mut value.Val) -> value.Val {
+    let at: usize = (*u).pool.len()
+    var i: u32 = 0
+    while i < types.rows(ty) * types.columns(ty) {
+        let c: u32 = i / types.rows(ty)
+        let r: u32 = i % types.rows(ty)
+        if c < types.columns((*v).ty) && r < types.rows((*v).ty) { (*u).pool.push(value.pool_at(u, v, c * types.rows((*v).ty) + r)) }
+        else if c == r { (*u).pool.push(ONE) } else { (*u).pool.push(0) }
+        i = i + 1
+    }
+    return value.known_value(ty, at)
+}
+
+// ---- code
+
+// The parts in sight: ids of single numbers, from the list of arguments, as many as needed.
+fn flatten(u: *mut unit.Unit, base: u32, need: u32, list: *mut Vec[value.Val]) -> usize {
+    let from: usize = module.args(&(*u).m)
+    var k: usize = 0
+    while k < (*list).len() {
+        let ty: u32 = (*list)[k].ty
+        let id: u32 = value.load(u, vec_elem_ptr[value.Val](list, k))
+        var c: u32 = 0
+        while c < types.columns(ty) {
+            var column: u32 = id
+            if types.is_matrix(ty) { column = value.extract(u, id, types.column(ty), c) }
+            column = convert(u, column, types.column(ty), base)
+            var r: u32 = 0
+            while r < types.rows(ty) && (module.args(&(*u).m) - from) as u32 < need {
+                var x: u32 = column
+                if types.rows(ty) != 1 { x = value.extract(u, column, types.vector(base, 1), r) }
+                module.arg(&(*u).m, x)
+                r = r + 1
+            }
+            c = c + 1
+        }
+        k = k + 1
+    }
+    return from
+}
+
+fn matrix_of(u: *mut unit.Unit, ty: u32, parts: usize) -> u32 {
+    let rows: u32 = types.rows(ty)
+    var columns: [u32; 4] = [0; 4]
+    var c: u32 = 0
+    while c < types.columns(ty) {
+        let from: usize = module.args(&(*u).m)
+        var r: u32 = 0
+        while r < rows {
+            module.arg(&(*u).m, (*u).m.args[parts + (c * rows + r) as usize])
+            r = r + 1
+        }
+        columns[c as usize] = value.compose(u, types.column(ty), from)
+        c = c + 1
+    }
+    vec_shorten[u32](&(*u).m.args, parts)
+    c = 0
+    while c < types.columns(ty) {
+        module.arg(&(*u).m, columns[c as usize])
+        c = c + 1
+    }
+    return value.compose(u, ty, parts)
+}
+
+fn from_list(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> u32 {
+    let from: usize = flatten(u, types.base(ty), types.rows(ty) * types.columns(ty), list)
+    if types.is_matrix(ty) { return matrix_of(u, ty, from) }
+    return value.compose(u, ty, from)
+}
+
+// the diagonal of a matrix or every component of a vector
+fn from_one(u: *mut unit.Unit, ty: u32, v: *mut value.Val) -> u32 {
+    let id: u32 = convert(u, value.load(u, v), (*v).ty, types.base(ty))
+    if types.is_scalar(ty) { return id }
+    let zero: u32 = shape.float_constant(u, 0)
+    let from: usize = module.args(&(*u).m)
+    var i: u32 = 0
+    while i < types.rows(ty) * types.columns(ty) {
+        if is_beside_diagonal(ty, i) { module.arg(&(*u).m, zero) } else { module.arg(&(*u).m, id) }
+        i = i + 1
+    }
+    if types.is_matrix(ty) { return matrix_of(u, ty, from) }
+    return value.compose(u, ty, from)
+}
+
+fn from_matrix(u: *mut unit.Unit, ty: u32, v: *mut value.Val) -> u32 {
+    let id: u32 = value.load(u, v)
+    let from: usize = module.args(&(*u).m)
+    var i: u32 = 0
+    while i < types.rows(ty) * types.columns(ty) {
+        let c: u32 = i / types.rows(ty)
+        let r: u32 = i % types.rows(ty)
+        if c < types.columns((*v).ty) && r < types.rows((*v).ty) {
+            let column: u32 = value.extract(u, id, types.column((*v).ty), c)
+            module.arg(&(*u).m, value.extract(u, column, types.FLOAT, r))
+        } else if c == r { module.arg(&(*u).m, shape.float_constant(u, ONE)) } else { module.arg(&(*u).m, shape.float_constant(u, 0)) }
+        i = i + 1
+    }
+    return matrix_of(u, ty, from)
+}
+
+// ---- checks
+
+fn wrong(u: *mut unit.Unit) -> value.Val {
+    unit.fail(u, "the arguments do not fit the constructor")
+    return value.nothing()
+}
+
+// Numbers must be enough, and no argument may be left over.
+fn is_enough(ty: u32, list: *mut Vec[value.Val]) -> bool {
+    let need: u32 = types.rows(ty) * types.columns(ty)
+    var have: u32 = 0
+    var k: usize = 0
+    while k < (*list).len() {
+        let of: u32 = (*list)[k].ty
+        if !types.is_plain(of) || have >= need || (types.is_matrix(ty) && types.is_matrix(of)) { return false }
+        have = have + types.rows(of) * types.columns(of)
+        k = k + 1
+    }
+    return have >= need
+}
+
+fn all_known(list: *mut Vec[value.Val]) -> bool {
+    var k: usize = 0
+    while k < (*list).len() {
+        if (*list)[k].known == 0 { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn all_fixed(list: *mut Vec[value.Val]) -> bool {
+    var k: usize = 0
+    while k < (*list).len() {
+        if !(*list)[k].fixed { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn aggregate(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
+    let t: *mut types.Types = &(*u).types
+    var n: u32 = 0
+    if types.is_array(ty) { n = types.length(t, ty) } else { n = types.struct_of(t, ty).count }
+    if (*list).len() != n as usize || types.has_opaque(t, ty) { return wrong(u) }
+    var i: u32 = 0
+    while i < n {
+        var of: u32 = 0
+        if types.is_array(ty) { of = types.element(t, ty) } else { of = types.member_at(t, ty, i).ty }
+        if (*list)[i as usize].ty != of { return wrong(u) }
+        i = i + 1
+    }
+    if all_known(list) { return fold_list(u, ty, list) }
+    let from: usize = module.args(&(*u).m)
+    i = 0
+    while i < n {
+        module.arg(&(*u).m, value.load(u, vec_elem_ptr[value.Val](list, i as usize)))
+        i = i + 1
+    }
+    return value.result(ty, value.compose(u, ty, from))
+}
+
+fn from_single(u: *mut unit.Unit, ty: u32, v: *mut value.Val) -> value.Val {
+    let known: bool = (*v).known != 0
+    if types.is_matrix(ty) && types.is_matrix((*v).ty) {
+        if known { return fold_matrix(u, ty, v) }
+        return value.result(ty, from_matrix(u, ty, v))
+    }
+    if known { return fold_same(u, ty, v) }
+    return value.result(ty, from_one(u, ty, v))
+}
+
+fn plain(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
+    if (*list).len() == 0 { return wrong(u) }
+    let first: *mut value.Val = vec_elem_ptr[value.Val](list, 0)
+    if !types.is_plain((*first).ty) { return wrong(u) }
+    if (*list).len() == 1 {
+        if (*first).ty == ty { return *first }
+        if types.is_scalar((*first).ty) || (types.is_matrix(ty) && types.is_matrix((*first).ty)) { return from_single(u, ty, first) }
+        if types.is_scalar(ty) {
+            var one: value.Val = value.constant_index(u, first, 0)
+            if types.is_matrix((*first).ty) { one = value.constant_index(u, &one, 0) }
+            if one.ty == ty { return one }
+            return from_single(u, ty, &one)
+        }
+    }
+    if !is_enough(ty, list) { return wrong(u) }
+    if all_known(list) { return fold_list(u, ty, list) }
+    if (*list).len() == 1 && types.is_vector((*first).ty) && types.is_vector(ty) {
+        var part: value.Val = *first
+        if types.rows(ty) != types.rows(part.ty) { part = value.pick(u, first, types.rows(ty), 0x3210) }
+        return value.result(ty, convert(u, value.load(u, &part), part.ty, types.base(ty)))
+    }
+    return value.result(ty, from_list(u, ty, list))
+}
+
+fn construct(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
+    if unit.failed(u) { return value.nothing() }
+    var r: value.Val = value.nothing()
+    if types.is_plain(ty) { r = plain(u, ty, list) }
+    else if types.is_array(ty) || types.is_struct(ty) { r = aggregate(u, ty, list) }
+    else { return wrong(u) }
+    if value.is_place(&r) { value.load(u, &r) }
+    let fixed: bool = all_fixed(list)
+    if r.known != 0 { return r }
+    r = value.result(r.ty, value.load(u, &r))
+    r.fixed = fixed
+    return r
+}

@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/loops.fi -- for, while, do.
+//
+// Blocks: header -> test -> body -> next -> header; out of any of them to `after`. The header only says where the loop goes on and ends.
+import glsl.declare
+import glsl.expr
+import glsl.module
+import glsl.statement
+import glsl.types
+import glsl.typing
+import glsl.unit
+import glsl.value
+import glsl.words
+import spirv.spv
+
+export { for_loop, while_loop, do_loop }
+
+struct Loop { header: u32, next: u32, after: u32, outer: unit.Exits }
+
+fn open(u: *mut unit.Unit) -> Loop {
+    let m: *mut module.Module = &(*u).m
+    let l: Loop = Loop { header: module.fresh(m), next: module.fresh(m), after: module.fresh(m), outer: (*u).exits }
+    let first: u32 = module.fresh(m)
+    module.label(m, l.header)
+    module.three(m, spv.OP_LOOPMERGE, l.after, l.next, 0)
+    module.branch(m, first)
+    module.label(m, first)
+    return l
+}
+
+fn body(u: *mut unit.Unit, l: *mut Loop, has_head: bool) {
+    let before: usize = (*u).joined
+    if has_head { (*u).joined = (*u).scopes.len() + 1 }
+    (*u).exits = unit.Exits { on_break: (*l).after, on_continue: (*l).next }
+    statement.scoped(u)
+    (*u).joined = before
+    (*u).exits = (*l).outer
+    module.label(&(*u).m, (*l).next)
+}
+
+fn close(u: *mut unit.Unit, l: *mut Loop) {
+    module.branch(&(*u).m, (*l).header)
+    module.label(&(*u).m, (*l).after)
+}
+
+// a truth value, or a variable that is declared with one
+fn test_value(u: *mut unit.Unit) -> value.Val {
+    if !declare.begins(u) { return expr.condition(u) }
+    if typing.specifier(u) != types.BOOL { unit.fail(u, "the condition is no truth value") }
+    let n: u32 = unit.name(u)
+    unit.expect(u, b'=', "'=' is missing")
+    var v: value.Val = expr.condition(u)
+    if unit.failed(u) { return v }
+    var s: unit.Symbol = unit.new_symbol(n, unit.V_LOCAL, types.BOOL)
+    s.class = spv.SC_FUNCTION
+    s.id = value.temporary(u, types.BOOL)
+    module.two(&(*u).m, spv.OP_STORE, s.id, v.id)
+    unit.declare(u, s)
+    return v
+}
+
+fn test(u: *mut unit.Unit, l: *mut Loop) {
+    var v: value.Val = test_value(u)
+    if unit.failed(u) || (v.known != 0 && value.pool_at(u, &v, 0) != 0) { return }
+    let m: *mut module.Module = &(*u).m
+    let inside: u32 = module.fresh(m)
+    module.three(m, spv.OP_BRANCHCONDITIONAL, v.id, inside, (*l).after)
+    module.end_block(m)
+    module.label(m, inside)
+}
+
+fn while_loop(u: *mut unit.Unit) {
+    unit.open_scope(u)
+    var l: Loop = open(u)
+    unit.expect(u, b'(', "'(' is missing")
+    test(u, &l)
+    unit.expect(u, b')', "')' is missing")
+    body(u, &l, true)
+    close(u, &l)
+    unit.close_scope(u)
+}
+
+fn do_loop(u: *mut unit.Unit) {
+    var l: Loop = open(u)
+    body(u, &l, false)
+    unit.expect(u, words.WHILE, "while is missing")
+    unit.expect(u, b'(', "'(' is missing")
+    var v: value.Val = expr.condition(u)
+    unit.expect(u, b')', "')' is missing")
+    unit.expect(u, b';', "';' is missing")
+    if unit.failed(u) { return }
+    module.three(&(*u).m, spv.OP_BRANCHCONDITIONAL, v.id, l.header, l.after)
+    module.end_block(&(*u).m)
+    module.label(&(*u).m, l.after)
+}
+
+// over everything up to the bracket that closes the head
+fn skip_step(u: *mut unit.Unit) {
+    var depth: u32 = 0
+    while !unit.failed(u) {
+        let k: u32 = unit.kind(u)
+        if k == b')' && depth == 0 { return }
+        if k == b'(' { depth = depth + 1 }
+        if k == b')' { depth = depth - 1 }
+        if k == words.END { unit.fail(u, "')' is missing") }
+        unit.next(u)
+    }
+}
+
+// The step stands in front of the body but runs behind it: it is read when the body is done.
+fn step(u: *mut unit.Unit, at: usize) {
+    if unit.failed(u) { return }
+    let behind: usize = (*u).at
+    (*u).at = at
+    if unit.kind(u) != b')' { expr.expression(u) }
+    if unit.kind(u) != b')' { unit.fail(u, "')' is missing") }
+    (*u).at = behind
+}
+
+fn for_loop(u: *mut unit.Unit) {
+    unit.open_scope(u)
+    unit.expect(u, b'(', "'(' is missing")
+    if declare.begins(u) { declare.local(u) }
+    else {
+        if unit.kind(u) != b';' { expr.expression(u) }
+        unit.expect(u, b';', "';' is missing")
+    }
+    var l: Loop = open(u)
+    if unit.kind(u) != b';' { test(u, &l) }
+    unit.expect(u, b';', "';' is missing")
+    let at: usize = (*u).at
+    skip_step(u)
+    unit.expect(u, b')', "')' is missing")
+    body(u, &l, true)
+    step(u, at)
+    close(u, &l)
+    unit.close_scope(u)
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/gpuref/run.sh -- runs a program of the Mesa reference (built by build.sh) inside its own root. The working directory is /work.
-#   tools/gpuref/run.sh <directory> brw_disasm --gen=tgl --input-path=/work/code.bin
+# tools/gpuref/inside.sh -- runs a program of the Mesa reference (built by build.sh) inside its own root. The working directory is /work.
+#   tools/gpuref/inside.sh <directory> brw_disasm --gen=tgl --input-path=/work/code.bin
 set -euo pipefail
 ROOT=${GPUREF:-/root/jarvis/data/gpuref}/root
 [ -x "$ROOT/opt/ref/bin/brw_asm" ] || { echo "SKIP  no Mesa reference, build it with tools/gpuref/build.sh" >&2; exit 77; }

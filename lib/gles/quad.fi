@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/quad.fi -- rectangles this library draws itself: clears that leave some bits alone, copies with scaling, levels of textures.
+import std.rt
+import std.math
+import vulkan.vkattach
+import vulkan.vkbind
+import vulkan.vkcpudraw
+import vulkan.vkdesc
+import vulkan.vkpipe
+import vulkan.vkrender
+import vulkan.vkstate
+import gpu.cpu.raster
+import gles.bindings
+import gles.context
+import gles.gl
+import gles.link
+import gles.look
+import gles.object
+import gles.shader
+import gles.stream
+import gles.target
+
+export { Quad, Rect, draw, begin, end, plain_look, FILL, FILL_INT, FILL_UINT, COPY, COPY_INT, COPY_UINT, COPY_DEPTH, MIX, MIX_VOLUME }
+
+// the pixels get a value, those of a texture one by one, or those of a texture with its filter
+const FILL: usize = 0
+const FILL_INT: usize = 1
+const FILL_UINT: usize = 2
+const COPY: usize = 3
+const COPY_INT: usize = 4
+const COPY_UINT: usize = 5
+const COPY_DEPTH: usize = 6
+const MIX: usize = 7
+const MIX_VOLUME: usize = 8
+const PROGRAMS: usize = 9
+
+const STRIP_CORNERS: u64 = 3
+const TRIANGLES: u32 = 3 // VkPrimitiveTopology
+
+struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+// from: corner and size in texels, or in parts of the texture for MIX; value: what FILL writes, bits; for MIX_VOLUME the depth in x
+struct Quad { program: usize, from: [f32; 4], value: [u32; 4], view: u64, look: u64, to: Rect, cut: Rect }
+
+static mut MADE: [u64; 9] = [0; 9] // programs
+// The renderer keeps the address until it is told another one. One context draws at a time.
+static mut DESCRIPTORS: [u64; 256] = [0; 256]
+static mut LOOKS: [object.Look; 2] = [object.Look { min: 0, mag: 0, wrap: [0; 3], min_lod: 0.0f, max_lod: 0.0f, compare_mode: 0, compare: 0, handle: 0 }; 2]
+
+// one triangle that is twice as large as the rectangle; the scissor cuts it
+const CORNERS: str = "#version 300 es\nuniform highp vec4 source;\nout highp vec2 at;\nvoid main() {\n    vec2 p = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);\n    at = source.xy + p * source.zw;\n    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n"
+
+fn pixels(program: usize) -> str {
+    match program {
+        0 => { return "#version 300 es\nuniform highp vec4 value;\nout highp vec4 color[8];\nvoid main() {\n    color = vec4[8](value, value, value, value, value, value, value, value);\n}\n" }
+        1 => { return "#version 300 es\nuniform highp ivec4 value;\nout highp ivec4 color[8];\nvoid main() {\n    color = ivec4[8](value, value, value, value, value, value, value, value);\n}\n" }
+        2 => { return "#version 300 es\nuniform highp uvec4 value;\nout highp uvec4 color[8];\nvoid main() {\n    color = uvec4[8](value, value, value, value, value, value, value, value);\n}\n" }
+        3 => { return "#version 300 es\nuniform highp sampler2D texels;\nin highp vec2 at;\nout highp vec4 color;\nvoid main() { color = texelFetch(texels, ivec2(floor(at)), 0); }\n" }
+        4 => { return "#version 300 es\nuniform highp isampler2D texels;\nin highp vec2 at;\nout highp ivec4 color;\nvoid main() { color = texelFetch(texels, ivec2(floor(at)), 0); }\n" }
+        5 => { return "#version 300 es\nuniform highp usampler2D texels;\nin highp vec2 at;\nout highp uvec4 color;\nvoid main() { color = texelFetch(texels, ivec2(floor(at)), 0); }\n" }
+        6 => { return "#version 300 es\nuniform highp sampler2D texels;\nin highp vec2 at;\nvoid main() { gl_FragDepth = texelFetch(texels, ivec2(floor(at)), 0).x; }\n" }
+        7 => { return "#version 300 es\nuniform highp sampler2D texels;\nin highp vec2 at;\nout highp vec4 color;\nvoid main() { color = texture(texels, at); }\n" }
+        _ => { return "#version 300 es\nuniform highp sampler3D texels;\nuniform highp vec4 value;\nin highp vec2 at;\nout highp vec4 color;\nvoid main() { color = texture(texels, vec3(at, value.x)); }\n" }
+    }
+}
+
+fn make(k: usize) -> *mut object.Program {
+    let p: *mut object.Program = object.program_new()
+    if p as u64 == 0 { return p }
+    (*p).refs = 1
+    (*p).log = rt.buf_new()
+    (*p).names = rt.buf_new()
+    (*p).wanted_names = rt.buf_new()
+    (*p).captured_names = rt.buf_new()
+    (*p).capture_mode = gl.INTERLEAVED_ATTRIBS
+    (*p).vertex = shader.internal(gl.VERTEX_SHADER, CORNERS)
+    (*p).pixel = shader.internal(gl.FRAGMENT_SHADER, pixels(k))
+    link.link_shaders(p)
+    return p
+}
+
+// 0 = it could not be built
+fn program_of(k: usize) -> *mut object.Program {
+    if MADE[k] == 0 { MADE[k] = make(k) as u64 }
+    let p: *mut object.Program = MADE[k] as *mut object.Program
+    if p as u64 != 0 && (*p).is_linked { return p }
+    return 0 as *mut object.Program
+}
+
+// a sampler that stays inside of the texture
+fn plain_look(linear: bool) -> u64 {
+    let l: *mut object.Look = &LOOKS[linear as usize]
+    if (*l).min == 0 {
+        *l = object.look_new(gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE, gl.LEQUAL)
+        if linear { *l = object.look_new(gl.LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE, gl.LEQUAL) }
+    }
+    return look.handle(l)
+}
+
+// ---- what the shaders read
+
+fn put(at: *mut [u64; 256], stage: usize, slot: u32, kind: u64, a: u64, b: u64, rest: u64) {
+    let i: usize = (stage * bindings.SLOTS + slot as usize) * 4
+    (*at)[i] = kind
+    (*at)[i + 1] = a
+    (*at)[i + 2] = b
+    (*at)[i + 3] = rest
+}
+
+// both programs have one uniform outside of blocks at most, a vector
+fn describe(c: *mut context.Context, p: *mut object.Program, q: *mut Quad, at: *mut [u64; 256]) -> bool {
+    let u: stream.Place = stream.take(&(*c).stream, 128, 64)
+    if u.at == 0 { return false }
+    rt.mem_copy(u.at, (&(*q).from[0]) as u64, 16)
+    rt.mem_copy(u.at + 64, (&(*q).value[0]) as u64, 16)
+    put(at, 0, 0, vkdesc.T_UNIFORM, u.at, 16, 16)
+    if (*p).bytes[1] != 0 { put(at, 1, 0, vkdesc.T_UNIFORM, u.at + 64, 16, 16) }
+    if (*p).samplers.len() != 0 { put(at, 1, (*p).samplers[0].slot, vkdesc.T_COMBINED, (*q).view, (*q).look, 0) }
+    return true
+}
+
+fn place(s: *mut vkrender.State, q: *mut Quad) {
+    let t: *mut Rect = &(*q).to
+    (*s).viewport = [(*t).x as f32, (*t).y as f32, (*t).w as f32, (*t).h as f32, 0.0f, 1.0f]
+    (*s).has_viewport = true
+    (*s).scissor = [(*q).cut.x, (*q).cut.y, (*q).cut.w, (*q).cut.h]
+    (*s).has_scissor = true
+}
+
+// into what is attached; f: its fixed state, triangles. false = it could not be drawn
+fn draw(c: *mut context.Context, q: *mut Quad, f: *mut vkstate.Fixed) -> bool {
+    let p: *mut object.Program = program_of((*q).program)
+    if p as u64 == 0 { return false }
+    if !describe(c, p, q, &DESCRIPTORS) { return false }
+    let s: *mut vkrender.State = (*c).state
+    let captures: bool = (*s).feedback.on
+    (*s).feedback.on = false
+    (*s).pipe = vkpipe.pipe_of((*p).pipe)
+    (*c).quad = *f
+    (*c).quad.topology = TRIANGLES
+    (*s).own = &(*c).quad
+    (*s).settled = false
+    vkcpudraw.forget(&(*s).last)
+    place(s, q)
+    var stage: usize = 0
+    while stage < object.STAGES {
+        vkbind.show(&(*s).bindings, stage, (&DESCRIPTORS[stage * bindings.SLOTS * 4]) as u64, bindings.SLOTS)
+        stage = stage + 1
+    }
+    var rec: [u64; 8] = [0, STRIP_CORNERS, 1, 0, 0, 0, 0, 0]
+    vkrender.draw(s, (&rec[0]) as u64, false)
+    (*s).feedback.on = captures
+    (*s).own = &(*c).fixed
+    vkcpudraw.forget(&(*s).last)
+    bindings.show(c)
+    context.touch(c, context.EVERYTHING)
+    return true
+}
+
+// ---- drawing to a picture that is no framebuffer
+
+fn begin(c: *mut context.Context, slot: usize, view: u64, w: u32, h: u32) {
+    target.leave(c)
+    let a: *mut vkattach.Attachments = &(*(*c).state).attachments
+    vkattach.start(a, raster.Rect { x0: 0, y0: 0, x1: w as i64 - 1, y1: h as i64 - 1 }, 1)
+    vkattach.attach(a, slot, view, 0)
+}
+
+fn end(c: *mut context.Context) {
+    vkattach.end(&(*(*c).state).attachments)
+    context.touch(c, context.EVERYTHING)
+}

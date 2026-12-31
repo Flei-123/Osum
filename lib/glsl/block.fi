@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/block.fi -- uniform blocks. All of them are laid out as std140 says, whatever the shader asks for.
+import std.vec
+import glsl.declare
+import glsl.shape
+import glsl.types
+import glsl.typing
+import glsl.unit
+import glsl.words
+
+export { block, defaults }
+
+fn block_members(u: *mut unit.Unit, rows: u32, list: *mut Vec[types.Member]) {
+    unit.open_scope(u)
+    while unit.kind(u) != b'}' && !unit.failed(u) {
+        let q: declare.Qualifiers = declare.qualifiers(u)
+        if q.flags != 0 || q.location != unit.NO_LOCATION || q.packing != 0 || (q.storage != 0 && q.storage != words.UNIFORM) { unit.fail(u, "this does not go with a member") }
+        (*u).said = q.precision
+        var by_rows: bool = rows == 2
+        if q.rows != 0 { by_rows = q.rows == 2 }
+        typing.members(u, by_rows, list)
+    }
+    unit.close_scope(u)
+}
+
+fn block_names(u: *mut unit.Unit, ty: u32, port: u32) {
+    var i: u32 = 0
+    while i < types.struct_of(&(*u).types, ty).count && !unit.failed(u) {
+        let m: types.Member = types.member_at(&(*u).types, ty, i)
+        declare.name_is_free(u, m.name)
+        var s: unit.Symbol = unit.new_symbol(m.name, unit.V_MEMBER, m.ty)
+        s.port = port
+        s.member = i
+        s.flags = unit.READ_ONLY
+        unit.declare(u, s)
+        i = i + 1
+    }
+}
+
+fn block(u: *mut unit.Unit, q: *mut declare.Qualifiers) {
+    let n: u32 = unit.name(u)
+    if (*q).flags != 0 || (*q).location != unit.NO_LOCATION { unit.fail_at(u, n, "this does not go with a block") }
+    var rows: u32 = (*q).rows
+    if rows == 0 && (*u).block_rows { rows = 2 }
+    var packing: u32 = (*q).packing
+    if packing == 0 { packing = (*u).block_packing }
+    unit.expect(u, b'{', "'{' is missing")
+    var list: Vec[types.Member] = Vec[types.Member].new()
+    block_members(u, rows, &list)
+    unit.expect(u, b'}', "'}' is missing")
+    if list.len() == 0 { unit.fail(u, "a block without members") }
+    declare.name_is_free(u, n)
+    var i: usize = 0
+    while i < list.len() {
+        if types.has_opaque(&(*u).types, list[i].ty) { unit.fail(u, "samplers cannot lie in a block") }
+        (*u).types.members.push(list[i])
+        i = i + 1
+    }
+    let ty: u32 = types.struct_new(&(*u).types, n, list.len() as u32)
+    vec_free[types.Member](&list)
+    if !unit.failed(u) { place_block(u, n, ty, packing) }
+    unit.expect(u, b';', "';' is missing")
+}
+
+fn place_block(u: *mut unit.Unit, n: u32, ty: u32, packing: u32) {
+    var p: unit.Port = unit.port_new(unit.P_BLOCK, n, ty)
+    p.packing = packing
+    // no other block may have the name, but it is not one that expressions know
+    var named: unit.Symbol = unit.new_symbol(n, unit.V_BLOCK_NAME, ty)
+    named.port = (*u).ports.len() as u32 + 1
+    unit.declare(u, named)
+    if unit.kind(u) != words.NAME {
+        (*u).ports.push(p)
+        block_names(u, ty, named.port)
+        return
+    }
+    p.instance = unit.name(u)
+    p.ty = typing.brackets(u, ty, false)
+    if p.ty != ty { p.count = types.length(&(*u).types, p.ty) }
+    declare.name_is_free(u, p.instance)
+    var s: unit.Symbol = unit.new_symbol(p.instance, unit.V_BLOCK, p.ty)
+    s.port = named.port
+    s.flags = unit.READ_ONLY
+    (*u).ports.push(p)
+    unit.declare(u, s)
+}
+
+// layout(...) uniform;
+fn defaults(u: *mut unit.Unit, q: *mut declare.Qualifiers) {
+    if (*q).rows != 0 { (*u).block_rows = (*q).rows == 2 }
+    if (*q).packing != 0 { (*u).block_packing = (*q).packing }
+}

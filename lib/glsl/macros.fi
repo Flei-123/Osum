@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/macros.fi -- the preprocessor's tokens: where they come from, and names that stand for others.
+//
+// What a macro stands for goes back in front of the tokens still to come, with a mark behind it. Until the mark comes by, the macro does not
+// replace its own name.
+import std.vec
+import glsl.log
+import glsl.names
+import glsl.scan
+import glsl.words
+
+export { Macros, macros_new, macros_free, put_back, pop, is_macro, define, undefine, replace, expand_list, expand_condition, Origin, LINE_MACRO, FILE_MACRO, TOKENS }
+
+const OBJECT: u32 = 0
+const FUNCTION: u32 = 1
+const LINE_MACRO: u32 = 2
+const FILE_MACRO: u32 = 3
+const TOKENS: u32 = 4 // like OBJECT, but the program may not change it
+
+const MARK: u32 = 0x1000005 // value: the macro that ends here
+const WALL: u32 = 0x1000006 // nothing behind it belongs to the list at hand
+
+struct Macro { kind: u32, params: u32, nparams: u32, body: u32, nbody: u32, active: bool }
+
+struct Macros {
+    log: *mut log.Log,
+    names: *mut names.Names,
+    of: Vec[u32], // by name: place in the list + 1
+    list: Vec[Macro],
+    body: Vec[scan.Token],
+    params: Vec[u32],
+    waiting: Vec[scan.Token], // the next one last
+    file: u32, // what #line says
+}
+
+// where tokens come from once none waits
+type Origin = fn(u64) -> scan.Token
+
+fn macros_new(l: *mut log.Log, n: *mut names.Names) -> Macros {
+    return Macros { log: l, names: n, of: Vec[u32].new(), list: Vec[Macro].new(), body: Vec[scan.Token].new(), params: Vec[u32].new(), waiting: Vec[scan.Token].new(), file: 0 }
+}
+
+fn macros_free(m: *mut Macros) {
+    vec_free[u32](&(*m).of)
+    vec_free[Macro](&(*m).list)
+    vec_free[scan.Token](&(*m).body)
+    vec_free[u32](&(*m).params)
+    vec_free[scan.Token](&(*m).waiting)
+}
+
+fn put_back(m: *mut Macros, t: scan.Token) { (*m).waiting.push(t) }
+
+// false = none waits
+fn pop(m: *mut Macros, t: *mut scan.Token) -> bool {
+    while (*m).waiting.len() != 0 {
+        *t = (*m).waiting[(*m).waiting.len() - 1]
+        vec_shorten[scan.Token](&(*m).waiting, (*m).waiting.len() - 1)
+        if (*t).kind != MARK { return true }
+        (*m).list[(*t).value as usize].active = false
+    }
+    return false
+}
+
+fn is_macro(m: *mut Macros, name: u32) -> bool { return (name as usize) < (*m).of.len() && (*m).of[name as usize] != 0 }
+
+fn macro_of(m: *mut Macros, name: u32) -> usize { return (*m).of[name as usize] as usize - 1 }
+
+fn set(m: *mut Macros, name: u32, value: u32) {
+    while (*m).of.len() <= name as usize { (*m).of.push(0) }
+    (*m).of[name as usize] = value
+}
+
+fn undefine(m: *mut Macros, line: u32, name: u32) {
+    if !is_macro(m, name) { return }
+    if (*m).list[macro_of(m, name)].kind >= LINE_MACRO { log.fail_at((*m).log, line, name, (*m).names, "cannot undefine a macro of the language") }
+    set(m, name, 0)
+}
+
+fn same_token(a: scan.Token, b: scan.Token, first: bool) -> bool {
+    return a.kind == b.kind && a.value == b.value && a.flags & scan.RADIX == b.flags & scan.RADIX && (first || a.flags & scan.SPACED == b.flags & scan.SPACED)
+}
+
+fn same(m: *mut Macros, a: Macro, b: Macro) -> bool {
+    if a.kind != b.kind || a.nparams != b.nparams || a.nbody != b.nbody { return false }
+    var i: u32 = 0
+    while i < a.nparams {
+        if (*m).params[(a.params + i) as usize] != (*m).params[(b.params + i) as usize] { return false }
+        i = i + 1
+    }
+    i = 0
+    while i < a.nbody {
+        if !same_token((*m).body[(a.body + i) as usize], (*m).body[(b.body + i) as usize], i == 0) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// place behind the list of parameters
+fn read_params(m: *mut Macros, line: *mut Vec[scan.Token], from: usize, x: *mut Macro) -> usize {
+    var i: usize = from
+    while (*line)[i].kind == words.NAME || ((*x).nparams == 0 && (*line)[i].kind == b')') {
+        if (*line)[i].kind == b')' { return i + 1 }
+        var k: u32 = 0
+        while k < (*x).nparams {
+            if (*m).params[((*x).params + k) as usize] == (*line)[i].value { log.fail_at((*m).log, (*line)[i].line, (*line)[i].value, (*m).names, "two parameters of a macro have the same name") }
+            k = k + 1
+        }
+        (*m).params.push((*line)[i].value)
+        (*x).nparams = (*x).nparams + 1
+        i = i + 1
+        if (*line)[i].kind == b')' { return i + 1 }
+        if (*line)[i].kind != b',' { break }
+        i = i + 1
+    }
+    log.fail((*m).log, (*line)[i].line, "wrong list of macro parameters")
+    return i
+}
+
+// line: the name, then parameters and body, then END. kind: OBJECT for macros of the program, a "(" makes it a FUNCTION
+fn define(m: *mut Macros, line: *mut Vec[scan.Token], from: usize, kind: u32) {
+    let name: u32 = (*line)[from].value
+    var x: Macro = Macro { kind: kind, params: (*m).params.len() as u32, nparams: 0, body: 0, nbody: 0, active: false }
+    var i: usize = from + 1
+    if kind == OBJECT && (*line)[i].kind == b'(' && (*line)[i].flags & scan.SPACED == 0 {
+        x.kind = FUNCTION
+        i = read_params(m, line, i + 1, &x)
+    }
+    x.body = (*m).body.len() as u32
+    while (*line)[i].kind != words.END {
+        (*m).body.push((*line)[i])
+        i = i + 1
+    }
+    x.nbody = (*m).body.len() as u32 - x.body
+    if is_macro(m, name) {
+        let old: Macro = (*m).list[macro_of(m, name)]
+        if old.kind >= LINE_MACRO || !same(m, old, x) { log.fail_at((*m).log, (*line)[from].line, name, (*m).names, "macro defined twice") }
+        return
+    }
+    (*m).list.push(x)
+    set(m, name, (*m).list.len() as u32)
+}
+
+// arguments of a call, one behind the other; `ends`: where each one ends
+struct Call { tokens: Vec[scan.Token], ends: Vec[usize], last: u32 } // last: line of the bracket behind it
+
+fn next(m: *mut Macros, origin: Origin, of: u64) -> scan.Token {
+    var t: scan.Token = scan.end_token(0)
+    if pop(m, &t) { return t }
+    return origin(of)
+}
+
+fn read_call(m: *mut Macros, origin: Origin, of: u64, line: u32, c: *mut Call) -> bool {
+    var depth: u32 = 0
+    while !(*(*m).log).failed {
+        let t: scan.Token = next(m, origin, of)
+        if t.kind == words.END || t.kind == WALL {
+            put_back(m, t)
+            break
+        }
+        if t.kind == b')' && depth == 0 {
+            (*c).ends.push((*c).tokens.len())
+            (*c).last = t.line
+            return true
+        }
+        if t.kind == b',' && depth == 0 { (*c).ends.push((*c).tokens.len()) }
+        else {
+            if t.kind == b'(' { depth = depth + 1 }
+            if t.kind == b')' { depth = depth - 1 }
+            (*c).tokens.push(t)
+        }
+    }
+    log.fail((*m).log, line, "a macro call has no end")
+    return false
+}
+
+fn put_list(m: *mut Macros, list: *mut Vec[scan.Token], from: usize, end: usize) {
+    put_back(m, scan.Token { kind: WALL, value: 0, line: 0, flags: 0 })
+    var i: usize = end
+    while i > from {
+        i = i - 1
+        put_back(m, (*list)[i])
+    }
+}
+
+// tokens [from, end) of a list with every macro replaced
+fn expand_list(m: *mut Macros, list: *mut Vec[scan.Token], from: usize, end: usize, out: *mut Vec[scan.Token]) {
+    put_list(m, list, from, end)
+    var t: scan.Token = scan.end_token(0)
+    while pop(m, &t) && t.kind != WALL && !(*(*m).log).failed { if !replace(m, &t, nothing, 0) { (*out).push(t) } }
+}
+
+// the same for a condition, where the name behind "defined" stands for itself
+fn expand_condition(m: *mut Macros, list: *mut Vec[scan.Token], from: usize, end: usize, out: *mut Vec[scan.Token]) {
+    put_list(m, list, from, end)
+    var asks: bool = false
+    var t: scan.Token = scan.end_token(0)
+    while pop(m, &t) && t.kind != WALL && !(*(*m).log).failed {
+        if !asks && t.kind == words.NAME && names.is((*m).names, t.value, "defined") {
+            asks = true
+            (*out).push(t)
+        } else if asks {
+            asks = t.kind == b'('
+            (*out).push(t)
+        } else if !replace(m, &t, nothing, 0) { (*out).push(t) }
+    }
+}
+
+fn nothing(of: u64) -> scan.Token { return scan.end_token(0) }
+
+fn param_of(m: *mut Macros, x: *mut Macro, t: *mut scan.Token) -> u32 {
+    var k: u32 = 0
+    while k < (*x).nparams && ((*t).kind != words.NAME || (*m).params[((*x).params + k) as usize] != (*t).value) { k = k + 1 }
+    return k
+}
+
+// the arguments as they go into the body
+fn expand_call(m: *mut Macros, c: *mut Call, done: *mut Call) {
+    var from: usize = 0
+    var k: usize = 0
+    while k < (*c).ends.len() {
+        expand_list(m, &(*c).tokens, from, (*c).ends[k], &(*done).tokens)
+        (*done).ends.push((*done).tokens.len())
+        from = (*c).ends[k]
+        k = k + 1
+    }
+}
+
+fn put_argument(m: *mut Macros, c: *mut Call, k: usize) {
+    var from: usize = 0
+    if k != 0 { from = (*c).ends[k - 1] }
+    var i: usize = (*c).ends[k]
+    while i > from {
+        i = i - 1
+        put_back(m, (*c).tokens[i])
+    }
+}
+
+fn put_body(m: *mut Macros, which: usize, line: u32, c: *mut Call) {
+    var x: Macro = (*m).list[which]
+    (*m).list[which].active = true
+    put_back(m, scan.Token { kind: MARK, value: which as u32, line: line, flags: 0 })
+    var i: u32 = x.nbody
+    while i > 0 {
+        i = i - 1
+        var t: scan.Token = (*m).body[(x.body + i) as usize]
+        t.line = line
+        t.flags = t.flags & ~scan.FIRST
+        let k: u32 = param_of(m, &x, &t)
+        if k < x.nparams { put_argument(m, c, k as usize) } else { put_back(m, t) }
+    }
+}
+
+fn call(m: *mut Macros, which: usize, t: *mut scan.Token, origin: Origin, of: u64) -> bool {
+    let after: scan.Token = next(m, origin, of)
+    if after.kind != b'(' {
+        put_back(m, after)
+        return false
+    }
+    var c: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new(), last: 0 }
+    var done: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new(), last: 0 }
+    if read_call(m, origin, of, (*t).line, &c) {
+        let n: u32 = (*m).list[which].nparams
+        let none: bool = n == 0 && c.ends.len() == 1 && c.tokens.len() == 0
+        if !none && c.ends.len() != n as usize { log.fail_at((*m).log, (*t).line, (*t).value, (*m).names, "wrong number of arguments of a macro") }
+        else {
+            expand_call(m, &c, &done)
+            put_body(m, which, c.last, &done)
+        }
+    }
+    vec_free[scan.Token](&c.tokens)
+    vec_free[usize](&c.ends)
+    vec_free[scan.Token](&done.tokens)
+    vec_free[usize](&done.ends)
+    return true
+}
+
+// false = the token stands for itself
+fn replace(m: *mut Macros, t: *mut scan.Token, origin: Origin, of: u64) -> bool {
+    if (*t).kind != words.NAME || (*t).flags & scan.PAINTED != 0 || !is_macro(m, (*t).value) { return false }
+    let which: usize = macro_of(m, (*t).value)
+    let x: Macro = (*m).list[which]
+    if x.active {
+        (*t).flags = (*t).flags | scan.PAINTED
+        return false
+    }
+    if x.kind == LINE_MACRO || x.kind == FILE_MACRO {
+        (*t).kind = words.INT
+        (*t).value = (*m).file
+        if x.kind == LINE_MACRO { (*t).value = (*t).line }
+        return false
+    }
+    if x.kind == FUNCTION { return call(m, which, t, origin, of) }
+    var none: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new(), last: 0 }
+    put_body(m, which, (*t).line, &none)
+    return true
+}

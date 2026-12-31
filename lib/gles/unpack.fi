@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/unpack.fi -- pixels of the application on their way into a picture: where they lie, and their format there.
+import std.rt
+import gpu.pixel.format
+import vulkan.vkimage
+import gles.buffer
+import gles.context
+import gles.convert
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.stream
+
+export { Source, Box, source_of, upload, row_bytes, stored_as }
+
+// at: address of the first pixel; row and slice: bytes from one to the next
+struct Source { at: u64, layout: u32, row: u64, slice: u64, base: u32 } // layout: see formats.client, base: GL_RGBA, ...
+
+struct Box { x: u32, y: u32, z: u32, w: u32, h: u32, d: u32 }
+
+const PITCH_ALIGNMENT: u64 = 64
+
+fn up(n: u64, to: u64) -> u64 { return (n + to - 1) / to * to }
+
+// bytes of a row with the alignment and length the application has set
+fn row_bytes(p: *mut context.Pixels, w: u32, bytes: u32) -> u64 {
+    var n: u32 = w
+    if (*p).row != 0 { n = (*p).row }
+    return up(n as u64 * bytes as u64, (*p).alignment as u64)
+}
+
+// data: address, or offset in the bound buffer. at = 0: there are no pixels, or the call has failed
+fn source_of(c: *mut context.Context, base: u32, kind: u32, box: *mut Box, data: u64) -> Source {
+    let p: *mut context.Pixels = &(*c).unpack
+    let layout: u32 = formats.client(base, kind)
+    let bytes: u32 = convert.bytes_of(layout)
+    let row: u64 = row_bytes(p, (*box).w, bytes)
+    var rows: u32 = (*box).h
+    if (*p).height != 0 { rows = (*p).height }
+    let slice: u64 = row * rows as u64
+    var s: Source = Source { at: data, layout: layout, row: row, slice: slice, base: base }
+    let skipped: u64 = (*p).skip_pixels as u64 * bytes as u64 + (*p).skip_rows as u64 * row + (*p).skip_images as u64 * slice
+    let b: *mut object.Buffer = (*c).unpack_buffer
+    if b as u64 != 0 {
+        let last: u64 = data + skipped + ((*box).d - 1) as u64 * slice + ((*box).h - 1) as u64 * row + (*box).w as u64 * bytes as u64
+        if (*b).is_mapped || last > (*b).bytes || data % formats.step(kind) as u64 != 0 {
+            context.fail(c, gl.INVALID_OPERATION)
+            s.at = 0
+            return s
+        }
+        buffer.ready_to_read(b)
+        s.at = (*b).store.at + data
+    }
+    if s.at != 0 { s.at = s.at + skipped }
+    return s
+}
+
+// The format the rows are converted to: the one of the picture, but sRGB pixels are encoded already.
+fn stored_as(stored: u32) -> u32 {
+    if stored == SRGB8_ALPHA8 { return format.RGBA8_UNORM }
+    return stored
+}
+
+const SRGB8_ALPHA8: u32 = 43
+
+fn plane(c: *mut context.Context, p: *mut object.Picture, aspect: u32, to: *mut picture.Place, s: *mut Source, from: u64) -> bool {
+    let into: u32 = stored_as((*p).stored)
+    let pitch: u64 = up((*to).w as u64 * convert.bytes_of(into) as u64, PITCH_ALIGNMENT)
+    let rows: stream.Place = stream.take(&(*c).stream, pitch * (*to).h as u64, PITCH_ALIGNMENT)
+    if rows.at == 0 { return false }
+    var y: u64 = 0
+    while y < (*to).h as u64 {
+        convert.row((*s).layout, into, from + y * (*s).row, rows.at + y * pitch, (*to).w as usize)
+        y = y + 1
+    }
+    picture.put(p, aspect, to, rows.buffer, rows.offset, pitch)
+    return true
+}
+
+fn both_planes(c: *mut context.Context, p: *mut object.Picture, to: *mut picture.Place, s: *mut Source, from: u64) -> bool {
+    let deep: u64 = up((*to).w as u64 * 4, PITCH_ALIGNMENT)
+    let flat: u64 = up((*to).w as u64, PITCH_ALIGNMENT)
+    let rows: stream.Place = stream.take(&(*c).stream, (deep + flat) * (*to).h as u64, PITCH_ALIGNMENT)
+    if rows.at == 0 { return false }
+    let second: u64 = deep * (*to).h as u64
+    var y: u64 = 0
+    while y < (*to).h as u64 {
+        convert.split((*s).layout, from + y * (*s).row, rows.at + y * deep, rows.at + second + y * flat, (*to).w as usize)
+        y = y + 1
+    }
+    picture.put(p, vkimage.DEPTH, to, rows.buffer, rows.offset, deep)
+    picture.put(p, vkimage.STENCIL, to, rows.buffer, rows.offset + second, flat)
+    return true
+}
+
+// first: slice of the picture that has z = 0. false = no memory
+fn upload(c: *mut context.Context, p: *mut object.Picture, level: u32, first: u32, box: *mut Box, s: *mut Source) -> bool {
+    (*c).may_repeat = false
+    let aspects: u32 = picture.aspects_of((*p).stored)
+    var z: u32 = 0
+    while z < (*box).d {
+        var to: picture.Place = picture.Place { level: level, slice: first + (*box).z + z, x: (*box).x, y: (*box).y, w: (*box).w, h: (*box).h }
+        let from: u64 = (*s).at + z as u64 * (*s).slice
+        var done: bool = false
+        if aspects == vkimage.DEPTH | vkimage.STENCIL { done = both_planes(c, p, &to, s, from) } else { done = plane(c, p, aspects, &to, s, from) }
+        if !done { return false }
+        stream.used_up(&(*c).stream)
+        z = z + 1
+    }
+    return true
+}

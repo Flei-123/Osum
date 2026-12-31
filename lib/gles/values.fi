@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/values.fi -- what glGet* finds under each name.
+import glsl.limits as shader_limits
+import gles.attach
+import gles.bindings
+import gles.context
+import gles.formats
+import gles.gl
+import gles.limits
+import gles.object
+import gles.readpixels
+import gles.state
+import gles.strings
+import gles.target
+
+export { Values, of, BITS, WHOLE, REAL, PART, TRUTH }
+
+// kinds of values, which decide how a question for another type is answered
+const WHOLE: u32 = 0
+const REAL: u32 = 1
+const PART: u32 = 2 // 0..1, all bits as an integer
+const TRUTH: u32 = 3
+const BITS: u32 = 4 // no number at all: an integer gets them as they are
+
+struct Values { kind: u32, n: usize, whole: [i64; 4], real: [f32; 4] } // n = 0: there is no such name
+
+fn nothing() -> Values { return Values { kind: WHOLE, n: 0, whole: [0; 4], real: [0.0f; 4] } }
+
+fn whole(x: i64) -> Values { return Values { kind: WHOLE, n: 1, whole: [x, 0, 0, 0], real: [0.0f; 4] } }
+fn number(x: u32) -> Values { return whole(x as i64) }
+fn truth(x: bool) -> Values { return Values { kind: TRUTH, n: 1, whole: [x as i64, 0, 0, 0], real: [0.0f; 4] } }
+fn reals(kind: u32, n: usize, x: [f32; 4]) -> Values { return Values { kind: kind, n: n, whole: [0; 4], real: x } }
+fn rect(x: [i32; 4]) -> Values { return Values { kind: WHOLE, n: 4, whole: [x[0] as i64, x[1] as i64, x[2] as i64, x[3] as i64], real: [0.0f; 4] } }
+fn both(a: i64, b: i64) -> Values { return Values { kind: WHOLE, n: 2, whole: [a, b, 0, 0], real: [0.0f; 4] } }
+
+fn mask(x: u32) -> Values { return Values { kind: BITS, n: 1, whole: [x as i64, 0, 0, 0], real: [0.0f; 4] } }
+
+fn name_of(b: *mut object.Buffer) -> Values {
+    if b as u64 == 0 { return number(0) }
+    return number((*b).name)
+}
+
+// ---- limits
+
+const SUBPIXELS: u32 = 8
+const LARGEST_UNIFORMS: u32 = 1024 // vectors
+
+fn limit(what: u32) -> Values {
+    match what {
+        gl.MAX_TEXTURE_SIZE => { return number(limits.SIZE) }
+        gl.MAX_CUBE_MAP_TEXTURE_SIZE => { return number(limits.SIZE) }
+        gl.MAX_RENDERBUFFER_SIZE => { return number(limits.SIZE) }
+        gl.MAX_VIEWPORT_DIMS => { return both(limits.SIZE as i64, limits.SIZE as i64) }
+        gl.MAX_VERTEX_ATTRIBS => { return number(shader_limits.VERTEX_ATTRIBS) }
+        gl.MAX_VERTEX_UNIFORM_VECTORS => { return number(shader_limits.UNIFORM_VECTORS) }
+        gl.MAX_FRAGMENT_UNIFORM_VECTORS => { return number(shader_limits.UNIFORM_VECTORS) }
+        gl.MAX_VARYING_VECTORS => { return number(shader_limits.VARYING_VECTORS) }
+        gl.MAX_TEXTURE_IMAGE_UNITS => { return number(shader_limits.STAGE_TEXTURES) }
+        gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS => { return number(shader_limits.STAGE_TEXTURES) }
+        gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS => { return number(shader_limits.ALL_TEXTURES) }
+        gl.ALIASED_POINT_SIZE_RANGE => { return reals(REAL, 2, [1.0f, limits.POINT_SIZE, 0.0f, 0.0f]) }
+        gl.ALIASED_LINE_WIDTH_RANGE => { return reals(REAL, 2, [1.0f, 1.0f, 0.0f, 0.0f]) }
+        gl.SUBPIXEL_BITS => { return number(SUBPIXELS) }
+        gl.SHADER_COMPILER => { return truth(true) }
+        gl.NUM_SHADER_BINARY_FORMATS => { return number(0) }
+        gl.MAX_TEXTURE_MAX_ANISOTROPY_EXT => { return nothing() }
+        _ => { return limit_3(what) }
+    }
+}
+
+// those of version 3
+fn limit_3(what: u32) -> Values {
+    let blocks: u32 = limits.STAGE_BLOCKS
+    match what {
+        gl.MAX_3D_TEXTURE_SIZE => { return number(limits.SIZE_3D) }
+        gl.MAX_ARRAY_TEXTURE_LAYERS => { return number(limits.LAYERS) }
+        gl.MAX_DRAW_BUFFERS => { return number(shader_limits.DRAW_BUFFERS) }
+        gl.MAX_COLOR_ATTACHMENTS => { return number(object.COLORS as u32) }
+        gl.MAX_SAMPLES => { return number(limits.SAMPLES) }
+        gl.MAX_ELEMENT_INDEX => { return whole(0xFFFFFFFE) }
+        gl.MAX_ELEMENTS_INDICES => { return number(limits.ELEMENTS) }
+        gl.MAX_ELEMENTS_VERTICES => { return number(limits.ELEMENTS) }
+        gl.MAX_TEXTURE_LOD_BIAS => { return reals(REAL, 1, [limits.LOD_BIAS, 0.0f, 0.0f, 0.0f]) }
+        gl.MAX_UNIFORM_BLOCK_SIZE => { return number(limits.UNIFORM_BLOCK_BYTES) }
+        gl.MAX_UNIFORM_BUFFER_BINDINGS => { return number(context.SPANS as u32) }
+        gl.MAX_VERTEX_UNIFORM_BLOCKS => { return number(blocks) }
+        gl.MAX_FRAGMENT_UNIFORM_BLOCKS => { return number(blocks) }
+        gl.MAX_COMBINED_UNIFORM_BLOCKS => { return number(blocks * 2) }
+        gl.MAX_VERTEX_UNIFORM_COMPONENTS => { return number(LARGEST_UNIFORMS * 4) }
+        gl.MAX_FRAGMENT_UNIFORM_COMPONENTS => { return number(LARGEST_UNIFORMS * 4) }
+        gl.MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS => { return number(LARGEST_UNIFORMS * 4 + blocks * limits.UNIFORM_BLOCK_BYTES / 4) }
+        gl.MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS => { return number(LARGEST_UNIFORMS * 4 + blocks * limits.UNIFORM_BLOCK_BYTES / 4) }
+        gl.MAX_VARYING_COMPONENTS => { return number(shader_limits.VARYING_VECTORS * 4) }
+        gl.MAX_VERTEX_OUTPUT_COMPONENTS => { return number(shader_limits.OUTPUT_VECTORS * 4) }
+        gl.MAX_FRAGMENT_INPUT_COMPONENTS => { return number(shader_limits.VARYING_VECTORS * 4) }
+        gl.MIN_PROGRAM_TEXEL_OFFSET => { return whole((shader_limits.MIN_OFFSET as% i32) as i64) }
+        gl.MAX_PROGRAM_TEXEL_OFFSET => { return number(shader_limits.MAX_OFFSET) }
+        gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT => { return number(limits.UNIFORM_ALIGNMENT) }
+        gl.MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS => { return number(64) }
+        gl.MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS => { return number(object.CAPTURES as u32) }
+        gl.MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS => { return number(4) }
+        gl.MAX_SERVER_WAIT_TIMEOUT => { return whole(0) }
+        gl.NUM_PROGRAM_BINARY_FORMATS => { return number(0) }
+        gl.MAJOR_VERSION => { return number(3) }
+        gl.MINOR_VERSION => { return number(0) }
+        _ => { return nothing() }
+    }
+}
+
+// ---- state
+
+fn fixed(c: *mut context.Context, what: u32) -> Values {
+    match what {
+        gl.VIEWPORT => { return rect((*c).viewport) }
+        gl.SCISSOR_BOX => { return rect((*c).scissor) }
+        gl.DEPTH_RANGE => { return reals(PART, 2, [(*c).range[0], (*c).range[1], 0.0f, 0.0f]) }
+        gl.LINE_WIDTH => { return reals(REAL, 1, [(*c).raster.width, 0.0f, 0.0f, 0.0f]) }
+        gl.POLYGON_OFFSET_FACTOR => { return reals(REAL, 1, [(*c).raster.slope, 0.0f, 0.0f, 0.0f]) }
+        gl.POLYGON_OFFSET_UNITS => { return reals(REAL, 1, [(*c).raster.units, 0.0f, 0.0f, 0.0f]) }
+        gl.CULL_FACE_MODE => { return number((*c).raster.cull) }
+        gl.FRONT_FACE => { return number((*c).raster.front) }
+        gl.SAMPLE_COVERAGE_VALUE => { return reals(REAL, 1, [(*c).raster.coverage, 0.0f, 0.0f, 0.0f]) }
+        gl.SAMPLE_COVERAGE_INVERT => { return truth((*c).raster.inverts) }
+        gl.COLOR_CLEAR_VALUE => { return reals(PART, 4, (*c).clear_color) }
+        gl.DEPTH_CLEAR_VALUE => { return reals(PART, 1, [(*c).clear_depth, 0.0f, 0.0f, 0.0f]) }
+        gl.STENCIL_CLEAR_VALUE => { return whole((*c).clear_stencil as i64) }
+        gl.DEPTH_FUNC => { return number((*c).depth_compare) }
+        gl.DEPTH_WRITEMASK => { return truth((*c).writes_depth) }
+        gl.COLOR_WRITEMASK => {
+            let m: u32 = (*c).color_mask
+            return Values { kind: TRUTH, n: 4, whole: [(m & 1) as i64, ((m >> 1) & 1) as i64, ((m >> 2) & 1) as i64, ((m >> 3) & 1) as i64], real: [0.0f; 4] }
+        }
+        gl.GENERATE_MIPMAP_HINT => { return number((*c).hint_mipmap) }
+        gl.FRAGMENT_SHADER_DERIVATIVE_HINT => { return number((*c).hint_derivative) }
+        _ => { return blending(c, what) }
+    }
+}
+
+fn blending(c: *mut context.Context, what: u32) -> Values {
+    let m: *mut context.Mixing = &(*c).mixing
+    match what {
+        gl.BLEND_SRC_RGB => { return number((*m).src) }
+        gl.BLEND_DST_RGB => { return number((*m).dst) }
+        gl.BLEND_SRC_ALPHA => { return number((*m).src_alpha) }
+        gl.BLEND_DST_ALPHA => { return number((*m).dst_alpha) }
+        gl.BLEND_EQUATION_RGB => { return number((*m).op) }
+        gl.BLEND_EQUATION_ALPHA => { return number((*m).op_alpha) }
+        gl.BLEND_COLOR => { return reals(PART, 4, (*m).constant) }
+        _ => { return stencil(c, what) }
+    }
+}
+
+fn limited_reference(x: i32) -> Values {
+    if x < 0 { return number(0) }
+    if x > 255 { return number(255) }
+    return whole(x as i64)
+}
+
+fn stencil(c: *mut context.Context, what: u32) -> Values {
+    let f: *mut context.Test = &(*c).stencil.front
+    let b: *mut context.Test = &(*c).stencil.back
+    match what {
+        gl.STENCIL_FUNC => { return number((*f).compare) }
+        gl.STENCIL_REF => { return limited_reference((*f).reference) }
+        gl.STENCIL_VALUE_MASK => { return mask((*f).mask) }
+        gl.STENCIL_WRITEMASK => { return mask((*f).write_mask) }
+        gl.STENCIL_FAIL => { return number((*f).fail) }
+        gl.STENCIL_PASS_DEPTH_FAIL => { return number((*f).depth_fail) }
+        gl.STENCIL_PASS_DEPTH_PASS => { return number((*f).pass) }
+        gl.STENCIL_BACK_FUNC => { return number((*b).compare) }
+        gl.STENCIL_BACK_REF => { return limited_reference((*b).reference) }
+        gl.STENCIL_BACK_VALUE_MASK => { return mask((*b).mask) }
+        gl.STENCIL_BACK_WRITEMASK => { return mask((*b).write_mask) }
+        gl.STENCIL_BACK_FAIL => { return number((*b).fail) }
+        gl.STENCIL_BACK_PASS_DEPTH_FAIL => { return number((*b).depth_fail) }
+        gl.STENCIL_BACK_PASS_DEPTH_PASS => { return number((*b).pass) }
+        _ => { return pixels(c, what) }
+    }
+}
+
+fn pixels(c: *mut context.Context, what: u32) -> Values {
+    match what {
+        gl.PACK_ALIGNMENT => { return number((*c).pack.alignment) }
+        gl.PACK_ROW_LENGTH => { return number((*c).pack.row) }
+        gl.PACK_SKIP_PIXELS => { return number((*c).pack.skip_pixels) }
+        gl.PACK_SKIP_ROWS => { return number((*c).pack.skip_rows) }
+        gl.UNPACK_ALIGNMENT => { return number((*c).unpack.alignment) }
+        gl.UNPACK_ROW_LENGTH => { return number((*c).unpack.row) }
+        gl.UNPACK_IMAGE_HEIGHT => { return number((*c).unpack.height) }
+        gl.UNPACK_SKIP_PIXELS => { return number((*c).unpack.skip_pixels) }
+        gl.UNPACK_SKIP_ROWS => { return number((*c).unpack.skip_rows) }
+        gl.UNPACK_SKIP_IMAGES => { return number((*c).unpack.skip_images) }
+        _ => { return bound(c, what) }
+    }
+}
+
+// ---- what is bound
+
+fn texture_at(c: *mut context.Context, k: usize) -> Values {
+    let t: *mut object.Texture = (*c).unit[(*c).active as usize].bound[k]
+    if t as u64 == 0 { return number(0) }
+    return number((*t).name)
+}
+
+fn bound(c: *mut context.Context, what: u32) -> Values {
+    match what {
+        gl.ACTIVE_TEXTURE => { return number(gl.TEXTURE0 + (*c).active) }
+        gl.TEXTURE_BINDING_2D => { return texture_at(c, 0) }
+        gl.TEXTURE_BINDING_CUBE_MAP => { return texture_at(c, 1) }
+        gl.TEXTURE_BINDING_3D => { return texture_at(c, 2) }
+        gl.TEXTURE_BINDING_2D_ARRAY => { return texture_at(c, 3) }
+        gl.SAMPLER_BINDING => {
+            let s: *mut object.Sampler = (*c).unit[(*c).active as usize].sampler
+            if s as u64 == 0 { return number(0) }
+            return number((*s).name)
+        }
+        gl.CURRENT_PROGRAM => {
+            if (*c).program as u64 == 0 { return number(0) }
+            return number((*(*c).program).name)
+        }
+        gl.DRAW_FRAMEBUFFER_BINDING => { return number((*(*c).drawing).name) }
+        gl.READ_FRAMEBUFFER_BINDING => { return number((*(*c).reading).name) }
+        gl.RENDERBUFFER_BINDING => {
+            if (*c).renderbuffer as u64 == 0 { return number(0) }
+            return number((*(*c).renderbuffer).name)
+        }
+        gl.VERTEX_ARRAY_BINDING => { return number((*(*c).vertex_array).name) }
+        _ => { return bound_buffer(c, what) }
+    }
+}
+
+fn bound_buffer(c: *mut context.Context, what: u32) -> Values {
+    match what {
+        gl.ARRAY_BUFFER_BINDING => { return name_of((*c).array_buffer) }
+        gl.ELEMENT_ARRAY_BUFFER_BINDING => { return name_of((*(*c).vertex_array).indices) }
+        gl.COPY_READ_BUFFER_BINDING => { return name_of((*c).copy_read) }
+        gl.COPY_WRITE_BUFFER_BINDING => { return name_of((*c).copy_write) }
+        gl.PIXEL_PACK_BUFFER_BINDING => { return name_of((*c).pack_buffer) }
+        gl.PIXEL_UNPACK_BUFFER_BINDING => { return name_of((*c).unpack_buffer) }
+        gl.UNIFORM_BUFFER_BINDING => { return name_of((*c).uniform_buffer) }
+        gl.TRANSFORM_FEEDBACK_BUFFER_BINDING => { return name_of((*c).capture_buffer) }
+        gl.TRANSFORM_FEEDBACK_BINDING => { return number((*(*c).feedback).name) }
+        gl.TRANSFORM_FEEDBACK_ACTIVE => { return truth((*(*c).feedback).runs) }
+        gl.TRANSFORM_FEEDBACK_PAUSED => { return truth((*(*c).feedback).is_paused) }
+        _ => { return framebuffer(c, what) }
+    }
+}
+
+// ---- the framebuffer
+
+fn bits_at(c: *mut context.Context, place: usize, k: usize) -> Values {
+    let x: attach.Image = attach.image_of(&(*(*c).drawing).at[place])
+    if x.format == formats.NONE { return number(0) }
+    return number((*formats.at(x.format)).bits[k] as u32)
+}
+
+fn samples(c: *mut context.Context) -> u32 {
+    let n: u32 = target.samples_of((*c).drawing)
+    if n > 1 { return n }
+    return 0
+}
+
+// the pair of glReadPixels that fits best
+fn read_pair(c: *mut context.Context, wants_kind: bool) -> Values {
+    let f: *mut object.Framebuffer = (*c).reading
+    var k: usize = 0
+    if (*f).read >= gl.COLOR_ATTACHMENT0 { k = ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
+    let x: attach.Image = attach.image_of(&(*f).at[k])
+    if (*f).read == gl.NONE || x.format == formats.NONE {
+        context.fail(c, gl.INVALID_OPERATION)
+        return number(0)
+    }
+    if wants_kind { return number(readpixels.natural_kind(formats.at(x.format))) }
+    return number(readpixels.natural_layout(formats.at(x.format)))
+}
+
+fn framebuffer(c: *mut context.Context, what: u32) -> Values {
+    if what >= gl.DRAW_BUFFER0 && what < gl.DRAW_BUFFER0 + object.COLORS as u32 { return number((*(*c).drawing).draw[(what - gl.DRAW_BUFFER0) as usize]) }
+    match what {
+        gl.RED_BITS => { return bits_at(c, 0, 0) }
+        gl.GREEN_BITS => { return bits_at(c, 0, 1) }
+        gl.BLUE_BITS => { return bits_at(c, 0, 2) }
+        gl.ALPHA_BITS => { return bits_at(c, 0, 3) }
+        gl.DEPTH_BITS => { return bits_at(c, object.PLACE_DEPTH, 4) }
+        gl.STENCIL_BITS => { return bits_at(c, object.PLACE_STENCIL, 5) }
+        gl.SAMPLES => { return number(samples(c)) }
+        gl.SAMPLE_BUFFERS => { return number((samples(c) != 0) as u32) }
+        gl.READ_BUFFER => { return number((*(*c).reading).read) }
+        gl.IMPLEMENTATION_COLOR_READ_FORMAT => { return read_pair(c, false) }
+        gl.IMPLEMENTATION_COLOR_READ_TYPE => { return read_pair(c, true) }
+        gl.NUM_EXTENSIONS => { return number(strings.count()) }
+        gl.NUM_COMPRESSED_TEXTURE_FORMATS => { return number(formats.ROWS as u32 - formats.FIRST_BLOCK + 1) }
+        _ => { return nothing() }
+    }
+}
+
+fn of(c: *mut context.Context, what: u32) -> Values {
+    let known: Values = limit(what)
+    if known.n != 0 { return known }
+    let at: *mut bool = state.switch(c, what)
+    if at as u64 != 0 { return truth(*at) }
+    return fixed(c, what)
+}

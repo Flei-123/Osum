@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/compressed.fi -- glCompressedTex*. The picture keeps single pixels, so the blocks are unpacked on their way.
+import std.rt
+import vulkan.vkimage
+import gles.buffer
+import gles.context
+import gles.etc2
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.stream
+import gles.target
+import gles.teximage
+import gles.texture
+
+export { compressed_tex_image_2d, compressed_tex_image_3d, compressed_tex_sub_image_2d, compressed_tex_sub_image_3d }
+
+const SIDE: u32 = 4
+const PITCH_ALIGNMENT: u64 = 64
+
+fn blocks_in(n: u32) -> u32 { return (n + SIDE - 1) / SIDE }
+
+// ---- formats
+
+struct Kind { block: u32, pixel: u32, is_wide: bool, has_sign: bool, has_alpha: bool, is_punched: bool } // bytes; wide: 16 bits per component
+
+fn kind_of(number: u32) -> Kind {
+    let name: u32 = (*formats.at(number)).name
+    var k: Kind = Kind { block: 8, pixel: 4, is_wide: false, has_sign: false, has_alpha: false, is_punched: false }
+    k.is_wide = name >= gl.COMPRESSED_R11_EAC && name <= gl.COMPRESSED_SIGNED_RG11_EAC
+    k.has_sign = name == gl.COMPRESSED_SIGNED_R11_EAC || name == gl.COMPRESSED_SIGNED_RG11_EAC
+    k.has_alpha = name == gl.COMPRESSED_RGBA8_ETC2_EAC || name == gl.COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
+    k.is_punched = name == gl.COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2 || name == gl.COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2
+    if k.has_alpha || name == gl.COMPRESSED_RG11_EAC || name == gl.COMPRESSED_SIGNED_RG11_EAC { k.block = 16 }
+    if k.is_wide && k.block == 8 { k.pixel = 2 }
+    return k
+}
+
+// ---- unpacking
+
+fn unpack(k: *mut Kind, at: u64, out: *mut [u32; 16]) {
+    if (*k).is_wide {
+        etc2.wide_block(at, out, (*k).has_sign)
+        if (*k).block == 8 { return }
+        var second: [u32; 16] = [0; 16]
+        etc2.wide_block(at + 8, &second, (*k).has_sign)
+        var i: usize = 0
+        while i < 16 {
+            (*out)[i] = (*out)[i] | (second[i] << 16)
+            i = i + 1
+        }
+        return
+    }
+    if (*k).has_alpha {
+        etc2.color_block(at + 8, out, false)
+        etc2.alpha_block(at, out)
+        return
+    }
+    etc2.color_block(at, out, (*k).is_punched)
+}
+
+// the part of a block that lies inside of a picture of w x h
+fn put_block(out: *mut [u32; 16], pixel: u32, to: u64, pitch: u64, w: u32, h: u32) {
+    var y: u32 = 0
+    while y < SIDE && y < h {
+        var x: u32 = 0
+        while x < SIDE && x < w {
+            var word: u32 = (*out)[(y * SIDE + x) as usize]
+            rt.mem_copy(to + y as u64 * pitch + (x * pixel) as u64, (&word) as u64, pixel as usize)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn unpack_slice(k: *mut Kind, from: u64, to: u64, pitch: u64, w: u32, h: u32) {
+    var at: u64 = from
+    var y: u32 = 0
+    while y < h {
+        var x: u32 = 0
+        while x < w {
+            var out: [u32; 16] = [0; 16]
+            unpack(k, at, &out)
+            put_block(&out, (*k).pixel, to + y as u64 * pitch + (x * (*k).pixel) as u64, pitch, w - x, h - y)
+            at = at + (*k).block as u64
+            x = x + SIDE
+        }
+        y = y + SIDE
+    }
+}
+
+struct Box { x: u32, y: u32, z: u32, w: u32, h: u32, d: u32 }
+
+// false = no memory
+fn upload(c: *mut context.Context, l: *mut object.Level, first: u32, b: *mut Box, k: *mut Kind, data: u64) -> bool {
+    (*c).may_repeat = false
+    let pitch: u64 = ((*b).w as u64 * (*k).pixel as u64 + PITCH_ALIGNMENT - 1) / PITCH_ALIGNMENT * PITCH_ALIGNMENT
+    let slice: u64 = blocks_in((*b).w) as u64 * blocks_in((*b).h) as u64 * (*k).block as u64
+    var z: u32 = 0
+    while z < (*b).d {
+        let rows: stream.Place = stream.take(&(*c).stream, pitch * (*b).h as u64, PITCH_ALIGNMENT)
+        if rows.at == 0 { return false }
+        unpack_slice(k, data + z as u64 * slice, rows.at, pitch, (*b).w, (*b).h)
+        var to: picture.Place = picture.Place { level: (*l).at, slice: first + (*b).z + z, x: (*b).x, y: (*b).y, w: (*b).w, h: (*b).h }
+        picture.put((*l).picture, vkimage.COLOR, &to, rows.buffer, rows.offset, pitch)
+        stream.used_up(&(*c).stream)
+        z = z + 1
+    }
+    return true
+}
+
+// address of the blocks; 0 = the call has failed, or there are none
+fn source(c: *mut context.Context, data: u64, bytes: u64) -> u64 {
+    let b: *mut object.Buffer = (*c).unpack_buffer
+    if b as u64 == 0 { return data }
+    if (*b).is_mapped || data + bytes > (*b).bytes {
+        context.fail(c, gl.INVALID_OPERATION)
+        return 0
+    }
+    buffer.ready_to_read(b)
+    return (*b).store.at + data
+}
+
+fn fill(c: *mut context.Context, t: *mut object.Texture, face: u32, level: u32, b: *mut Box, number: u32, bytes: i32, data: u64) {
+    let l: *mut object.Level = object.level_of(t, face, level)
+    let from: u64 = source(c, data, bytes as u64)
+    if from == 0 || (*b).w == 0 || (*b).h == 0 || (*b).d == 0 { return }
+    if (*t).is_attached { target.leave(c) }
+    var k: Kind = kind_of(number)
+    if !upload(c, l, face, b, &k, from) { context.fail(c, gl.OUT_OF_MEMORY) }
+}
+
+fn bytes_for(number: u32, w: i32, h: i32, d: i32) -> i64 {
+    let k: Kind = kind_of(number)
+    return blocks_in(w as u32) as i64 * blocks_in(h as u32) as i64 * d as i64 * k.block as i64
+}
+
+// ---- calls
+
+fn image(c: *mut context.Context, what: u32, level: i32, internal: u32, w: i32, h: i32, d: i32, border: i32, bytes: i32, data: u64) {
+    let t: *mut object.Texture = texture.bound(c, what)
+    let number: u32 = formats.sized(internal, gl.UNSIGNED_BYTE)
+    if number == formats.NONE || !formats.is_blocks(number) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if !teximage.check_level(c, t, level) || !teximage.check_size(c, t, w, h, d) { return }
+    if border != 0 || bytes < 0 || bytes as i64 != bytes_for(number, w, h, d) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if (*t).fixed_levels != 0 || texture.is_volume(t) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let face: u32 = texture.face_of(what)
+    if !teximage.define(c, t, face, level as u32, number, w as u32, h as u32, d as u32) {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    var b: Box = Box { x: 0, y: 0, z: 0, w: w as u32, h: h as u32, d: d as u32 }
+    fill(c, t, face, level as u32, &b, number, bytes, data)
+}
+
+fn is_flat(what: u32) -> bool { return what == gl.TEXTURE_2D || texture.is_face(what) }
+fn is_deep(what: u32) -> bool { return what == gl.TEXTURE_3D || what == gl.TEXTURE_2D_ARRAY }
+
+fn compressed_tex_image_2d(c: *mut context.Context, what: u32, level: i32, internal: u32, w: i32, h: i32, border: i32, bytes: i32, data: u64) {
+    if !is_flat(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    image(c, what, level, internal, w, h, 1, border, bytes, data)
+}
+
+fn compressed_tex_image_3d(c: *mut context.Context, what: u32, level: i32, internal: u32, w: i32, h: i32, d: i32, border: i32, bytes: i32, data: u64) {
+    if !is_deep(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    image(c, what, level, internal, w, h, d, border, bytes, data)
+}
+
+// a part has to start at a block and to end at one or at the edge
+fn is_whole(at: i32, size: i32, all: u32) -> bool { return at as u32 % SIDE == 0 && (size as u32 % SIDE == 0 || (at + size) as u32 == all) }
+
+fn part(c: *mut context.Context, what: u32, level: i32, x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, internal: u32, bytes: i32, data: u64) {
+    let t: *mut object.Texture = texture.bound(c, what)
+    let number: u32 = formats.sized(internal, gl.UNSIGNED_BYTE)
+    if number == formats.NONE || !formats.is_blocks(number) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if !teximage.check_level(c, t, level) { return }
+    let face: u32 = texture.face_of(what)
+    let l: *mut object.Level = object.level_of(t, face, level as u32)
+    if (*l).picture as u64 == 0 || (*l).format != number {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if !teximage.is_part(l, x, w, (*l).w) || !teximage.is_part(l, y, h, (*l).h) || !teximage.is_part(l, z, d, (*l).d) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if bytes < 0 || bytes as i64 != bytes_for(number, w, h, d) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if !is_whole(x, w, (*l).w) || !is_whole(y, h, (*l).h) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var b: Box = Box { x: x as u32, y: y as u32, z: z as u32, w: w as u32, h: h as u32, d: d as u32 }
+    fill(c, t, face, level as u32, &b, number, bytes, data)
+}
+
+fn compressed_tex_sub_image_2d(c: *mut context.Context, what: u32, level: i32, x: i32, y: i32, w: i32, h: i32, internal: u32, bytes: i32, data: u64) {
+    if !is_flat(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    part(c, what, level, x, y, 0, w, h, 1, internal, bytes, data)
+}
+
+fn compressed_tex_sub_image_3d(c: *mut context.Context, what: u32, level: i32, x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, internal: u32, bytes: i32, data: u64) {
+    if !is_deep(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    part(c, what, level, x, y, z, w, h, d, internal, bytes, data)
+}
