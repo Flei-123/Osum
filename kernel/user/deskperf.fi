@@ -42,7 +42,9 @@ struct Sample {
 static mut stat_text: [u8; 256] = [0 as u8; 256]
 static mut s_path: [u8; 11] = "/proc/stat\0"
 static mut s_arg: [u8; 9] = "seconds=\0"
-static mut s_fail: [u8; 48] = "deskperf: cannot read the frame or CPU counters\0"
+static mut s_no_table: [u8; 38] = "deskperf: cannot map the window table\0"
+static mut s_no_cpu: [u8; 33] = "deskperf: cannot read /proc/stat\0"
+static mut s_no_frames: [u8; 45] = "deskperf: cannot read the compositor counter\0"
 static mut s_head: [u8; 19] = "deskperf: seconds=\0"
 static mut s_kf: [u8; 16] = " kernel_frames=\0"
 static mut s_cf: [u8; 20] = " compositor_frames=\0"
@@ -87,11 +89,23 @@ fn read_cpu(s: inout Sample) -> bool {
     return column == STAT_COLUMNS
 }
 
+fn fail(why: u64) {
+    let _a: u64 = ulib.say(why)
+    let _b: u64 = ulib.say((&s_nl[0 as usize]) as u64)
+}
+
 fn sample(table: u64) -> Sample {
     var s: Sample = Sample { ok: false, ticks: 0, idle: 0, kernel_frames: 0, compositor_frames: 0 }
     s.kernel_frames = __mmio_read64((table + TABLE_COMPOSITES_BYTE) as *mut u64)
     s.compositor_frames = kcall.sys2(WM_COMP, CP_STAT, CP_SHOWN_BY_COMPOSITOR)
-    s.ok = read_cpu(inout s) && !ulib.bad(s.compositor_frames)
+    s.ok = false
+    if ulib.bad(s.compositor_frames) {
+        fail((&s_no_frames[0 as usize]) as u64)
+    } else if !read_cpu(inout s) {
+        fail((&s_no_cpu[0 as usize]) as u64)
+    } else {
+        s.ok = true
+    }
     return s
 }
 
@@ -125,28 +139,24 @@ fn report(seconds: u64, a: &Sample, b: &Sample) {
     let _n: u64 = ulib.say((&s_nl[0 as usize]) as u64)
 }
 
-fn fail() -> u64 {
-    let _a: u64 = ulib.say((&s_fail[0 as usize]) as u64)
-    let _b: u64 = ulib.say((&s_nl[0 as usize]) as u64)
-    return 1
-}
-
 fn u_start(args: u64) -> u64 {
     let seconds: u64 = wmd_args.arg_num(args, (&s_arg[0 as usize]) as u64, DEFAULT_SECONDS)
     let fd: u64 = kcall.sys1(WM_TABLE, 0)
     if ulib.bad(fd) || seconds == 0 {
-        return fail()
+        fail((&s_no_table[0 as usize]) as u64)
+        return 1
     }
     // the table is published once per frame while somebody has asked for it
     let table: u64 = kcall.map_fd(PAGE_BYTES, PROT_READ, MAP_SHARED, fd, 0)
     if ulib.bad(table) {
-        return fail()
+        fail((&s_no_table[0 as usize]) as u64)
+        return 1
     }
     let before: Sample = sample(table)
     let _s: u64 = clockapi.sleep_ms(seconds * 1000)
     let after: Sample = sample(table)
     if !before.ok || !after.ok {
-        return fail()
+        return 1
     }
     report(seconds, &before, &after)
     return 0

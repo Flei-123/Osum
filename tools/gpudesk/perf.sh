@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Boots a kernel and runs kernel/user/deskperf.fi in the guest: the measuring program reads both counters and reports.
-# The numbers of a QEMU guest without a desktop mean nothing; on a device run `deskperf` itself.
+# Boots the desktop in QEMU and runs the measuring program kernel/user/deskperf.fi in it: it must read the frame and
+# CPU counters and report. The numbers of a QEMU guest say nothing about a device; there, run `deskperf` itself.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-. tools/lib/firnenv.sh
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
-PROGS="deskperf sh echo"
-die() { echo "FAIL $1"; tail -15 "$2"; exit 1; }
-bash tools/build-kernel.sh "$D/k0.mb" > "$D/k0.log" 2>&1 || die "the kernel does not build" "$D/k0.log"
-bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/bin.log" 2>&1 || die "programs do not build" "$D/bin.log"
-MK=""
-for p in $PROGS; do MK="$MK /bin/$p=$D/bin/$p.elf"; done
-bash tools/mkfsfi/mkfs.sh build "$D/root.img" 4096 /bin/ /dev/ /mnt/ $MK > "$D/mkfs.log" 2>&1 || die "mkfs" "$D/mkfs.log"
-timeout 120 qemu-system-x86_64 -accel kvm -kernel "$D/k0.mb" -m 512 -smp 4 \
-    -append "osum nokbd vfs nopart script=deskperf seconds=3;exit" \
-    -serial "file:$D/serial.txt" -display none -no-reboot \
-    -drive "file=$D/root.img,format=raw,if=ide,index=0" \
-    -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
-grep -a '^deskperf:' "$D/serial.txt"
-grep -aqE '^deskperf: seconds=3 kernel_frames=[0-9]+ compositor_frames=0 cpu_busy_percent=([0-9]|[1-4][0-9]) ' "$D/serial.txt" \
-    && echo "OK   deskperf reports on an idle system" || die "no plausible report" "$D/serial.txt"
+cat > "$D/script.txt" <<'SCRIPT'
+warteauf 'launcher: ready' || 90
+warte 40
+taste f12
+warte 3
+SCRIPT
+bash tools/design/capture.sh "$D/run" uitrace=yes accel=kvm drehbuch="$D/script.txt" \
+    "extra=wigapp=/bin/deskperf,seconds=5 wighalt=150" "progs=desktop taskbar settings launcher explorer edit sh echo ls cat theme deskperf" > "$D/capture.log" 2>&1
+line=$(grep -a '^deskperf:' "$D/run/serial.txt" 2>/dev/null)
+echo "$line"
+if echo "$line" | grep -qE '^deskperf: seconds=5 kernel_frames=[0-9]+ compositor_frames=0 cpu_busy_percent=[0-9]+ cpu_us_all_per_frame=[0-9]+'; then
+    echo "OK   deskperf reports on the desktop"
+else
+    echo "FAIL no report"
+    tail -15 "$D/capture.log"
+    exit 1
+fi
