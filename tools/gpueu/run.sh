@@ -65,6 +65,7 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random quads16 arith.fi 's/(\*x).first = quad \* 4/(*x).first = (quad % 2) * 4/' &
     mutant random span16 inst.fi 's/return (r.sub + (last + 1).*$/return 1/' &
     mutant random divide16 arith.fi 's/gen.eight(math(\(.*\)), k)$/math(\1)/' &
+    mutant stages vertexentry ../gfx/draw/shade.fi 's/, fetch.elements(p))$/, 0)/' &
     mutant tiles column ../gfx/tile.fi 's/^const COLUMN_BYTES: u64 = 512/const COLUMN_BYTES: u64 = 256/' &
     mutant tiles bitorder ../gfx/tile.fi 's/((y \& 56) << 3) | ((x \& 56) << 6)/((x \& 56) << 3) | ((y \& 56) << 6)/' &
     mutant random groupsize ../ir/regs/alloc.fi 's/if free == n { return r - n }/if free == 1 { return r - 1 }/' &
