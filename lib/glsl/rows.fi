@@ -5,13 +5,14 @@
 import glsl.module
 import glsl.names
 import glsl.refer
+import glsl.samples
 import glsl.shape
 import glsl.types
 import glsl.unit
 import glsl.value
 import spirv.spv
 
-export { declare, is_port, turn_inputs, turn_slope }
+export { declare, is_port, turn_inputs, turn_slope, turn_offset, BI_POINTCOORD }
 
 const NAME: str = "rows of the picture" // no shader can write that
 const BI_POINTCOORD: u32 = 16
@@ -47,11 +48,15 @@ fn put(u: *mut unit.Unit, to: u32, ty: u32, raw: u32, y: u32) {
     module.two(m, spv.OP_STORE, to, module.value3(m, spv.OP_COMPOSITEINSERT, shape.type_id(u, ty, shape.PLAIN), y, raw, 1))
 }
 
-// in front of main(): gl_FragCoord and gl_PointCoord, which counts from the top of the point
+// half + factor * y, where y is counted from the middle
+fn from_middle(u: *mut unit.Unit, factor: u32, y: u32) -> u32 { return float2(u, spv.OP_FADD, shape.float_constant(u, HALF), float2(u, spv.OP_FMUL, factor, y)) }
+
+// In front of main(): gl_FragCoord, gl_PointCoord, which counts from the top of the point, and gl_SamplePosition.
 fn turn_inputs(u: *mut unit.Unit) {
-    if (*u).point == 0 && (*u).pixel == 0 { return }
+    if (*u).point == 0 && (*u).pixel == 0 && (*u).spot == 0 { return }
     let both: u32 = numbers(u)
     let factor: u32 = value.extract(u, both, types.FLOAT, 0)
+    let half: u32 = shape.float_constant(u, HALF)
     if (*u).pixel != 0 {
         let raw: u32 = built_in(u, types.VEC4, spv.BI_FRAGCOORD)
         let turned: u32 = float2(u, spv.OP_FMUL, factor, value.extract(u, raw, types.FLOAT, 1))
@@ -59,10 +64,19 @@ fn turn_inputs(u: *mut unit.Unit) {
     }
     if (*u).point != 0 {
         let raw: u32 = built_in(u, types.VEC2, BI_POINTCOORD)
-        let half: u32 = shape.float_constant(u, HALF)
-        let from_middle: u32 = float2(u, spv.OP_FSUB, half, value.extract(u, raw, types.FLOAT, 1))
-        put(u, (*u).point, types.VEC2, raw, float2(u, spv.OP_FADD, half, float2(u, spv.OP_FMUL, factor, from_middle)))
+        put(u, (*u).point, types.VEC2, raw, from_middle(u, factor, float2(u, spv.OP_FSUB, half, value.extract(u, raw, types.FLOAT, 1))))
     }
+    if (*u).spot != 0 {
+        let raw: u32 = built_in(u, types.VEC2, samples.BI_PLACE)
+        put(u, (*u).spot, types.VEC2, raw, from_middle(u, factor, float2(u, spv.OP_FSUB, value.extract(u, raw, types.FLOAT, 1), half)))
+    }
+}
+
+// a way inside of a pixel as the pipeline counts it
+fn turn_offset(u: *mut unit.Unit, id: u32) -> u32 {
+    let factor: u32 = value.extract(u, numbers(u), types.FLOAT, 0)
+    let y: u32 = float2(u, spv.OP_FMUL, factor, value.extract(u, id, types.FLOAT, 1))
+    return module.value3(&(*u).m, spv.OP_COMPOSITEINSERT, shape.type_id(u, types.VEC2, shape.PLAIN), y, id, 1)
 }
 
 // dFdy: the difference to the next row that is stored becomes the one to the next row above

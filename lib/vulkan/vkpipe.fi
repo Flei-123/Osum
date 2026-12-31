@@ -21,11 +21,12 @@ import vulkan.vkvariant
 import vulkan.intel.shaders
 import gpu.gfx.program
 
-export { vkCreateGraphicsPipelines, vkDestroyPipeline, Pipe, Attribute, Input, pipe_of, set_input, MAX_ATTRIBUTES }
+export { vkCreateGraphicsPipelines, vkDestroyPipeline, Pipe, Attribute, Input, pipe_of, programs_for, set_input, MAX_ATTRIBUTES }
 
 const SAMPLES: f32 = 4.0f // of a pixel, when there are more than one
 const INFO_BYTES: u64 = 144
 const MAX_ATTRIBUTES: usize = 16
+const WAYS_TO_RUN: usize = 3
 const STAGE_VERTEX: u32 = 1
 // structures behind the rasterization state
 const DEPTH_CLIP: u32 = 1000102001
@@ -41,7 +42,8 @@ struct Pipe {
     has_vertex: bool,
     captures: feedback.Captures,
     source: prog.Prog, // vertex shader as the GPU compiler wants it
-    programs: program.Set,
+    programs: [program.Set; 3], // machine code of both, by how often it runs for a pixel: see gen.Options
+    is_built: [bool; 3],
     variants: vkvariant.Variants,
     fixed: vkstate.Fixed,
     open: u64, // states left to commands
@@ -260,17 +262,31 @@ fn free_pipe(p: *mut Pipe) {
         i = i + 1
     }
     prog.prog_free(&(*p).source)
-    shaders.free(&(*p).programs)
+    i = 0
+    while i < WAYS_TO_RUN {
+        if (*p).is_built[i] { shaders.free(&(*p).programs[i]) }
+        i = i + 1
+    }
     vkvariant.close(&(*p).variants)
     rt.heap_free(p as u64, size_of[Pipe]())
 }
 
-// How often the GPU runs the pixel shader, see gen.Options. Who says nothing about samples, like OpenGL, may use the pipeline with any number:
-// gen.PER_PIXEL fits all of them.
+// how often the GPU runs the pixel shader, see gen.Options
 fn runs_of(f: *mut vkstate.Fixed, v: *mut vkvariant.Variants) -> u32 {
     if (*f).samples == 1 || !((*v).per_sample || (*f).every_sample) { return gen.PER_PIXEL }
     if (*f).every_sample || (*v).at_sample { return gen.AT_SAMPLE }
     return gen.PER_SAMPLE
+}
+
+// The machine code for draws with this state. Vulkan says everything about samples when it makes the pipeline, OpenGL only when it draws.
+fn programs_for(p: *mut Pipe, f: *mut vkstate.Fixed) -> *mut program.Set {
+    let runs: u32 = runs_of(f, &(*p).variants)
+    let set: *mut program.Set = &(*p).programs[runs as usize]
+    if !(*p).is_built[runs as usize] {
+        shaders.build(set, &(*p).source, &(*p).variants.shader, (&(*p).variants.interpolation[0]) as u64, runs)
+        (*p).is_built[runs as usize] = true
+    }
+    return set
 }
 
 fn build(info: u64) -> u64 {
@@ -287,7 +303,7 @@ fn build(info: u64) -> u64 {
             draw_nothing(&(*p).fixed.pixel)
         }
         (*p).variants.sized = link.uses(&(*p).source, op.OP_STOUT, link.SLOT_POINT_SIZE as u32)
-        shaders.build(&(*p).programs, &(*p).source, &(*p).variants.shader, (&(*p).variants.interpolation[0]) as u64, runs_of(&(*p).fixed, &(*p).variants))
+        programs_for(p, &(*p).fixed)
         h = vkobj.obj_new(vkobj.K_PIPELINE)
     }
     if h == 0 { free_pipe(p) } else { vkobj.obj_set(h, vkobj.K_PIPELINE, 0, at) }

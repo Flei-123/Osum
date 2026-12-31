@@ -5,6 +5,7 @@ import glsl.extensions
 import glsl.limits
 import glsl.names
 import glsl.rows
+import glsl.samples
 import glsl.types
 import glsl.unit
 import glsl.words
@@ -142,6 +143,7 @@ fn newer_words(u: *mut unit.Unit) {
     word(u, "restrict", words.RESTRICT, 0)
     word(u, "readonly", words.READONLY, 0)
     word(u, "writeonly", words.WRITEONLY, 0)
+    if unit.has(u, extensions.GPU_SHADER) { word(u, "precise", words.EXACT, 0) } else { reserve(u, "precise") }
 }
 
 // words kept for the future, separated by a space
@@ -182,10 +184,11 @@ fn keywords(u: *mut unit.Unit) {
         reserve(u, "volatile coherent restrict readonly writeonly atomic_uint image2D iimage2D uimage2D image3D iimage3D uimage3D imageCube iimageCube uimageCube")
         reserve(u, "image2DArray iimage2DArray uimage2DArray sampler2DMS isampler2DMS usampler2DMS")
     }
-    reserve(u, "attribute varying resource noperspective patch sample subroutine common partition active filter")
+    reserve(u, "attribute varying resource noperspective patch subroutine common partition active filter")
     reserve(u, "image1D iimage1D uimage1D image1DArray iimage1DArray uimage1DArray")
     reserve(u, "sampler1DArray sampler1DArrayShadow isampler1D isampler1DArray usampler1D usampler1DArray")
     reserve(u, "isampler2DRect usampler2DRect")
+    if unit.has(u, extensions.INTERPOLATION) { word(u, "sample", words.SAMPLE, 0) } else { reserve(u, "sample") }
     extended_types(u)
 }
 
@@ -213,20 +216,30 @@ const INSTANCE_INDEX: u32 = 43
 
 fn vertex_variables(u: *mut unit.Unit) {
     // its depth is still to be changed, so it goes through a variable
-    variable(u, "gl_Position", unit.V_OUTPUT, types.VEC4, spv.SC_PRIVATE, unit.NO_LOCATION)
+    variable(u, "gl_Position", unit.V_OUTPUT, types.VEC4, spv.SC_PRIVATE, spv.BI_POSITION)
     variable(u, "gl_PointSize", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_POINTSIZE)
     if (*u).version < 300 { return }
     variable(u, "gl_VertexID", unit.V_INPUT, types.INT, spv.SC_INPUT, VERTEX_INDEX)
     variable(u, "gl_InstanceID", unit.V_INPUT, types.INT, spv.SC_INPUT, INSTANCE_INDEX)
 }
 
+fn sample_variables(u: *mut unit.Unit) {
+    let words_of_mask: u32 = types.array_of(&(*u).types, types.INT, 1)
+    samples.declare(u)
+    variable(u, "gl_SampleID", unit.V_INPUT, types.INT, spv.SC_INPUT, samples.BI_NUMBER)
+    variable(u, "gl_SamplePosition", unit.V_INPUT, types.VEC2, spv.SC_PRIVATE, samples.BI_PLACE)
+    variable(u, "gl_SampleMaskIn", unit.V_INPUT, words_of_mask, spv.SC_INPUT, samples.BI_MASK)
+    variable(u, "gl_SampleMask", unit.V_OUTPUT, words_of_mask, spv.SC_OUTPUT, samples.BI_MASK)
+}
+
 fn fragment_variables(u: *mut unit.Unit) {
     rows.declare(u)
     // both depend on the way the rows are counted, so they go through variables
-    variable(u, "gl_FragCoord", unit.V_INPUT, types.VEC4, spv.SC_PRIVATE, unit.NO_LOCATION)
+    variable(u, "gl_FragCoord", unit.V_INPUT, types.VEC4, spv.SC_PRIVATE, spv.BI_FRAGCOORD)
     variable(u, "gl_FrontFacing", unit.V_INPUT, types.BOOL, spv.SC_INPUT, spv.BI_FRONTFACING)
+    if unit.has(u, extensions.SAMPLE_VARIABLES) { sample_variables(u) }
     if (*u).version >= 310 { variable(u, "gl_HelperInvocation", unit.V_INPUT, types.BOOL, spv.SC_INPUT, HELPER_INVOCATION) }
-    variable(u, "gl_PointCoord", unit.V_INPUT, types.VEC2, spv.SC_PRIVATE, unit.NO_LOCATION)
+    variable(u, "gl_PointCoord", unit.V_INPUT, types.VEC2, spv.SC_PRIVATE, rows.BI_POINTCOORD)
     if (*u).version >= 300 {
         variable(u, "gl_FragDepth", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_FRAGDEPTH)
         return
@@ -310,6 +323,7 @@ fn numbers(u: *mut unit.Unit) {
 }
 
 fn newer_numbers(u: *mut unit.Unit) {
+    if unit.has(u, extensions.SAMPLE_VARIABLES) { number(u, "gl_MaxSamples", limits.SAMPLES) }
     triple(u, "gl_MaxComputeWorkGroupCount", types.IVEC3, [limits.GROUPS; 3])
     triple(u, "gl_MaxComputeWorkGroupSize", types.IVEC3, [limits.GROUP_SIZE; 3])
     number(u, "gl_MaxComputeUniformComponents", limits.COMPUTE_COMPONENTS)
@@ -338,7 +352,7 @@ fn depth_range(u: *mut unit.Unit) {
     var i: usize = 0
     while i < 3 {
         let name: u32 = names.known(&(*u).names, names_of[i])
-        (*u).types.members.push(types.Member { name: name, ty: types.FLOAT, precision: unit.HIGH, row_major: false, access: 0 })
+        (*u).types.members.push(types.Member { name: name, ty: types.FLOAT, precision: unit.HIGH, row_major: false, access: 0, flags: 0, location: unit.NO_LOCATION })
         i = i + 1
     }
     let ty: u32 = types.struct_new(&(*u).types, names.known(&(*u).names, "gl_DepthRangeParameters"), 3)

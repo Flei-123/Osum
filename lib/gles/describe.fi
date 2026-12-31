@@ -5,6 +5,7 @@ import std.vec
 import glsl.link
 import glsl.names
 import glsl.rows
+import glsl.samples
 import glsl.types
 import glsl.unit
 import gles.locations
@@ -99,6 +100,10 @@ fn uniform(p: *mut object.Program, units: *mut [*mut unit.Unit; 3], stage: usize
         (*p).rows = (*x).offset
         return
     }
+    if samples.is_port(u, x) {
+        (*p).samples = (*x).offset
+        return
+    }
     reflect.add_uniforms(p, u, stage, k, locations.said(units, object.STAGES, names.text(&(*u).names, (*x).name)))
     if (*x).flags & unit.BUILT_IN != 0 { (*p).stage[stage].depth_range = (*x).offset }
 }
@@ -160,6 +165,24 @@ fn put_named(p: *mut object.Program, u: *mut unit.Unit, list: *mut Vec[object.In
 // an attribute, which finds its location in link.fi
 fn input(p: *mut object.Program, u: *mut unit.Unit, x: *mut unit.Port, location: i32) { put_named(p, u, &(*p).inputs, (*x).name, (*x).ty, location) }
 
+// Members of a block go by the name of the block as well, if its instance has a name.
+fn put_grouped(p: *mut object.Program, u: *mut unit.Unit, list: *mut Vec[object.Input], x: *mut unit.Port) {
+    let block: u32 = types.innermost(&(*u).types, (*x).ty)
+    var i: u32 = 0
+    while i < types.struct_of(&(*u).types, block).count {
+        let m: types.Member = types.member_at(&(*u).types, block, i)
+        var b: rt.Buf = rt.buf_new()
+        if (*x).instance != 0 {
+            texts.append(&b, names.text(&(*u).names, (*x).name))
+            texts.append(&b, ".")
+        }
+        texts.append(&b, names.text(&(*u).names, m.name))
+        put_end(p, u, list, &b, m.ty, m.location as% i32)
+        rt.buf_free(&b)
+        i = i + 1
+    }
+}
+
 // What another program sees of this one. A location only counts when the shader says it, except for those of colors.
 fn end(p: *mut object.Program, u: *mut unit.Unit, kind: u32, list: *mut Vec[object.Input], are_colors: bool) {
     var i: u32 = 1
@@ -167,6 +190,10 @@ fn end(p: *mut object.Program, u: *mut unit.Unit, kind: u32, list: *mut Vec[obje
         let x: *mut unit.Port = unit.port(u, i)
         i = i + 1
         if (*x).kind != kind || (*x).id == 0 { continue }
+        if (*x).flags & unit.GROUPED != 0 {
+            put_grouped(p, u, list, x)
+            continue
+        }
         var location: i32 = (*x).said_location as% i32
         if are_colors { location = (*x).location as i32 }
         put_named(p, u, list, (*x).name, (*x).ty, location)
@@ -203,6 +230,7 @@ fn unit_or(a: *mut unit.Unit, b: *mut unit.Unit) -> *mut unit.Unit {
 
 fn program(p: *mut object.Program, units: *mut [*mut unit.Unit; 3]) {
     (*p).rows = object.NOWHERE
+    (*p).samples = object.NOWHERE
     var stage: usize = 0
     while stage < object.STAGES {
         if (*units)[stage] as u64 != 0 { describe_stage(p, units, stage) }

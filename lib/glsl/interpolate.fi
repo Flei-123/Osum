@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/interpolate.fi -- interpolateAtCentroid(), interpolateAtSample(), interpolateAtOffset(): an input at another place of the pixel.
+import std.vec
+import glsl.conversion
+import glsl.module
+import glsl.rows
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { call }
+
+// of GLSL.std.450
+const AT_CENTROID: u32 = 76
+const AT_SAMPLE: u32 = 77
+
+// a whole input or an element of one, but nothing out of a structure or vector
+fn is_input(u: *mut unit.Unit, v: *mut value.Val) -> bool {
+    let p: *mut value.Place = &(*v).place
+    if (*p).symbol == 0 || (*p).class != spv.SC_INPUT || (*p).picks != 0 || types.base((*v).ty) != types.FLOATS { return false }
+    let s: *mut unit.Symbol = unit.symbol(u, (*p).symbol)
+    let is_in_block: bool = (*s).kind == unit.V_BLOCK || (*s).kind == unit.V_MEMBER
+    return (*s).flags & unit.BUILT_IN == 0 && (is_in_block || !types.is_struct(types.innermost(&(*u).types, (*s).ty)))
+}
+
+// op: of GLSL.std.450
+fn call(u: *mut unit.Unit, op: u32, list: *mut Vec[value.Val]) -> value.Val {
+    var where: u32 = types.VEC2
+    if op == AT_SAMPLE { where = types.INT }
+    let n: usize = 1 + (op != AT_CENTROID) as usize
+    if (*list).len() != n || !is_input(u, vec_elem_ptr[value.Val](list, 0)) || (n == 2 && !conversion.fit(u, vec_elem_ptr[value.Val](list, 1), where)) {
+        unit.fail(u, "no function of that name takes these arguments")
+    }
+    if unit.failed(u) { return value.nothing() }
+    let v: *mut value.Val = vec_elem_ptr[value.Val](list, 0)
+    unit.needs(u, unit.INTERPOLATES)
+    var args: [u32; 4] = [value.access(u, &(*v).place, (*v).ty), 0, 0, 0]
+    if n == 2 { args[1] = value.load(u, vec_elem_ptr[value.Val](list, 1)) }
+    if where == types.VEC2 && n == 2 { args[1] = rows.turn_offset(u, args[1]) }
+    return value.result((*v).ty, module.extended(&(*u).m, op, shape.type_id(u, (*v).ty, shape.PLAIN), n, &args))
+}

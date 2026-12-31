@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/conversion.fi -- from one kind of number to another: where the shader asks for it, and where the language does it by itself.
+import std.vec
+import glsl.extensions
+import glsl.fold
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { convert, becomes, fit, meet, toward }
+
+const ONE: u32 = 0x3F800000
+
+// ---- between bases, component by component
+
+fn choose(u: *mut unit.Unit, ty: u32, id: u32) -> u32 {
+    var one: u32 = 1
+    if types.base(ty) == types.FLOATS { one = ONE }
+    (*u).pool.push(one)
+    let yes: u32 = shape.constant(u, types.component(ty), (*u).pool.len() - 1)
+    (*u).pool.push(0)
+    let no: u32 = shape.constant(u, types.component(ty), (*u).pool.len() - 1)
+    return module.value3(&(*u).m, spv.OP_SELECT, shape.type_id(u, ty, shape.PLAIN), id, shape.splat_constant(u, ty, yes), shape.splat_constant(u, ty, no))
+}
+
+fn is_not_zero(u: *mut unit.Unit, from: u32, ty: u32, id: u32) -> u32 {
+    var code: u32 = spv.OP_INOTEQUAL
+    if types.base(from) == types.FLOATS { code = spv.OP_FUNORDNOTEQUAL }
+    (*u).pool.push(0)
+    let zero: u32 = shape.constant(u, types.component(from), (*u).pool.len() - 1)
+    return module.value2(&(*u).m, code, shape.type_id(u, ty, shape.PLAIN), id, shape.splat_constant(u, from, zero))
+}
+
+fn instruction(from: u32, to: u32) -> u32 {
+    if to == types.FLOATS { if from == types.INTS { return spv.OP_CONVERTSTOF } return spv.OP_CONVERTUTOF }
+    if from != types.FLOATS { return spv.OP_BITCAST }
+    if to == types.INTS { return spv.OP_CONVERTFTOS }
+    return spv.OP_CONVERTFTOU
+}
+
+// a scalar or vector with another base
+fn convert(u: *mut unit.Unit, id: u32, from: u32, base: u32) -> u32 {
+    if types.base(from) == base { return id }
+    let ty: u32 = types.vector(base, types.rows(from))
+    if types.base(from) == types.BOOLS { return choose(u, ty, id) }
+    if base == types.BOOLS { return is_not_zero(u, from, ty, id) }
+    return module.value(&(*u).m, instruction(types.base(from), base), shape.type_id(u, ty, shape.PLAIN), id)
+}
+
+// ---- without being asked: whole numbers become unsigned ones or floats, never the other way
+
+// the higher, the later in that order; 0 = is no number
+fn rank(ty: u32) -> u32 {
+    match types.base(ty) {
+        types.INTS => { return 1 }
+        types.UINTS => { return 2 }
+        types.FLOATS => { return 3 }
+        _ => { return 0 }
+    }
+}
+
+fn becomes(u: *mut unit.Unit, from: u32, to: u32) -> bool {
+    if from == to { return true }
+    if !unit.has(u, extensions.CONVERSIONS) || rank(from) == 0 || rank(from) > rank(to) { return false }
+    return types.rows(from) == types.rows(to) && types.columns(from) == types.columns(to)
+}
+
+fn folded(u: *mut unit.Unit, v: *mut value.Val, to: u32) -> value.Val {
+    let at: usize = (*u).pool.len()
+    var i: u32 = 0
+    while i < types.rows(to) {
+        (*u).pool.push(fold.convert(types.base((*v).ty), types.base(to), value.pool_at(u, v, i)))
+        i = i + 1
+    }
+    return value.known_value(to, at)
+}
+
+// makes a value one of this type, false = the language does not do that by itself
+fn fit(u: *mut unit.Unit, v: *mut value.Val, to: u32) -> bool {
+    if (*v).ty == to { return true }
+    if !becomes(u, (*v).ty, to) { return false }
+    if (*v).known != 0 {
+        *v = folded(u, v, to)
+        return true
+    }
+    let fixed: bool = (*v).fixed
+    *v = value.result(to, convert(u, value.load(u, v), (*v).ty, types.base(to)))
+    (*v).fixed = fixed
+    return true
+}
+
+// what a value of this type becomes to be of the same kind as the other one
+fn toward(ty: u32, other: u32) -> u32 {
+    if rank(ty) == 0 || rank(ty) >= rank(other) { return ty }
+    return types.vector(types.base(other), types.rows(ty))
+}
+
+// gives both sides of an operator the same kind of number, as far as the language does that
+fn meet(u: *mut unit.Unit, a: *mut value.Val, b: *mut value.Val) {
+    fit(u, a, toward((*a).ty, (*b).ty))
+    fit(u, b, toward((*b).ty, (*a).ty))
+}

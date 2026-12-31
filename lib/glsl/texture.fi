@@ -3,6 +3,8 @@
 //
 // All functions are one with switches: divide by the last coordinate, choose the level, move by whole texels, give the slopes.
 import std.vec
+import glsl.conversion
+import glsl.extensions
 import glsl.indexing
 import glsl.module
 import glsl.refer
@@ -21,11 +23,14 @@ const GRAD: u32 = 8
 const FETCH: u32 = 16
 const SIZE: u32 = 32
 const GATHER: u32 = 64
+const OFFSETS: u32 = 128 // one for each of the four texels
 
 const OPERAND_BIAS: u32 = 1
 const OPERAND_LOD: u32 = 2
 const OPERAND_GRAD: u32 = 4
 const OPERAND_OFFSET: u32 = 8 // a constant one
+const OPERAND_ANY_OFFSET: u32 = 16
+const OPERAND_OFFSETS: u32 = 32
 const OPERAND_SAMPLE: u32 = 64
 const MOST: u32 = 4 // components of a vector
 const OP_GATHER: u32 = 96 // behind it the one that compares
@@ -82,7 +87,7 @@ fn pointer_to(u: *mut unit.Unit, v: *mut value.Val) -> u32 {
 
 // the next argument, 0 = it is of another type
 fn argument(r: *mut Read, ty: u32) -> u32 {
-    if (*r).next >= (*(*r).list).len() || (*(*r).list)[(*r).next].ty != ty { return wrong(r) }
+    if (*r).next >= (*(*r).list).len() || !conversion.fit((*r).u, vec_elem_ptr[value.Val]((*r).list, (*r).next), ty) { return wrong(r) }
     (*r).next = (*r).next + 1
     return value.load((*r).u, vec_elem_ptr[value.Val]((*r).list, (*r).next - 1))
 }
@@ -131,9 +136,22 @@ fn coordinates(r: *mut Read) {
 
 fn offset(r: *mut Read) {
     if (*r).how & OFFSET == 0 || unit.failed((*r).u) { return }
-    if (*r).next < (*(*r).list).len() && !(*(*r).list)[(*r).next].fixed { unit.fail((*r).u, "the offset must be a constant expression") }
+    let is_constant: bool = (*r).next < (*(*r).list).len() && (*(*r).list)[(*r).next].fixed
+    let may_move: bool = (*r).how & GATHER != 0 && unit.has((*r).u, extensions.GPU_SHADER)
+    if !is_constant && !may_move { unit.fail((*r).u, "the offset must be a constant expression") }
     (*r).offset = argument(r, types.vector(types.INTS, (*r).dims))
-    (*r).operands = (*r).operands | OPERAND_OFFSET
+    if is_constant { (*r).operands = (*r).operands | OPERAND_OFFSET } else {
+        (*r).operands = (*r).operands | OPERAND_ANY_OFFSET
+        unit.needs((*r).u, unit.MOVES_GATHERING)
+    }
+}
+
+fn four_offsets(r: *mut Read) {
+    if (*r).how & OFFSETS == 0 || unit.failed((*r).u) { return }
+    if (*r).next < (*(*r).list).len() && (*(*r).list)[(*r).next].known == 0 { unit.fail((*r).u, "the offsets must be constant expressions") }
+    (*r).offset = argument(r, types.array_of(&(*(*r).u).types, types.IVEC2, 4))
+    (*r).operands = (*r).operands | OPERAND_OFFSETS
+    unit.needs((*r).u, unit.MOVES_GATHERING)
 }
 
 fn options(r: *mut Read) {
@@ -212,6 +230,7 @@ fn gather(r: *mut Read, image: u32) -> value.Val {
         (*r).reference = argument(r, types.FLOAT)
     }
     offset(r)
+    four_offsets(r)
     if code == OP_GATHER { (*r).reference = component(r) }
     if unit.failed((*r).u) { return value.nothing() }
     let at: usize = module.args(m)
@@ -282,7 +301,7 @@ fn is_there(sampler: u32, how: u32) -> bool {
     let is_shadow: bool = types.flavor(sampler) & types.SHADOW != 0
     if how & SIZE != 0 { return true }
     if is_multi(sampler) || is_row(sampler) { return how == FETCH }
-    if how & GATHER != 0 { return types.dimension(sampler) != types.D3 && !(is_cube && how & OFFSET != 0) }
+    if how & GATHER != 0 { return types.dimension(sampler) != types.D3 && !(is_cube && how & (OFFSET | OFFSETS) != 0) }
     if how & FETCH != 0 && (is_cube || is_shadow) { return false }
     if how & OFFSET != 0 && (is_cube || (is_shadow && is_layered && how & GRAD == 0)) { return false }
     if how & PROJ != 0 && (is_cube || is_layered) { return false }

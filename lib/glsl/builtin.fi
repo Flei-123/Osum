@@ -2,13 +2,16 @@
 // lib/glsl/builtin.fi -- a call to a function of the language: finds the form that fits and writes the instruction.
 import std.vec
 import glsl.atomic
+import glsl.conversion
 import glsl.counter
 import glsl.expr
 import glsl.foldmath
 import glsl.image
+import glsl.interpolate
 import glsl.library
 import glsl.module
 import glsl.operate
+import glsl.overload
 import glsl.rows
 import glsl.shape
 import glsl.texture
@@ -59,12 +62,12 @@ fn is_sized(letter: u32) -> bool { return letter == b'G' || letter == b'I' || le
 fn is_vector(letter: u32) -> bool { return letter == b'V' || letter == b'J' || letter == b'W' || letter == b'C' }
 fn is_spread(letter: u32) -> bool { return letter == b'g' || letter == b'i' || letter == b'u' }
 
-fn fits(letter: u32, ty: u32, x: *mut Bound) -> bool {
+fn fits(u: *mut unit.Unit, letter: u32, ty: u32, x: *mut Bound, may_turn: bool) -> bool {
     if letter == b'M' {
         if (*x).matrix == 0 { (*x).matrix = ty }
         return types.is_matrix(ty) && (*x).matrix == ty
     }
-    if types.base(ty) != base_of(letter) || types.is_matrix(ty) { return false }
+    if types.is_matrix(ty) || !(types.base(ty) == base_of(letter) || (may_turn && conversion.becomes(u, ty, turned(letter, ty)))) { return false }
     let n: u32 = types.rows(ty)
     if is_digit(letter) { return n == letter - b'0' }
     if letter == b'v' { return n > 1 }
@@ -72,6 +75,9 @@ fn fits(letter: u32, ty: u32, x: *mut Bound) -> bool {
     if (*x).n == 0 { (*x).n = n }
     return (*x).n == n && (n > 1 || !is_vector(letter))
 }
+
+// the type an argument has when it is of the kind the letter stands for
+fn turned(letter: u32, ty: u32) -> u32 { return types.vector(base_of(letter), types.rows(ty)) }
 
 fn type_of(letter: u32, x: *mut Bound) -> u32 {
     if letter == b'M' { return (*x).matrix }
@@ -81,26 +87,33 @@ fn type_of(letter: u32, x: *mut Bound) -> u32 {
     return types.vector(base_of(letter), 1)
 }
 
-// do the arguments fit this form
-fn matches(s: str, f: *mut library.Form, list: *mut Vec[value.Val], x: *mut Bound) -> bool {
-    if (*f).count != (*list).len() { return false }
+const NO_MATCH: u32 = 0xFFFFFFFF
+
+// Which arguments the form takes as they are, one bit each. The others are converted, except where a result goes.
+fn matches(u: *mut unit.Unit, s: str, f: *mut library.Form, list: *mut Vec[value.Val], x: *mut Bound) -> u32 {
+    if (*f).count != (*list).len() { return NO_MATCH }
+    var exact: u32 = 0
     var i: usize = 0
     while i < (*f).count {
-        if !fits(s[(*f).first + i] as u32, (*list)[i].ty, x) { return false }
+        let ty: u32 = (*list)[i].ty
+        let letter: u32 = s[(*f).first + i] as u32
+        if !fits(u, letter, ty, x, !((*f).how == b's' && i >= first_out((*f).number))) { return NO_MATCH }
+        if letter == b'M' || types.base(ty) == base_of(letter) { exact = exact | overload.bit(i) }
         i = i + 1
     }
-    return true
+    return exact
 }
 
 // Is there a form for exactly these types? line: from library.find()
-fn has_form(line: u32, list: *mut Vec[value.Val]) -> bool {
+fn has_form(u: *mut unit.Unit, line: u32, list: *mut Vec[value.Val]) -> bool {
     let s: str = library.line_at(line - 1)
+    let all: u32 = overload.bit((*list).len()) - 1
     var k: u32 = 0
     while true {
         var f: library.Form = library.form_at(s, k)
         if f.how == 0 { return false }
         var x: Bound = Bound { n: 0, matrix: 0 }
-        if matches(s, &f, list, &x) { return true }
+        if matches(u, s, &f, list, &x) == all { return true }
         k = k + 1
     }
     return false
@@ -281,6 +294,7 @@ fn elsewhere(u: *mut unit.Unit, f: *mut library.Form, list: *mut Vec[value.Val],
         b't' => { *r = texture.call(u, (*f).result, (*f).number, list) }
         b'i' => { *r = image.call(u, (*f).number, list) }
         b'c' => { *r = counter.call(u, (*f).number, list) }
+        b'q' => { *r = interpolate.call(u, (*f).number, list) }
         b'a' => { *r = atomic.memory(u, (*f).number, list) }
         b'b' => { atomic.barrier(u, (*f).number, atomic.SCOPE_DEVICE) }
         b'g' => { atomic.barrier(u, (*f).number, atomic.SCOPE_WORKGROUP) }
@@ -290,9 +304,20 @@ fn elsewhere(u: *mut unit.Unit, f: *mut library.Form, list: *mut Vec[value.Val],
     return true
 }
 
+fn turn_arguments(u: *mut unit.Unit, s: str, f: *mut library.Form, list: *mut Vec[value.Val]) {
+    var i: usize = 0
+    while i < (*f).count {
+        let v: *mut value.Val = vec_elem_ptr[value.Val](list, i)
+        let letter: u32 = s[(*f).first + i] as u32
+        if letter != b'M' { conversion.fit(u, v, turned(letter, (*v).ty)) }
+        i = i + 1
+    }
+}
+
 // line: from library.find()
 fn call(u: *mut unit.Unit, line: u32, list: *mut Vec[value.Val]) -> value.Val {
     let s: str = library.line_at(line - 1)
+    var c: overload.Contest = overload.contest_new()
     var k: u32 = 0
     while !unit.failed(u) {
         var f: library.Form = library.form_at(s, k)
@@ -300,9 +325,18 @@ fn call(u: *mut unit.Unit, line: u32, list: *mut Vec[value.Val]) -> value.Val {
         var r: value.Val = value.nothing()
         if elsewhere(u, &f, list, &r) { return r }
         var x: Bound = Bound { n: 0, matrix: 0 }
-        if matches(s, &f, list, &x) { return write(u, s, &f, &x, list) }
+        let exact: u32 = matches(u, s, &f, list, &x)
+        if exact != NO_MATCH { overload.enter(&c, k, exact) }
         k = k + 1
     }
-    unit.fail(u, "no function of that name takes these arguments")
-    return value.nothing()
+    let best: u32 = overload.winner(&c, true)
+    if best == 0 {
+        unit.fail(u, "no function of that name takes these arguments")
+        return value.nothing()
+    }
+    var f: library.Form = library.form_at(s, best - 1)
+    var x: Bound = Bound { n: 0, matrix: 0 }
+    matches(u, s, &f, list, &x)
+    turn_arguments(u, s, &f, list)
+    return write(u, s, &f, &x, list)
 }

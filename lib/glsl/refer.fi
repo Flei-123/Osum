@@ -4,8 +4,10 @@
 import std.vec
 import glsl.counter
 import glsl.imageformat
+import glsl.ioblock
 import glsl.module
 import glsl.packing
+import glsl.samples
 import glsl.shape
 import glsl.types
 import glsl.unit
@@ -21,15 +23,39 @@ fn decorate_interface(u: *mut unit.Unit, id: u32, s: *mut unit.Symbol) {
     if (*s).flags & unit.BUILT_IN != 0 {
         if (*s).member != unit.NO_LOCATION { module.decorate_value(m, id, spv.DEC_BUILTIN, (*s).member) }
         if (*s).member == spv.BI_FRAGDEPTH { (*u).sets_depth = true }
+        if (*s).member == samples.BI_NUMBER {
+            unit.needs(u, unit.RUNS_FOR_SAMPLES)
+            module.decorate(m, id, spv.DEC_FLAT)
+        }
         return
     }
     let into_pixel: bool = (*u).stage == unit.FRAGMENT && (*s).kind == unit.V_INPUT
     if (*s).flags & unit.FLAT != 0 || (into_pixel && has_whole(u, (*s).ty)) { module.decorate(m, id, spv.DEC_FLAT) }
     if (*s).flags & unit.CENTROID != 0 { module.decorate(m, id, spv.DEC_CENTROID) }
+    if (*s).flags & unit.SAMPLE != 0 && into_pixel {
+        unit.needs(u, unit.RUNS_FOR_SAMPLES)
+        module.decorate(m, id, spv.DEC_SAMPLE)
+    }
     if is_invariant(u, s) { module.decorate(m, id, spv.DEC_INVARIANT) }
 }
 
 fn is_invariant(u: *mut unit.Unit, s: *mut unit.Symbol) -> bool { return (*s).flags & unit.INVARIANT != 0 || ((*u).all_invariant && (*s).kind == unit.V_OUTPUT) }
+
+// These go through a variable, because what the pipeline says or wants is not what OpenGL does. assemble.fi and rows.fi turn one into the other.
+fn keep_private(u: *mut unit.Unit, s: *mut unit.Symbol) {
+    match (*s).member {
+        spv.BI_POSITION => {
+            (*u).position = (*s).id
+            (*u).position_invariant = is_invariant(u, s)
+        }
+        spv.BI_FRAGCOORD => { (*u).pixel = (*s).id }
+        samples.BI_PLACE => {
+            unit.needs(u, unit.RUNS_FOR_SAMPLES)
+            (*u).spot = (*s).id
+        }
+        _ => { (*u).point = (*s).id }
+    }
+}
 
 fn interface(u: *mut unit.Unit, k: u32) -> value.Val {
     let s: *mut unit.Symbol = unit.symbol(u, k)
@@ -41,12 +67,7 @@ fn interface(u: *mut unit.Unit, k: u32) -> value.Val {
             (*u).interface.push(id)
             decorate_interface(u, id, s)
         }
-        else if (*u).stage == unit.VERTEX {
-            (*u).position = id
-            (*u).position_invariant = is_invariant(u, s)
-        }
-        else if (*s).ty == types.VEC2 { (*u).point = id }
-        else { (*u).pixel = id }
+        else { keep_private(u, s) }
     }
     return value.as_place((*s).ty, k, (*s).id, (*s).class)
 }
@@ -162,6 +183,7 @@ fn unrolled(t: *mut types.Types, ty: u32) -> u32 {
 fn block(u: *mut unit.Unit, k: u32) -> value.Val {
     let s: *mut unit.Symbol = unit.symbol(u, k)
     let p: *mut unit.Port = unit.port(u, (*s).port)
+    if (*p).flags & unit.GROUPED != 0 { return ioblock.refer(u, k) }
     let form: u32 = shape.form_for((*p).packing)
     let ty: u32 = unrolled(&(*u).types, (*p).ty)
     if (*p).id == 0 {

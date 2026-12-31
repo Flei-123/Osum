@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/glsl/construct.fi -- vec4(...), int(...), mat3(...), Struct(...), float[](...).
 import std.vec
+import glsl.conversion
 import glsl.fold
 import glsl.indexing
 import glsl.module
@@ -11,45 +12,9 @@ import glsl.value
 import glsl.words
 import spirv.spv
 
-export { construct, convert }
+export { construct }
 
 const ONE: u32 = 0x3F800000
-
-// ---- between bases, component by component
-
-fn choose(u: *mut unit.Unit, ty: u32, id: u32) -> u32 {
-    var one: u32 = 1
-    if types.base(ty) == types.FLOATS { one = ONE }
-    (*u).pool.push(one)
-    let yes: u32 = shape.constant(u, types.component(ty), (*u).pool.len() - 1)
-    (*u).pool.push(0)
-    let no: u32 = shape.constant(u, types.component(ty), (*u).pool.len() - 1)
-    return module.value3(&(*u).m, spv.OP_SELECT, shape.type_id(u, ty, shape.PLAIN), id, shape.splat_constant(u, ty, yes), shape.splat_constant(u, ty, no))
-}
-
-fn is_not_zero(u: *mut unit.Unit, from: u32, ty: u32, id: u32) -> u32 {
-    var code: u32 = spv.OP_INOTEQUAL
-    if types.base(from) == types.FLOATS { code = spv.OP_FUNORDNOTEQUAL }
-    (*u).pool.push(0)
-    let zero: u32 = shape.constant(u, types.component(from), (*u).pool.len() - 1)
-    return module.value2(&(*u).m, code, shape.type_id(u, ty, shape.PLAIN), id, shape.splat_constant(u, from, zero))
-}
-
-fn conversion(from: u32, to: u32) -> u32 {
-    if to == types.FLOATS { if from == types.INTS { return spv.OP_CONVERTSTOF } return spv.OP_CONVERTUTOF }
-    if from != types.FLOATS { return spv.OP_BITCAST }
-    if to == types.INTS { return spv.OP_CONVERTFTOS }
-    return spv.OP_CONVERTFTOU
-}
-
-// a scalar or vector with another base
-fn convert(u: *mut unit.Unit, id: u32, from: u32, base: u32) -> u32 {
-    if types.base(from) == base { return id }
-    let ty: u32 = types.vector(base, types.rows(from))
-    if types.base(from) == types.BOOLS { return choose(u, ty, id) }
-    if base == types.BOOLS { return is_not_zero(u, from, ty, id) }
-    return module.value(&(*u).m, conversion(types.base(from), base), shape.type_id(u, ty, shape.PLAIN), id)
-}
 
 // ---- all arguments known
 
@@ -111,7 +76,7 @@ fn flatten(u: *mut unit.Unit, base: u32, need: u32, list: *mut Vec[value.Val]) -
         while c < types.columns(ty) {
             var column: u32 = id
             if types.is_matrix(ty) { column = value.extract(u, id, types.column(ty), c) }
-            column = convert(u, column, types.column(ty), base)
+            column = conversion.convert(u, column, types.column(ty), base)
             var r: u32 = 0
             while r < types.rows(ty) && (module.args(&(*u).m) - from) as u32 < need {
                 var x: u32 = column
@@ -157,7 +122,7 @@ fn from_list(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> u32 {
 
 // the diagonal of a matrix or every component of a vector
 fn from_one(u: *mut unit.Unit, ty: u32, v: *mut value.Val) -> u32 {
-    let id: u32 = convert(u, value.load(u, v), (*v).ty, types.base(ty))
+    let id: u32 = conversion.convert(u, value.load(u, v), (*v).ty, types.base(ty))
     if types.is_scalar(ty) { return id }
     let zero: u32 = shape.float_constant(u, 0)
     let from: usize = module.args(&(*u).m)
@@ -234,7 +199,7 @@ fn aggregate(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> value.Val
     while i < n {
         var of: u32 = 0
         if types.is_array(ty) { of = types.element(t, ty) } else { of = types.member_at(t, ty, i).ty }
-        if (*list)[i as usize].ty != of { return wrong(u) }
+        if !conversion.fit(u, vec_elem_ptr[value.Val](list, i as usize), of) { return wrong(u) }
         i = i + 1
     }
     if all_known(list) { return fold_list(u, ty, list) }
@@ -276,7 +241,7 @@ fn plain(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
     if (*list).len() == 1 && types.is_vector((*first).ty) && types.is_vector(ty) {
         var part: value.Val = *first
         if types.rows(ty) != types.rows(part.ty) { part = value.pick(u, first, types.rows(ty), 0x3210) }
-        return value.result(ty, convert(u, value.load(u, &part), part.ty, types.base(ty)))
+        return value.result(ty, conversion.convert(u, value.load(u, &part), part.ty, types.base(ty)))
     }
     return value.result(ty, from_list(u, ty, list))
 }
