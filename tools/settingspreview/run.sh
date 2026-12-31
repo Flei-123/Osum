@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/settingspreview/run.sh -- pictures of the REAL Settings app (kernel/user/settings.fi) without booting QEMU.
 #
-#   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.5|2]
+#   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.25|1.5|2]
 #                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [scheme=<name>] [out=<dir>] [settle=<ms>]
 #                                                      [pointer="<x>,<y>,<buttons> ..."]
 #
@@ -28,7 +28,7 @@ done
 [ "$fake" = all ] && fake=wifi,net,touchpad,touchscreen,mouse,sleep,battery,lid,profile,backlight,gfx,multihead,audio,mic,usbnet,bt
 case "$mode" in light|dark) ;; *) echo "settingspreview: mode must be light|dark" >&2; exit 2 ;; esac
 [[ $res =~ ^[0-9]+x[0-9]+$ ]] || { echo "settingspreview: res must look like 1280x800" >&2; exit 2; }
-case "$scale" in 1) pct=100 ;; 1.5) pct=150 ;; 2) pct=200 ;; *) echo "settingspreview: scale must be 1|1.5|2" >&2; exit 2 ;; esac
+case "$scale" in 1) pct=100 ;; 1.25) pct=125 ;; 1.5) pct=150 ;; 2) pct=200 ;; *) echo "settingspreview: scale must be 1|1.25|1.5|2" >&2; exit 2 ;; esac
 [ -n "$out" ] || out="$ROOT/settingspreview-out"
 mkdir -p "$out"
 out=$(cd "$out" && pwd)

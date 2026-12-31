@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# Look checks of tools/settingsglass: `sources <tree>`, or `pictures <dark page 24> <800x600 page 24> <150 % page 1>`.
+# Look checks of tools/settingsglass: `sources <tree>`, `pictures <dark page 24> <800x600 page 24> <150 % page 1>`, or
+# `shape <German page 24 at 125 %>`.
 import pathlib
 import sys
 
@@ -8,6 +9,11 @@ from PIL import Image
 PLATE_SPOT = (900, 175)     # inside the first plate of page 24, right of its words
 BARE_SPOT = (1170, 175)     # the padding of the pane beside that plate
 MIN_LIFT = 4                # a plate is at least this much brighter than the bare pane
+FIRST_LETTER = (495, 218, 525, 236)   # the "H" that starts the first caption, in a column that clips
+INK = 90                    # brightness from which a pixel belongs to a letter
+STEM_ROWS = 8               # ink rows that make a column a stem of that letter
+UNDER_HEADER = 58           # last rows of the header
+EDGE_X, INNER_X = 2, 30     # beside the window's left edge and well away from it
 
 
 def old_drawing(tree):
@@ -40,9 +46,29 @@ def pictures(page, low, scaled):
     return found
 
 
+def stem_ends(picture):
+    crop = picture.crop(FIRST_LETTER).convert("L")
+    columns = ([y for y in range(crop.height) if crop.getpixel((x, y)) > INK] for x in range(crop.width))
+    return [rows[-1] for rows in columns if len(rows) >= STEM_ROWS]
+
+
+def shape(page):
+    found = []
+    shot = Image.open(page).convert("RGB")
+    ends = stem_ends(shot)
+    if len(ends) < 2 or max(ends) != min(ends):
+        found.append("the first letter of a caption is cut (stems end in rows %s)" % ends)
+    edge, inner = shot.getpixel((EDGE_X, UNDER_HEADER)), shot.getpixel((INNER_X, UNDER_HEADER))
+    if max(abs(a - b) for a, b in zip(edge, inner)) > 1:
+        found.append("the header has a round lower corner (%s at the edge, %s inside)" % (edge, inner))
+    return found
+
+
 def main():
     if sys.argv[1] == "sources":
         found = old_drawing(pathlib.Path(sys.argv[2]))
+    elif sys.argv[1] == "shape":
+        found = shape(sys.argv[2])
     else:
         found = pictures(*sys.argv[2:5])
     for why in found:
