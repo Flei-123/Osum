@@ -603,3 +603,6 @@ Proposal: move composition into one user process
 - **Missing:** title bars and frames of decorated windows, glass, theme radius, re-attach after the lock screen or
   the magnifier, start at boot. **Firefox is still copied once by `wayd`:** its dma-buf is scattered memory and
   `WM_SETBUF` takes contiguous shared memory only, so the wm needs a window kind whose picture it never reads.
+- **31.12.:** merged with the current tree. `wayd` no longer polls window events every 10 ms: `WM_EVENTFD` makes them a
+  descriptor for `poll()`. Three open Wayland windows, idle, 5 s in QEMU: 12073 system calls before, 3112 after
+  (`tools/wayland/input.sh` section 10). Frame times on silicon are still unmeasured.
