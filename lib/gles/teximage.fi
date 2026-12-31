@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/teximage.fi -- glTexImage*, glTexSubImage*, glTexStorage*: levels of textures and their pixels.
+import gles.context
+import gles.formats
+import gles.gl
+import gles.limits
+import gles.object
+import gles.picture
+import gles.target
+import gles.texture
+import gles.unpack
+
+export { define, check_level, check_size, is_part, tex_image_2d, tex_image_3d, tex_sub_image_2d, tex_sub_image_3d, tex_storage_2d, tex_storage_3d }
+
+// ---- checks
+
+fn largest(kind: u32) -> u32 {
+    if kind == gl.TEXTURE_3D { return limits.SIZE_3D }
+    return limits.SIZE
+}
+
+// false = the call has failed
+fn check_level(c: *mut context.Context, t: *mut object.Texture, level: i32) -> bool {
+    if level >= 0 && (level as usize) < object.LEVELS && (1 as u32) << (level as u32) <= largest((*t).kind) { return true }
+    context.fail(c, gl.INVALID_VALUE)
+    return false
+}
+
+fn check_size(c: *mut context.Context, t: *mut object.Texture, w: i32, h: i32, d: i32) -> bool {
+    let most: i32 = largest((*t).kind) as i32
+    var deepest: i32 = most
+    if (*t).kind == gl.TEXTURE_2D_ARRAY { deepest = limits.LAYERS as i32 }
+    let fits: bool = w >= 0 && h >= 0 && d >= 0 && w <= most && h <= most && d <= deepest && ((*t).kind != gl.TEXTURE_CUBE_MAP || w == h)
+    if !fits { context.fail(c, gl.INVALID_VALUE) }
+    return fits
+}
+
+fn is_type(kind: u32) -> bool {
+    if kind >= gl.BYTE && kind <= gl.FLOAT { return true }
+    match kind {
+        gl.HALF_FLOAT => { return true }
+        gl.HALF_FLOAT_OES => { return true }
+        gl.UNSIGNED_SHORT_4_4_4_4 => { return true }
+        gl.UNSIGNED_SHORT_5_5_5_1 => { return true }
+        gl.UNSIGNED_SHORT_5_6_5 => { return true }
+        gl.UNSIGNED_INT_2_10_10_10_REV => { return true }
+        gl.UNSIGNED_INT_10F_11F_11F_REV => { return true }
+        gl.UNSIGNED_INT_5_9_9_9_REV => { return true }
+        gl.UNSIGNED_INT_24_8 => { return true }
+        gl.FLOAT_32_UNSIGNED_INT_24_8_REV => { return true }
+        _ => { return false }
+    }
+}
+
+// do the pixels go with the internal format
+fn match_pixels(number: u32, base: u32, kind: u32) -> bool {
+    let r: *mut formats.Row = formats.at(number)
+    if formats.client(base, kind) == formats.NONE { return false }
+    if (*r).base == base { return true }
+    return (*r).base == gl.BGRA_EXT && base == gl.RGBA
+}
+
+fn check_pixels(c: *mut context.Context, base: u32, kind: u32) -> bool {
+    let known: bool = is_type(kind) && formats.client_base(base)
+    if !known { context.fail(c, gl.INVALID_ENUM) }
+    return known
+}
+
+// number of the internal format; 0 = the call has failed
+fn check_format(c: *mut context.Context, t: *mut object.Texture, internal: u32, base: u32, kind: u32) -> u32 {
+    if !check_pixels(c, base, kind) { return formats.NONE }
+    let number: u32 = formats.sized(internal, kind)
+    if number == formats.NONE || formats.is_blocks(number) {
+        context.fail(c, gl.INVALID_VALUE)
+        return formats.NONE
+    }
+    let is_deep_volume: bool = (*t).kind == gl.TEXTURE_3D && !formats.is_color(formats.at(number))
+    if match_pixels(number, base, kind) && !is_deep_volume { return number }
+    context.fail(c, gl.INVALID_OPERATION)
+    return formats.NONE
+}
+
+// ---- levels
+
+// a picture of this texture where the level has its place already
+fn home_of(t: *mut object.Texture, level: u32, number: u32, w: u32, h: u32, d: u32) -> *mut object.Picture {
+    let stored: u32 = (*formats.at(number)).stored
+    var depth: u32 = texture.slices_of(t, d)
+    var i: u32 = 0
+    while i < (object.FACES * object.LEVELS) as u32 {
+        let x: *mut object.Level = &(*t).level[i as usize]
+        let p: *mut object.Picture = (*x).picture
+        if p as u64 != 0 && (*p).stored == stored && level < (*p).levels && (*x).at == i % object.LEVELS as u32 {
+            var there: u32 = (*p).slices
+            if texture.is_volume(t) { there = texture.size_at(there, level) }
+            if texture.size_at((*p).w, level) == w && texture.size_at((*p).h, level) == h && there == depth { return picture.hold(p) }
+        }
+        i = i + 1
+    }
+    return 0 as *mut object.Picture
+}
+
+fn has_first(t: *mut object.Texture) -> bool { return (*t).level[0].picture as u64 != 0 }
+
+// Level 0 comes alone: most textures never get another one. When one does, there is room for the whole chain at once.
+fn place_for(t: *mut object.Texture, level: u32, number: u32, w: u32, h: u32, d: u32) -> *mut object.Picture {
+    let known: *mut object.Picture = home_of(t, level, number, w, h, d)
+    if known as u64 != 0 { return known }
+    if level == 0 { return texture.home_new(t, number, w, h, d, 1) }
+    var full: object.Level = object.Level { picture: known, at: 0, w: w << level, h: h << level, d: d, format: number }
+    if texture.is_volume(t) { full.d = d << level }
+    if has_first(t) { full = (*t).level[0] }
+    let fits: bool = texture.size_at(full.w, level) == w && texture.size_at(full.h, level) == h && full.format == number
+    if !fits || full.w > limits.SIZE || full.h > limits.SIZE { return 0 as *mut object.Picture }
+    var deep: u32 = 1
+    if texture.is_volume(t) { deep = full.d }
+    return texture.home_new(t, number, full.w, full.h, full.d, texture.chain(full.w, full.h, deep))
+}
+
+// a level that fits to no other one gets a picture of its own
+fn alone(t: *mut object.Texture, number: u32, w: u32, h: u32, d: u32) -> *mut object.Picture { return texture.home_new(t, number, w, h, d, 1) }
+
+// Says what a level is like from now on. false = no memory
+fn define(c: *mut context.Context, t: *mut object.Texture, face: u32, level: u32, number: u32, w: u32, h: u32, d: u32) -> bool {
+    let x: *mut object.Level = object.level_of(t, face, level)
+    let old: *mut object.Picture = (*x).picture
+    var p: *mut object.Picture = 0 as *mut object.Picture
+    var at: u32 = level
+    if w != 0 && h != 0 && d != 0 {
+        p = place_for(t, level, number, w, h, d)
+        if p as u64 == 0 {
+            p = alone(t, number, w, h, d)
+            at = 0
+        }
+    }
+    let same: bool = p == old && (*x).at == at && (*x).format == number
+    *x = object.Level { picture: p, at: at, w: w, h: h, d: d, format: number }
+    picture.let_go(old)
+    if !same { texture.changed(c, t) }
+    if !same && (*t).is_attached { target.leave(c) }
+    return p as u64 != 0 || w == 0 || h == 0 || d == 0
+}
+
+fn fill(c: *mut context.Context, t: *mut object.Texture, face: u32, level: u32, box: *mut unpack.Box, base: u32, kind: u32, data: u64) {
+    if (*box).w == 0 || (*box).h == 0 || (*box).d == 0 || (data == 0 && (*c).unpack_buffer as u64 == 0) { return }
+    var s: unpack.Source = unpack.source_of(c, base, kind, box, data)
+    if s.at == 0 { return }
+    let x: *mut object.Level = object.level_of(t, face, level)
+    if (*t).is_attached { target.leave(c) }
+    if !unpack.upload(c, (*x).picture, (*x).at, face, box, &s) { context.fail(c, gl.OUT_OF_MEMORY) }
+}
+
+fn image(c: *mut context.Context, target: u32, level: i32, internal: u32, w: i32, h: i32, d: i32, border: i32, base: u32, kind: u32, data: u64) {
+    let t: *mut object.Texture = texture.bound(c, target)
+    let number: u32 = check_format(c, t, internal, base, kind)
+    if number == formats.NONE || !check_level(c, t, level) || !check_size(c, t, w, h, d) { return }
+    if border != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if (*t).fixed_levels != 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let face: u32 = texture.face_of(target)
+    if !define(c, t, face, level as u32, number, w as u32, h as u32, d as u32) {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    var box: unpack.Box = unpack.Box { x: 0, y: 0, z: 0, w: w as u32, h: h as u32, d: d as u32 }
+    fill(c, t, face, level as u32, &box, base, kind, data)
+}
+
+fn is_flat(target: u32) -> bool { return target == gl.TEXTURE_2D || (target >= gl.TEXTURE_CUBE_MAP_POSITIVE_X && target <= gl.TEXTURE_CUBE_MAP_NEGATIVE_Z) }
+fn is_deep(target: u32) -> bool { return target == gl.TEXTURE_3D || target == gl.TEXTURE_2D_ARRAY }
+
+fn tex_image_2d(c: *mut context.Context, target: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, base: u32, kind: u32, data: u64) {
+    if !is_flat(target) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    image(c, target, level, internal as% u32, w, h, 1, border, base, kind, data)
+}
+
+fn tex_image_3d(c: *mut context.Context, target: u32, level: i32, internal: i32, w: i32, h: i32, d: i32, border: i32, base: u32, kind: u32, data: u64) {
+    if !is_deep(target) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    image(c, target, level, internal as% u32, w, h, d, border, base, kind, data)
+}
+
+// ---- parts
+
+fn is_part(x: *mut object.Level, at: i32, size: i32, whole: u32) -> bool { return at >= 0 && size >= 0 && at as u32 <= whole && size as u32 <= whole - at as u32 }
+
+fn part(c: *mut context.Context, target: u32, level: i32, x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, base: u32, kind: u32, data: u64) {
+    let t: *mut object.Texture = texture.bound(c, target)
+    if !check_pixels(c, base, kind) || !check_level(c, t, level) { return }
+    let face: u32 = texture.face_of(target)
+    let into: *mut object.Level = object.level_of(t, face, level as u32)
+    if (*into).picture as u64 == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if !is_part(into, x, w, (*into).w) || !is_part(into, y, h, (*into).h) || !is_part(into, z, d, (*into).d) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if formats.is_blocks((*into).format) || !match_pixels((*into).format, base, kind) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var box: unpack.Box = unpack.Box { x: x as u32, y: y as u32, z: z as u32, w: w as u32, h: h as u32, d: d as u32 }
+    fill(c, t, face, level as u32, &box, base, kind, data)
+}
+
+fn tex_sub_image_2d(c: *mut context.Context, target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, base: u32, kind: u32, data: u64) {
+    if !is_flat(target) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    part(c, target, level, x, y, 0, w, h, 1, base, kind, data)
+}
+
+fn tex_sub_image_3d(c: *mut context.Context, target: u32, level: i32, x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, base: u32, kind: u32, data: u64) {
+    if !is_deep(target) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    part(c, target, level, x, y, z, w, h, d, base, kind, data)
+}
+
+// ---- all levels at once, for good
+
+fn give_levels(t: *mut object.Texture, home: *mut object.Picture, number: u32, d: u32) {
+    var faces: u32 = 1
+    if (*t).kind == gl.TEXTURE_CUBE_MAP { faces = 6 }
+    var i: u32 = 0
+    while i < (object.FACES * object.LEVELS) as u32 {
+        let level: u32 = i % object.LEVELS as u32
+        let x: *mut object.Level = &(*t).level[i as usize]
+        let old: *mut object.Picture = (*x).picture
+        *x = object.Level { picture: 0 as *mut object.Picture, at: 0, w: 0, h: 0, d: 0, format: number }
+        if i / (object.LEVELS as u32) < faces && level < (*home).levels {
+            var deep: u32 = d
+            if texture.is_volume(t) { deep = texture.size_at(d, level) }
+            *x = object.Level { picture: picture.hold(home), at: level, w: texture.size_at((*home).w, level), h: texture.size_at((*home).h, level), d: deep, format: number }
+        }
+        picture.let_go(old)
+        i = i + 1
+    }
+}
+
+fn storage(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32, h: i32, d: i32) {
+    let t: *mut object.Texture = texture.bound(c, target)
+    let number: u32 = formats.sized(internal, gl.UNSIGNED_BYTE)
+    if number == formats.NONE || (*formats.at(number)).name != internal {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if levels < 1 || w < 1 || h < 1 || d < 1 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if !check_size(c, t, w, h, d) { return }
+    var deep: u32 = 1
+    if texture.is_volume(t) { deep = d as u32 }
+    if levels as u32 > texture.chain(w as u32, h as u32, deep) || (*t).fixed_levels != 0 || (*t).name == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if texture.is_volume(t) && !formats.is_color(formats.at(number)) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let home: *mut object.Picture = texture.home_new(t, number, w as u32, h as u32, d as u32, levels as u32)
+    if home as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    give_levels(t, home, number, d as u32)
+    picture.let_go(home)
+    (*t).fixed_levels = levels as u32
+    texture.changed(c, t)
+}
+
+fn tex_storage_2d(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32, h: i32) {
+    if target != gl.TEXTURE_2D && target != gl.TEXTURE_CUBE_MAP {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    storage(c, target, levels, internal, w, h, 1)
+}
+
+fn tex_storage_3d(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32, h: i32, d: i32) {
+    if !is_deep(target) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    storage(c, target, levels, internal, w, h, d)
+}

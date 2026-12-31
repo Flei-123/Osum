@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/fence.fi -- fences of EGL: jobs of the GPU, like those of OpenGL.
+import std.rt
+import gpu.gfx.ring
+import vulkan.vkscene
+import vulkan.intel.engine
+import egl.status
+import egl.number as khr
+import gles.context
+import gles.gpu
+import gles.target
+
+export { eglCreateSync, eglCreateSyncKHR, eglDestroySync, eglDestroySyncKHR, eglClientWaitSync, eglClientWaitSyncKHR, eglWaitSync, eglWaitSyncKHR, eglGetSyncAttrib, eglGetSyncAttribKHR }
+
+struct Fence { job: u64 }
+
+const LONGEST: u64 = 0x7FFFFFFFFFFFFFFF
+
+fn job_of(sync: u64) -> u64 { return (*(sync as *mut Fence)).job }
+
+#[export_c]
+fn eglCreateSync(screen: u64, kind: u32, list: u64) -> u64 {
+    if !status.is_display(screen) { return 0 }
+    if kind != khr.SYNC_FENCE { return status.fail(khr.BAD_PARAMETER) }
+    let c: *mut context.Context = context.enter()
+    if c as u64 == 0 { return status.fail(khr.BAD_MATCH) }
+    target.carry_out_clears(c)
+    vkscene.finish()
+    let at: u64 = rt.heap_alloc(size_of[Fence]())
+    if at != 0 { (*(at as *mut Fence)).job = gpu.now() }
+    context.leave(c)
+    if at == 0 { return status.fail(khr.BAD_ALLOC) }
+    return at
+}
+
+#[export_c]
+fn eglCreateSyncKHR(screen: u64, kind: u32, list: u64) -> u64 { return eglCreateSync(screen, kind, list) }
+
+#[export_c]
+fn eglDestroySync(screen: u64, sync: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if sync == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
+    rt.heap_free(sync, size_of[Fence]())
+    return 1
+}
+
+#[export_c]
+fn eglDestroySyncKHR(screen: u64, sync: u64) -> u32 { return eglDestroySync(screen, sync) }
+
+#[export_c]
+fn eglClientWaitSync(screen: u64, sync: u64, flags: u32, nanoseconds: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if sync == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
+    if !gpu.is_busy(job_of(sync)) { return khr.CONDITION_SATISFIED }
+    let c: *mut context.Context = context.enter()
+    if c as u64 != 0 {
+        engine.complete()
+        context.leave(c)
+    }
+    var time: u64 = nanoseconds
+    if time > LONGEST { time = LONGEST }
+    if engine.wait(job_of(sync), time as i64) == ring.RUNNING { return khr.TIMEOUT_EXPIRED }
+    return khr.CONDITION_SATISFIED
+}
+
+#[export_c]
+fn eglClientWaitSyncKHR(screen: u64, sync: u64, flags: u32, nanoseconds: u64) -> u32 { return eglClientWaitSync(screen, sync, flags, nanoseconds) }
+
+// all contexts share one stream of commands
+#[export_c]
+fn eglWaitSync(screen: u64, sync: u64, flags: u32) -> u32 { return status.is_display(screen) as u32 }
+#[export_c]
+fn eglWaitSyncKHR(screen: u64, sync: u64, flags: u32) -> u32 { return eglWaitSync(screen, sync, flags) }
+
+// 0 = there is no such question
+fn answer(sync: u64, what: u32) -> u32 {
+    if what == khr.SYNC_TYPE { return khr.SYNC_FENCE }
+    if what == khr.SYNC_CONDITION { return khr.SYNC_PRIOR_COMMANDS_COMPLETE }
+    if what != khr.SYNC_STATUS { return 0 }
+    if gpu.is_busy(job_of(sync)) { return khr.UNSIGNALED }
+    return khr.SIGNALED
+}
+
+#[export_c]
+fn eglGetSyncAttrib(screen: u64, sync: u64, what: u32, out: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if sync == 0 || answer(sync, what) == 0 { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
+    rt.st64(out, 0, answer(sync, what) as u64)
+    return 1
+}
+
+#[export_c]
+fn eglGetSyncAttribKHR(screen: u64, sync: u64, what: u32, out: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if sync == 0 || answer(sync, what) == 0 { return status.fail(khr.BAD_ATTRIBUTE) as u32 }
+    rt.st32(out, 0, answer(sync, what))
+    return 1
+}

@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/look.fi -- how texels are read: filters, wrapping, comparison. Textures have these numbers themselves, sampler objects replace them.
+import std.rt
+import vulkan.vksampler
+import gles.gl
+import gles.object
+
+export { handle, forget, needs_chain, is_linear, set, get }
+
+const WRAP_REPEAT: u32 = 0 // VkSamplerAddressMode
+const WRAP_MIRRORED: u32 = 1
+const WRAP_CLAMP: u32 = 2
+const BORDER: u32 = 0
+const FIRST_LEVEL_ONLY: f32 = 0.25f // still tells magnification from minification
+
+fn needs_chain(l: *mut object.Look) -> bool { return (*l).min != gl.NEAREST && (*l).min != gl.LINEAR }
+
+fn min_is_linear(l: *mut object.Look) -> bool { return (*l).min == gl.LINEAR || (*l).min == gl.LINEAR_MIPMAP_NEAREST || (*l).min == gl.LINEAR_MIPMAP_LINEAR }
+fn levels_are_linear(l: *mut object.Look) -> bool { return (*l).min == gl.NEAREST_MIPMAP_LINEAR || (*l).min == gl.LINEAR_MIPMAP_LINEAR }
+
+// does it mix texels at all
+fn is_linear(l: *mut object.Look) -> bool { return (*l).mag == gl.LINEAR || ((*l).min != gl.NEAREST && (*l).min != gl.NEAREST_MIPMAP_NEAREST) }
+
+fn wrap(x: u32) -> u32 {
+    if x == gl.REPEAT { return WRAP_REPEAT }
+    if x == gl.MIRRORED_REPEAT { return WRAP_MIRRORED }
+    return WRAP_CLAMP
+}
+
+fn put_float(at: u64, k: usize, x: f32) { *((at + (k * 4) as u64) as *mut f32) = x }
+
+// VkSampler, made when it is needed
+fn handle(l: *mut object.Look) -> u64 {
+    if (*l).handle != 0 { return (*l).handle }
+    var info: [u32; 20] = [0; 20]
+    let at: u64 = (&info[0]) as u64
+    info[5] = ((*l).mag == gl.LINEAR) as u32
+    info[6] = min_is_linear(l) as u32
+    info[7] = levels_are_linear(l) as u32
+    info[8] = wrap((*l).wrap[0])
+    info[9] = wrap((*l).wrap[1])
+    info[10] = wrap((*l).wrap[2])
+    info[14] = ((*l).compare_mode == gl.COMPARE_REF_TO_TEXTURE) as u32
+    info[15] = (*l).compare - gl.NEVER
+    put_float(at, 16, (*l).min_lod)
+    put_float(at, 17, (*l).max_lod)
+    if !needs_chain(l) {
+        put_float(at, 16, 0.0f)
+        put_float(at, 17, FIRST_LEVEL_ONLY)
+    }
+    info[18] = BORDER
+    vksampler.vkCreateSampler(0, at, 0, (&(*l).handle) as u64)
+    return (*l).handle
+}
+
+fn forget(l: *mut object.Look) {
+    if (*l).handle != 0 { vksampler.vkDestroySampler(0, (*l).handle, 0) }
+    (*l).handle = 0
+}
+
+// ---- parameters
+
+fn is_wrap(x: u32) -> bool { return x == gl.REPEAT || x == gl.MIRRORED_REPEAT || x == gl.CLAMP_TO_EDGE }
+fn is_filter(x: u32) -> bool { return x == gl.NEAREST || x == gl.LINEAR }
+fn is_min_filter(x: u32) -> bool { return is_filter(x) || (x >= gl.NEAREST_MIPMAP_NEAREST && x <= gl.LINEAR_MIPMAP_LINEAR) }
+
+fn put(to: *mut u32, x: u32, allowed: bool) -> bool {
+    if allowed { *to = x }
+    return allowed
+}
+
+// x: as a whole number, f: as a float. gl.NO_ERROR, or what is wrong; INVALID_ENUM also when `what` is none of these
+fn set(l: *mut object.Look, what: u32, x: u32, f: f32) -> u32 {
+    var known: bool = true
+    match what {
+        gl.TEXTURE_MIN_FILTER => { known = put(&(*l).min, x, is_min_filter(x)) }
+        gl.TEXTURE_MAG_FILTER => { known = put(&(*l).mag, x, is_filter(x)) }
+        gl.TEXTURE_WRAP_S => { known = put(&(*l).wrap[0], x, is_wrap(x)) }
+        gl.TEXTURE_WRAP_T => { known = put(&(*l).wrap[1], x, is_wrap(x)) }
+        gl.TEXTURE_WRAP_R => { known = put(&(*l).wrap[2], x, is_wrap(x)) }
+        gl.TEXTURE_MIN_LOD => { (*l).min_lod = f }
+        gl.TEXTURE_MAX_LOD => { (*l).max_lod = f }
+        gl.TEXTURE_COMPARE_MODE => { known = put(&(*l).compare_mode, x, x == gl.NONE || x == gl.COMPARE_REF_TO_TEXTURE) }
+        gl.TEXTURE_COMPARE_FUNC => { known = put(&(*l).compare, x, x >= gl.NEVER && x <= gl.ALWAYS) }
+        _ => { known = false }
+    }
+    if !known { return gl.INVALID_ENUM }
+    forget(l)
+    return gl.NO_ERROR
+}
+
+// false = none of these; the levels of detail are floats, everything else is a whole number
+fn get(l: *mut object.Look, what: u32, x: *mut u32, f: *mut f32) -> bool {
+    match what {
+        gl.TEXTURE_MIN_FILTER => { *x = (*l).min }
+        gl.TEXTURE_MAG_FILTER => { *x = (*l).mag }
+        gl.TEXTURE_WRAP_S => { *x = (*l).wrap[0] }
+        gl.TEXTURE_WRAP_T => { *x = (*l).wrap[1] }
+        gl.TEXTURE_WRAP_R => { *x = (*l).wrap[2] }
+        gl.TEXTURE_COMPARE_MODE => { *x = (*l).compare_mode }
+        gl.TEXTURE_COMPARE_FUNC => { *x = (*l).compare }
+        gl.TEXTURE_MIN_LOD => {
+            *f = (*l).min_lod
+            *x = (*f) as i32 as% u32
+            return true
+        }
+        gl.TEXTURE_MAX_LOD => {
+            *f = (*l).max_lod
+            *x = (*f) as i32 as% u32
+            return true
+        }
+        _ => { return false }
+    }
+    *f = (*x) as f32
+    return true
+}

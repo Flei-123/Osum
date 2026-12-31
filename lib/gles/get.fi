@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/get.fi -- glGet*: values of the context in the type the application asks for.
+import std.rt
+import gles.context
+import gles.formats
+import gles.gl
+import gles.limits
+import gles.object
+import gles.values
+
+export { get_error, get_integerv, get_floatv, get_booleanv, get_integer_64v, get_integeri_v, get_integer_64i_v, get_internalformativ }
+
+const HALF_WAY: f32 = 0.5f
+const ALL_BITS: f64 = 2147483647.0
+
+fn get_error(c: *mut context.Context) -> u32 {
+    let code: u32 = (*c).failure
+    (*c).failure = gl.NO_ERROR
+    return code
+}
+
+// n = 0: the call has failed
+fn ask(c: *mut context.Context, what: u32) -> values.Values {
+    let v: values.Values = values.of(c, what)
+    if v.n == 0 { context.fail(c, gl.INVALID_ENUM) }
+    return v
+}
+
+fn rounded(x: f32) -> i64 {
+    if x < 0.0f { return (x - HALF_WAY) as i64 }
+    return (x + HALF_WAY) as i64
+}
+
+fn whole(v: *mut values.Values, i: usize) -> i64 {
+    if (*v).kind == values.REAL { return rounded((*v).real[i]) }
+    if (*v).kind == values.PART { return ((*v).real[i] as f64 * ALL_BITS) as i64 }
+    return (*v).whole[i]
+}
+
+fn limited(x: i64) -> u32 {
+    if x > 0x7FFFFFFF { return 0x7FFFFFFF }
+    return x as i32 as% u32
+}
+
+fn compressed(out: u64) {
+    var number: u32 = formats.FIRST_BLOCK
+    while number <= formats.ROWS as u32 {
+        rt.st32(out, (number - formats.FIRST_BLOCK) as usize, (*formats.at(number)).name)
+        number = number + 1
+    }
+}
+
+fn get_integerv(c: *mut context.Context, what: u32, out: u64) {
+    if what == gl.COMPRESSED_TEXTURE_FORMATS {
+        compressed(out)
+        return
+    }
+    var v: values.Values = ask(c, what)
+    var i: usize = 0
+    while i < v.n {
+        rt.st32(out, i, limited(whole(&v, i)))
+        i = i + 1
+    }
+}
+
+fn get_integer_64v(c: *mut context.Context, what: u32, out: u64) {
+    var v: values.Values = ask(c, what)
+    var i: usize = 0
+    while i < v.n {
+        rt.st64(out, i, whole(&v, i) as% u64)
+        i = i + 1
+    }
+}
+
+fn is_real(v: *mut values.Values) -> bool { return (*v).kind == values.REAL || (*v).kind == values.PART }
+
+fn get_floatv(c: *mut context.Context, what: u32, out: u64) {
+    var v: values.Values = ask(c, what)
+    var i: usize = 0
+    while i < v.n {
+        var x: f32 = v.real[i]
+        if !is_real(&v) { x = v.whole[i] as f32 }
+        *((out + (i * 4) as u64) as *mut f32) = x
+        i = i + 1
+    }
+}
+
+fn get_booleanv(c: *mut context.Context, what: u32, out: u64) {
+    var v: values.Values = ask(c, what)
+    var i: usize = 0
+    while i < v.n {
+        var x: bool = v.real[i] != 0.0f
+        if !is_real(&v) { x = v.whole[i] != 0 }
+        rt.st8(out, i, x as u8)
+        i = i + 1
+    }
+}
+
+// ---- with an index
+
+// false = the call has failed
+fn at_index(c: *mut context.Context, what: u32, index: u32, x: *mut u64) -> bool {
+    let is_uniform: bool = what == gl.UNIFORM_BUFFER_BINDING || what == gl.UNIFORM_BUFFER_START || what == gl.UNIFORM_BUFFER_SIZE
+    let is_capture: bool = what == gl.TRANSFORM_FEEDBACK_BUFFER_BINDING || what == gl.TRANSFORM_FEEDBACK_BUFFER_START || what == gl.TRANSFORM_FEEDBACK_BUFFER_SIZE
+    if !is_uniform && !is_capture {
+        context.fail(c, gl.INVALID_ENUM)
+        return false
+    }
+    if (is_uniform && index as usize >= context.SPANS) || (is_capture && index as usize >= object.CAPTURES) {
+        context.fail(c, gl.INVALID_VALUE)
+        return false
+    }
+    var s: *mut object.Span = &(*c).uniform_span[(index % context.SPANS as u32) as usize]
+    if is_capture { s = &(*(*c).feedback).span[index as usize] }
+    *x = 0
+    if what == gl.UNIFORM_BUFFER_START || what == gl.TRANSFORM_FEEDBACK_BUFFER_START { *x = (*s).offset }
+    else if what == gl.UNIFORM_BUFFER_SIZE || what == gl.TRANSFORM_FEEDBACK_BUFFER_SIZE { *x = (*s).bytes }
+    else if (*s).buffer as u64 != 0 { *x = (*(*s).buffer).name as u64 }
+    return true
+}
+
+fn get_integeri_v(c: *mut context.Context, what: u32, index: u32, out: u64) {
+    var x: u64 = 0
+    if at_index(c, what, index, &x) { rt.st32(out, 0, limited(x as i64)) }
+}
+
+fn get_integer_64i_v(c: *mut context.Context, what: u32, index: u32, out: u64) {
+    var x: u64 = 0
+    if at_index(c, what, index, &x) { rt.st64(out, 0, x) }
+}
+
+fn get_internalformativ(c: *mut context.Context, target: u32, internal: u32, what: u32, room: i32, out: u64) {
+    if target != gl.RENDERBUFFER || (what != gl.NUM_SAMPLE_COUNTS && what != gl.SAMPLES) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let number: u32 = formats.sized(internal, gl.UNSIGNED_BYTE)
+    if number == formats.NONE || !(*formats.at(number)).draws {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let has_samples: bool = !formats.is_integer(formats.at(number))
+    if room == 0 { return }
+    if what == gl.NUM_SAMPLE_COUNTS { rt.st32(out, 0, has_samples as u32) }
+    else if has_samples { rt.st32(out, 0, limits.SAMPLES) }
+}

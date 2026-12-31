@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/attach.fi -- what is attached to a framebuffer: images behind it, views for drawing, and letting go of them.
+import gles.formats
+import gles.gl
+import gles.gpu
+import gles.object
+import gles.picture
+import gles.texture
+
+export { Image, image_of, release, detach, changed, view_of, let_go_renderbuffer }
+
+// format: see formats.at; 0 = there are no pixels
+struct Image { picture: *mut object.Picture, level: u32, slice: u32, w: u32, h: u32, format: u32, samples: u32 }
+
+static mut NUMBER: u64 = 0
+
+// Every state of every framebuffer has a number of its own.
+fn changed(f: *mut object.Framebuffer) {
+    NUMBER = NUMBER + 1
+    (*f).number = NUMBER
+}
+
+fn let_go_renderbuffer(r: *mut object.Renderbuffer) {
+    if r as u64 == 0 { return }
+    (*r).refs = (*r).refs - 1
+    if (*r).refs != 0 { return }
+    picture.let_go((*r).picture)
+    object.renderbuffer_free(r)
+}
+
+fn release(a: *mut object.Attachment) {
+    gpu.bury_view((*a).view, gpu.now())
+    texture.let_go((*a).texture)
+    let_go_renderbuffer((*a).renderbuffer)
+    *a = object.Attachment { kind: gl.NONE, texture: 0 as *mut object.Texture, renderbuffer: 0 as *mut object.Renderbuffer, level: 0, face: 0, layer: 0, view: 0, picture: 0 as *mut object.Picture }
+}
+
+// what: texture or renderbuffer whose name was deleted. true = it was there
+fn detach(f: *mut object.Framebuffer, what: u64) -> bool {
+    var found: bool = false
+    var i: usize = 0
+    while i < object.PLACES {
+        let a: *mut object.Attachment = &(*f).at[i]
+        if (*a).texture as u64 == what || (*a).renderbuffer as u64 == what {
+            release(a)
+            found = true
+        }
+        i = i + 1
+    }
+    if found { changed(f) }
+    return found
+}
+
+fn image_of(a: *mut object.Attachment) -> Image {
+    var r: Image = Image { picture: 0 as *mut object.Picture, level: 0, slice: 0, w: 0, h: 0, format: formats.NONE, samples: 1 }
+    if (*a).texture as u64 != 0 {
+        let l: *mut object.Level = object.level_of((*a).texture, (*a).face, (*a).level)
+        if (*l).picture as u64 == 0 || (*a).layer >= (*l).d { return r }
+        r = Image { picture: (*l).picture, level: (*l).at, slice: (*a).face + (*a).layer, w: (*l).w, h: (*l).h, format: (*l).format, samples: 1 }
+    }
+    if (*a).renderbuffer as u64 != 0 {
+        let b: *mut object.Renderbuffer = (*a).renderbuffer
+        if (*b).picture as u64 == 0 { return r }
+        r = Image { picture: (*b).picture, level: 0, slice: 0, w: (*b).w, h: (*b).h, format: (*b).format, samples: (*(*b).picture).samples }
+    }
+    return r
+}
+
+const SAME: u32 = 0 // VkComponentSwizzle
+
+// handle for drawing, 0 = nothing is there
+fn view_of(a: *mut object.Attachment) -> u64 {
+    let x: Image = image_of(a)
+    if x.format == formats.NONE { return 0 }
+    if (*a).view != 0 && (*a).picture == x.picture { return (*a).view }
+    gpu.bury_view((*a).view, gpu.now())
+    var order: [u32; 4] = [SAME; 4]
+    (*a).view = picture.view_new(x.picture, picture.KIND_2D, picture.aspects_of((*x.picture).stored), &order, x.level, 1, x.slice, 1)
+    (*a).picture = x.picture
+    return (*a).view
+}

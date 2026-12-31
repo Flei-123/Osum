@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/target.fi -- the framebuffer that is drawn to, as attachments of the renderer. They stay open until another one is drawn to, or
+// until somebody needs the pixels.
+import gpu.cpu.raster
+import vulkan.vkattach
+import vulkan.vkcpudraw
+import vulkan.vkrender
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+
+export { status, open, leave, carry_out_clears, is_ready, samples_of, parts_differ }
+
+const MOST: i64 = 16384
+
+fn is_renderable(place: usize, x: *mut attach.Image) -> bool {
+    let r: *mut formats.Row = formats.at((*x).format)
+    if place == object.PLACE_DEPTH { return (*r).bits[4] != 0 }
+    if place == object.PLACE_STENCIL { return (*r).bits[5] != 0 }
+    return (*r).draws && formats.is_color(r)
+}
+
+fn is_same_image(a: *mut object.Attachment, b: *mut object.Attachment) -> bool {
+    return (*a).texture == (*b).texture && (*a).renderbuffer == (*b).renderbuffer && (*a).level == (*b).level && (*a).face == (*b).face && (*a).layer == (*b).layer
+}
+
+fn parts_differ(f: *mut object.Framebuffer) -> bool {
+    let d: *mut object.Attachment = &(*f).at[object.PLACE_DEPTH]
+    let s: *mut object.Attachment = &(*f).at[object.PLACE_STENCIL]
+    return (*d).kind != gl.NONE && (*s).kind != gl.NONE && !is_same_image(d, s)
+}
+
+// what glCheckFramebufferStatus says
+fn status(c: *mut context.Context, f: *mut object.Framebuffer) -> u32 {
+    var samples: u32 = 0
+    var i: usize = 0
+    while i < object.PLACES {
+        let a: *mut object.Attachment = &(*f).at[i]
+        if (*a).kind != gl.NONE {
+            var x: attach.Image = attach.image_of(a)
+            if x.format == formats.NONE || !is_renderable(i, &x) { return gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT }
+            if samples != 0 && samples != x.samples { return gl.FRAMEBUFFER_INCOMPLETE_MULTISAMPLE }
+            samples = x.samples
+        }
+        i = i + 1
+    }
+    if samples == 0 && (*f).name == 0 { return gl.FRAMEBUFFER_UNDEFINED }
+    if samples == 0 { return gl.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT }
+    if (*c).version >= 3 && (*f).name != 0 && parts_differ(f) { return gl.FRAMEBUFFER_UNSUPPORTED }
+    return gl.FRAMEBUFFER_COMPLETE
+}
+
+// 0 = there are no pixels at all, 1 = a single one each
+fn samples_of(f: *mut object.Framebuffer) -> u32 {
+    var i: usize = 0
+    while i < object.PLACES {
+        let x: attach.Image = attach.image_of(&(*f).at[i])
+        if x.format != formats.NONE { return x.samples }
+        i = i + 1
+    }
+    return 0
+}
+
+// false = the call has failed
+fn is_ready(c: *mut context.Context, f: *mut object.Framebuffer) -> bool {
+    if (*c).attached != 0 && (*c).attached == (*f).number && f == (*c).drawing { return true }
+    if status(c, f) == gl.FRAMEBUFFER_COMPLETE { return true }
+    context.fail(c, gl.INVALID_FRAMEBUFFER_OPERATION)
+    return false
+}
+
+// Clears that wait are carried out, so that whoever reads or writes the pixels otherwise finds them.
+fn carry_out_clears(c: *mut context.Context) {
+    if (*c).attached == 0 || (*(*c).state).attachments.waiting == 0 { return }
+    vkattach.flush(&(*(*c).state).attachments)
+    (*c).may_repeat = false
+}
+
+// ends drawing for now; the next draw attaches everything anew
+fn leave(c: *mut context.Context) {
+    if (*c).attached == 0 { return }
+    vkattach.end(&(*(*c).state).attachments)
+    (*c).attached = 0
+    context.touch(c, context.TARGET)
+}
+
+fn attach_all(c: *mut context.Context, f: *mut object.Framebuffer) {
+    let to: *mut vkattach.Attachments = &(*(*c).state).attachments
+    vkattach.start(to, raster.Rect { x0: 0, y0: 0, x1: MOST - 1, y1: MOST - 1 }, 1)
+    var i: usize = 0
+    while i < object.PLACES {
+        let view: u64 = attach.view_of(&(*f).at[i])
+        if view != 0 { vkattach.attach(to, i, view, 0) }
+        i = i + 1
+    }
+}
+
+// The framebuffer that is drawn to is attached afterwards. It has to be complete.
+fn open(c: *mut context.Context) {
+    let f: *mut object.Framebuffer = (*c).drawing
+    (*c).dirty = (*c).dirty & ~context.TARGET
+    if (*c).attached == (*f).number { return }
+    leave(c)
+    attach_all(c, f)
+    (*c).attached = (*f).number
+    (*(*c).state).settled = false
+    vkcpudraw.forget(&(*(*c).state).last)
+    (*c).dirty = ((*c).dirty & ~context.TARGET) | context.LOOK
+}

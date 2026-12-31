@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/attachquery.fi -- glGetFramebufferAttachmentParameteriv.
+import std.rt
+import gpu.pixel.format
+import gles.attach
+import gles.context
+import gles.formats
+import gles.framebuffer
+import gles.gl
+import gles.object
+import gles.target
+
+export { get_framebuffer_attachment_parameteriv }
+
+// place of an attachment point of this framebuffer, PLACES = there is none
+fn place_of(f: *mut object.Framebuffer, point: u32) -> usize {
+    if (*f).name != 0 { return framebuffer.place_of(point) }
+    if point == gl.BACK { return 0 }
+    if point == gl.DEPTH { return object.PLACE_DEPTH }
+    if point == gl.STENCIL { return object.PLACE_STENCIL }
+    return object.PLACES
+}
+
+fn kind_of(place: usize, r: *mut formats.Row) -> u32 {
+    if place == object.PLACE_STENCIL { return gl.UNSIGNED_INT }
+    if place == object.PLACE_DEPTH && ((*r).name == gl.DEPTH_COMPONENT32F || (*r).name == gl.DEPTH32F_STENCIL8) { return gl.FLOAT }
+    if place == object.PLACE_DEPTH { return gl.UNSIGNED_NORMALIZED }
+    let k: u32 = format.of((*r).stored).kind
+    if k == format.SINT { return gl.INT }
+    if k == format.UINT { return gl.UNSIGNED_INT }
+    if k == format.FLOAT { return gl.FLOAT }
+    return gl.UNSIGNED_NORMALIZED
+}
+
+fn encoding(r: *mut formats.Row) -> u32 {
+    if format.of((*r).stored).kind == format.SRGB && formats.is_color(r) { return gl.SRGB }
+    return gl.LINEAR
+}
+
+fn bits(what: u32, r: *mut formats.Row) -> u32 {
+    match what {
+        gl.FRAMEBUFFER_ATTACHMENT_RED_SIZE => { return (*r).bits[0] as u32 }
+        gl.FRAMEBUFFER_ATTACHMENT_GREEN_SIZE => { return (*r).bits[1] as u32 }
+        gl.FRAMEBUFFER_ATTACHMENT_BLUE_SIZE => { return (*r).bits[2] as u32 }
+        gl.FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE => { return (*r).bits[3] as u32 }
+        gl.FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE => { return (*r).bits[4] as u32 }
+        gl.FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE => { return (*r).bits[5] as u32 }
+        _ => { return object.NOWHERE }
+    }
+}
+
+fn of_texture(a: *mut object.Attachment, what: u32) -> u32 {
+    if what == gl.FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL { return (*a).level }
+    if what == gl.FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER { return (*a).layer }
+    if what != gl.FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE { return object.NOWHERE }
+    if (*(*a).texture).kind == gl.TEXTURE_CUBE_MAP { return gl.TEXTURE_CUBE_MAP_POSITIVE_X + (*a).face }
+    return 0
+}
+
+fn name_of(a: *mut object.Attachment) -> u32 {
+    if (*a).texture as u64 != 0 { return (*(*a).texture).name }
+    if (*a).renderbuffer as u64 != 0 { return (*(*a).renderbuffer).name }
+    return 0
+}
+
+// NOWHERE = there is no such question
+fn answer(f: *mut object.Framebuffer, place: usize, what: u32) -> u32 {
+    let a: *mut object.Attachment = &(*f).at[place]
+    if what == gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE { return (*a).kind }
+    if what == gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME && (*f).name != 0 { return name_of(a) }
+    if (*a).kind == gl.NONE { return object.NOWHERE }
+    if (*a).texture as u64 != 0 && of_texture(a, what) != object.NOWHERE { return of_texture(a, what) }
+    let x: attach.Image = attach.image_of(a)
+    if x.format == formats.NONE { return 0 }
+    let r: *mut formats.Row = formats.at(x.format)
+    if what == gl.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE { return kind_of(place, r) }
+    if what == gl.FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING { return encoding(r) }
+    return bits(what, r)
+}
+
+fn get_framebuffer_attachment_parameteriv(c: *mut context.Context, kind: u32, point: u32, what: u32, out: u64) {
+    let f: *mut object.Framebuffer = framebuffer.bound(c, kind)
+    if f as u64 == 0 { return }
+    let place: usize = place_of(f, point)
+    if place == object.PLACES {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if (*f).name != 0 && point == gl.DEPTH_STENCIL_ATTACHMENT && (target.parts_differ(f) || what == gl.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let x: u32 = answer(f, place, what)
+    if x != object.NOWHERE {
+        rt.st32(out, 0, x)
+        return
+    }
+    if (*f).at[place].kind == gl.NONE && (*c).version >= 3 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    context.fail(c, gl.INVALID_ENUM)
+}

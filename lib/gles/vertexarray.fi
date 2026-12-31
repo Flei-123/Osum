@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/vertexarray.fi -- where the inputs of the vertices come from: arrays in buffers or in the memory of the application, or one value.
+import std.rt
+import gles.buffer
+import gles.context
+import gles.gl
+import gles.object
+import gles.table
+
+export {
+    array_new, let_go, gen_vertex_arrays, delete_vertex_arrays, is_vertex_array, bind_vertex_array, vertex_attrib_pointer, vertex_attrib_i_pointer, enable_vertex_attrib_array, disable_vertex_attrib_array,
+    vertex_attrib_divisor, vertex_attrib_1f, vertex_attrib_2f, vertex_attrib_3f, vertex_attrib_4f, vertex_attrib_1fv, vertex_attrib_2fv, vertex_attrib_3fv, vertex_attrib_4fv, vertex_attrib_i_4i,
+    vertex_attrib_i_4ui, vertex_attrib_i_4iv, vertex_attrib_i_4uiv, get_vertex_attribiv, get_vertex_attribfv, get_vertex_attrib_iiv, get_vertex_attrib_iuiv, get_vertex_attrib_pointerv,
+}
+
+const ONE: u32 = 0x3F800000
+
+// ---- objects
+
+fn array_new(name: u32) -> *mut object.VertexArray {
+    let v: *mut object.VertexArray = object.vertex_array_new()
+    if v as u64 == 0 { return v }
+    (*v).name = name
+    var i: usize = 0
+    while i < object.ATTRIBUTES {
+        (*v).array[i].size = 4
+        (*v).array[i].kind = gl.FLOAT
+        i = i + 1
+    }
+    return v
+}
+
+fn let_go(v: *mut object.VertexArray) {
+    var i: usize = 0
+    while i < object.ATTRIBUTES {
+        buffer.let_go((*v).array[i].buffer)
+        i = i + 1
+    }
+    buffer.let_go((*v).indices)
+    object.vertex_array_free(v)
+}
+
+fn gen_vertex_arrays(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st32(names, i, table.fresh(&(*c).vertex_arrays))
+        i = i + 1
+    }
+}
+
+fn is_vertex_array(c: *mut context.Context, name: u32) -> bool { return table.get(&(*c).vertex_arrays, name) != 0 }
+
+fn bind_vertex_array(c: *mut context.Context, name: u32) {
+    let t: *mut table.Table = &(*c).vertex_arrays
+    if name != 0 && !table.is_taken(t, name) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var v: *mut object.VertexArray = (*c).plain_array
+    if name != 0 {
+        if table.get(t, name) == 0 { table.put(t, name, array_new(name) as u64) }
+        v = table.get(t, name) as *mut object.VertexArray
+    }
+    if v == (*c).vertex_array || v as u64 == 0 { return }
+    (*c).vertex_array = v
+    context.touch(c, context.INPUT)
+}
+
+fn delete_vertex_arrays(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let name: u32 = rt.ld32(names, i)
+        let v: *mut object.VertexArray = table.get(&(*c).vertex_arrays, name) as *mut object.VertexArray
+        if v as u64 != 0 {
+            if v == (*c).vertex_array { bind_vertex_array(c, 0) }
+            let_go(v)
+        }
+        if name != 0 { table.remove(&(*c).vertex_arrays, name) }
+        i = i + 1
+    }
+}
+
+// ---- arrays
+
+// 0 = the call has failed
+fn array_at(c: *mut context.Context, index: u32) -> *mut object.Array {
+    if index as usize < object.ATTRIBUTES { return &(*(*c).vertex_array).array[index as usize] }
+    context.fail(c, gl.INVALID_VALUE)
+    return 0 as *mut object.Array
+}
+
+fn is_packed(kind: u32) -> bool { return kind == gl.INT_2_10_10_10_REV || kind == gl.UNSIGNED_INT_2_10_10_10_REV }
+
+fn is_type(kind: u32, whole: bool) -> bool {
+    if kind >= gl.BYTE && kind <= gl.UNSIGNED_INT { return true }
+    return !whole && (kind == gl.FLOAT || kind == gl.HALF_FLOAT || kind == gl.HALF_FLOAT_OES || kind == gl.FIXED || is_packed(kind))
+}
+
+fn point(c: *mut context.Context, index: u32, size: i32, kind: u32, normalized: bool, whole: bool, stride: i32, at: u64) {
+    let a: *mut object.Array = array_at(c, index)
+    if a as u64 == 0 { return }
+    if size < 1 || size > 4 || stride < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if !is_type(kind, whole) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let is_foreign: bool = (*c).vertex_array != (*c).plain_array && (*c).array_buffer as u64 == 0 && at != 0
+    if is_foreign || (is_packed(kind) && size != 4) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    (*a).size = size as u32
+    (*a).kind = kind
+    (*a).is_normalized = normalized
+    (*a).is_integer = whole
+    (*a).stride = stride as u32
+    (*a).at = at
+    let old: *mut object.Buffer = (*a).buffer
+    (*a).buffer = buffer.hold((*c).array_buffer)
+    buffer.let_go(old)
+    context.touch(c, context.INPUT)
+}
+
+fn vertex_attrib_pointer(c: *mut context.Context, index: u32, size: i32, kind: u32, normalized: bool, stride: i32, at: u64) { point(c, index, size, kind, normalized, false, stride, at) }
+fn vertex_attrib_i_pointer(c: *mut context.Context, index: u32, size: i32, kind: u32, stride: i32, at: u64) { point(c, index, size, kind, false, true, stride, at) }
+
+fn turn(c: *mut context.Context, index: u32, on: bool) {
+    let a: *mut object.Array = array_at(c, index)
+    if a as u64 == 0 || (*a).is_on == on { return }
+    (*a).is_on = on
+    context.touch(c, context.INPUT)
+}
+
+fn enable_vertex_attrib_array(c: *mut context.Context, index: u32) { turn(c, index, true) }
+fn disable_vertex_attrib_array(c: *mut context.Context, index: u32) { turn(c, index, false) }
+
+fn vertex_attrib_divisor(c: *mut context.Context, index: u32, divisor: u32) {
+    let a: *mut object.Array = array_at(c, index)
+    if a as u64 == 0 { return }
+    (*a).divisor = divisor
+    context.touch(c, context.INPUT)
+}
+
+// ---- single values
+
+fn give(c: *mut context.Context, index: u32, kind: u32, x: *mut [u32; 4]) {
+    if index as usize >= object.ATTRIBUTES {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    (*c).value[index as usize] = *x
+    (*c).value_kind[index as usize] = kind
+    context.touch(c, context.INPUT)
+}
+
+fn bits(x: f32) -> u32 {
+    var f: f32 = x
+    return *((&f) as u64 as *mut u32)
+}
+
+fn vertex_attrib_4f(c: *mut context.Context, index: u32, x: f32, y: f32, z: f32, w: f32) {
+    var v: [u32; 4] = [bits(x), bits(y), bits(z), bits(w)]
+    give(c, index, gl.FLOAT, &v)
+}
+
+fn vertex_attrib_1f(c: *mut context.Context, index: u32, x: f32) { vertex_attrib_4f(c, index, x, 0.0f, 0.0f, 1.0f) }
+fn vertex_attrib_2f(c: *mut context.Context, index: u32, x: f32, y: f32) { vertex_attrib_4f(c, index, x, y, 0.0f, 1.0f) }
+fn vertex_attrib_3f(c: *mut context.Context, index: u32, x: f32, y: f32, z: f32) { vertex_attrib_4f(c, index, x, y, z, 1.0f) }
+
+fn from_memory(c: *mut context.Context, index: u32, n: usize, kind: u32, last: u32, at: u64) {
+    var v: [u32; 4] = [0, 0, 0, last]
+    rt.mem_copy((&v[0]) as u64, at, n * 4)
+    give(c, index, kind, &v)
+}
+
+fn vertex_attrib_1fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 1, gl.FLOAT, ONE, at) }
+fn vertex_attrib_2fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 2, gl.FLOAT, ONE, at) }
+fn vertex_attrib_3fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 3, gl.FLOAT, ONE, at) }
+fn vertex_attrib_4fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 4, gl.FLOAT, ONE, at) }
+fn vertex_attrib_i_4iv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 4, gl.INT, 1, at) }
+fn vertex_attrib_i_4uiv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 4, gl.UNSIGNED_INT, 1, at) }
+
+fn vertex_attrib_i_4i(c: *mut context.Context, index: u32, x: i32, y: i32, z: i32, w: i32) {
+    var v: [u32; 4] = [x as% u32, y as% u32, z as% u32, w as% u32]
+    give(c, index, gl.INT, &v)
+}
+
+fn vertex_attrib_i_4ui(c: *mut context.Context, index: u32, x: u32, y: u32, z: u32, w: u32) {
+    var v: [u32; 4] = [x, y, z, w]
+    give(c, index, gl.UNSIGNED_INT, &v)
+}
+
+// ---- questions
+
+fn asked(a: *mut object.Array, what: u32, x: *mut u32) -> bool {
+    match what {
+        gl.VERTEX_ATTRIB_ARRAY_ENABLED => { *x = (*a).is_on as u32 }
+        gl.VERTEX_ATTRIB_ARRAY_SIZE => { *x = (*a).size }
+        gl.VERTEX_ATTRIB_ARRAY_STRIDE => { *x = (*a).stride }
+        gl.VERTEX_ATTRIB_ARRAY_TYPE => { *x = (*a).kind }
+        gl.VERTEX_ATTRIB_ARRAY_NORMALIZED => { *x = (*a).is_normalized as u32 }
+        gl.VERTEX_ATTRIB_ARRAY_INTEGER => { *x = (*a).is_integer as u32 }
+        gl.VERTEX_ATTRIB_ARRAY_DIVISOR => { *x = (*a).divisor }
+        gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING => {
+            *x = 0
+            if (*a).buffer as u64 != 0 { *x = (*(*a).buffer).name }
+        }
+        _ => { return false }
+    }
+    return true
+}
+
+// to: gl.FLOAT, gl.INT or gl.UNSIGNED_INT; the last two come from glGetVertexAttribI*, plain says that floats are to be rounded
+fn get(c: *mut context.Context, index: u32, what: u32, as_float: bool, rounds: bool, out: u64) {
+    let a: *mut object.Array = array_at(c, index)
+    if a as u64 == 0 { return }
+    var x: u32 = 0
+    if asked(a, what, &x) {
+        if as_float { x = bits(x as f32) }
+        rt.st32(out, 0, x)
+        return
+    }
+    if what != gl.CURRENT_VERTEX_ATTRIB {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let v: [u32; 4] = (*c).value[index as usize]
+    let is_float: bool = (*c).value_kind[index as usize] == gl.FLOAT
+    var i: usize = 0
+    while i < 4 {
+        x = v[i]
+        if is_float && rounds { x = (*(((&v[i]) as u64) as *mut f32)) as i32 as% u32 }
+        if !is_float && as_float { x = bits((x as% i32) as f32) }
+        rt.st32(out, i, x)
+        i = i + 1
+    }
+}
+
+fn get_vertex_attribiv(c: *mut context.Context, index: u32, what: u32, out: u64) { get(c, index, what, false, true, out) }
+fn get_vertex_attribfv(c: *mut context.Context, index: u32, what: u32, out: u64) { get(c, index, what, true, false, out) }
+fn get_vertex_attrib_iiv(c: *mut context.Context, index: u32, what: u32, out: u64) { get(c, index, what, false, false, out) }
+fn get_vertex_attrib_iuiv(c: *mut context.Context, index: u32, what: u32, out: u64) { get(c, index, what, false, false, out) }
+
+fn get_vertex_attrib_pointerv(c: *mut context.Context, index: u32, what: u32, out: u64) {
+    let a: *mut object.Array = array_at(c, index)
+    if a as u64 == 0 { return }
+    if what != gl.VERTEX_ATTRIB_ARRAY_POINTER {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    rt.st64(out, 0, (*a).at)
+}

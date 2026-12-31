@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/gpu.fi -- memory the GPU may still be using. OpenGL lets an application change or delete everything at once, so whatever a job
+// still reads is buried here until that job is done.
+import std.rt
+import std.vec
+import gpu.gfx.ring
+import vulkan.vkimage
+import vulkan.vkmemory
+import vulkan.vkobj
+import vulkan.vkres
+import vulkan.vkscene
+import vulkan.vkview
+import vulkan.intel.engine
+
+export { Store, store_none, store_new, now, never, is_busy, settle_cpu, bury_store, bury_image, bury_view, sweep, close }
+
+// a buffer with its memory
+struct Store { buffer: u64, memory: u64, at: u64, bytes: u64 }
+
+struct Grave { job: u64, image: u64, buffer: u64, view: u64, memory: u64, bytes: u64 }
+
+const MOST_BURIED: u64 = 67108864 // bytes; with more of them the job at hand is sent, so that it comes to an end
+
+static mut GRAVES: Vec[Grave] = Vec[Grave].new()
+static mut LIVE: usize = 0 // the entries behind are empty
+static mut BURIED: u64 = 0
+
+fn store_none() -> Store { return Store { buffer: 0, memory: 0, at: 0, bytes: 0 } }
+
+// buffer = 0: there is no memory
+fn store_new(bytes: u64) -> Store {
+    var info: [u64; 7] = [0; 7]
+    info[3] = bytes
+    var s: Store = store_none()
+    vkres.vkCreateBuffer(0, (&info[0]) as u64, 0, (&s.buffer) as u64)
+    if s.buffer == 0 { return s }
+    s.memory = vkmemory.memory_new((bytes + 63) & ~(63 as u64))
+    if s.memory == 0 {
+        vkres.vkDestroyBuffer(0, s.buffer, 0)
+        return store_none()
+    }
+    vkres.vkBindBufferMemory(0, s.buffer, s.memory, 0)
+    s.at = vkres.buffer_at(s.buffer)
+    s.bytes = bytes
+    return s
+}
+
+// number of the job that has the work of this moment
+fn now() -> u64 { return engine.job_at_hand() }
+fn never() -> u64 { return ring.NOBODY }
+
+fn is_busy(job: u64) -> bool { return job != ring.NOBODY && engine.wait(job, 0) == ring.RUNNING }
+
+// Without a GPU draws wait in vkscene.fi and read the memory of the application later.
+fn settle_cpu() { if !engine.present() { vkscene.finish() } }
+
+fn dispose(g: *mut Grave) {
+    if (*g).view != 0 { vkview.vkDestroyImageView(0, (*g).view, 0) }
+    if (*g).image != 0 { vkimage.destroy((*g).image) }
+    if (*g).buffer != 0 { vkres.vkDestroyBuffer(0, (*g).buffer, 0) }
+    if (*g).memory != 0 { vkmemory.memory_free((*g).memory) }
+}
+
+fn bury(g0: Grave) {
+    var g: Grave = g0
+    settle_cpu()
+    if !is_busy(g.job) {
+        dispose(&g)
+        return
+    }
+    if LIVE < GRAVES.len() { GRAVES[LIVE] = g } else { GRAVES.push(g) }
+    LIVE = LIVE + 1
+    BURIED = BURIED + g.bytes
+    if BURIED > MOST_BURIED {
+        engine.complete()
+        sweep()
+    }
+}
+
+fn bury_store(s: *mut Store, job: u64) {
+    if (*s).buffer != 0 { bury(Grave { job: job, image: 0, buffer: (*s).buffer, view: 0, memory: (*s).memory, bytes: (*s).bytes }) }
+    *s = store_none()
+}
+
+fn bury_image(image: u64, memory: u64, bytes: u64, job: u64) { bury(Grave { job: job, image: image, buffer: 0, view: 0, memory: memory, bytes: bytes }) }
+
+fn bury_view(view: u64, job: u64) { if view != 0 { bury(Grave { job: job, image: 0, buffer: 0, view: view, memory: 0, bytes: 0 }) } }
+
+// frees what no job reads any more
+fn sweep() {
+    var kept: usize = 0
+    var i: usize = 0
+    while i < LIVE {
+        var g: Grave = GRAVES[i]
+        if is_busy(g.job) {
+            GRAVES[kept] = g
+            kept = kept + 1
+        } else {
+            BURIED = BURIED - g.bytes
+            dispose(&g)
+        }
+        i = i + 1
+    }
+    LIVE = kept
+}
+
+fn close() {
+    engine.finish()
+    sweep()
+}

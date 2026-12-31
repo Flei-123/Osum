@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/buffer.fi -- buffer objects. The application may write to a buffer while a job still reads it: then the buffer gets new memory.
+import std.rt
+import vulkan.vkscene
+import vulkan.intel.engine
+import vulkan.intel.copies
+import gles.context
+import gles.gl
+import gles.gpu
+import gles.object
+import gles.stream
+import gles.table
+
+export { let_go, hold, bound, use, is_writable_now, gen_buffers, delete_buffers, is_buffer, bind_buffer, bind_buffer_range, bind_buffer_base, buffer_data, buffer_sub_data, copy_buffer_sub_data,
+    map_buffer_range, map_buffer_oes, unmap_buffer, flush_mapped_buffer_range, get_buffer_parameteriv, get_buffer_parameteri_64v, get_buffer_pointerv, ready_for_cpu, ready_to_read }
+
+const MOST_RENAMED: u64 = 262144 // bytes; larger buffers wait for the GPU when a part of them changes
+const ANY_ACCESS: u32 = 0x3F // all bits of glMapBufferRange that exist
+
+// ---- life
+
+fn hold(b: *mut object.Buffer) -> *mut object.Buffer {
+    if b as u64 != 0 { (*b).refs = (*b).refs + 1 }
+    return b
+}
+
+fn let_go(b: *mut object.Buffer) {
+    if b as u64 == 0 { return }
+    (*b).refs = (*b).refs - 1
+    if (*b).refs != 0 { return }
+    gpu.bury_store(&(*b).store, (*b).job)
+    object.buffer_free(b)
+}
+
+fn object_of(c: *mut context.Context, name: u32) -> *mut object.Buffer {
+    let t: *mut table.Table = &(*(*c).share).buffers
+    if name == 0 { return 0 as *mut object.Buffer }
+    if table.get(t, name) != 0 { return table.get(t, name) as *mut object.Buffer }
+    let b: *mut object.Buffer = object.buffer_new()
+    if b as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return b
+    }
+    (*b).refs = 1
+    (*b).name = name
+    (*b).usage = gl.STATIC_DRAW
+    table.put(t, name, b as u64)
+    return b
+}
+
+// ---- binding
+
+// 0 = no such target
+fn place(c: *mut context.Context, target: u32) -> *mut *mut object.Buffer {
+    match target {
+        gl.ARRAY_BUFFER => { return &(*c).array_buffer }
+        gl.ELEMENT_ARRAY_BUFFER => { return &(*(*c).vertex_array).indices }
+        gl.COPY_READ_BUFFER => { return &(*c).copy_read }
+        gl.COPY_WRITE_BUFFER => { return &(*c).copy_write }
+        gl.PIXEL_PACK_BUFFER => { return &(*c).pack_buffer }
+        gl.PIXEL_UNPACK_BUFFER => { return &(*c).unpack_buffer }
+        gl.UNIFORM_BUFFER => { return &(*c).uniform_buffer }
+        gl.TRANSFORM_FEEDBACK_BUFFER => { return &(*c).capture_buffer }
+        _ => { return 0 as *mut *mut object.Buffer }
+    }
+}
+
+fn replace(at: *mut *mut object.Buffer, b: *mut object.Buffer) {
+    let old: *mut object.Buffer = *at
+    *at = hold(b)
+    let_go(old)
+}
+
+fn changed(c: *mut context.Context, target: u32) {
+    if target == gl.ELEMENT_ARRAY_BUFFER { context.touch(c, context.INPUT) }
+}
+
+fn bind_buffer(c: *mut context.Context, target: u32, name: u32) {
+    let at: *mut *mut object.Buffer = place(c, target)
+    if at as u64 == 0 {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    replace(at, object_of(c, name))
+    changed(c, target)
+}
+
+fn bind_span(c: *mut context.Context, target: u32, index: u32, name: u32, offset: u64, bytes: u64) {
+    let b: *mut object.Buffer = object_of(c, name)
+    var s: *mut object.Span = &(*c).uniform_span[(index % context.SPANS as u32) as usize]
+    if target == gl.TRANSFORM_FEEDBACK_BUFFER { s = &(*(*c).feedback).span[(index % object.CAPTURES as u32) as usize] }
+    replace(&(*s).buffer, b)
+    (*s).offset = offset
+    (*s).bytes = bytes
+    replace(place(c, target), b)
+    if target == gl.UNIFORM_BUFFER { context.touch(c, context.BLOCKS) }
+}
+
+// false = the call has failed
+fn has_index(c: *mut context.Context, target: u32, index: u32) -> bool {
+    var most: usize = context.SPANS
+    if target == gl.TRANSFORM_FEEDBACK_BUFFER { most = object.CAPTURES }
+    else if target != gl.UNIFORM_BUFFER {
+        context.fail(c, gl.INVALID_ENUM)
+        return false
+    }
+    if index as usize >= most { context.fail(c, gl.INVALID_VALUE) }
+    return (index as usize) < most
+}
+
+fn bind_buffer_base(c: *mut context.Context, target: u32, index: u32, name: u32) { if has_index(c, target, index) { bind_span(c, target, index, name, 0, 0) } }
+
+fn bind_buffer_range(c: *mut context.Context, target: u32, index: u32, name: u32, offset: i64, bytes: i64) {
+    if !has_index(c, target, index) { return }
+    var alignment: i64 = 4
+    if target == gl.UNIFORM_BUFFER { alignment = 64 }
+    if name != 0 && (offset < 0 || bytes <= 0 || offset % alignment != 0) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    bind_span(c, target, index, name, offset as u64, bytes as u64)
+}
+
+fn bound(c: *mut context.Context, target: u32) -> *mut object.Buffer {
+    let at: *mut *mut object.Buffer = place(c, target)
+    if at as u64 == 0 {
+        context.fail(c, gl.INVALID_ENUM)
+        return 0 as *mut object.Buffer
+    }
+    let b: *mut object.Buffer = *at
+    if b as u64 == 0 { context.fail(c, gl.INVALID_OPERATION) }
+    return b
+}
+
+// ---- names
+
+fn gen_buffers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st32(names, i, table.fresh(&(*(*c).share).buffers))
+        i = i + 1
+    }
+}
+
+fn unbind(c: *mut context.Context, b: *mut object.Buffer) {
+    let targets: [u32; 8] = [gl.ARRAY_BUFFER, gl.ELEMENT_ARRAY_BUFFER, gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, gl.PIXEL_PACK_BUFFER, gl.PIXEL_UNPACK_BUFFER, gl.UNIFORM_BUFFER, gl.TRANSFORM_FEEDBACK_BUFFER]
+    let none: *mut object.Buffer = 0 as *mut object.Buffer
+    var i: usize = 0
+    while i < 8 {
+        if *place(c, targets[i]) == b { replace(place(c, targets[i]), none) }
+        i = i + 1
+    }
+    i = 0
+    while i < object.ATTRIBUTES {
+        if (*(*c).vertex_array).array[i].buffer == b { replace(&(*(*c).vertex_array).array[i].buffer, none) }
+        i = i + 1
+    }
+    i = 0
+    while i < context.SPANS {
+        if (*c).uniform_span[i].buffer == b { replace(&(*c).uniform_span[i].buffer, none) }
+        i = i + 1
+    }
+    context.touch(c, context.INPUT | context.BLOCKS)
+}
+
+fn delete_buffers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let t: *mut table.Table = &(*(*c).share).buffers
+    var i: usize = 0
+    while i < n as usize {
+        let name: u32 = rt.ld32(names, i)
+        let b: *mut object.Buffer = table.get(t, name) as *mut object.Buffer
+        if b as u64 != 0 { unbind(c, b) }
+        if name != 0 { table.remove(t, name) }
+        let_go(b)
+        i = i + 1
+    }
+}
+
+fn is_buffer(c: *mut context.Context, name: u32) -> bool { return table.get(&(*(*c).share).buffers, name) != 0 }
+
+// ---- contents
+
+// the draw at hand reads or writes the memory
+fn use(b: *mut object.Buffer) { (*b).job = gpu.now() }
+
+fn is_writable_now(b: *mut object.Buffer) -> bool {
+    gpu.settle_cpu()
+    return !gpu.is_busy((*b).job)
+}
+
+// for the CPU: the GPU is done with it
+fn ready_for_cpu(b: *mut object.Buffer) {
+    gpu.settle_cpu()
+    if gpu.is_busy((*b).job) { engine.finish() }
+}
+
+// the same when the CPU only reads: draws that read as well do no harm
+fn ready_to_read(b: *mut object.Buffer) { if engine.has_writes() && gpu.is_busy((*b).job) { engine.finish() } }
+
+// new memory instead of the one a job reads; keep: with the same contents. false = there is none
+fn rename(c: *mut context.Context, b: *mut object.Buffer, keep: bool) -> bool {
+    let fresh: gpu.Store = gpu.store_new((*b).store.bytes)
+    if fresh.buffer == 0 { return false }
+    if keep { rt.mem_copy(fresh.at, (*b).store.at, (*b).bytes as usize) }
+    gpu.bury_store(&(*b).store, (*b).job)
+    (*b).store = fresh
+    (*b).job = gpu.never()
+    context.touch(c, context.INPUT | context.BLOCKS)
+    return true
+}
+
+fn is_usage(usage: u32) -> bool { return usage >= gl.STREAM_DRAW && usage <= gl.DYNAMIC_COPY && usage & 3 != 3 }
+
+fn buffer_data(c: *mut context.Context, target: u32, bytes: i64, data: u64, usage: u32) {
+    let b: *mut object.Buffer = bound(c, target)
+    if b as u64 == 0 { return }
+    if !is_usage(usage) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if bytes < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    (*b).is_mapped = false
+    (*b).usage = usage
+    let fits: bool = (*b).store.bytes >= bytes as u64 && (*b).store.bytes / 2 <= bytes as u64 && (*b).store.buffer != 0
+    if !fits || !is_writable_now(b) {
+        gpu.bury_store(&(*b).store, (*b).job)
+        var room: u64 = bytes as u64
+        if room == 0 { room = 16 }
+        (*b).store = gpu.store_new(room)
+        (*b).job = gpu.never()
+        context.touch(c, context.INPUT | context.BLOCKS)
+    }
+    (*b).bytes = bytes as u64
+    if (*b).store.buffer == 0 {
+        (*b).bytes = 0
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    if data != 0 { rt.mem_copy((*b).store.at, data, bytes as usize) }
+}
+
+fn is_inside(b: *mut object.Buffer, offset: i64, bytes: i64) -> bool { return offset >= 0 && bytes >= 0 && offset as u64 <= (*b).bytes && bytes as u64 <= (*b).bytes - offset as u64 }
+
+// Afterwards the CPU may write to that part. false = no memory
+fn make_writable(c: *mut context.Context, b: *mut object.Buffer, bytes: u64) -> bool {
+    if is_writable_now(b) { return true }
+    if bytes == (*b).bytes { return rename(c, b, false) }
+    if (*b).bytes <= MOST_RENAMED && !engine.has_writes() { return rename(c, b, true) }
+    return engine.finish()
+}
+
+// By the GPU, in its order between the draws. false = it cannot
+fn write_later(c: *mut context.Context, b: *mut object.Buffer, offset: u64, bytes: u64, data: u64) -> bool {
+    if !engine.present() || is_writable_now(b) || bytes > MOST_RENAMED || bytes == (*b).bytes { return false }
+    let p: stream.Place = stream.take(&(*c).stream, bytes, 64)
+    if p.at == 0 { return false }
+    rt.mem_copy(p.at, data, bytes as usize)
+    (*c).may_repeat = false
+    engine.barrier()
+    let done: bool = copies.memory((*b).store.at + offset, p.at, bytes)
+    engine.barrier()
+    if done { use(b) }
+    return done
+}
+
+fn buffer_sub_data(c: *mut context.Context, target: u32, offset: i64, bytes: i64, data: u64) {
+    let b: *mut object.Buffer = bound(c, target)
+    if b as u64 == 0 { return }
+    if !is_inside(b, offset, bytes) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if (*b).is_mapped {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if bytes == 0 || write_later(c, b, offset as u64, bytes as u64, data) { return }
+    if !make_writable(c, b, bytes as u64) {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    rt.mem_copy((*b).store.at + offset as u64, data, bytes as usize)
+}
+
+fn copy_buffer_sub_data(c: *mut context.Context, from: u32, to: u32, from_offset: i64, to_offset: i64, bytes: i64) {
+    let a: *mut object.Buffer = bound(c, from)
+    let b: *mut object.Buffer = bound(c, to)
+    if a as u64 == 0 || b as u64 == 0 { return }
+    if !is_inside(a, from_offset, bytes) || !is_inside(b, to_offset, bytes) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if a == b && from_offset < to_offset + bytes && to_offset < from_offset + bytes {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if (*a).is_mapped || (*b).is_mapped {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    ready_to_read(a)
+    ready_for_cpu(b)
+    rt.mem_copy((*b).store.at + to_offset as u64, (*a).store.at + from_offset as u64, bytes as usize)
+}
+
+// ---- mapping
+
+fn map_error(b: *mut object.Buffer, offset: i64, bytes: i64, access: u32) -> u32 {
+    if !is_inside(b, offset, bytes) || access & ~ANY_ACCESS != 0 { return gl.INVALID_VALUE }
+    let reads: bool = access & gl.MAP_READ_BIT != 0
+    let writes: bool = access & gl.MAP_WRITE_BIT != 0
+    if bytes == 0 || (*b).is_mapped || !(reads || writes) { return gl.INVALID_OPERATION }
+    if reads && access & (gl.MAP_INVALIDATE_RANGE_BIT | gl.MAP_INVALIDATE_BUFFER_BIT | gl.MAP_UNSYNCHRONIZED_BIT) != 0 { return gl.INVALID_OPERATION }
+    if !writes && access & gl.MAP_FLUSH_EXPLICIT_BIT != 0 { return gl.INVALID_OPERATION }
+    return gl.NO_ERROR
+}
+
+// Contents nobody asked to keep may lie in new memory; otherwise the GPU has to be done first.
+fn prepare_map(c: *mut context.Context, b: *mut object.Buffer, access: u32) {
+    if access & gl.MAP_UNSYNCHRONIZED_BIT != 0 || is_writable_now(b) { return }
+    if access & gl.MAP_INVALIDATE_BUFFER_BIT != 0 && rename(c, b, false) { return }
+    if access & gl.MAP_READ_BIT == 0 && (*b).bytes <= MOST_RENAMED && !engine.has_writes() && rename(c, b, true) { return }
+    engine.finish()
+}
+
+fn map_buffer_range(c: *mut context.Context, target: u32, offset: i64, bytes: i64, access: u32) -> u64 {
+    let b: *mut object.Buffer = bound(c, target)
+    if b as u64 == 0 { return 0 }
+    let wrong: u32 = map_error(b, offset, bytes, access)
+    if wrong != gl.NO_ERROR {
+        context.fail(c, wrong)
+        return 0
+    }
+    prepare_map(c, b, access)
+    (*c).may_repeat = false
+    (*b).is_mapped = true
+    (*b).map_offset = offset as u64
+    (*b).map_bytes = bytes as u64
+    (*b).map_access = access
+    return (*b).store.at + offset as u64
+}
+
+// the whole buffer, for writing
+fn map_buffer_oes(c: *mut context.Context, target: u32, access: u32) -> u64 {
+    let b: *mut object.Buffer = bound(c, target)
+    if b as u64 == 0 { return 0 }
+    if access == gl.WRITE_ONLY_OES { return map_buffer_range(c, target, 0, (*b).bytes as i64, gl.MAP_WRITE_BIT) }
+    context.fail(c, gl.INVALID_ENUM)
+    return 0
+}
+
+fn mapped(c: *mut context.Context, target: u32) -> *mut object.Buffer {
+    let b: *mut object.Buffer = bound(c, target)
+    if b as u64 == 0 || (*b).is_mapped { return b }
+    context.fail(c, gl.INVALID_OPERATION)
+    return 0 as *mut object.Buffer
+}
+
+fn unmap_buffer(c: *mut context.Context, target: u32) -> bool {
+    let b: *mut object.Buffer = mapped(c, target)
+    if b as u64 == 0 { return false }
+    (*b).is_mapped = false
+    return true
+}
+
+fn flush_mapped_buffer_range(c: *mut context.Context, target: u32, offset: i64, bytes: i64) {
+    let b: *mut object.Buffer = mapped(c, target)
+    if b as u64 == 0 { return }
+    if (*b).map_access & gl.MAP_FLUSH_EXPLICIT_BIT == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if offset < 0 || bytes < 0 || (offset + bytes) as u64 > (*b).map_bytes {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+}
+
+// ---- questions
+
+fn parameter(c: *mut context.Context, target: u32, what: u32) -> i64 {
+    let b: *mut object.Buffer = bound(c, target)
+    if b as u64 == 0 { return -1 }
+    match what {
+        gl.BUFFER_SIZE => { return (*b).bytes as i64 }
+        gl.BUFFER_USAGE => { return (*b).usage as i64 }
+        gl.BUFFER_MAPPED => { return (*b).is_mapped as i64 }
+        gl.BUFFER_ACCESS_FLAGS => { if (*b).is_mapped { return (*b).map_access as i64 } return 0 }
+        gl.BUFFER_MAP_OFFSET => { if (*b).is_mapped { return (*b).map_offset as i64 } return 0 }
+        gl.BUFFER_MAP_LENGTH => { if (*b).is_mapped { return (*b).map_bytes as i64 } return 0 }
+        _ => {
+            context.fail(c, gl.INVALID_ENUM)
+            return -1
+        }
+    }
+}
+
+fn get_buffer_parameteriv(c: *mut context.Context, target: u32, what: u32, out: u64) {
+    let x: i64 = parameter(c, target, what)
+    if x >= 0 { rt.st32(out, 0, x as u32) }
+}
+
+fn get_buffer_parameteri_64v(c: *mut context.Context, target: u32, what: u32, out: u64) {
+    let x: i64 = parameter(c, target, what)
+    if x >= 0 { rt.st64(out, 0, x as u64) }
+}
+
+fn get_buffer_pointerv(c: *mut context.Context, target: u32, what: u32, out: u64) {
+    let b: *mut object.Buffer = bound(c, target)
+    if b as u64 == 0 { return }
+    if what != gl.BUFFER_MAP_POINTER {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    var at: u64 = 0
+    if (*b).is_mapped { at = (*b).store.at + (*b).map_offset }
+    rt.st64(out, 0, at)
+}
