@@ -71,7 +71,7 @@ echo rc=$?
 /bin/lxapp linuxrt start
 echo rc=$?
 echo @@start
-/bin/xfxt clock 60 1
+/bin/xfxt zone 60 1
 /bin/echo zone=Vienna > /etc/time.conf
 /bin/lxapp stubapp start
 echo rc=$?

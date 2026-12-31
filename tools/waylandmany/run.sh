@@ -18,7 +18,6 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 TMPD=${1:-$(mktemp -d)}
 [ -n "${1:-}" ] || trap 'rm -rf "$TMPD"' EXIT
 mkdir -p "$TMPD/bin"
-WLB=${WLBUILD:-/root/wl-build}
 PROGS="sh sleep echo wayd"
 CLIENTS=${CLIENTS:-9}
 
@@ -28,16 +27,7 @@ bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1 \
 ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1 \
     && ok "kernel builds" || { bad "kernel does not build"; echo "WL-MANY: $pass passed, $fail failed"; exit 1; }
 
-GEN="$TMPD/gen"; mkdir -p "$GEN"; WPX=/usr/share/wayland-protocols
-for pr in stable/viewporter/viewporter unstable/xdg-decoration/xdg-decoration-unstable-v1; do
-    b=$(basename "$pr"); wayland-scanner client-header "$WPX/$pr.xml" "$GEN/$b-client-protocol.h" 2>>"$TMPD/gen.txt"
-    wayland-scanner private-code "$WPX/$pr.xml" "$GEN/$b-protocol.c" 2>>"$TMPD/gen.txt"
-done
-musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld -Wl,--build-id=none -D_GNU_SOURCE \
-    -I"$WLB/musl-root/include" -I"$WLB/wayland-1.21.0/gen" -I"$GEN" -o "$TMPD/wlin" \
-    tools/foreign/start.s tools/foreign/osum_main.c tools/wayland/wlin.c \
-    "$WLB/wayland-1.21.0/gen/xdg-shell-protocol.c" "$GEN/viewporter-protocol.c" "$GEN/xdg-decoration-unstable-v1-protocol.c" \
-    -L"$WLB/musl-root/lib" -lwayland-client -lffi 2>"$TMPD/wl.txt" \
+bash tools/wayland/build-wlin.sh "$TMPD" \
     && ok "wlin builds" || { bad "wlin does not build"; head -5 "$TMPD/wl.txt"; echo "WL-MANY: $pass passed, $fail failed"; exit 1; }
 
 {
