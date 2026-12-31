@@ -24,7 +24,7 @@ visit() {
     printf "marke 'qs: closed by button'\n%s %s\nwarteneu 'qs: closed by button' || 20\nwarte 1\n" "$1" "$2"
 }
 {
-    printf "warteauf 'taskbar: steht|taskbar: geom' || 120\nwarte 5\n"
+    printf "warteauf 'taskbar: steht|taskbar: geom' || 120\nwarte 5 the tray icons appear after the bar reports\n"
     visit klickauf netz 01-net
     visit klickauf ton 02-sound
     visit klickauf akku 03-battery
@@ -41,10 +41,10 @@ fahre 5,5
 warte 1
 foto 05-button-battery
 rklickauf netz
-warte 3
+warte 3 the clicked page draws without a serial line of its own
 foto 06-right-net
 rklickauf ton
-warte 3
+warte 3 the clicked page draws without a serial line of its own
 foto 07-right-sound
 marke 'qs: closed by button'
 klickauf netz
