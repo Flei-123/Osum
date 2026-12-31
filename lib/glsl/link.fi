@@ -13,8 +13,8 @@ import spirv.spv
 
 export { Pair, slots, varyings, outputs, uniforms, same_name, same_type, decorate, find_port, fail }
 
-// link_words: decorations for each of them, for assemble.words()
-struct Pair { v: *mut unit.Unit, f: *mut unit.Unit, log: *mut log.Log, v_link_words: Vec[u32], f_link_words: Vec[u32] }
+// Two stages, the first hands its outputs to the second. Their words are decorations for assemble.words().
+struct Pair { from: *mut unit.Unit, to: *mut unit.Unit, log: *mut log.Log, from_words: *mut Vec[u32], to_words: *mut Vec[u32] }
 
 const MOST_VARYINGS: u32 = 15
 
@@ -74,10 +74,10 @@ fn same_precisions(a: *mut unit.Unit, x0: u32, b: *mut unit.Unit, y0: u32) -> bo
 
 // The output that belongs to an input: at the same location if the shader says one, else that of the same name. 0 = there is none
 fn output_for(p: *mut Pair, to: *mut unit.Port) -> u32 {
-    if (*to).said_location == unit.NO_LOCATION { return find_port((*p).v, unit.P_OUTPUT, (*p).f, (*to).name) }
+    if (*to).said_location == unit.NO_LOCATION { return find_port((*p).from, unit.P_OUTPUT, (*p).to, (*to).name) }
     var i: usize = 0
-    while i < (*(*p).v).ports.len() {
-        let x: unit.Port = (*(*p).v).ports[i]
+    while i < (*(*p).from).ports.len() {
+        let x: unit.Port = (*(*p).from).ports[i]
         if x.kind == unit.P_OUTPUT && x.said_location == (*to).said_location { return i as u32 + 1 }
         i = i + 1
     }
@@ -94,9 +94,9 @@ fn find_port(u: *mut unit.Unit, kind: u32, other: *mut unit.Unit, name: u32) -> 
     return 0
 }
 
-fn fail(p: *mut Pair, u: *mut unit.Unit, name: u32, what: str) { log.fail_at((*p).log, 0, name, &(*u).names, what) }
+fn fail(l: *mut log.Log, u: *mut unit.Unit, name: u32, what: str) { log.fail_at(l, 0, name, &(*u).names, what) }
 
-// ---- from the vertices to the pixels
+// ---- from one stage to the next
 
 // locations a value takes
 fn slots(t: *mut types.Types, ty: u32) -> u32 {
@@ -112,8 +112,8 @@ fn slots(t: *mut types.Types, ty: u32) -> u32 {
 }
 
 fn check(p: *mut Pair, from: *mut unit.Port, to: *mut unit.Port) {
-    if !same_type((*p).v, (*from).ty, (*p).f, (*to).ty) { fail(p, (*p).f, (*to).name, "has another type in the vertex shader") }
-    if (*(*p).v).version >= 300 && (*from).flags & unit.FLAT != (*to).flags & unit.FLAT { fail(p, (*p).f, (*to).name, "is interpolated in another way in the vertex shader") }
+    if !same_type((*p).from, (*from).ty, (*p).to, (*to).ty) { fail((*p).log, (*p).to, (*to).name, "has another type in the stage before it") }
+    if (*(*p).from).version >= 300 && (*from).flags & unit.FLAT != (*to).flags & unit.FLAT { fail((*p).log, (*p).to, (*to).name, "is interpolated in another way in the stage before it") }
 }
 
 fn is_varying(x: *mut unit.Port, kind: u32) -> bool { return (*x).kind == kind && (*x).flags & unit.BUILT_IN == 0 }
@@ -122,42 +122,42 @@ fn is_varying(x: *mut unit.Port, kind: u32) -> bool { return (*x).kind == kind &
 fn varyings(p: *mut Pair) -> u32 {
     var next: u32 = 0
     var i: usize = 0
-    while i < (*(*p).v).ports.len() { // the shader may be part of other programs
-        let from: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).v).ports, i)
+    while i < (*(*p).from).ports.len() { // the shader may be part of other programs
+        let from: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).from).ports, i)
         if is_varying(from, unit.P_OUTPUT) { (*from).location = unit.NO_LOCATION }
         i = i + 1
     }
     i = 0
-    while i < (*(*p).f).ports.len() {
-        let to: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).f).ports, i)
+    while (*p).to as u64 != 0 && i < (*(*p).to).ports.len() { // 0: the next stage is in another program
+        let to: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).to).ports, i)
         i = i + 1
         if !is_varying(to, unit.P_INPUT) { continue }
         let k: u32 = output_for(p, to)
         if k == 0 {
-            if (*to).id != 0 { fail(p, (*p).f, (*to).name, "is read, but the vertex shader has no such output") }
+            if (*to).id != 0 { fail((*p).log, (*p).to, (*to).name, "is read, but the stage before it has no such output") }
             continue
         }
-        let from: *mut unit.Port = unit.port((*p).v, k)
+        let from: *mut unit.Port = unit.port((*p).from, k)
         check(p, from, to)
         if (*to).id == 0 { continue }
-        decorate(&(*p).f_link_words, (*to).id, spv.DEC_LOCATION, next)
-        if (*from).id != 0 { decorate(&(*p).v_link_words, (*from).id, spv.DEC_LOCATION, next) }
+        decorate((*p).to_words, (*to).id, spv.DEC_LOCATION, next)
+        if (*from).id != 0 { decorate((*p).from_words, (*from).id, spv.DEC_LOCATION, next) }
         (*from).location = next
-        next = next + slots(&(*(*p).f).types, (*to).ty)
+        next = next + slots(&(*(*p).to).types, (*to).ty)
     }
-    if next > MOST_VARYINGS { log.fail((*p).log, 0, "too many values go from the vertices to the pixels") }
+    if next > MOST_VARYINGS { log.fail((*p).log, 0, "too many values go from one stage to the next") }
     return unread(p, next)
 }
 
 fn unread(p: *mut Pair, first: u32) -> u32 {
     var next: u32 = first
     var i: usize = 0
-    while i < (*(*p).v).ports.len() {
-        let from: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).v).ports, i)
+    while i < (*(*p).from).ports.len() {
+        let from: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).from).ports, i)
         if is_varying(from, unit.P_OUTPUT) && (*from).id != 0 && (*from).location == unit.NO_LOCATION {
-            decorate(&(*p).v_link_words, (*from).id, spv.DEC_LOCATION, next)
+            decorate((*p).from_words, (*from).id, spv.DEC_LOCATION, next)
             (*from).location = next
-            next = next + slots(&(*(*p).v).types, (*from).ty)
+            next = next + slots(&(*(*p).from).types, (*from).ty)
         }
         i = i + 1
     }
@@ -166,8 +166,7 @@ fn unread(p: *mut Pair, first: u32) -> u32 {
 
 // ---- pixels
 
-fn outputs(p: *mut Pair) {
-    let f: *mut unit.Unit = (*p).f
+fn outputs(f: *mut unit.Unit, words: *mut Vec[u32], l: *mut log.Log) {
     var used: u32 = 0
     var without: u32 = 0
     var i: usize = 0
@@ -183,12 +182,12 @@ fn outputs(p: *mut Pair) {
             without = without + 1
         }
         let mask: u32 = ((1 as u32) << slots(&(*f).types, (*x).ty)) - 1
-        if at > 8 || used & (mask << at) != 0 { fail(p, f, (*x).name, "shares its location with another output") }
+        if at > 8 || used & (mask << at) != 0 { fail(l, f, (*x).name, "shares its location with another output") }
         if at <= 8 { used = used | (mask << at) }
         (*x).location = at
-        if (*x).id != 0 { decorate(&(*p).f_link_words, (*x).id, spv.DEC_LOCATION, at) }
+        if (*x).id != 0 { decorate(words, (*x).id, spv.DEC_LOCATION, at) }
     }
-    if used >> 8 != 0 { log.fail((*p).log, 0, "an output is beyond the last buffer") }
+    if used >> 8 != 0 { log.fail(l, 0, "an output is beyond the last buffer") }
 }
 
 // ---- uniforms
@@ -198,20 +197,20 @@ fn differ(a: u32, b: u32) -> bool { return a != unit.NO_LOCATION && b != unit.NO
 
 fn uniforms(p: *mut Pair) {
     var i: usize = 0
-    while i < (*(*p).f).ports.len() {
-        let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).f).ports, i)
+    while i < (*(*p).to).ports.len() {
+        let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).to).ports, i)
         i = i + 1
         if (*x).kind != unit.P_UNIFORM && (*x).kind != unit.P_BLOCK && (*x).kind != unit.P_STORAGE { continue }
-        let k: u32 = find_port((*p).v, (*x).kind, (*p).f, (*x).name)
+        let k: u32 = find_port((*p).from, (*x).kind, (*p).to, (*x).name)
         if k == 0 { continue }
-        let y: *mut unit.Port = unit.port((*p).v, k)
-        if !same_type((*p).v, (*y).ty, (*p).f, (*x).ty) || (*x).packing != (*y).packing {
-            fail(p, (*p).f, (*x).name, "is declared in another way in the vertex shader")
+        let y: *mut unit.Port = unit.port((*p).from, k)
+        if !same_type((*p).from, (*y).ty, (*p).to, (*x).ty) || (*x).packing != (*y).packing {
+            fail((*p).log, (*p).to, (*x).name, "is declared in another way in another shader")
             continue
         }
         let both_use: bool = (*x).id != 0 && (*y).id != 0
-        if (*x).kind == unit.P_UNIFORM && both_use && ((*x).precision != (*y).precision || !same_precisions((*p).v, (*y).ty, (*p).f, (*x).ty)) { fail(p, (*p).f, (*x).name, "has another precision in the vertex shader") }
-        if differ((*x).binding, (*y).binding) || differ((*x).said_location, (*y).said_location) || (*x).format != 0 && !same_name((*p).f, (*x).format, (*p).v, (*y).format) { fail(p, (*p).f, (*x).name, "has another place in the vertex shader") }
-        if (*x).kind != unit.P_UNIFORM && ((*x).instance == 0) != ((*y).instance == 0) { fail(p, (*p).f, (*x).name, "has a name for its instance in one shader only") }
+        if (*x).kind == unit.P_UNIFORM && both_use && ((*x).precision != (*y).precision || !same_precisions((*p).from, (*y).ty, (*p).to, (*x).ty)) { fail((*p).log, (*p).to, (*x).name, "has another precision in another shader") }
+        if differ((*x).binding, (*y).binding) || differ((*x).said_location, (*y).said_location) || (*x).format != 0 && !same_name((*p).to, (*x).format, (*p).from, (*y).format) { fail((*p).log, (*p).to, (*x).name, "has another place in another shader") }
+        if (*x).kind != unit.P_UNIFORM && ((*x).instance == 0) != ((*y).instance == 0) { fail((*p).log, (*p).to, (*x).name, "has a name for its instance in one shader only") }
     }
 }

@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/describe.fi -- what a program tells about itself, gathered while it is linked: blocks, uniforms, inputs and outputs of all stages.
+import std.rt
+import std.vec
+import glsl.link
+import glsl.names
+import glsl.rows
+import glsl.types
+import glsl.unit
+import gles.names as texts
+import gles.object
+import gles.reflect
+
+export { program, input }
+
+// ---- blocks
+
+// place + 1, 0 = there is none; blocks of the same name in several shaders are one
+fn block_named(p: *mut object.Program, kind: usize, name: *mut rt.Buf) -> u32 {
+    let list: *mut Vec[object.Block] = &(*p).blocks[kind]
+    var i: usize = 0
+    while i < (*list).len() {
+        let b: object.Block = (*list)[i]
+        if texts.same(&(*p).names, b.name, b.length, rt.buf_ptr(name), rt.buf_len(name) as u32) { return i as u32 + 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+fn block_new(p: *mut object.Program, name: *mut rt.Buf, bytes: u32, binding: u32) -> object.Block {
+    let at: u32 = rt.buf_len(&(*p).names) as u32
+    rt.buf_push_bytes(&(*p).names, rt.buf_ptr(name), rt.buf_len(name))
+    var first: u32 = binding
+    if binding == unit.NO_LOCATION { first = 0 }
+    return object.Block { name: at, length: rt.buf_len(name) as u32, bytes: bytes, binding: first, first: 0, slot: [object.NOWHERE; 3] }
+}
+
+// "[2][1]" for an element of an array of arrays, counted through
+fn append_index(name: *mut rt.Buf, t: *mut types.Types, ty: u32, element: u32) {
+    if !types.is_array(ty) { return }
+    let inside: u32 = types.elements(t, types.element(t, ty))
+    texts.append(name, "[")
+    texts.append_number(name, element / inside)
+    texts.append(name, "]")
+    append_index(name, t, types.element(t, ty), element % inside)
+}
+
+// Also for a block nobody reads: with a fixed layout all its members count as active.
+fn block_element(p: *mut object.Program, u: *mut unit.Unit, stage: usize, x: *mut unit.Port, element: u32, first: u32) -> u32 {
+    let kind: usize = ((*x).kind == unit.P_STORAGE) as usize
+    let list: *mut Vec[object.Block] = &(*p).blocks[kind]
+    var name: rt.Buf = rt.buf_new()
+    texts.append(&name, names.text(&(*u).names, (*x).name))
+    append_index(&name, &(*u).types, (*x).ty, element)
+    var k: u32 = block_named(p, kind, &name)
+    if k == 0 {
+        (*list).push(block_new(p, &name, reflect.block_bytes(u, x), (*x).binding))
+        k = (*list).len() as u32
+        let b: *mut object.Block = vec_elem_ptr[object.Block](list, k as usize - 1)
+        (*b).binding = (*b).binding + element
+        (*b).first = k - 1
+        if element == 0 { reflect.add_block(p, u, x, k as i32 - 1) } else { (*b).first = first }
+    }
+    let b: *mut object.Block = vec_elem_ptr[object.Block](list, k as usize - 1)
+    if (*x).id != 0 { (*b).slot[stage] = (*x).location + element }
+    rt.buf_free(&name)
+    return (*b).first
+}
+
+fn block(p: *mut object.Program, u: *mut unit.Unit, stage: usize, x: *mut unit.Port) {
+    var first: u32 = 0
+    var k: u32 = 0
+    while k < types.elements(&(*u).types, (*x).ty) {
+        first = block_element(p, u, stage, x, k, first)
+        k = k + 1
+    }
+}
+
+// the buffer of the counters with that binding, one for all stages
+fn counter_buffer(p: *mut object.Program, stage: usize, x: *mut unit.Port) {
+    let list: *mut Vec[object.Block] = &(*p).blocks[object.IN_COUNTERS]
+    var i: usize = 0
+    while i < (*list).len() && (*list)[i].binding != (*x).binding { i = i + 1 }
+    if i == (*list).len() {
+        var none: rt.Buf = rt.buf_new()
+        (*list).push(block_new(p, &none, 0, (*x).binding))
+        rt.buf_free(&none)
+    }
+    vec_elem_ptr[object.Block](list, i).slot[stage] = (*x).location
+}
+
+// ---- one stage
+
+fn uniform(p: *mut object.Program, u: *mut unit.Unit, stage: usize, k: u32) {
+    let x: *mut unit.Port = unit.port(u, k)
+    if rows.is_port(u, x) {
+        (*p).rows = (*x).offset
+        return
+    }
+    reflect.add_uniforms(p, u, stage, k)
+    if (*x).flags & unit.BUILT_IN != 0 { (*p).stage[stage].depth_range = (*x).offset }
+}
+
+fn describe_stage(p: *mut object.Program, u: *mut unit.Unit, stage: usize) {
+    (*p).stage[stage].depth_range = object.NOWHERE
+    var i: u32 = 1
+    while i <= (*u).ports.len() as u32 { // counters need their buffers
+        if (*unit.port(u, i)).kind == unit.P_COUNTERS && (*unit.port(u, i)).id != 0 { counter_buffer(p, stage, unit.port(u, i)) }
+        i = i + 1
+    }
+    i = 1
+    while i <= (*u).ports.len() as u32 {
+        let x: *mut unit.Port = unit.port(u, i)
+        if (*x).kind == unit.P_UNIFORM && (*x).id != 0 { uniform(p, u, stage, i) }
+        if (*x).kind == unit.P_BLOCK || (*x).kind == unit.P_STORAGE { block(p, u, stage, x) }
+        i = i + 1
+    }
+}
+
+// ---- inputs of the first stage and outputs of the last one
+
+fn end_of(p: *mut object.Program, u: *mut unit.Unit, x: *mut unit.Port, location: i32) -> object.Input {
+    let name: str = names.text(&(*u).names, (*x).name)
+    let from: u32 = rt.buf_len(&(*p).names) as u32
+    texts.append(&(*p).names, name)
+    let of: u32 = types.innermost(&(*u).types, (*x).ty)
+    return object.Input { name: from, length: name.n as u32, kind: reflect.type_name(of), count: link.slots(&(*u).types, (*x).ty), location: location, is_whole: types.is_whole((*x).ty), is_array: types.is_array((*x).ty) }
+}
+
+// an attribute, which finds its location in link.fi
+fn input(p: *mut object.Program, u: *mut unit.Unit, x: *mut unit.Port, location: i32) { (*p).inputs.push(end_of(p, u, x, location)) }
+
+// What another program sees of this one. A location only counts when the shader says it, except for those of colors.
+fn end(p: *mut object.Program, u: *mut unit.Unit, kind: u32, list: *mut Vec[object.Input], are_colors: bool) {
+    var i: u32 = 1
+    while i <= (*u).ports.len() as u32 {
+        let x: *mut unit.Port = unit.port(u, i)
+        i = i + 1
+        if (*x).kind != kind || (*x).id == 0 { continue }
+        var location: i32 = (*x).said_location as% i32
+        if are_colors { location = (*x).location as i32 }
+        (*list).push(end_of(p, u, x, location))
+    }
+}
+
+fn program(p: *mut object.Program, units: *mut [*mut unit.Unit; 3]) {
+    (*p).rows = object.NOWHERE
+    var stage: usize = 0
+    while stage < object.STAGES {
+        if (*units)[stage] as u64 != 0 { describe_stage(p, (*units)[stage], stage) }
+        stage = stage + 1
+    }
+    let vertices: *mut unit.Unit = (*units)[object.VERTEX]
+    let pixels: *mut unit.Unit = (*units)[object.PIXEL]
+    if pixels as u64 != 0 { end(p, pixels, unit.P_OUTPUT, &(*p).colors, true) } else if vertices as u64 != 0 { end(p, vertices, unit.P_OUTPUT, &(*p).colors, false) }
+    if vertices as u64 == 0 && pixels as u64 != 0 { end(p, pixels, unit.P_INPUT, &(*p).inputs, false) }
+}

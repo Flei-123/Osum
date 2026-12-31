@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/slots.fi -- where the shaders of a program find what they read and write: slots of descriptors, 32 in a set.
+//
+// Each stage has two sets. In one lie the uniforms outside of blocks, in slot 0, then the uniform blocks and the samplers. In the other lie
+// what shaders write as well: storage blocks, atomic counters and images. A compute shader has the numbers of its sets for itself.
+import std.vec
+import glsl.link
+import glsl.types
+import glsl.unit
+import spirv.spv
+import gles.object
+
+export { PER_SET, SETS, FIXED, FREE, set_of, first_of, table_of, TABLES, give }
+
+const SETS: usize = 7 // see vulkan/vkbind.fi
+const PER_SET: usize = 32
+const TABLES: usize = 2 // of descriptors: for drawing, for compute
+const FIXED: usize = 0 // the two sets of a stage
+const FREE: usize = 1
+
+static NUMBERS: [usize; 6] = [0, 6, 1, 5, 0, 1] // of the sets, two for each stage
+
+fn set_of(stage: usize, which: usize) -> usize { return NUMBERS[stage * 2 + which] }
+
+// slot of the uniforms outside of blocks
+fn first_of(stage: usize) -> u32 { return (set_of(stage, FIXED) * PER_SET) as u32 }
+
+fn table_of(stage: usize) -> usize { return (stage == object.COMPUTE) as usize }
+
+fn put(words: *mut Vec[u32], id: u32, slot: u32) {
+    link.decorate(words, id, spv.DEC_DESCRIPTORSET, slot / PER_SET as u32)
+    link.decorate(words, id, spv.DEC_BINDING, slot % PER_SET as u32)
+}
+
+fn lies_free(x: *mut unit.Port) -> bool { return (*x).kind == unit.P_STORAGE || (*x).kind == unit.P_COUNTERS || (*x).kind == unit.P_SAMPLER && types.is_image((*x).ty) }
+
+// gives the used ports of one kind the next slots and keeps them in Port.location
+fn give_kind(u: *mut unit.Unit, words: *mut Vec[u32], stage: usize, kind: u32, which: usize, first: usize) -> usize {
+    var next: usize = first
+    var i: u32 = 1
+    while i <= (*u).ports.len() as u32 {
+        let x: *mut unit.Port = unit.port(u, i)
+        i = i + 1
+        if (*x).kind != kind || (*x).id == 0 || lies_free(x) != (which == FREE) { continue }
+        (*x).location = (set_of(stage, which) * PER_SET + next) as u32
+        put(words, (*x).id, (*x).location)
+        if (*x).count == 0 { next = next + 1 } else { next = next + (*x).count as usize }
+    }
+    return next
+}
+
+// Always the same slots for the same shader. used: how many in each of its sets
+fn give(u: *mut unit.Unit, words: *mut Vec[u32], stage: usize, used: *mut [usize; 2]) {
+    if (*u).default_block != 0 { put(words, (*u).default_block, first_of(stage)) }
+    let blocks: usize = give_kind(u, words, stage, unit.P_BLOCK, FIXED, 1)
+    (*used)[FIXED] = give_kind(u, words, stage, unit.P_SAMPLER, FIXED, blocks)
+    let storage: usize = give_kind(u, words, stage, unit.P_STORAGE, FREE, 0)
+    let counters: usize = give_kind(u, words, stage, unit.P_COUNTERS, FREE, storage)
+    (*used)[FREE] = give_kind(u, words, stage, unit.P_SAMPLER, FREE, counters)
+}

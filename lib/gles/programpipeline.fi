@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/programpipeline.fi -- program pipeline objects: stages out of several separable programs.
+import std.rt
+import std.vec
+import gles.context
+import gles.gl
+import gles.link
+import gles.names
+import gles.object
+import gles.program
+import gles.shader
+import gles.stages
+import gles.table
+
+export {
+    drop_all, gen_program_pipelines, delete_program_pipelines, is_program_pipeline, bind_program_pipeline, use_program_stages, active_shader_program, get_program_pipelineiv, get_program_pipeline_info_log,
+    validate_program_pipeline, create_shader_programv,
+}
+
+fn none() -> *mut object.Program { return 0 as *mut object.Program }
+
+static BIT: [u32; 3] = [gl.VERTEX_SHADER_BIT, gl.FRAGMENT_SHADER_BIT, gl.COMPUTE_SHADER_BIT] // by stage
+static KIND: [u32; 3] = [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER, gl.COMPUTE_SHADER]
+
+// ---- names
+
+fn gen_program_pipelines(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st32(names, i, table.fresh(&(*c).pipelines))
+        i = i + 1
+    }
+}
+
+fn is_program_pipeline(c: *mut context.Context, name: u32) -> bool { return table.get(&(*c).pipelines, name) != 0 }
+
+// Made with its first use. 0 = the call has failed
+fn find(c: *mut context.Context, name: u32) -> *mut object.Pipeline {
+    let known: *mut object.Pipeline = table.get(&(*c).pipelines, name) as *mut object.Pipeline
+    if known as u64 != 0 { return known }
+    if !table.is_taken(&(*c).pipelines, name) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return known
+    }
+    let l: *mut object.Pipeline = object.pipeline_new()
+    if l as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return l
+    }
+    (*l).name = name
+    (*l).log = rt.buf_new()
+    table.put(&(*c).pipelines, name, l as u64)
+    return l
+}
+
+fn put(c: *mut context.Context, at: *mut *mut object.Program, p: *mut object.Program) {
+    let old: *mut object.Program = *at
+    if p as u64 != 0 { (*p).refs = (*p).refs + 1 }
+    *at = p
+    program.let_go(c, old)
+}
+
+fn drop(c: *mut context.Context, l: *mut object.Pipeline) {
+    var k: usize = 0
+    while k < object.STAGES {
+        put(c, &(*l).program[k], none())
+        k = k + 1
+    }
+    put(c, &(*l).active, none())
+    stages.forget_joined(l)
+    vec_free[object.Joined](&(*l).joined)
+    rt.buf_free(&(*l).log)
+    object.pipeline_free(l)
+}
+
+fn drop_all(c: *mut context.Context) {
+    var i: usize = 0
+    while i < table.count(&(*c).pipelines) {
+        let l: u64 = table.at(&(*c).pipelines, i)
+        if l != 0 { drop(c, l as *mut object.Pipeline) }
+        i = i + 1
+    }
+    table.table_free(&(*c).pipelines)
+}
+
+fn delete_program_pipelines(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let name: u32 = rt.ld32(names, i)
+        let l: *mut object.Pipeline = table.get(&(*c).pipelines, name) as *mut object.Pipeline
+        if name != 0 { table.remove(&(*c).pipelines, name) }
+        if l as u64 != 0 && (*c).pipeline == l {
+            (*c).pipeline = 0 as *mut object.Pipeline
+            stages.choose(c)
+        }
+        if l as u64 != 0 { drop(c, l) }
+        i = i + 1
+    }
+}
+
+// ---- use
+
+fn bind_program_pipeline(c: *mut context.Context, name: u32) {
+    var l: *mut object.Pipeline = 0 as *mut object.Pipeline
+    if (*c).captures {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if name != 0 {
+        l = find(c, name)
+        if l as u64 == 0 { return }
+    }
+    (*c).pipeline = l
+    stages.choose(c)
+}
+
+// A program for one of its stages. false = the call has failed
+fn fits(c: *mut context.Context, p: *mut object.Program) -> bool {
+    if p as u64 != 0 && (*p).is_linked && (*p).is_separable[0] { return true }
+    context.fail(c, gl.INVALID_OPERATION)
+    return false
+}
+
+fn use_program_stages(c: *mut context.Context, name: u32, what: u32, program_name: u32) {
+    let known: u32 = BIT[0] | BIT[1] | BIT[2]
+    if what != gl.ALL_SHADER_BITS && what & ~known != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var p: *mut object.Program = none()
+    if program_name != 0 {
+        p = program.find(c, program_name)
+        if p as u64 == 0 || !fits(c, p) { return }
+    }
+    let l: *mut object.Pipeline = find(c, name)
+    if l as u64 == 0 { return }
+    var k: usize = 0
+    while k < object.STAGES {
+        var part: *mut object.Program = p
+        if p as u64 != 0 && (*p).stage[k].code as u64 == 0 { part = none() }
+        if what & BIT[k] != 0 { put(c, &(*l).program[k], part) }
+        k = k + 1
+    }
+    (*l).is_valid = false
+    if (*c).pipeline == l { stages.choose(c) }
+}
+
+fn active_shader_program(c: *mut context.Context, name: u32, program_name: u32) {
+    let l: *mut object.Pipeline = find(c, name)
+    if l as u64 == 0 { return }
+    var p: *mut object.Program = none()
+    if program_name != 0 {
+        p = program.linked(c, program_name)
+        if p as u64 == 0 { return }
+    }
+    put(c, &(*l).active, p)
+}
+
+fn validate_program_pipeline(c: *mut context.Context, name: u32) {
+    let l: *mut object.Pipeline = find(c, name)
+    if l as u64 != 0 { (*l).is_valid = stages.is_whole(l) }
+}
+
+// ---- questions
+
+fn name_of(p: *mut object.Program) -> u32 { if p as u64 == 0 { return 0 } return (*p).name }
+
+fn get_program_pipelineiv(c: *mut context.Context, name: u32, what: u32, out: u64) {
+    let l: *mut object.Pipeline = find(c, name)
+    if l as u64 == 0 { return }
+    var k: usize = 0
+    while k < object.STAGES {
+        if KIND[k] == what {
+            rt.st32(out, 0, name_of((*l).program[k]))
+            return
+        }
+        k = k + 1
+    }
+    let n: u32 = rt.buf_len(&(*l).log) as u32
+    match what {
+        gl.ACTIVE_PROGRAM => { rt.st32(out, 0, name_of((*l).active)) }
+        gl.VALIDATE_STATUS => { rt.st32(out, 0, (*l).is_valid as u32) }
+        gl.INFO_LOG_LENGTH => { rt.st32(out, 0, n + (n != 0) as u32) }
+        _ => { context.fail(c, gl.INVALID_ENUM) }
+    }
+}
+
+fn get_program_pipeline_info_log(c: *mut context.Context, name: u32, room: i32, written: u64, to: u64) {
+    let l: *mut object.Pipeline = find(c, name)
+    if l as u64 == 0 { return }
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    names.copy_out(rt.buf_ptr(&(*l).log), rt.buf_len(&(*l).log) as u32, room, written, to)
+}
+
+// ---- one shader as a program
+
+fn create_shader_programv(c: *mut context.Context, kind: u32, n: i32, texts: u64) -> u32 {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return 0
+    }
+    let shader_name: u32 = shader.create_shader(c, kind)
+    if shader_name == 0 { return 0 }
+    shader.shader_source(c, shader_name, n, texts, 0)
+    shader.compile_shader(c, shader_name)
+    let name: u32 = program.create_program(c)
+    let s: *mut object.Shader = shader.find(c, shader_name)
+    if name != 0 {
+        let p: *mut object.Program = program.find(c, name)
+        (*p).is_separable[1] = true
+        if (*s).is_compiled {
+            program.attach_shader(c, name, shader_name)
+            link.link_shaders(p)
+            program.detach_shader(c, name, shader_name)
+        }
+        rt.buf_push_bytes(&(*p).log, rt.buf_ptr(&(*s).log), rt.buf_len(&(*s).log))
+    }
+    shader.delete_shader(c, shader_name)
+    return name
+}

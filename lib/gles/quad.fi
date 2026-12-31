@@ -10,13 +10,14 @@ import vulkan.vkpipe
 import vulkan.vkrender
 import vulkan.vkstate
 import gpu.cpu.raster
-import gles.bindings
 import gles.context
 import gles.gl
 import gles.link
 import gles.look
 import gles.object
 import gles.shader
+import gles.slots
+import gles.stages
 import gles.stream
 import gles.target
 
@@ -44,7 +45,7 @@ struct Quad { program: usize, from: [f32; 4], value: [u32; 4], view: u64, look: 
 
 static mut MADE: [u64; 9] = [0; 9] // programs
 // The renderer keeps the address until it is told another one. One context draws at a time.
-static mut DESCRIPTORS: [u64; 256] = [0; 256]
+static mut DESCRIPTORS: [u64; 256] = [0; 256] // of the first set of both stages
 static mut LOOKS: [object.Look; 2] = [object.Look { min: 0, mag: 0, wrap: [0; 3], min_lod: 0.0f, max_lod: 0.0f, compare_mode: 0, compare: 0, handle: 0 }; 2]
 
 // one triangle that is twice as large as the rectangle; the scissor cuts it
@@ -73,8 +74,8 @@ fn make(k: usize) -> *mut object.Program {
     (*p).wanted_names = rt.buf_new()
     (*p).captured_names = rt.buf_new()
     (*p).capture_mode = gl.INTERLEAVED_ATTRIBS
-    (*p).vertex = shader.internal(gl.VERTEX_SHADER, CORNERS)
-    (*p).pixel = shader.internal(gl.FRAGMENT_SHADER, pixels(k))
+    (*p).stage[object.VERTEX].shader = shader.internal(gl.VERTEX_SHADER, CORNERS)
+    (*p).stage[object.PIXEL].shader = shader.internal(gl.FRAGMENT_SHADER, pixels(k))
     link.link_shaders(p)
     return p
 }
@@ -99,8 +100,8 @@ fn plain_look(linear: bool) -> u64 {
 
 // ---- what the shaders read
 
-fn put(at: *mut [u64; 256], stage: usize, slot: u32, kind: u64, a: u64, b: u64, rest: u64) {
-    let i: usize = (stage * bindings.SLOTS + slot as usize) * 4
+fn put(at: *mut [u64; 256], slot: u32, kind: u64, a: u64, b: u64, rest: u64) {
+    let i: usize = slot as usize * 4
     (*at)[i] = kind
     (*at)[i + 1] = a
     (*at)[i + 2] = b
@@ -113,9 +114,9 @@ fn describe(c: *mut context.Context, p: *mut object.Program, q: *mut Quad, at: *
     if u.at == 0 { return false }
     rt.mem_copy(u.at, (&(*q).from[0]) as u64, 16)
     rt.mem_copy(u.at + 64, (&(*q).value[0]) as u64, 16)
-    put(at, 0, 0, vkdesc.T_UNIFORM, u.at, 16, 16)
-    if (*p).bytes[1] != 0 { put(at, 1, 0, vkdesc.T_UNIFORM, u.at + 64, 16, 16) }
-    if (*p).samplers.len() != 0 { put(at, 1, (*p).samplers[0].slot, vkdesc.T_COMBINED, (*q).view, (*q).look, 0) }
+    put(at, slots.first_of(object.VERTEX), vkdesc.T_UNIFORM, u.at, 16, 16)
+    if (*p).stage[object.PIXEL].bytes != 0 { put(at, slots.first_of(object.PIXEL), vkdesc.T_UNIFORM, u.at + 64, 16, 16) }
+    if (*p).samplers.len() != 0 { put(at, (*p).samplers[0].slot, vkdesc.T_COMBINED, (*q).view, (*q).look, 0) }
     return true
 }
 
@@ -143,8 +144,8 @@ fn draw(c: *mut context.Context, q: *mut Quad, f: *mut vkstate.Fixed) -> bool {
     vkcpudraw.forget(&(*s).last)
     place(s, q)
     var stage: usize = 0
-    while stage < object.STAGES {
-        vkbind.show(&(*s).bindings, stage, (&DESCRIPTORS[stage * bindings.SLOTS * 4]) as u64, bindings.SLOTS)
+    while stage < stages.FOR_DRAWING {
+        vkbind.show(&(*s).bindings, slots.set_of(stage, slots.FIXED), (&DESCRIPTORS[slots.first_of(stage) as usize * 4]) as u64, (*p).stage[stage].slots[slots.FIXED])
         stage = stage + 1
     }
     var rec: [u64; 8] = [0, STRIP_CORNERS, 1, 0, 0, 0, 0, 0]
@@ -152,7 +153,6 @@ fn draw(c: *mut context.Context, q: *mut Quad, f: *mut vkstate.Fixed) -> bool {
     (*s).feedback.on = captures
     (*s).own = &(*c).fixed
     vkcpudraw.forget(&(*s).last)
-    bindings.show(c)
     context.touch(c, context.EVERYTHING)
     return true
 }

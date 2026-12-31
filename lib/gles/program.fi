@@ -8,6 +8,7 @@ import gles.link
 import gles.names
 import gles.object
 import gles.shader
+import gles.stages
 import gles.table
 
 export {
@@ -64,13 +65,22 @@ fn let_go(c: *mut context.Context, p: *mut object.Program) {
     if (*p).refs != 0 { return }
     table.remove(&(*(*c).share).programs, (*p).name)
     link.forget(p)
-    shader.let_go(c, (*p).vertex)
-    shader.let_go(c, (*p).pixel)
+    var k: usize = 0
+    while k < object.STAGES {
+        shader.let_go(c, (*p).stage[k].shader)
+        k = k + 1
+    }
     vec_free[object.Uniform](&(*p).uniforms)
     vec_free[u32](&(*p).locations)
-    vec_free[object.Block](&(*p).blocks)
+    k = 0
+    while k < object.BLOCK_KINDS {
+        vec_free[object.Block](&(*p).blocks[k])
+        k = k + 1
+    }
+    vec_free[object.Uniform](&(*p).variables)
     vec_free[object.Input](&(*p).inputs)
     vec_free[object.SamplerSlot](&(*p).samplers)
+    vec_free[object.SamplerSlot](&(*p).images)
     vec_free[u32](&(*p).units)
     vec_free[object.Input](&(*p).capture)
     vec_free[object.Input](&(*p).colors)
@@ -93,10 +103,7 @@ fn delete_program(c: *mut context.Context, name: u32) {
 
 // ---- shaders
 
-fn seat(p: *mut object.Program, s: *mut object.Shader) -> *mut *mut object.Shader {
-    if (*s).stage == gl.VERTEX_SHADER { return &(*p).vertex }
-    return &(*p).pixel
-}
+fn seat(p: *mut object.Program, s: *mut object.Shader) -> *mut *mut object.Shader { return &(*p).stage[(*s).stage].shader }
 
 fn attach_shader(c: *mut context.Context, name: u32, shader_name: u32) {
     let p: *mut object.Program = find(c, name)
@@ -133,12 +140,12 @@ fn get_attached_shaders(c: *mut context.Context, name: u32, room: i32, count: u6
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    let both: [u64; 2] = [(*p).vertex as u64, (*p).pixel as u64]
     var n: i32 = 0
     var i: usize = 0
-    while i < 2 {
-        if both[i] != 0 && n < room {
-            rt.st32(out, n as usize, (*(both[i] as *mut object.Shader)).name)
+    while i < object.STAGES {
+        let s: *mut object.Shader = (*p).stage[i].shader
+        if s as u64 != 0 && n < room {
+            rt.st32(out, n as usize, (*s).name)
             n = n + 1
         }
         i = i + 1
@@ -149,12 +156,12 @@ fn get_attached_shaders(c: *mut context.Context, name: u32, room: i32, count: u6
 fn link_program(c: *mut context.Context, name: u32) {
     let p: *mut object.Program = find(c, name)
     if p as u64 == 0 { return }
-    if (*c).captures && (*c).program == p {
+    if (*c).captures && (*c).stage[object.VERTEX] == p {
         context.fail(c, gl.INVALID_OPERATION)
         return
     }
     link.link_shaders(p)
-    if (*c).program == p { context.touch(c, context.EVERYTHING) }
+    if stages.is_used(c, p) { stages.choose(c) }
 }
 
 fn use_program(c: *mut context.Context, name: u32) {
@@ -171,7 +178,7 @@ fn use_program(c: *mut context.Context, name: u32) {
     if p as u64 != 0 { (*p).refs = (*p).refs + 1 }
     let_go(c, (*c).program)
     (*c).program = p
-    context.touch(c, context.PROGRAM | context.INPUT | context.TEXTURES | context.BLOCKS | context.LOOK)
+    stages.choose(c)
 }
 
 fn validate_program(c: *mut context.Context, name: u32) {
@@ -227,7 +234,7 @@ fn transform_feedback_varyings(c: *mut context.Context, name: u32, n: i32, list:
 fn program_parameteri(c: *mut context.Context, name: u32, what: u32, x: i32) {
     let p: *mut object.Program = find(c, name)
     if p as u64 == 0 { return }
-    if what != gl.PROGRAM_BINARY_RETRIEVABLE_HINT {
+    if what != gl.PROGRAM_BINARY_RETRIEVABLE_HINT && what != gl.PROGRAM_SEPARABLE {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
@@ -235,7 +242,7 @@ fn program_parameteri(c: *mut context.Context, name: u32, what: u32, x: i32) {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    (*p).keeps_binary[1] = x != 0
+    if what == gl.PROGRAM_SEPARABLE { (*p).is_separable[1] = x != 0 } else { (*p).keeps_binary[1] = x != 0 }
 }
 
 // there is no format of our own for finished programs
@@ -267,11 +274,21 @@ fn longest_of(list: *mut Vec[object.Input]) -> u32 {
 fn longest_block(p: *mut object.Program) -> u32 {
     var most: u32 = 0
     var i: usize = 0
-    while i < (*p).blocks.len() {
-        if (*p).blocks[i].length + 1 > most { most = (*p).blocks[i].length + 1 }
+    while i < (*p).blocks[object.IN_UNIFORMS].len() {
+        if (*p).blocks[object.IN_UNIFORMS][i].length + 1 > most { most = (*p).blocks[object.IN_UNIFORMS][i].length + 1 }
         i = i + 1
     }
     return most
+}
+
+fn attached(p: *mut object.Program) -> u32 {
+    var n: u32 = 0
+    var k: usize = 0
+    while k < object.STAGES {
+        n = n + ((*p).stage[k].shader as u64 != 0) as u32
+        k = k + 1
+    }
+    return n
 }
 
 fn length_of_log(p: *mut object.Program) -> u32 {
@@ -289,18 +306,24 @@ fn get_programiv(c: *mut context.Context, name: u32, what: u32, out: u64) {
         gl.LINK_STATUS => { x = (*p).is_linked as u32 }
         gl.VALIDATE_STATUS => { x = (*p).is_valid as u32 }
         gl.INFO_LOG_LENGTH => { x = length_of_log(p) }
-        gl.ATTACHED_SHADERS => { x = ((*p).vertex as u64 != 0) as u32 + ((*p).pixel as u64 != 0) as u32 }
+        gl.ATTACHED_SHADERS => { x = attached(p) }
         gl.ACTIVE_ATTRIBUTES => { x = (*p).inputs.len() as u32 }
         gl.ACTIVE_ATTRIBUTE_MAX_LENGTH => { x = longest_of(&(*p).inputs) }
         gl.ACTIVE_UNIFORMS => { x = (*p).uniforms.len() as u32 }
         gl.ACTIVE_UNIFORM_MAX_LENGTH => { x = longest_uniform(p) }
-        gl.ACTIVE_UNIFORM_BLOCKS => { x = (*p).blocks.len() as u32 }
+        gl.ACTIVE_UNIFORM_BLOCKS => { x = (*p).blocks[object.IN_UNIFORMS].len() as u32 }
         gl.ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH => { x = longest_block(p) }
         gl.TRANSFORM_FEEDBACK_BUFFER_MODE => { x = (*p).capture_mode }
         gl.TRANSFORM_FEEDBACK_VARYINGS => { x = (*p).capture.len() as u32 }
         gl.TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH => { x = longest_of(&(*p).capture) }
         gl.PROGRAM_BINARY_RETRIEVABLE_HINT => { x = (*p).keeps_binary[0] as u32 }
         gl.PROGRAM_BINARY_LENGTH => { x = 0 }
+        gl.PROGRAM_SEPARABLE => { x = (*p).is_separable[0] as u32 }
+        gl.ACTIVE_ATOMIC_COUNTER_BUFFERS => { x = (*p).blocks[object.IN_COUNTERS].len() as u32 }
+        gl.COMPUTE_WORK_GROUP_SIZE => {
+            if !(*p).is_linked || (*p).kernel == 0 { context.fail(c, gl.INVALID_OPERATION) } else { rt.mem_copy(out, (&(*p).group[0]) as u64, 12) }
+            return
+        }
         _ => {
             context.fail(c, gl.INVALID_ENUM)
             return

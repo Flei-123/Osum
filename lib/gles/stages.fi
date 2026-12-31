@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/stages.fi -- which program runs in which stage: the one of glUseProgram in all it has, else those of the bound pipeline object.
+import std.rt
+import std.vec
+import gles.context
+import gles.link
+import gles.object
+import gles.pipeline
+
+export { choose, drawing_pipe, forget_joined, is_used, is_whole, FOR_DRAWING }
+
+const FOR_DRAWING: usize = object.COMPUTE // the stages in front of it
+const MOST_JOINED: usize = 32
+
+fn has(p: *mut object.Program, stage: usize) -> bool { return p as u64 != 0 && (*p).stage[stage].code as u64 != 0 }
+
+// after another program or pipeline is bound, or one of them is linked again
+fn choose(c: *mut context.Context) {
+    let whole: *mut object.Program = (*c).program
+    let parts: *mut object.Pipeline = (*c).pipeline
+    var k: usize = 0
+    while k < object.STAGES {
+        var p: *mut object.Program = 0 as *mut object.Program
+        if has(whole, k) { p = whole }
+        if whole as u64 == 0 && parts as u64 != 0 && has((*parts).program[k], k) { p = (*parts).program[k] }
+        (*c).stage[k] = p
+        k = k + 1
+    }
+    context.touch(c, context.PROGRAM | context.INPUT | context.TEXTURES | context.BLOCKS | context.LOOK)
+}
+
+fn is_used(c: *mut context.Context, p: *mut object.Program) -> bool {
+    if (*c).program == p { return true }
+    var k: usize = 0
+    while k < object.STAGES {
+        if (*c).pipeline as u64 != 0 && (*(*c).pipeline).program[k] == p { return true }
+        k = k + 1
+    }
+    return false
+}
+
+// ---- pipelines out of several programs
+
+fn number_of(p: *mut object.Program) -> u64 {
+    if p as u64 == 0 { return 0 }
+    return (*p).number
+}
+
+fn forget_joined(l: *mut object.Pipeline) {
+    var i: usize = 0
+    while i < (*l).joined.len() {
+        pipeline.free((*l).joined[i].pipe)
+        i = i + 1
+    }
+    vec_clear[object.Joined](&(*l).joined)
+}
+
+fn joined(l: *mut object.Pipeline, vertices: *mut object.Program, pixels: *mut object.Program) -> u64 {
+    var i: usize = 0
+    while i < (*l).joined.len() {
+        let j: object.Joined = (*l).joined[i]
+        if j.vertex == number_of(vertices) && j.pixel == number_of(pixels) { return j.pipe }
+        i = i + 1
+    }
+    if i == MOST_JOINED { forget_joined(l) }
+    let pipe: u64 = link.join(vertices, pixels)
+    (*l).joined.push(object.Joined { vertex: number_of(vertices), pixel: number_of(pixels), pipe: pipe })
+    return pipe
+}
+
+// Does every program run in all the stages it was linked with, and do the stages fit together?
+fn is_whole(l: *mut object.Pipeline) -> bool {
+    var k: usize = 0
+    while k < object.STAGES {
+        let p: *mut object.Program = (*l).program[k]
+        var i: usize = 0
+        while p as u64 != 0 && i < object.STAGES {
+            if has(p, i) && (*l).program[i] != p { return false }
+            i = i + 1
+        }
+        k = k + 1
+    }
+    let vertices: *mut object.Program = (*l).program[object.VERTEX]
+    let pixels: *mut object.Program = (*l).program[object.PIXEL]
+    if vertices as u64 == 0 { return pixels as u64 == 0 && (*l).program[object.COMPUTE] as u64 != 0 }
+    return vertices == pixels || joined(l, vertices, pixels) != 0
+}
+
+// of the driver, for the stages at hand; 0 = they do not fit together
+fn drawing_pipe(c: *mut context.Context) -> u64 {
+    let vertices: *mut object.Program = (*c).stage[object.VERTEX]
+    let pixels: *mut object.Program = (*c).stage[object.PIXEL]
+    if vertices as u64 == 0 || ((*c).program as u64 == 0 && !is_whole((*c).pipeline)) { return 0 }
+    if vertices == pixels || (pixels as u64 == 0 && !has(vertices, object.PIXEL)) { return (*vertices).pipe }
+    return joined((*c).pipeline, vertices, pixels)
+}

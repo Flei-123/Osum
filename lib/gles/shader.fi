@@ -9,10 +9,12 @@ import gles.names
 import gles.object
 import gles.table
 
-export { find, translate, internal, let_go, create_shader, delete_shader, is_shader, shader_source, compile_shader, get_shaderiv, get_shader_info_log, get_shader_source, get_shader_precision_format, release_shader_compiler, shader_binary }
+export { find, translate, stage_of, internal, let_go, create_shader, delete_shader, is_shader, shader_source, compile_shader, get_shaderiv, get_shader_info_log, get_shader_source, get_shader_precision_format, release_shader_compiler, shader_binary }
 
 // Shaders and programs share their names; a shader has the lowest bit set in the table.
 const SHADER_BIT: u64 = 1
+
+static LANGUAGE: [u32; 3] = [unit.VERTEX, unit.FRAGMENT, unit.COMPUTE] // of a stage
 
 // 0 = the call has failed
 fn find(c: *mut context.Context, name: u32) -> *mut object.Shader {
@@ -24,8 +26,18 @@ fn find(c: *mut context.Context, name: u32) -> *mut object.Shader {
 
 fn is_shader(c: *mut context.Context, name: u32) -> bool { return table.get(&(*(*c).share).programs, name) & SHADER_BIT != 0 }
 
+// STAGES = there is no such one
+fn stage_of(kind: u32) -> usize {
+    match kind {
+        gl.VERTEX_SHADER => { return object.VERTEX }
+        gl.FRAGMENT_SHADER => { return object.PIXEL }
+        gl.COMPUTE_SHADER => { return object.COMPUTE }
+        _ => { return object.STAGES }
+    }
+}
+
 fn create_shader(c: *mut context.Context, kind: u32) -> u32 {
-    if kind != gl.VERTEX_SHADER && kind != gl.FRAGMENT_SHADER {
+    if stage_of(kind) == object.STAGES {
         context.fail(c, gl.INVALID_ENUM)
         return 0
     }
@@ -37,7 +49,8 @@ fn create_shader(c: *mut context.Context, kind: u32) -> u32 {
     let names: *mut table.Table = &(*(*c).share).programs
     (*s).refs = 1
     (*s).name = table.fresh(names)
-    (*s).stage = kind
+    (*s).kind = kind
+    (*s).stage = stage_of(kind)
     (*s).text = rt.buf_new()
     (*s).log = rt.buf_new()
     table.put(names, (*s).name, s as u64 + SHADER_BIT)
@@ -49,17 +62,13 @@ fn internal(kind: u32, text: str) -> *mut object.Shader {
     let s: *mut object.Shader = object.shader_new()
     if s as u64 == 0 { return s }
     (*s).refs = 1
-    (*s).stage = kind
+    (*s).kind = kind
+    (*s).stage = stage_of(kind)
     (*s).text = rt.buf_new()
     (*s).log = rt.buf_new()
     names.append(&(*s).text, text)
     translate(s)
     return s
-}
-
-fn drop_unit(s: *mut object.Shader) {
-    if (*s).has_unit { unit.unit_free(&(*s).unit) }
-    (*s).has_unit = false
 }
 
 // The name stays until no program has the shader any more.
@@ -68,7 +77,7 @@ fn let_go(c: *mut context.Context, s: *mut object.Shader) {
     (*s).refs = (*s).refs - 1
     if (*s).refs != 0 { return }
     table.remove(&(*(*c).share).programs, (*s).name)
-    drop_unit(s)
+    object.code_let_go((*s).code)
     rt.buf_free(&(*s).text)
     rt.buf_free(&(*s).log)
     object.shader_free(s)
@@ -107,15 +116,17 @@ fn compile_shader(c: *mut context.Context, name: u32) {
 }
 
 fn translate(s: *mut object.Shader) {
-    drop_unit(s)
-    var stage: u32 = unit.VERTEX
-    if (*s).stage == gl.FRAGMENT_SHADER { stage = unit.FRAGMENT }
-    (*s).unit = unit.unit_new(stage)
-    (*s).has_unit = true
-    compile.compile(&(*s).unit, rt.buf_ptr(&(*s).text), rt.buf_len(&(*s).text))
-    (*s).is_compiled = !unit.failed(&(*s).unit)
+    object.code_let_go((*s).code)
+    (*s).is_compiled = false
+    (*s).code = object.code_new()
+    if (*s).code as u64 == 0 { return }
+    (*(*s).code).refs = 1
+    let u: *mut unit.Unit = &(*(*s).code).unit
+    *u = unit.unit_new(LANGUAGE[(*s).stage])
+    compile.compile(u, rt.buf_ptr(&(*s).text), rt.buf_len(&(*s).text))
+    (*s).is_compiled = !unit.failed(u)
     rt.buf_clear(&(*s).log)
-    rt.buf_push_bytes(&(*s).log, rt.buf_ptr(&(*s).unit.log.text), rt.buf_len(&(*s).unit.log.text))
+    rt.buf_push_bytes(&(*s).log, rt.buf_ptr(&(*u).log.text), rt.buf_len(&(*u).log.text))
 }
 
 // ---- questions
@@ -130,7 +141,7 @@ fn get_shaderiv(c: *mut context.Context, name: u32, what: u32, out: u64) {
     let s: *mut object.Shader = find(c, name)
     if s as u64 == 0 { return }
     match what {
-        gl.SHADER_TYPE => { rt.st32(out, 0, (*s).stage) }
+        gl.SHADER_TYPE => { rt.st32(out, 0, (*s).kind) }
         gl.DELETE_STATUS => { rt.st32(out, 0, (*s).is_deleted as u32) }
         gl.COMPILE_STATUS => { rt.st32(out, 0, (*s).is_compiled as u32) }
         gl.INFO_LOG_LENGTH => { rt.st32(out, 0, length_with_zero(&(*s).log)) }
