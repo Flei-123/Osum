@@ -9,7 +9,7 @@ import glsl.names
 import glsl.scan
 import glsl.words
 
-export { Macros, macros_new, macros_free, put_back, pop, is_macro, define, undefine, replace, expand_list, Origin, LINE_MACRO, FILE_MACRO, TOKENS }
+export { Macros, macros_new, macros_free, put_back, pop, is_macro, define, undefine, replace, expand_list, expand_condition, Origin, LINE_MACRO, FILE_MACRO, TOKENS }
 
 const OBJECT: u32 = 0
 const FUNCTION: u32 = 1
@@ -30,13 +30,14 @@ struct Macros {
     body: Vec[scan.Token],
     params: Vec[u32],
     waiting: Vec[scan.Token], // the next one last
+    file: u32, // what #line says
 }
 
 // where tokens come from once none waits
 type Origin = fn(u64) -> scan.Token
 
 fn macros_new(l: *mut log.Log, n: *mut names.Names) -> Macros {
-    return Macros { log: l, names: n, of: Vec[u32].new(), list: Vec[Macro].new(), body: Vec[scan.Token].new(), params: Vec[u32].new(), waiting: Vec[scan.Token].new() }
+    return Macros { log: l, names: n, of: Vec[u32].new(), list: Vec[Macro].new(), body: Vec[scan.Token].new(), params: Vec[u32].new(), waiting: Vec[scan.Token].new(), file: 0 }
 }
 
 fn macros_free(m: *mut Macros) {
@@ -76,7 +77,7 @@ fn undefine(m: *mut Macros, line: u32, name: u32) {
 }
 
 fn same_token(a: scan.Token, b: scan.Token, first: bool) -> bool {
-    return a.kind == b.kind && a.value == b.value && (first || a.flags & scan.SPACED == b.flags & scan.SPACED)
+    return a.kind == b.kind && a.value == b.value && a.flags & scan.RADIX == b.flags & scan.RADIX && (first || a.flags & scan.SPACED == b.flags & scan.SPACED)
 }
 
 fn same(m: *mut Macros, a: Macro, b: Macro) -> bool {
@@ -140,7 +141,7 @@ fn define(m: *mut Macros, line: *mut Vec[scan.Token], from: usize, kind: u32) {
 }
 
 // arguments of a call, one behind the other; `ends`: where each one ends
-struct Call { tokens: Vec[scan.Token], ends: Vec[usize] }
+struct Call { tokens: Vec[scan.Token], ends: Vec[usize], last: u32 } // last: line of the bracket behind it
 
 fn next(m: *mut Macros, origin: Origin, of: u64) -> scan.Token {
     var t: scan.Token = scan.end_token(0)
@@ -158,6 +159,7 @@ fn read_call(m: *mut Macros, origin: Origin, of: u64, line: u32, c: *mut Call) -
         }
         if t.kind == b')' && depth == 0 {
             (*c).ends.push((*c).tokens.len())
+            (*c).last = t.line
             return true
         }
         if t.kind == b',' && depth == 0 { (*c).ends.push((*c).tokens.len()) }
@@ -171,16 +173,36 @@ fn read_call(m: *mut Macros, origin: Origin, of: u64, line: u32, c: *mut Call) -
     return false
 }
 
-// tokens [from, end) of a list with every macro replaced
-fn expand_list(m: *mut Macros, list: *mut Vec[scan.Token], from: usize, end: usize, out: *mut Vec[scan.Token]) {
+fn put_list(m: *mut Macros, list: *mut Vec[scan.Token], from: usize, end: usize) {
     put_back(m, scan.Token { kind: WALL, value: 0, line: 0, flags: 0 })
     var i: usize = end
     while i > from {
         i = i - 1
         put_back(m, (*list)[i])
     }
+}
+
+// tokens [from, end) of a list with every macro replaced
+fn expand_list(m: *mut Macros, list: *mut Vec[scan.Token], from: usize, end: usize, out: *mut Vec[scan.Token]) {
+    put_list(m, list, from, end)
     var t: scan.Token = scan.end_token(0)
     while pop(m, &t) && t.kind != WALL && !(*(*m).log).failed { if !replace(m, &t, nothing, 0) { (*out).push(t) } }
+}
+
+// the same for a condition, where the name behind "defined" stands for itself
+fn expand_condition(m: *mut Macros, list: *mut Vec[scan.Token], from: usize, end: usize, out: *mut Vec[scan.Token]) {
+    put_list(m, list, from, end)
+    var asks: bool = false
+    var t: scan.Token = scan.end_token(0)
+    while pop(m, &t) && t.kind != WALL && !(*(*m).log).failed {
+        if !asks && t.kind == words.NAME && names.is((*m).names, t.value, "defined") {
+            asks = true
+            (*out).push(t)
+        } else if asks {
+            asks = t.kind == b'('
+            (*out).push(t)
+        } else if !replace(m, &t, nothing, 0) { (*out).push(t) }
+    }
 }
 
 fn nothing(of: u64) -> scan.Token { return scan.end_token(0) }
@@ -234,15 +256,15 @@ fn call(m: *mut Macros, which: usize, t: *mut scan.Token, origin: Origin, of: u6
         put_back(m, after)
         return false
     }
-    var c: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new() }
-    var done: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new() }
+    var c: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new(), last: 0 }
+    var done: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new(), last: 0 }
     if read_call(m, origin, of, (*t).line, &c) {
         let n: u32 = (*m).list[which].nparams
         let none: bool = n == 0 && c.ends.len() == 1 && c.tokens.len() == 0
         if !none && c.ends.len() != n as usize { log.fail_at((*m).log, (*t).line, (*t).value, (*m).names, "wrong number of arguments of a macro") }
         else {
             expand_call(m, &c, &done)
-            put_body(m, which, (*t).line, &done)
+            put_body(m, which, c.last, &done)
         }
     }
     vec_free[scan.Token](&c.tokens)
@@ -263,12 +285,12 @@ fn replace(m: *mut Macros, t: *mut scan.Token, origin: Origin, of: u64) -> bool 
     }
     if x.kind == LINE_MACRO || x.kind == FILE_MACRO {
         (*t).kind = words.INT
-        (*t).value = 0
+        (*t).value = (*m).file
         if x.kind == LINE_MACRO { (*t).value = (*t).line }
         return false
     }
     if x.kind == FUNCTION { return call(m, which, t, origin, of) }
-    var none: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new() }
+    var none: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new(), last: 0 }
     put_body(m, which, (*t).line, &none)
     return true
 }

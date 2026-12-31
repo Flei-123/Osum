@@ -50,31 +50,42 @@ fn read_line(p: *mut Pre) {
 
 // ---- conditions
 
-fn is_true(p: *mut Pre) -> bool {
-    var plain: Vec[scan.Token] = Vec[scan.Token].new()
-    var i: usize = 1
-    while (*p).line[i].kind != words.END {
-        var t: scan.Token = (*p).line[i]
+// Copies a list with a number in place of every "defined NAME".
+fn answer_defined(p: *mut Pre, from: *mut Vec[scan.Token], to: *mut Vec[scan.Token]) {
+    var i: usize = 0
+    while (*from)[i].kind != words.END && !(*(*p).log).failed {
+        var t: scan.Token = (*from)[i]
         i = i + 1
         if is(p, &t, "defined") {
-            let brackets: bool = (*p).line[i].kind == b'('
-            i = i + brackets as usize
-            if (*p).line[i].kind != words.NAME { fail(p, "'defined' without a name") }
-            else {
-                t.kind = words.INT
-                t.value = macros.is_macro(&(*p).m, (*p).line[i].value) as u32
-                i = i + 1
-                if brackets && (*p).line[i].kind != b')' { fail(p, "')' is missing") } else { i = i + brackets as usize }
+            let brackets: usize = ((*from)[i].kind == b'(') as usize
+            i = i + brackets
+            if (*from)[i].kind != words.NAME {
+                fail(p, "'defined' without a name")
+                return
             }
-            if (*(*p).log).failed { break }
+            t.kind = words.INT
+            t.value = macros.is_macro(&(*p).m, (*from)[i].value) as u32
+            i = i + 1
+            if brackets != 0 && (*from)[i].kind != b')' {
+                fail(p, "')' is missing")
+                return
+            }
+            i = i + brackets
         }
-        plain.push(t)
+        (*to).push(t)
     }
+}
+
+fn is_true(p: *mut Pre) -> bool {
+    var open: Vec[scan.Token] = Vec[scan.Token].new()
     var list: Vec[scan.Token] = Vec[scan.Token].new()
-    macros.expand_list(&(*p).m, &plain, 0, plain.len(), &list)
-    list.push(scan.end_token((*p).line[0].line))
+    let end: scan.Token = scan.end_token((*p).line[0].line)
+    macros.expand_condition(&(*p).m, &(*p).line, 1, (*p).line.len() - 1, &open)
+    open.push(end)
+    answer_defined(p, &open, &list)
+    list.push(end)
     let yes: bool = condition.value(&list, (*p).log)
-    vec_free[scan.Token](&plain)
+    vec_free[scan.Token](&open)
     vec_free[scan.Token](&list)
     return yes
 }
@@ -117,17 +128,7 @@ fn close(p: *mut Pre) {
 
 // ---- the other directives
 
-fn is_reserved(p: *mut Pre, name: u32) -> bool { return names.starts_with((*p).names, name, "GL_") || is_double(p, name) || names.is((*p).names, name, "defined") }
-
-fn is_double(p: *mut Pre, name: u32) -> bool {
-    let at: u64 = names.text_at((*p).names, name)
-    var i: usize = 1
-    while i < names.text_length((*p).names, name) {
-        if rt.ld8(at, i) == b'_' && rt.ld8(at, i - 1) == b'_' { return true }
-        i = i + 1
-    }
-    return false
-}
+fn is_reserved(p: *mut Pre, name: u32) -> bool { return names.starts_with((*p).names, name, "GL_") }
 
 fn define(p: *mut Pre) {
     if (*p).line[1].kind != words.NAME { fail(p, "#define needs a name") }
@@ -156,7 +157,7 @@ fn all_extensions(p: *mut Pre) {
 }
 
 fn extension(p: *mut Pre) {
-    if (*p).tokens && (*p).r.version >= 300 { fail(p, "#extension must come before the program") }
+    if (*p).tokens { fail(p, "#extension must come before the program") }
     if (*p).line[1].kind != words.NAME || (*p).line[2].kind != b':' || (*p).line[3].kind != words.NAME || (*p).line[4].kind != words.END {
         fail(p, "#extension needs a name and a behaviour")
         return
@@ -179,7 +180,7 @@ fn set_line(p: *mut Pre) {
     macros.expand_list(&(*p).m, &(*p).line, 1, (*p).line.len() - 1, &list)
     let ok: bool = (list.len() == 1 || (list.len() == 2 && list[1].kind == words.INT)) && list[0].kind == words.INT
     if ok { (*p).shift = list[0].value -% (*p).source[(*p).at - 1].line -% 1 } else { fail(p, "#line needs a number") }
-    if ok && (*p).r.version < 300 { (*p).shift = (*p).shift +% 1 }
+    if ok && list.len() == 2 { (*p).m.file = list[1].value }
     vec_free[scan.Token](&list)
 }
 
