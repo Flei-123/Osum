@@ -37,6 +37,7 @@ const SLOT_FRONT_FACING: u32 = 154
 const SLOT_SAMPLE_ID: u32 = 155
 const SLOT_FRAG_DEPTH: u32 = 156
 const SLOT_SAMPLE_BIT: u32 = 158
+const SLOT_HELPER: u32 = 159
 const SLOT_SAMPLE_PLACE: u32 = 178
 const SLOT_SECOND_COLOR: u32 = 32
 const SLOTS: usize = 256
@@ -392,12 +393,15 @@ fn count(p: *mut prog.Prog) {
     prog.stpix(p, at, prog.bin(p, op.OP_IADD, prog.ldpix(p, op.T_I, at), prog.iconst(p, 1)))
 }
 
-fn store(k: *mut Link, t: *mut Tested) {
-    let p: *mut prog.Prog = (*k).p
+fn store_tested(k: *mut Link, t: *mut Tested) {
     let s: *mut state.Pixel = (*k).s
-    if (*s).counts { count(p) }
-    if (*s).stencil { prog.stpix(p, stencil_at(k), (*t).stencil) }
+    if (*s).counts { count((*k).p) }
+    if (*s).stencil { prog.stpix((*k).p, stencil_at(k), (*t).stencil) }
     if (*s).depth && (*s).depth_write { store_depth(k, (*t).depth) }
+}
+
+fn store_colors(k: *mut Link) {
+    let s: *mut state.Pixel = (*k).s
     var target: u32 = 0
     while target < state.MAX_OUTPUTS as u32 {
         if (*s).output[target as usize].format != state.NO_FORMAT { store_color(k, target) }
@@ -481,8 +485,9 @@ fn late_tests(k: *mut Link, cover: u32, own_depth: bool) -> Tested {
 // Every sample has its own coverage, tests and pixels. The shader in between runs once, when any of them needs it.
 fn assemble(k: *mut Link) -> bool {
     let p: *mut prog.Prog = (*k).p
-    let own_depth: bool = uses((*k).src, op.OP_STOUT, SLOT_FRAG_DEPTH)
-    let late: bool = own_depth || (*(*k).s).alpha_covers
+    let early: bool = (*(*k).src).early_tests
+    let own_depth: bool = !early && uses((*k).src, op.OP_STOUT, SLOT_FRAG_DEPTH)
+    let late: bool = own_depth || (!early && ((*(*k).s).alpha_covers || prog.writes_buffers((*k).src)))
     let samples: u32 = (*(*k).s).samples
     var t: [Tested; 4] = [Tested { live: 0, depth: 0, stencil: 0 }; 4]
     var running: u32 = op.NONE
@@ -490,11 +495,17 @@ fn assemble(k: *mut Link) -> bool {
         let i: usize = (*k).sample as usize
         t[i].live = covered(k)
         if !late { t[i] = run_tests(k, t[i].live, depth_at_sample(k), (*(*k).s).depth_clamp) }
+        if early {
+            prog.begin_if(p, t[i].live)
+            store_tested(k, &t[i])
+            prog.ctl(p, op.OP_ENDIF)
+        }
         if running == op.NONE { running = t[i].live } else { running = prog.bin(p, op.OP_BOR, running, t[i].live) }
         (*k).sample = (*k).sample + 1
     }
     let all: bool = (*k).made_for != ANYTHING && (late || (!(*(*k).s).depth && !(*(*k).s).stencil))
     let quads: bool = !all && needs_quads((*k).src, (*k).units)
+    (*k).value[SLOT_HELPER as usize] = prog.un(p, op.OP_B2I, prog.un(p, op.OP_BNOT, running))
     if quads { running = whole_quads(p, running) }
     if !all { prog.begin_if(p, running) }
     if !body(k) { return false }
@@ -504,7 +515,8 @@ fn assemble(k: *mut Link) -> bool {
         if late { t[i] = late_tests(k, t[i].live, own_depth) }
         let guarded: bool = quads || late || (samples > 1 && !all)
         if guarded { prog.begin_if(p, t[i].live) }
-        store(k, &t[i])
+        if !early { store_tested(k, &t[i]) }
+        store_colors(k)
         if guarded { prog.ctl(p, op.OP_ENDIF) }
         (*k).sample = (*k).sample + 1
     }

@@ -1,45 +1,77 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/glsl/packing.fi -- where the members of a uniform block lie: the rules std140, which every block follows here.
+// lib/glsl/packing.fi -- where the members of a block lie: the rules std140 and std430.
 import glsl.types
 
-export { alignment, size, stride, member_offset, matrix_stride, round_up }
+export { ROWS, TIGHT, alignment, size, stride, member_offset, matrix_stride, round_up, inside }
+
+// rules, a sum of
+const ROWS: u32 = 1 // matrices lie row by row
+const TIGHT: u32 = 2 // std430: arrays, matrices and structures do not begin at whole lines
 
 const LINE: u32 = 16
 
 fn round_up(x: u32, to: u32) -> u32 { return (x + to - 1) / to * to }
 
-fn matrix_stride() -> u32 { return LINE }
+// the rules for a member
+fn inside(rules: u32, m: types.Member) -> u32 { return rules | m.row_major as u32 }
 
-fn alignment(t: *mut types.Types, ty: u32) -> u32 {
-    if !types.is_scalar(ty) && !types.is_vector(ty) { return LINE }
-    match types.rows(ty) {
-        1 => { return 4 }
-        2 => { return 8 }
-        _ => { return LINE }
+fn at_least(a: u32, b: u32) -> u32 { if a > b { return a } return b }
+
+fn line(x: u32, rules: u32) -> u32 { if rules & TIGHT != 0 { return x } return LINE }
+
+fn of_vector(n: u32) -> u32 {
+    if n > 2 { return LINE }
+    return n * 4
+}
+
+// from one column to the next, or from row to row
+fn matrix_stride(ty: u32, rules: u32) -> u32 {
+    if rules & ROWS != 0 { return line(of_vector(types.columns(ty)), rules) }
+    return line(of_vector(types.rows(ty)), rules)
+}
+
+fn of_struct(t: *mut types.Types, ty: u32, rules: u32) -> u32 {
+    var most: u32 = 4
+    var i: u32 = 0
+    while i < types.struct_of(t, ty).count {
+        let m: types.Member = types.member_at(t, ty, i)
+        if types.has_plain(t, m.ty) { most = at_least(most, alignment(t, m.ty, inside(rules, m))) }
+        i = i + 1
     }
+    return line(most, rules)
+}
+
+fn alignment(t: *mut types.Types, ty: u32, rules: u32) -> u32 {
+    if types.is_array(ty) { return line(alignment(t, types.element(t, ty), rules), rules) }
+    if types.is_struct(ty) { return of_struct(t, ty, rules) }
+    if types.is_matrix(ty) { return matrix_stride(ty, rules) }
+    if types.is_counter(ty) { return 4 }
+    return of_vector(types.rows(ty))
 }
 
 // from one element of an array to the next
-fn stride(t: *mut types.Types, of: u32, row_major: bool) -> u32 { return round_up(size(t, of, row_major), LINE) }
+fn stride(t: *mut types.Types, of: u32, rules: u32) -> u32 { return round_up(size(t, of, rules), line(alignment(t, of, rules), rules)) }
 
-fn size(t: *mut types.Types, ty: u32, row_major: bool) -> u32 {
-    if types.is_array(ty) { return types.length(t, ty) * stride(t, types.element(t, ty), row_major) }
-    if types.is_struct(ty) { return round_up(member_offset(t, ty, types.struct_of(t, ty).count, row_major), LINE) }
+// An array of unknown length counts as empty.
+fn size(t: *mut types.Types, ty: u32, rules: u32) -> u32 {
+    if types.is_array(ty) { return types.length(t, ty) * stride(t, types.element(t, ty), rules) }
+    if types.is_struct(ty) { return round_up(member_offset(t, ty, types.struct_of(t, ty).count, rules), of_struct(t, ty, rules)) }
+    if types.is_counter(ty) { return 4 }
     if !types.is_matrix(ty) { return types.rows(ty) * 4 }
-    if row_major { return types.rows(ty) * LINE }
-    return types.columns(ty) * LINE
+    if rules & ROWS != 0 { return types.rows(ty) * matrix_stride(ty, rules) }
+    return types.columns(ty) * matrix_stride(ty, rules)
 }
 
 // Samplers take no room. n = number of members: the end of the last one
-fn member_offset(t: *mut types.Types, ty: u32, n: u32, row_major: bool) -> u32 {
+fn member_offset(t: *mut types.Types, ty: u32, n: u32, rules: u32) -> u32 {
     var at: u32 = 0
     var i: u32 = 0
     while i < types.struct_of(t, ty).count {
         let m: types.Member = types.member_at(t, ty, i)
         if types.has_plain(t, m.ty) {
-            if i <= n { at = round_up(at, alignment(t, m.ty)) }
+            if i <= n { at = round_up(at, alignment(t, m.ty, inside(rules, m))) }
             if i >= n { return at }
-            at = at + size(t, m.ty, row_major || m.row_major)
+            at = at + size(t, m.ty, inside(rules, m))
         }
         i = i + 1
     }

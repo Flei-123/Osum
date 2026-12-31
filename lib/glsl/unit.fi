@@ -11,13 +11,14 @@ import glsl.types
 import glsl.words
 
 export {
-    Unit, unit_new, unit_free, new_symbol, port_new, port, Symbol, Function, Param, Port, Exits, VERTEX, FRAGMENT, V_LOCAL, V_CONST, V_TYPE, V_FUNCTION, V_UNIFORM, V_BLOCK, V_MEMBER, V_INPUT, V_OUTPUT, V_BLOCK_NAME, P_INPUT, P_OUTPUT, P_UNIFORM,
-    P_SAMPLER, P_BLOCK, READ_ONLY, FLAT, CENTROID, INVARIANT, BUILT_IN, WRITTEN, ROWS, FIXED, NO_LOCATION, STD140, SHARED, PACKED, LOW, MEDIUM, HIGH, kind, ahead, next, accept, expect, failed, fail, fail_at, line, name, token, before, effect, is_named, open_scope, close_scope, declare,
-    find, symbol, is_new, D_IN, D_OUT, D_INOUT,
+    Unit, unit_new, unit_free, new_symbol, port_new, port, Symbol, Function, Param, Port, Exits, BlockRules, VERTEX, FRAGMENT, COMPUTE, V_LOCAL, V_CONST, V_TYPE, V_FUNCTION, V_UNIFORM, V_BLOCK, V_MEMBER, V_INPUT, V_OUTPUT, V_BLOCK_NAME, P_INPUT, P_OUTPUT, P_UNIFORM,
+    P_SAMPLER, P_BLOCK, P_STORAGE, P_COUNTERS, READ_ONLY, FLAT, CENTROID, INVARIANT, BUILT_IN, WRITTEN, ROWS, FIXED, NO_LOCATION, STD140, STD430, SHARED, PACKED, LOW, MEDIUM, HIGH, kind, ahead, next, accept, expect, failed, fail, fail_at, line, name, token, before, effect, is_named, open_scope, close_scope, declare,
+    find, symbol, is_new, D_IN, D_OUT, D_INOUT, needs, ASKS_FOR_SIZE, INDEXES_TEXTURES, INDEXES_IMAGES, IMAGE_FORMATS, READS_ANY_FORMAT, WRITES_ANY_FORMAT, MOVES_GATHERING,
 }
 
 const VERTEX: u32 = 0
 const FRAGMENT: u32 = 4
+const COMPUTE: u32 = 5
 
 // what a name means
 const V_LOCAL: u32 = 1
@@ -36,6 +37,8 @@ const P_OUTPUT: u32 = 2
 const P_UNIFORM: u32 = 3
 const P_SAMPLER: u32 = 4
 const P_BLOCK: u32 = 5
+const P_STORAGE: u32 = 6 // a block in a buffer that shaders write to
+const P_COUNTERS: u32 = 7 // the buffer of all counters with the same binding
 
 const READ_ONLY: u32 = 1
 const FLAT: u32 = 2
@@ -52,6 +55,7 @@ const NO_LOCATION: u32 = 0xFFFFFFFF
 const SHARED: u32 = 1
 const PACKED: u32 = 2
 const STD140: u32 = 3
+const STD430: u32 = 4
 
 const LOW: u32 = 1
 const MEDIUM: u32 = 2
@@ -60,6 +64,15 @@ const HIGH: u32 = 3
 const D_IN: u32 = 0
 const D_OUT: u32 = 1
 const D_INOUT: u32 = 2
+
+// What not every device can do has to be said at the start of the module; assemble.fi knows what each one is called there.
+const ASKS_FOR_SIZE: u32 = 1
+const INDEXES_TEXTURES: u32 = 2 // at run time
+const INDEXES_IMAGES: u32 = 4
+const IMAGE_FORMATS: u32 = 0x10000 // two extensions instead of a capability
+const READS_ANY_FORMAT: u32 = 8 // the format comes from the view that is bound
+const WRITES_ANY_FORMAT: u32 = 16
+const MOVES_GATHERING: u32 = 32 // by an offset
 
 struct Symbol {
     name: u32,
@@ -71,13 +84,14 @@ struct Symbol {
     class: u32, // where the variable lies
     known: u32, // V_CONST: place of its value + 1
     port: u32, // place in the list + 1
+    access: u32, // of a buffer or an image, see types.Member
     member: u32, // of its block; BUILT_IN: which one
     leaves: u32, // V_UNIFORM: id of the variable with its first sampler, the others follow
     hidden: u32, // the symbol of the same name outside + 1
     open: bool, // its scope has not ended
 }
 
-struct Param { ty: u32, direction: u32, precision: u32, read_only: bool }
+struct Param { ty: u32, direction: u32, precision: u32, read_only: bool, access: u32 }
 
 struct Function { name: u32, result: u32, precision: u32, first: u32, count: u32, id: u32, defined: bool, called: bool, line: u32 }
 
@@ -89,16 +103,22 @@ struct Port {
     precision: u32,
     flags: u32,
     id: u32, // 0 = declared, but not used
-    location: u32, // as the shader says it
-    offset: u32, // P_UNIFORM: in the block
-    owner: u32, // P_SAMPLER: the P_UNIFORM it belongs to
+    location: u32, // P_INPUT, P_OUTPUT: where the program puts it
+    said_location: u32, // as the shader says it, else NO_LOCATION
+    offset: u32, // P_UNIFORM: in the block or, for a counter, in its buffer; P_COUNTERS: where the next one goes
+    owner: u32, // P_SAMPLER: the P_UNIFORM it belongs to; P_UNIFORM of a counter: the buffer
     leaf: u32, // and which of its samplers
     count: u32, // elements; P_BLOCK: of the array of blocks, 0 = it is none
     instance: u32, // P_BLOCK: name of the instance, 0 = none
-    packing: u32, // P_BLOCK: the layout the shader asks for; all are std140
+    packing: u32, // P_BLOCK, P_STORAGE: the layout the shader asks for; all but std430 are std140
+    binding: u32, // as the shader says it, else NO_LOCATION
+    format: u32, // P_SAMPLER of images: the word in the layout, 0 = none
+    access: u32, // P_STORAGE, P_SAMPLER of images: see types.Member
 }
 
-struct Precisions { of: [u32; 8] }
+struct Precisions { of: [u32; 8], samplers: usize }
+
+struct BlockRules { by_rows: bool, packing: u32 }
 
 // where break and continue lead
 struct Exits { on_break: u32, on_continue: u32 }
@@ -123,17 +143,19 @@ struct Unit {
     calls: Vec[u32], // pairs of functions: who, whom
     ports: Vec[Port],
     precision: [u32; 8], // in force, by base of the type
+    sampler_precisions: Vec[u32], // the same for types of samplers: type, precision; the last one counts
     outer: Vec[Precisions], // those outside of the scopes around here
     said: u32, // precision in front of the declaration at hand
-    block_rows: bool, // layout(row_major) for all blocks
-    block_packing: u32,
+    blocks: [BlockRules; 2], // what layout(...) uniform and layout(...) buffer say about those that follow
     default_type: u32, // ids of the block with the uniforms outside of blocks
     default_block: u32,
     default_bytes: u32,
     default_members: Vec[u32], // pairs of type and place
     interface: Vec[u32], // ids of inputs and outputs
-    queries: bool, // asks for the size of a texture
-    sampler_arrays: bool, // indexes samplers at run time
+    local_size: [u32; 3], // of a compute shader
+    has_local_size: bool,
+    early_tests: bool, // depth and stencil are tested before the pixel shader
+    needed: u32, // one bit each, see needs()
     sets_depth: bool,
     entry: u32,
     captured_at: u32, // location where gl_Position goes a second time as the shader wrote it, for transform feedback
@@ -157,8 +179,8 @@ struct Unit {
 fn unit_new(stage: u32) -> Unit {
     return Unit {
         stage: stage, version: 100, extensions: 0, names: names.names_new(), log: log.log_new(), tokens: Vec[scan.Token].new(), at: 0, types: types.types_new(), m: module.module_new(), pool: Vec[u32].new(),
-        symbols: Vec[Symbol].new(), top: Vec[u32].new(), scopes: Vec[u32].new(), joined: 0, functions: Vec[Function].new(), params: Vec[Param].new(), calls: Vec[u32].new(), ports: Vec[Port].new(), precision: [0; 8], outer: Vec[Precisions].new(), said: 0,
-        block_rows: false, block_packing: SHARED, default_type: 0, default_block: 0, default_bytes: 0, default_members: Vec[u32].new(), interface: Vec[u32].new(), queries: false, sampler_arrays: false, sets_depth: false, entry: 0, captured_at: NO_LOCATION, captured: 0, position: 0, position_invariant: false, all_invariant: false, point: 0, pixel: 0, builtins: Vec[u32].new(), initial: Vec[u32].new(), initial_locals: Vec[u32].new(), effects: 0, function: 0, returned: false, exits: Exits { on_break: 0, on_continue: 0 }, in_switch: false,
+        symbols: Vec[Symbol].new(), top: Vec[u32].new(), scopes: Vec[u32].new(), joined: 0, functions: Vec[Function].new(), params: Vec[Param].new(), calls: Vec[u32].new(), ports: Vec[Port].new(), precision: [0; 8], sampler_precisions: Vec[u32].new(), outer: Vec[Precisions].new(), said: 0,
+        blocks: [BlockRules { by_rows: false, packing: SHARED }; 2], default_type: 0, default_block: 0, default_bytes: 0, default_members: Vec[u32].new(), interface: Vec[u32].new(), local_size: [1; 3], has_local_size: false, early_tests: false, needed: 0, sets_depth: false, entry: 0, captured_at: NO_LOCATION, captured: 0, position: 0, position_invariant: false, all_invariant: false, point: 0, pixel: 0, builtins: Vec[u32].new(), initial: Vec[u32].new(), initial_locals: Vec[u32].new(), effects: 0, function: 0, returned: false, exits: Exits { on_break: 0, on_continue: 0 }, in_switch: false,
     }
 }
 
@@ -173,6 +195,7 @@ fn unit_free(u: *mut Unit) {
     vec_free[u32](&(*u).top)
     vec_free[u32](&(*u).scopes)
     vec_free[Precisions](&(*u).outer)
+    vec_free[u32](&(*u).sampler_precisions)
     vec_free[Function](&(*u).functions)
     vec_free[Param](&(*u).params)
     vec_free[u32](&(*u).calls)
@@ -205,6 +228,8 @@ fn before(u: *mut Unit) -> u32 {
     if (*u).at == 0 { return words.END }
     return (*u).tokens[(*u).at - 1].kind
 }
+
+fn needs(u: *mut Unit, what: u32) { (*u).needed = (*u).needed | what }
 
 fn effect(u: *mut Unit) { (*u).effects = (*u).effects + 1 }
 
@@ -240,7 +265,7 @@ fn fail_at(u: *mut Unit, n: u32, what: str) { log.fail_at(&(*u).log, line(u), n,
 
 fn open_scope(u: *mut Unit) {
     (*u).scopes.push((*u).symbols.len() as u32)
-    (*u).outer.push(Precisions { of: (*u).precision })
+    (*u).outer.push(Precisions { of: (*u).precision, samplers: (*u).sampler_precisions.len() })
 }
 
 // Symbols stay in the list, because places and ports go on using their numbers. They only lose their name.
@@ -256,6 +281,7 @@ fn close_scope(u: *mut Unit) {
         }
     }
     (*u).precision = (*u).outer[last].of
+    vec_shorten[u32](&(*u).sampler_precisions, (*u).outer[last].samplers)
     vec_shorten[u32](&(*u).scopes, last)
     vec_shorten[Precisions](&(*u).outer, last)
 }
@@ -278,11 +304,11 @@ fn is_new(u: *mut Unit, n: u32) -> bool {
 }
 
 fn new_symbol(name: u32, k: u32, ty: u32) -> Symbol {
-    return Symbol { name: name, kind: k, ty: ty, precision: 0, flags: 0, id: 0, class: 0, known: 0, port: 0, member: 0, leaves: 0, hidden: 0, open: true }
+    return Symbol { name: name, kind: k, ty: ty, precision: 0, flags: 0, id: 0, class: 0, known: 0, port: 0, access: 0, member: 0, leaves: 0, hidden: 0, open: true }
 }
 
 fn port_new(k: u32, name: u32, ty: u32) -> Port {
-    return Port { kind: k, name: name, ty: ty, precision: 0, flags: 0, id: 0, location: NO_LOCATION, offset: 0, owner: 0, leaf: 0, count: 0, instance: 0, packing: 0 }
+    return Port { kind: k, name: name, ty: ty, precision: 0, flags: 0, id: 0, location: NO_LOCATION, said_location: NO_LOCATION, offset: 0, owner: 0, leaf: 0, count: 0, instance: 0, packing: 0, binding: NO_LOCATION, format: 0, access: 0 }
 }
 
 // k: as symbols keep it

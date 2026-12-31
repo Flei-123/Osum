@@ -11,9 +11,12 @@ import gles.feedback
 import gles.formats
 import gles.framebuffer
 import gles.gl
+import gles.imageunit
+import gles.limits
 import gles.object
 import gles.picture
 import gles.program
+import gles.programpipeline
 import gles.query
 import gles.shader
 import gles.state
@@ -21,6 +24,7 @@ import gles.stream
 import gles.sync
 import gles.table
 import gles.target
+import gles.targets
 import gles.teximage
 import gles.texparam
 import gles.texture
@@ -76,11 +80,26 @@ fn drop_share(c: *mut context.Context) {
 
 // ---- textures every context has
 
+// black, whatever the memory holds
+fn blank_samples(t: *mut object.Texture) {
+    let number: u32 = formats.sized(gl.RGBA8, gl.UNSIGNED_BYTE)
+    let home: *mut object.Picture = picture.picture_new((*formats.at(number)).stored, 1, 1, 1, 1, false, limits.SAMPLES)
+    if home as u64 == 0 { return }
+    teximage.give_levels(t, home, number, 1)
+    picture.let_go(home)
+    (*t).fixed_levels = 1
+    (*t).swizzle = [gl.ZERO, gl.ZERO, gl.ZERO, gl.ONE]
+}
+
 // one black texel on every side, for shaders whose own texture is not complete
 fn blank_new(c: *mut context.Context, k: usize) -> *mut object.Texture {
     let t: *mut object.Texture = texture.texture_new(0, texture.kind_at(k))
     if t as u64 == 0 { return t }
     (*t).look = object.look_new(gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE, gl.LEQUAL)
+    if (*t).kind == gl.TEXTURE_2D_MULTISAMPLE {
+        blank_samples(t)
+        return t
+    }
     let texel: stream.Place = stream.take(&(*c).stream, 64, 64)
     if texel.at == 0 { return t }
     rt.st32(texel.at, 0, 0xFF000000)
@@ -134,6 +153,7 @@ fn context_new(version: u32, other: *mut context.Context) -> *mut context.Contex
     (*c).framebuffers = table.table_new()
     (*c).queries = table.table_new()
     (*c).feedbacks = table.table_new()
+    (*c).pipelines = table.table_new()
     (*c).plain_array = vertexarray.array_new(0)
     (*c).window = framebuffer.framebuffer_new(0)
     (*c).plain_feedback = object.feedback_new()
@@ -163,15 +183,19 @@ fn unbind_all(c: *mut context.Context) {
         texparam.let_go_sampler((*c).unit[k].sampler)
         k = k + 1
     }
-    let buffers: [*mut object.Buffer; 7] = [(*c).array_buffer, (*c).copy_read, (*c).copy_write, (*c).pack_buffer, (*c).unpack_buffer, (*c).uniform_buffer, (*c).capture_buffer]
     k = 0
-    while k < 7 {
-        buffer.let_go(buffers[k])
+    while k < context.IMAGE_UNITS {
+        imageunit.let_go(&(*c).image[k])
         k = k + 1
     }
     k = 0
-    while k < context.SPANS {
-        buffer.let_go((*c).uniform_span[k].buffer)
+    while k < targets.COUNT {
+        buffer.let_go((*c).buffer[k])
+        k = k + 1
+    }
+    k = 0
+    while k < context.SPANS * targets.SPAN_LISTS {
+        buffer.let_go((*c).span[k].buffer)
         k = k + 1
     }
 }
@@ -185,6 +209,7 @@ fn context_free(c: *mut context.Context) {
     each(&(*c).framebuffers, drop_framebuffer)
     each(&(*c).queries, drop_query)
     each(&(*c).feedbacks, drop_feedback)
+    programpipeline.drop_all(c)
     vertexarray.let_go((*c).plain_array)
     framebuffer.let_go((*c).window)
     feedback.let_go((*c).plain_feedback)

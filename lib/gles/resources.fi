@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/resources.fi -- glGetProgramInterface* and glGetProgramResource*: everything a program told while it was linked, under one roof.
+import std.rt
+import std.vec
+import gles.context
+import gles.gl
+import gles.names
+import gles.object
+import gles.program
+
+export { of_uniform, members, get_program_interfaceiv, get_program_resource_index, get_program_resource_name, get_program_resourceiv, get_program_resource_location }
+
+const NOT_FOUND: u32 = 0xFFFFFFFF
+
+// kinds of interfaces, by the list behind them
+const UNIFORMS: u32 = 1 // of object.Uniform
+const BLOCKS: u32 = 2 // of object.Block
+const ENDS: u32 = 4 // of object.Input
+
+struct Interface { name: u32, kind: u32, place: usize } // place: of blocks, their kind
+
+static LIST: [Interface; 8] = [
+    Interface { name: gl.UNIFORM, kind: UNIFORMS, place: 0 },
+    Interface { name: gl.BUFFER_VARIABLE, kind: UNIFORMS, place: 1 },
+    Interface { name: gl.UNIFORM_BLOCK, kind: BLOCKS, place: object.IN_UNIFORMS },
+    Interface { name: gl.SHADER_STORAGE_BLOCK, kind: BLOCKS, place: object.IN_STORAGE },
+    Interface { name: gl.ATOMIC_COUNTER_BUFFER, kind: BLOCKS, place: object.IN_COUNTERS },
+    Interface { name: gl.PROGRAM_INPUT, kind: ENDS, place: 0 },
+    Interface { name: gl.PROGRAM_OUTPUT, kind: ENDS, place: 1 },
+    Interface { name: gl.TRANSFORM_FEEDBACK_VARYING, kind: ENDS, place: 2 },
+]
+const COUNT: usize = 8
+
+// 0 = the call has failed
+fn interface_of(c: *mut context.Context, name: u32) -> *mut Interface {
+    var k: usize = 0
+    while k < COUNT {
+        if LIST[k].name == name { return &LIST[k] }
+        k = k + 1
+    }
+    context.fail(c, gl.INVALID_ENUM)
+    return 0 as *mut Interface
+}
+
+fn uniforms_of(p: *mut object.Program, i: *mut Interface) -> *mut Vec[object.Uniform] { if (*i).place == 0 { return &(*p).uniforms } return &(*p).variables }
+
+fn ends_of(p: *mut object.Program, i: *mut Interface) -> *mut Vec[object.Input] {
+    if (*i).place == 0 { return &(*p).inputs }
+    if (*i).place == 1 { return &(*p).colors }
+    return &(*p).capture
+}
+
+fn count(p: *mut object.Program, i: *mut Interface) -> usize {
+    if (*i).kind == UNIFORMS { return (*uniforms_of(p, i)).len() }
+    if (*i).kind == BLOCKS { return (*p).blocks[(*i).place].len() }
+    return (*ends_of(p, i)).len()
+}
+
+// ---- names
+
+struct Text { at: u32, length: u32, is_open: bool } // is_open: "[0]" belongs behind it
+
+const ELEMENT: str = "[0]"
+
+fn text_of(p: *mut object.Program, i: *mut Interface, k: usize) -> Text {
+    if (*i).kind == UNIFORMS { return Text { at: (*uniforms_of(p, i))[k].name, length: (*uniforms_of(p, i))[k].length, is_open: false } }
+    if (*i).kind == BLOCKS { return Text { at: (*p).blocks[(*i).place][k].name, length: (*p).blocks[(*i).place][k].length, is_open: false } }
+    return Text { at: (*ends_of(p, i))[k].name, length: (*ends_of(p, i))[k].length, is_open: (*ends_of(p, i))[k].is_array }
+}
+
+fn whole_length(t: Text) -> u32 { return t.length + t.is_open as u32 * ELEMENT.n as u32 }
+
+fn ends_with_element(p: *mut object.Program, t: Text) -> bool { return t.length > 3 && names.same(&(*p).names, t.at + t.length - 3, 3, ELEMENT.p as u64, 3) }
+
+// does the text name the resource: as it is, or an array without "[0]"
+fn is_named(p: *mut object.Program, t: Text, text: u64, n: u32) -> bool {
+    if names.same(&(*p).names, t.at, t.length, text, n) { return true }
+    if t.is_open { return n == t.length + 3 && names.same(&(*p).names, t.at, t.length, text, t.length) && rt.mem_eq(text + t.length as u64, ELEMENT.p as u64, 3) }
+    return ends_with_element(p, t) && names.same(&(*p).names, t.at, t.length - 3, text, n)
+}
+
+// ---- how many
+
+fn longest(p: *mut object.Program, i: *mut Interface) -> u32 {
+    var most: u32 = 0
+    var k: usize = 0
+    while k < count(p, i) {
+        let n: u32 = whole_length(text_of(p, i, k)) + 1
+        if n > most { most = n }
+        k = k + 1
+    }
+    return most
+}
+
+// Members of a block; out: 0, or where their numbers go, as many as there is room for.
+fn members(p: *mut object.Program, kind: usize, index: usize, out: u64, room: usize) -> u32 {
+    var list: *mut Vec[object.Uniform] = &(*p).uniforms
+    if kind == object.IN_STORAGE { list = &(*p).variables }
+    let first: i32 = (*p).blocks[kind][index].first as i32
+    var n: usize = 0
+    var k: usize = 0
+    while k < (*list).len() {
+        let u: *mut object.Uniform = vec_elem_ptr[object.Uniform](list, k)
+        let is_member: bool = kind == object.IN_COUNTERS && (*u).counters == index as i32 || kind != object.IN_COUNTERS && (*u).block == first
+        if is_member && out != 0 && n < room { rt.st32(out, n, k as u32) }
+        n = n + is_member as usize
+        k = k + 1
+    }
+    return n as u32
+}
+
+fn most_members(p: *mut object.Program, i: *mut Interface) -> u32 {
+    var most: u32 = 0
+    var k: usize = 0
+    while k < count(p, i) {
+        let n: u32 = members(p, (*i).place, k, 0, 0)
+        if n > most { most = n }
+        k = k + 1
+    }
+    return most
+}
+
+fn get_program_interfaceiv(c: *mut context.Context, name: u32, interface: u32, what: u32, out: u64) {
+    let p: *mut object.Program = program.find(c, name)
+    if p as u64 == 0 { return }
+    let i: *mut Interface = interface_of(c, interface)
+    if i as u64 == 0 { return }
+    match what {
+        gl.ACTIVE_RESOURCES => { rt.st32(out, 0, count(p, i) as u32) }
+        gl.MAX_NAME_LENGTH => { if interface == gl.ATOMIC_COUNTER_BUFFER { context.fail(c, gl.INVALID_OPERATION) } else { rt.st32(out, 0, longest(p, i)) } }
+        gl.MAX_NUM_ACTIVE_VARIABLES => { if (*i).kind != BLOCKS { context.fail(c, gl.INVALID_OPERATION) } else { rt.st32(out, 0, most_members(p, i)) } }
+        _ => { context.fail(c, gl.INVALID_ENUM) }
+    }
+}
+
+// ---- which one
+
+fn get_program_resource_index(c: *mut context.Context, name: u32, interface: u32, text: u64) -> u32 {
+    let p: *mut object.Program = program.find(c, name)
+    if p as u64 == 0 { return NOT_FOUND }
+    let i: *mut Interface = interface_of(c, interface)
+    if i as u64 == 0 { return NOT_FOUND }
+    if interface == gl.ATOMIC_COUNTER_BUFFER { // they have no names
+        context.fail(c, gl.INVALID_ENUM)
+        return NOT_FOUND
+    }
+    var k: usize = 0
+    while k < count(p, i) {
+        if is_named(p, text_of(p, i, k), text, names.length(text)) { return k as u32 }
+        k = k + 1
+    }
+    return NOT_FOUND
+}
+
+fn get_program_resource_name(c: *mut context.Context, name: u32, interface: u32, index: u32, room: i32, written: u64, to: u64) {
+    let p: *mut object.Program = program.find(c, name)
+    if p as u64 == 0 { return }
+    let i: *mut Interface = interface_of(c, interface)
+    if i as u64 == 0 { return }
+    if interface == gl.ATOMIC_COUNTER_BUFFER {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if index as usize >= count(p, i) || room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let t: Text = text_of(p, i, index as usize)
+    var whole: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&whole, names.text_of(&(*p).names, t.at), t.length as usize)
+    if t.is_open { names.append(&whole, ELEMENT) }
+    names.copy_out(rt.buf_ptr(&whole), whole_length(t), room, written, to)
+    rt.buf_free(&whole)
+}
+
+fn get_program_resource_location(c: *mut context.Context, name: u32, interface: u32, text: u64) -> i32 {
+    let p: *mut object.Program = program.linked(c, name)
+    if p as u64 == 0 { return -1 }
+    let i: *mut Interface = interface_of(c, interface)
+    if i as u64 == 0 { return -1 }
+    if interface != gl.UNIFORM && interface != gl.PROGRAM_INPUT && interface != gl.PROGRAM_OUTPUT {
+        context.fail(c, gl.INVALID_ENUM)
+        return -1
+    }
+    let part: names.Indexed = names.split_index(text, names.length(text))
+    var k: usize = 0
+    while k < count(p, i) {
+        let t: Text = text_of(p, i, k)
+        let has_elements: bool = t.is_open || ends_with_element(p, t)
+        if is_named(p, t, text, names.length(text)) || (has_elements && is_named(p, t, text, part.length)) { return location_of(p, i, k, part.index) }
+        k = k + 1
+    }
+    return -1
+}
+
+fn location_of(p: *mut object.Program, i: *mut Interface, k: usize, element: u32) -> i32 {
+    var location: i32 = -1
+    var most: u32 = 0
+    var each: u32 = 1
+    if (*i).kind == UNIFORMS {
+        location = (*uniforms_of(p, i))[k].location
+        most = (*uniforms_of(p, i))[k].count
+    } else {
+        let x: object.Input = (*ends_of(p, i))[k]
+        location = x.location
+        each = program.columns_of(x.kind)
+        most = x.count / each
+    }
+    if location < 0 || element >= most { return -1 }
+    return location + (element * each) as i32
+}
+
+// ---- properties
+
+// what exists for which kinds of interfaces, except for is_missing()
+struct Property { name: u32, kinds: u32 }
+
+static PROPERTIES: [Property; 20] = [
+    Property { name: gl.NAME_LENGTH, kinds: UNIFORMS | BLOCKS | ENDS },
+    Property { name: gl.TYPE, kinds: UNIFORMS | ENDS },
+    Property { name: gl.ARRAY_SIZE, kinds: UNIFORMS | ENDS },
+    Property { name: gl.OFFSET, kinds: UNIFORMS },
+    Property { name: gl.BLOCK_INDEX, kinds: UNIFORMS },
+    Property { name: gl.ARRAY_STRIDE, kinds: UNIFORMS },
+    Property { name: gl.MATRIX_STRIDE, kinds: UNIFORMS },
+    Property { name: gl.IS_ROW_MAJOR, kinds: UNIFORMS },
+    Property { name: gl.ATOMIC_COUNTER_BUFFER_INDEX, kinds: UNIFORMS },
+    Property { name: gl.BUFFER_BINDING, kinds: BLOCKS },
+    Property { name: gl.BUFFER_DATA_SIZE, kinds: BLOCKS },
+    Property { name: gl.NUM_ACTIVE_VARIABLES, kinds: BLOCKS },
+    Property { name: gl.ACTIVE_VARIABLES, kinds: BLOCKS },
+    Property { name: gl.REFERENCED_BY_VERTEX_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
+    Property { name: gl.REFERENCED_BY_FRAGMENT_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
+    Property { name: gl.REFERENCED_BY_COMPUTE_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
+    Property { name: gl.TOP_LEVEL_ARRAY_SIZE, kinds: UNIFORMS },
+    Property { name: gl.TOP_LEVEL_ARRAY_STRIDE, kinds: UNIFORMS },
+    Property { name: gl.LOCATION, kinds: UNIFORMS | ENDS },
+    Property { name: gl.IS_PER_PATCH, kinds: ENDS },
+]
+const PROPERTY_COUNT: usize = 20
+
+// the exceptions of the table
+fn is_missing(i: *mut Interface, what: u32) -> bool {
+    let from: u32 = (*i).name
+    match what {
+        gl.NAME_LENGTH => { return from == gl.ATOMIC_COUNTER_BUFFER }
+        gl.ATOMIC_COUNTER_BUFFER_INDEX => { return from != gl.UNIFORM }
+        gl.TOP_LEVEL_ARRAY_SIZE => { return from != gl.BUFFER_VARIABLE }
+        gl.TOP_LEVEL_ARRAY_STRIDE => { return from != gl.BUFFER_VARIABLE }
+        gl.LOCATION => { return from == gl.BUFFER_VARIABLE || from == gl.TRANSFORM_FEEDBACK_VARYING }
+        gl.IS_PER_PATCH => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
+        gl.REFERENCED_BY_VERTEX_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
+        gl.REFERENCED_BY_FRAGMENT_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
+        gl.REFERENCED_BY_COMPUTE_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
+        _ => { return false }
+    }
+}
+
+// the error a question deserves
+fn check(i: *mut Interface, what: u32) -> u32 {
+    var k: usize = 0
+    while k < PROPERTY_COUNT {
+        if PROPERTIES[k].name == what {
+            if PROPERTIES[k].kinds & (*i).kind == 0 || is_missing(i, what) { return gl.INVALID_OPERATION }
+            return gl.NO_ERROR
+        }
+        k = k + 1
+    }
+    return gl.INVALID_ENUM
+}
+
+// STAGES = the question is about something else
+fn stage_asked(what: u32) -> usize {
+    match what {
+        gl.REFERENCED_BY_VERTEX_SHADER => { return object.VERTEX }
+        gl.REFERENCED_BY_FRAGMENT_SHADER => { return object.PIXEL }
+        gl.REFERENCED_BY_COMPUTE_SHADER => { return object.COMPUTE }
+        _ => { return object.STAGES }
+    }
+}
+
+fn stages_of_block(b: *mut object.Block) -> u32 {
+    var r: u32 = 0
+    var k: usize = 0
+    while k < object.STAGES {
+        r = r | ((*b).slot[k] != object.NOWHERE) as u32 << (k as u32)
+        k = k + 1
+    }
+    return r
+}
+
+fn stages_of_uniform(p: *mut object.Program, kind: usize, u: *mut object.Uniform) -> u32 {
+    if (*u).block < 0 { return (*u).stages }
+    return stages_of_block(vec_elem_ptr[object.Block](&(*p).blocks[kind], (*u).block as usize))
+}
+
+fn stages_of_end(p: *mut object.Program, is_input: bool) -> u32 {
+    var last: u32 = 0
+    var first: u32 = 0
+    var k: usize = object.STAGES
+    while k > 0 {
+        k = k - 1
+        if (*p).stage[k].code as u64 == 0 { continue }
+        first = (1 as u32) << (k as u32)
+        if last == 0 { last = first }
+    }
+    if is_input { return first }
+    return last
+}
+
+fn of_uniform(u: *mut object.Uniform, what: u32) -> u32 {
+    let inside: bool = (*u).block >= 0
+    let in_buffer: bool = inside || (*u).counters >= 0
+    match what {
+        gl.NAME_LENGTH => { return (*u).length + 1 }
+        gl.TYPE => { return (*u).kind }
+        gl.ARRAY_SIZE => { return (*u).count }
+        gl.OFFSET => { if in_buffer { return (*u).offset } return NOT_FOUND }
+        gl.BLOCK_INDEX => { return (*u).block as% u32 }
+        gl.ARRAY_STRIDE => { if in_buffer { return (*u).stride } return NOT_FOUND }
+        gl.MATRIX_STRIDE => { if in_buffer { return (*u).matrix_stride } return NOT_FOUND }
+        gl.IS_ROW_MAJOR => { return (inside && (*u).is_row_major) as u32 }
+        gl.ATOMIC_COUNTER_BUFFER_INDEX => { return (*u).counters as% u32 }
+        gl.TOP_LEVEL_ARRAY_SIZE => { return (*u).top_count }
+        gl.TOP_LEVEL_ARRAY_STRIDE => { return (*u).top_stride }
+        _ => { return (*u).location as% u32 }
+    }
+}
+
+fn of_block(p: *mut object.Program, kind: usize, index: usize, what: u32) -> u32 {
+    let b: *mut object.Block = vec_elem_ptr[object.Block](&(*p).blocks[kind], index)
+    match what {
+        gl.NAME_LENGTH => { return (*b).length + 1 }
+        gl.BUFFER_BINDING => { return (*b).binding }
+        gl.BUFFER_DATA_SIZE => { return (*b).bytes }
+        _ => { return members(p, kind, index, 0, 0) }
+    }
+}
+
+fn of_end(x: *mut object.Input, what: u32) -> u32 {
+    match what {
+        gl.NAME_LENGTH => { return (*x).length + (*x).is_array as u32 * 3 + 1 }
+        gl.TYPE => { return (*x).kind }
+        gl.ARRAY_SIZE => { return (*x).count / program.columns_of((*x).kind) }
+        gl.LOCATION => { return (*x).location as% u32 }
+        _ => { return 0 }
+    }
+}
+
+fn answer(p: *mut object.Program, i: *mut Interface, k: usize, what: u32) -> u32 {
+    let stage: usize = stage_asked(what)
+    var stages: u32 = 0
+    if (*i).kind == UNIFORMS {
+        let u: *mut object.Uniform = vec_elem_ptr[object.Uniform](uniforms_of(p, i), k)
+        if stage == object.STAGES { return of_uniform(u, what) }
+        stages = stages_of_uniform(p, (*i).place, u)
+    } else if (*i).kind == BLOCKS {
+        if stage == object.STAGES { return of_block(p, (*i).place, k, what) }
+        stages = stages_of_block(vec_elem_ptr[object.Block](&(*p).blocks[(*i).place], k))
+    } else {
+        if stage == object.STAGES { return of_end(vec_elem_ptr[object.Input](ends_of(p, i), k), what) }
+        stages = stages_of_end(p, (*i).place == 0)
+    }
+    return stages >> (stage as u32) & 1
+}
+
+fn get_program_resourceiv(c: *mut context.Context, name: u32, interface: u32, index: u32, n: i32, list: u64, room: i32, written: u64, out: u64) {
+    let p: *mut object.Program = program.find(c, name)
+    if p as u64 == 0 { return }
+    let i: *mut Interface = interface_of(c, interface)
+    if i as u64 == 0 { return }
+    if index as usize >= count(p, i) || n <= 0 || room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var k: usize = 0
+    while k < n as usize {
+        let wrong: u32 = check(i, rt.ld32(list, k))
+        if wrong != gl.NO_ERROR {
+            context.fail(c, wrong)
+            return
+        }
+        k = k + 1
+    }
+    var at: usize = 0
+    k = 0
+    while k < n as usize && at < room as usize {
+        let what: u32 = rt.ld32(list, k)
+        k = k + 1
+        if what == gl.ACTIVE_VARIABLES {
+            at = at + members(p, (*i).place, index as usize, out + (at * 4) as u64, room as usize - at) as usize
+            continue
+        }
+        rt.st32(out, at, answer(p, i, index as usize, what))
+        at = at + 1
+    }
+    if at > room as usize { at = room as usize }
+    if written != 0 { rt.st32(written, 0, at as u32) }
+}

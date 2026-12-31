@@ -152,11 +152,14 @@ fn cull_of(r: *mut context.Raster, top_first: bool) -> setup.Cull {
 }
 
 fn mask_of(r: *mut context.Raster, samples: u32) -> u32 {
-    if !(*r).covers || samples < 2 { return 0xFFFFFFFF }
+    if samples < 2 { return 0xFFFFFFFF }
+    var chosen: u32 = 0xFFFFFFFF
+    if (*r).masks { chosen = (*r).mask }
+    if !(*r).covers { return chosen }
     let n: u32 = ((*r).coverage * samples as f32 + 0.5f) as u32
     let mask: u32 = ((1 as u32) << n) - 1
-    if (*r).inverts { return ~mask }
-    return mask
+    if (*r).inverts { return chosen & ~mask }
+    return chosen & mask
 }
 
 fn rectangles(c: *mut context.Context, s: *mut vkrender.State) {
@@ -172,36 +175,29 @@ fn rectangles(c: *mut context.Context, s: *mut vkrender.State) {
     (*s).has_scissor = (*c).cuts
 }
 
-// gl_DepthRange of the shaders: near, far and their distance
-fn show_depth_range(c: *mut context.Context) {
-    let p: *mut object.Program = (*c).program
+// gl_DepthRange of a shader: near, far and their distance
+fn show_depth_range(c: *mut context.Context, s: *mut object.Stage) {
+    if (*s).depth_range == object.NOWHERE { return }
     let now: [f32; 3] = [(*c).range[0], (*c).range[1], (*c).range[1] - (*c).range[0]]
-    var stage: usize = 0
-    while stage < object.STAGES {
-        if (*p).depth_range[stage] != object.NOWHERE {
-            rt.mem_copy((*p).shadow[stage] + (*p).depth_range[stage] as u64, (&now[0]) as u64, 12)
-            (*p).is_dirty[stage] = true
-        }
-        stage = stage + 1
-    }
+    rt.mem_copy((*s).shadow + (*s).depth_range as u64, (&now[0]) as u64, 12)
+    (*s).is_dirty = true
 }
 
 // y of a pixel = factor * stored row + first, see glsl/rows.fi
-fn show_rows(c: *mut context.Context) {
-    let p: *mut object.Program = (*c).program
+fn show_rows(c: *mut context.Context, p: *mut object.Program) {
     if (*p).rows == object.NOWHERE { return }
     var now: [f32; 2] = [1.0f, 0.0f]
     if (*(*c).drawing).rows != 0 { now = [-1.0f, (*(*c).drawing).rows as f32] }
-    rt.mem_copy((*p).shadow[1] + (*p).rows as u64, (&now[0]) as u64, 8)
-    (*p).is_dirty[1] = true
+    rt.mem_copy((*p).stage[object.PIXEL].shadow + (*p).rows as u64, (&now[0]) as u64, 8)
+    (*p).stage[object.PIXEL].is_dirty = true
 }
 
-// what the program at hand knows about the context
-fn show_builtins(c: *mut context.Context) {
-    let p: *mut object.Program = (*c).program
+// what the program of a stage knows about the context
+fn show_builtins(c: *mut context.Context, stage: usize) {
+    let p: *mut object.Program = (*c).stage[stage]
     if p as u64 == 0 || !(*p).is_linked { return }
-    show_depth_range(c)
-    show_rows(c)
+    show_depth_range(c, &(*p).stage[stage])
+    if stage == object.PIXEL { show_rows(c, p) }
 }
 
 // The numbers are of the context, the strides stay as inputs.gather() found them.
@@ -225,7 +221,8 @@ fn settle(c: *mut context.Context) {
     (*f).pixel.depth_clamp = (*r).is_biased
     (*f).bias.slope = (*r).slope
     rectangles(c, (*c).state)
-    show_builtins(c)
+    show_builtins(c, object.VERTEX)
+    show_builtins(c, object.PIXEL)
     (*(*c).state).settled = false
     vkcpudraw.forget(&(*(*c).state).last)
 }

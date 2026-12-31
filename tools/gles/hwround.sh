@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/gles/hwround.sh LIBRARIES CASES [gpu] -- runs on the device, started by hw.sh in the folder of the suite: the conformance cases of the
-#   list CASES.gles2 or CASES.gles3 one process after the other, and behind a crash with those that are left. Ends with ROUND DONE.
+#   list CASES.gles2, CASES.gles3 or CASES.gles31 one process after the other, and behind a crash with those that are left. Ends with ROUND DONE.
 #   Results: CASES.<api>.results, a line "verdict<tab>case<tab>words" for each case.
 export LD_LIBRARY_PATH=$1 EGL_PLATFORM=surfaceless OSUM_VULKAN=$3
 MOST_CRASHES=60
@@ -23,5 +23,5 @@ round() { # <api>
     awk '{ print "Missing\t" $1 }' left >> "$list.results"
 }
 
-for api in gles2 gles3; do [ -s "$2.$api" ] && round $api "$2.$api"; done
+for api in gles2 gles3 gles31; do [ -s "$2.$api" ] && round $api "$2.$api"; done
 echo "ROUND DONE"

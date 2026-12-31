@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/image.fi -- images: pictures that shaders read and write pixel by pixel, without a sampler.
+import std.vec
+import glsl.atomic
+import glsl.module
+import glsl.names
+import glsl.shape
+import glsl.texture
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { call, format_fits, is_atomic_format }
+
+// what library.fi says; everything else is an atomic instruction
+const LOAD: u32 = 0
+const STORE: u32 = 1
+const SIZE: u32 = 2
+
+const OP_TEXEL_POINTER: u32 = 60
+const OP_READ: u32 = 98
+const OP_WRITE: u32 = 99
+const OP_QUERY_SIZE: u32 = 104
+
+// ---- formats
+
+fn ends_with(s: str, end: str) -> bool {
+    var i: usize = 0
+    while i < end.n && i < s.n && s[s.n - 1 - i] == end[end.n - 1 - i] { i = i + 1 }
+    return i == end.n
+}
+
+// word: of the format in the layout
+fn format_fits(u: *mut unit.Unit, word: u32, ty: u32) -> bool {
+    let s: str = names.text(&(*u).names, word)
+    if ends_with(s, "ui") { return types.sampled(ty) == types.UINTS }
+    if ends_with(s, "i") { return types.sampled(ty) == types.INTS }
+    return types.sampled(ty) == types.FLOATS
+}
+
+// Only these three may be read and written by the same shader.
+fn is_atomic_format(u: *mut unit.Unit, word: u32) -> bool { return unit.is_named(u, word, "r32f") || unit.is_named(u, word, "r32i") || unit.is_named(u, word, "r32ui") }
+
+// ---- functions
+
+struct Call { u: *mut unit.Unit, what: u32, list: *mut Vec[value.Val], image: u32 } // image: type
+
+fn at(c: *mut Call, i: usize) -> *mut value.Val { return vec_elem_ptr[value.Val]((*c).list, i) }
+
+fn arguments_of(what: u32) -> usize {
+    match what {
+        LOAD => { return 2 }
+        STORE => { return 3 }
+        SIZE => { return 1 }
+        atomic.COMPARE_EXCHANGE => { return 4 }
+        _ => { return 3 }
+    }
+}
+
+fn pixel_type(c: *mut Call) -> u32 { return types.vector(types.sampled((*c).image), 4) }
+
+fn is_change(what: u32) -> bool { return what > SIZE }
+
+fn fits(c: *mut Call) -> bool {
+    if (*(*c).list).len() != arguments_of((*c).what) || !types.is_image((*at(c, 0)).ty) { return false }
+    if (*c).what == SIZE { return true }
+    if (*at(c, 1)).ty != types.vector(types.INTS, types.axes((*c).image)) { return false }
+    if (*c).what == STORE { return (*at(c, 2)).ty == pixel_type(c) }
+    var i: usize = 2
+    while i < (*(*c).list).len() {
+        if (*at(c, i)).ty != types.component(pixel_type(c)) { return false }
+        i = i + 1
+    }
+    return !is_change((*c).what) || types.sampled((*c).image) != types.FLOATS || (*c).what == atomic.EXCHANGE
+}
+
+fn check_access(c: *mut Call) {
+    let access: u32 = (*at(c, 0)).place.access
+    let reads: bool = (*c).what == LOAD || is_change((*c).what)
+    let writes: bool = (*c).what == STORE || is_change((*c).what)
+    if reads && access & types.WRITE_ONLY != 0 { unit.fail((*c).u, "this image can only be written") }
+    if writes && access & types.READ_ONLY != 0 { unit.fail((*c).u, "this image can only be read") }
+    let s: *mut unit.Symbol = unit.symbol((*c).u, (*at(c, 0)).place.symbol)
+    if !is_change((*c).what) || (*s).port == 0 || unit.failed((*c).u) { return }
+    if !is_atomic_format((*c).u, (*unit.port((*c).u, (*s).port)).format) { unit.fail((*c).u, "images with this format have no atomic functions") }
+}
+
+fn load_image(c: *mut Call) -> u32 {
+    let u: *mut unit.Unit = (*c).u
+    return module.value(&(*u).m, spv.OP_LOAD, shape.type_id(u, (*c).image, shape.PLAIN), texture.pointer_to(u, at(c, 0)))
+}
+
+fn read(c: *mut Call) -> value.Val {
+    let u: *mut unit.Unit = (*c).u
+    unit.needs(u, unit.READS_ANY_FORMAT)
+    let where: u32 = value.load(u, at(c, 1))
+    return value.result(pixel_type(c), module.value2(&(*u).m, OP_READ, shape.type_id(u, pixel_type(c), shape.PLAIN), load_image(c), where))
+}
+
+fn write(c: *mut Call) -> value.Val {
+    let u: *mut unit.Unit = (*c).u
+    unit.needs(u, unit.WRITES_ANY_FORMAT)
+    let where: u32 = value.load(u, at(c, 1))
+    let what: u32 = value.load(u, at(c, 2))
+    module.three(&(*u).m, OP_WRITE, load_image(c), where, what)
+    unit.effect(u)
+    return value.nothing()
+}
+
+fn size(c: *mut Call) -> value.Val {
+    let u: *mut unit.Unit = (*c).u
+    unit.needs(u, unit.ASKS_FOR_SIZE)
+    let ty: u32 = types.vector(types.INTS, types.size_axes((*c).image))
+    return value.result(ty, module.value(&(*u).m, OP_QUERY_SIZE, shape.type_id(u, ty, shape.PLAIN), load_image(c)))
+}
+
+fn change(c: *mut Call) -> value.Val {
+    let u: *mut unit.Unit = (*c).u
+    let ty: u32 = types.component(pixel_type(c))
+    let where: u32 = value.load(u, at(c, 1))
+    let pointer: u32 = module.value3(&(*u).m, OP_TEXEL_POINTER, shape.pointer(u, ty, spv.SC_IMAGE, shape.PLAIN), texture.pointer_to(u, at(c, 0)), where, shape.uint_constant(u, 0))
+    return atomic.change(u, (*c).what, ty, pointer, (*c).list, 2)
+}
+
+fn call(u: *mut unit.Unit, what: u32, list: *mut Vec[value.Val]) -> value.Val {
+    var c: Call = Call { u: u, what: what, list: list, image: 0 }
+    if (*list).len() != 0 { c.image = (*list)[0].ty }
+    if !fits(&c) { unit.fail(u, "no function of that name takes these arguments") }
+    if !unit.failed(u) { check_access(&c) }
+    if unit.failed(u) { return value.nothing() }
+    match what {
+        LOAD => { return read(&c) }
+        STORE => { return write(&c) }
+        SIZE => { return size(&c) }
+        _ => { return change(&c) }
+    }
+}

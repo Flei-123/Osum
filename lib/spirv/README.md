@@ -13,6 +13,7 @@ Reads SPIR-V modules. Whatever an application hands over is refused with an erro
 | `operands.fi` `extinst.fi` | operand types per instruction, GLSL.std.450 |
 | `workgroup.fi` | size of the workgroups of a compute shader |
 | `images.fi` `atomics.fi` | where the operands of image instructions stand; rules for images and atomics |
+| `imageformat.fi` | the texel format of a storage image, also from the note `lib/glsl` leaves where SPIR-V has no name for it |
 | `cycles.fi` | ways back only to loop headers |
 | `ir/` | translation into `lib/gpu/ir` |
 

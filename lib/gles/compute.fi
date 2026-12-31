@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/compute.fi -- glDispatchCompute and glMemoryBarrier. The descriptors are written anew each time: the calls are rare next to draws.
+import std.rt
+import glsl.limits
+import vulkan.vkbind
+import vulkan.vkdispatch
+import vulkan.vkkernel
+import vulkan.vkrender
+import vulkan.intel.engine
+import gles.bindings
+import gles.buffer
+import gles.context
+import gles.gl
+import gles.gpu
+import gles.indirect
+import gles.object
+import gles.stream
+import gles.target
+
+export { dispatch_compute, dispatch_compute_indirect, memory_barrier, memory_barrier_by_region }
+
+const BYTES: u64 = 12 // of three numbers
+
+fn prepare(c: *mut context.Context, b: *mut vkbind.Bindings) -> bool {
+    var kinds: [u32; 96] = [0; 96]
+    if !bindings.textures(c, object.COMPUTE, &kinds) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return false
+    }
+    bindings.images(c, object.COMPUTE)
+    bindings.blocks(c, object.COMPUTE)
+    if !bindings.uniforms(c, object.COMPUTE, true, 0 as *mut vkbind.Bindings) {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return false
+    }
+    bindings.show(c, object.COMPUTE, b)
+    return true
+}
+
+fn carry_out(c: *mut context.Context, groups: *mut [u32; 3]) {
+    let s: *mut vkrender.State = (*c).state
+    target.leave(c) // the shader may read what was drawn
+    bindings.forget(c, object.COMPUTE)
+    if !prepare(c, &(*s).kernel_bindings) { return }
+    gpu.settle_cpu()
+    engine.barrier()
+    var rec: [u64; 8] = [0; 8]
+    rt.mem_copy((&rec[1]) as u64, groups as u64, BYTES as usize)
+    vkdispatch.run(vkkernel.kernel_of((*(*c).stage[object.COMPUTE]).kernel), &(*s).kernel_bindings, (&rec[0]) as u64)
+    bindings.mark(c, object.COMPUTE)
+    stream.used_up(&(*c).stream)
+    context.touch(c, 0)
+}
+
+// false = the call has failed
+fn is_possible(c: *mut context.Context) -> bool {
+    if (*c).stage[object.COMPUTE] as u64 != 0 { return true }
+    context.fail(c, gl.INVALID_OPERATION)
+    return false
+}
+
+fn dispatch_compute(c: *mut context.Context, x: u32, y: u32, z: u32) {
+    if !is_possible(c) { return }
+    if x > limits.GROUPS || y > limits.GROUPS || z > limits.GROUPS {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var groups: [u32; 3] = [x, y, z]
+    if x != 0 && y != 0 && z != 0 { carry_out(c, &groups) }
+}
+
+fn dispatch_compute_indirect(c: *mut context.Context, offset: i64) {
+    if !is_possible(c) { return }
+    let at: u64 = indirect.numbers(c, gl.DISPATCH_INDIRECT_BUFFER, offset, BYTES)
+    if at == 0 { return }
+    var groups: [u32; 3] = [rt.ld32(at, 0), rt.ld32(at, 1), rt.ld32(at, 2)]
+    if groups[0] != 0 && groups[1] != 0 && groups[2] != 0 { carry_out(c, &groups) }
+}
+
+const REGIONAL: u32 = gl.ATOMIC_COUNTER_BARRIER_BIT | gl.FRAMEBUFFER_BARRIER_BIT | gl.SHADER_IMAGE_ACCESS_BARRIER_BIT | gl.SHADER_STORAGE_BARRIER_BIT | gl.TEXTURE_FETCH_BARRIER_BIT | gl.UNIFORM_BARRIER_BIT
+const EVERY: u32 = REGIONAL | gl.VERTEX_ATTRIB_ARRAY_BARRIER_BIT | gl.ELEMENT_ARRAY_BARRIER_BIT | gl.COMMAND_BARRIER_BIT | gl.PIXEL_BUFFER_BARRIER_BIT | gl.TEXTURE_UPDATE_BARRIER_BIT | gl.BUFFER_UPDATE_BARRIER_BIT | gl.TRANSFORM_FEEDBACK_BARRIER_BIT
+
+// The driver has one barrier for everything.
+fn wait_for(c: *mut context.Context, what: u32, known: u32) {
+    if what != gl.ALL_BARRIER_BITS && what & ~known != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    gpu.settle_cpu()
+    engine.barrier()
+    (*c).may_repeat = false
+}
+
+fn memory_barrier(c: *mut context.Context, what: u32) { wait_for(c, what, EVERY) }
+fn memory_barrier_by_region(c: *mut context.Context, what: u32) { wait_for(c, what, REGIONAL) }

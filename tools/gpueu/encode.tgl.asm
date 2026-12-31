@@ -47,8 +47,15 @@ send(8)        nullUD          g112UD          g116UD          0x02026e05       
                             hdc1 MsgDesc: write { align1 1Q };
 send(8)        nullUD          g112UD          nullUD            0x12080017                0x00000000
                             urb MsgDesc: write { align1 1Q };
+send(8)        g120UD          g112UD          g116UD          0x0210b705                0x00000040
+                            hdc1 MsgDesc: atomic { align1 1Q };
+send(8)        g120UD          g112UD          nullUD            0x0219e000                0x00000000
+                            hdc0 MsgDesc: fence { align1 1Q };
+send(8)        nullUD          g112UD          nullUD            0x02000004                0x00000000
+                            gateway MsgDesc: barrier { align1 1Q };
 sendc(8)       nullUD          g112UD          nullUD            0x08031400                0x00000000
                             render MsgDesc: RT write { align1 1Q EOT };
+sync bar(1)                     null<0,1,0>UB                   { align1 WE_all 1N };
 LABEL0:
 (+f0.0) if(8)   JIP: LABEL1       UIP: LABEL2                   { align1 1Q };
 break(8)        JIP: LABEL1       UIP: LABEL3                   { align1 1Q };

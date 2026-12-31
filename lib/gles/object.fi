@@ -8,8 +8,8 @@ import gles.gpu
 
 export {
     CAPTURES, Span, Query, Feedback, query_new, query_free, feedback_new, feedback_free,
-    Buffer, Picture, Level, Texture, Look, Sampler, Renderbuffer, Attachment, Framebuffer, Array, VertexArray, Shader, Uniform, SamplerSlot, Block, Input, Program,
-    zeroed, look_new, buffer_new, buffer_free, picture_new, picture_free, texture_new, texture_free, sampler_new, sampler_free, renderbuffer_new, renderbuffer_free, framebuffer_new, framebuffer_free, vertex_array_new, vertex_array_free, shader_new, shader_free, program_new, program_free, level_of, LEVELS, FACES, ATTRIBUTES, COLORS, PLACE_DEPTH, PLACE_STENCIL, PLACES, STAGES, NOWHERE,
+    Buffer, Picture, Level, Texture, Look, Sampler, ImageUnit, Renderbuffer, Attachment, Framebuffer, Array, Source, VertexArray, Code, Shader, Stage, Uniform, SamplerSlot, Block, Input, Program, Pipeline, Joined,
+    zeroed, look_new, buffer_new, buffer_free, picture_new, picture_free, texture_new, texture_free, sampler_new, sampler_free, renderbuffer_new, renderbuffer_free, framebuffer_new, framebuffer_free, vertex_array_new, vertex_array_free, shader_new, shader_free, program_new, program_free, level_of, LEVELS, FACES, ATTRIBUTES, COLORS, PLACE_DEPTH, PLACE_STENCIL, PLACES, STAGES, VERTEX, PIXEL, COMPUTE, IN_UNIFORMS, IN_STORAGE, IN_COUNTERS, BLOCK_KINDS, NOWHERE, code_new, code_let_go, pipeline_new, pipeline_free,
 }
 
 const LEVELS: usize = 15
@@ -19,7 +19,14 @@ const COLORS: usize = 8
 const PLACE_DEPTH: usize = 8
 const PLACE_STENCIL: usize = 9
 const PLACES: usize = 10
-const STAGES: usize = 2 // vertices, pixels
+const STAGES: usize = 3
+const VERTEX: usize = 0
+const PIXEL: usize = 1
+const COMPUTE: usize = 2
+const BLOCK_KINDS: usize = 3 // in the order of targets.fi
+const IN_UNIFORMS: usize = 0
+const IN_STORAGE: usize = 1
+const IN_COUNTERS: usize = 2
 const CAPTURES: usize = 4 // buffers of transform feedback
 const NOWHERE: u32 = 0xFFFFFFFF
 
@@ -90,7 +97,12 @@ struct Texture {
     is_complete: bool, // the two of them count for view_number as well
     has_chain: bool,
     is_attached: bool, // was attached to a framebuffer once
+    is_regular: bool, // samples lie at the same places in every pixel, as the application asked for
+    sees_stencil: bool, // of a picture with depth and stencil
 }
+
+// see imageunit.fi; view: handle for shaders, made for `picture`
+struct ImageUnit { texture: *mut Texture, level: u32, is_layered: bool, layer: u32, access: u32, format: u32, view: u64, picture: *mut Picture }
 
 struct Sampler { refs: u32, name: u32, look: Look }
 
@@ -107,12 +119,16 @@ struct Attachment {
     picture: *mut Picture,
 }
 
+// what a framebuffer without any attachment is like
+struct Empty { w: u32, h: u32, samples: u32, is_regular: u32 }
+
 struct Framebuffer {
     name: u32,
     at: [Attachment; 10],
     draw: [u32; 8], // GL_NONE or GL_COLOR_ATTACHMENTi, of the default framebuffer GL_BACK
     read: u32,
     number: u64, // another one whenever something is attached
+    empty: Empty,
     renew: u64, // fn(u64) that brings the next pictures of a window for a context, 0 = they are there
     is_drawn: bool, // since then
     rows: i32, // 0 = the lowest row is stored first; else how many there are, and the highest one comes first
@@ -124,46 +140,68 @@ struct Array {
     is_normalized: bool,
     size: u32,
     kind: u32,
-    stride: u32,
-    divisor: u32,
-    at: u64, // offset in the buffer, or address in the memory of the application
-    buffer: *mut Buffer,
+    stride: u32, // as glVertexAttribPointer got them, for glGet
+    pointer: u64,
+    offset: u32, // behind the place its source says
+    source: u32,
 }
 
-struct VertexArray { name: u32, array: [Array; 16], indices: *mut Buffer }
+// at: offset in the buffer, or address in the memory of the application
+struct Source { buffer: *mut Buffer, at: u64, stride: u32, divisor: u32 }
 
-struct Shader { refs: u32, name: u32, stage: u32, text: rt.Buf, unit: unit.Unit, has_unit: bool, is_compiled: bool, log: rt.Buf, is_deleted: bool }
+struct VertexArray { name: u32, array: [Array; 16], source: [Source; 16], indices: *mut Buffer }
 
-// One uniform the application can set. Those of the program itself are kept in std140 rows per stage and copied for each draw.
+// a compiled shader; programs keep the one they were linked with
+struct Code { refs: u32, unit: unit.Unit }
+
+struct Shader { refs: u32, name: u32, kind: u32, stage: usize, text: rt.Buf, code: *mut Code, is_compiled: bool, log: rt.Buf, is_deleted: bool } // kind: GL_VERTEX_SHADER, ...
+
+// one shader of a program and the uniforms outside of blocks it reads: in std140 rows, copied for each draw
+struct Stage {
+    shader: *mut Shader, // attached
+    code: *mut Code, // linked, 0 = the program does nothing here
+    shadow: u64,
+    bytes: u32,
+    is_dirty: bool,
+    user: u64, // context that has drawn with these values
+    depth_range: u32, // place of gl_DepthRange in there, NOWHERE = not used
+    slots: [usize; 2], // in its two sets, see slots.fi
+}
+
+// One uniform the application can set, or one variable of a storage block.
 struct Uniform {
     name: u32, // place in Program.names
     length: u32,
     kind: u32, // GL_FLOAT_VEC4, ...
-    count: u32, // elements
+    count: u32, // elements, 0 = as many as the buffer has
     is_array: bool,
-    at: [u32; 2], // per stage, NOWHERE = not used there
+    stages: u32, // that use it, one bit each; of a block's members it is the block that knows
+    at: [u32; 3], // per stage, NOWHERE = not used there
     stride: u32, // from element to element
     columns: u32, // of a matrix, else 1
     rows: u32, // 32 bit words in a column
     location: i32, // of the first element, -1 in a block
-    unit: u32, // samplers: place in Program.units
-    block: i32,
+    unit: u32, // samplers and images: place in Program.units
+    block: i32, // -1 = in none
+    counters: i32, // buffer of an atomic counter, -1 = it is none
+    top_count: u32, // of a storage block: elements of the outermost array around it, and from one to the next
+    top_stride: u32,
     offset: u32,
     matrix_stride: u32,
     is_row_major: bool,
 }
 
-struct SamplerSlot { stage: u32, slot: u32, unit: u32, kind: u32 } // unit: place in Program.units
+struct SamplerSlot { stage: u32, slot: u32, unit: u32, kind: u32 } // of images as well; unit: place in Program.units
 
-struct Block { name: u32, length: u32, bytes: u32, binding: u32, slot: [u32; 2] }
+struct Block { name: u32, length: u32, bytes: u32, binding: u32, first: u32, slot: [u32; 3] } // first: of an array of blocks, it has the members of all
 
-struct Input { name: u32, length: u32, kind: u32, count: u32, location: i32, is_whole: bool }
+struct Input { name: u32, length: u32, kind: u32, count: u32, location: i32, is_whole: bool, is_array: bool }
 
 struct Program {
     refs: u32,
     name: u32,
-    vertex: *mut Shader,
-    pixel: *mut Shader,
+    stage: [Stage; 3],
+    number: u64, // of the last linking, no other program has it
     is_deleted: bool,
     is_linked: bool,
     is_valid: bool,
@@ -174,26 +212,31 @@ struct Program {
     captured: Vec[u32], // glTransformFeedbackVaryings: place of the name, length
     captured_names: rt.Buf,
     capture_mode: u32,
+    is_separable: [bool; 2], // GL_PROGRAM_SEPARABLE, in the same way
     // what linking made
-    pipe: u64,
+    pipe: u64, // for drawing with nothing but this program
+    kernel: u64, // for compute
+    group: [u32; 3], // size of a workgroup
     names: rt.Buf,
     uniforms: Vec[Uniform],
-    locations: Vec[u32], // of a location: the uniform
-    blocks: Vec[Block],
-    inputs: Vec[Input],
+    locations: Vec[u32], // of a location: the uniform, see locations.fi
+    blocks: [Vec[Block]; 3], // IN_UNIFORMS, ...
+    variables: Vec[Uniform], // of the storage blocks
+    inputs: Vec[Input], // of the first stage
     samplers: Vec[SamplerSlot],
-    units: Vec[u32], // texture units the application chose
-    shadow: [u64; 2],
-    bytes: [u32; 2],
-    is_dirty: [bool; 2],
-    depth_range: [u32; 2], // place of gl_DepthRange in there, NOWHERE = not used
-    rows: u32, // the same for the numbers of glsl/rows.fi, which only pixels have
-    user: u64, // context that has drawn with these values
-    colors: Vec[Input], // outputs of the pixels
+    images: Vec[SamplerSlot],
+    units: Vec[u32], // texture and image units the application chose
+    rows: u32, // place of the numbers of glsl/rows.fi among the uniforms of the pixels, NOWHERE = not used
+    colors: Vec[Input], // outputs of the last stage
     outputs: u32, // colors the pixels write, one bit each
     capture: Vec[Input],
     active_mode: u32, // of the captured outputs
 }
+
+// Stages out of several programs. A driver wants them in one piece, so those that were drawn with are kept.
+struct Pipeline { name: u32, program: [*mut Program; 3], active: *mut Program, is_valid: bool, joined: Vec[Joined], log: rt.Buf }
+
+struct Joined { vertex: u64, pixel: u64, pipe: u64 } // Program.number, 0 = none
 
 struct Span { buffer: *mut Buffer, offset: u64, bytes: u64 } // bytes: 0 = the whole buffer
 
@@ -239,4 +282,15 @@ fn vertex_array_free(x: *mut VertexArray) { rt.heap_free(x as u64, size_of[Verte
 fn shader_free(x: *mut Shader) { rt.heap_free(x as u64, size_of[Shader]()) }
 fn query_free(x: *mut Query) { rt.heap_free(x as u64, size_of[Query]()) }
 fn feedback_free(x: *mut Feedback) { rt.heap_free(x as u64, size_of[Feedback]()) }
+fn pipeline_new() -> *mut Pipeline { return zeroed(size_of[Pipeline]()) as *mut Pipeline }
+fn pipeline_free(x: *mut Pipeline) { rt.heap_free(x as u64, size_of[Pipeline]()) }
+fn code_new() -> *mut Code { return zeroed(size_of[Code]()) as *mut Code }
+
+fn code_let_go(x: *mut Code) {
+    if x as u64 == 0 { return }
+    (*x).refs = (*x).refs - 1
+    if (*x).refs != 0 { return }
+    unit.unit_free(&(*x).unit)
+    rt.heap_free(x as u64, size_of[Code]())
+}
 fn program_free(x: *mut Program) { rt.heap_free(x as u64, size_of[Program]()) }

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/imageunit.fi -- glBindImageTexture: levels of textures that shaders read and write pixel by pixel.
+import gles.context
+import gles.formats
+import gles.gl
+import gles.gpu
+import gles.object
+import gles.opaque
+import gles.picture
+import gles.table
+import gles.texture
+
+export { bind_image_texture, view_of, let_go, forget_texture }
+
+const SAME: u32 = 0 // VkComponentSwizzle
+
+static NAMES: [u32; 13] = [gl.RGBA32F, gl.RGBA16F, gl.R32F, gl.RGBA8, gl.RGBA8_SNORM, gl.RGBA32I, gl.RGBA16I, gl.RGBA8I, gl.R32I, gl.RGBA32UI, gl.RGBA16UI, gl.RGBA8UI, gl.R32UI] // formats there are for images
+
+fn is_name(name: u32) -> bool {
+    var k: usize = 0
+    while k < 13 {
+        if NAMES[k] == name { return true }
+        k = k + 1
+    }
+    return false
+}
+
+fn drop_view(u: *mut object.ImageUnit) {
+    gpu.bury_view((*u).view, gpu.now())
+    picture.let_go((*u).picture)
+    (*u).view = 0
+    (*u).picture = 0 as *mut object.Picture
+}
+
+fn let_go(u: *mut object.ImageUnit) {
+    drop_view(u)
+    texture.let_go((*u).texture)
+    (*u).texture = 0 as *mut object.Texture
+}
+
+// the name of the texture is deleted
+fn forget_texture(c: *mut context.Context, t: *mut object.Texture) {
+    var k: usize = 0
+    while k < context.IMAGE_UNITS {
+        if (*c).image[k].texture == t { let_go(&(*c).image[k]) }
+        k = k + 1
+    }
+    context.touch(c, context.TEXTURES)
+}
+
+fn bind_image_texture(c: *mut context.Context, unit: u32, name: u32, level: i32, layered: bool, layer: i32, access: u32, kind: u32) {
+    let t: *mut object.Texture = table.get(&(*(*c).share).textures, name) as *mut object.Texture
+    if unit as usize >= context.IMAGE_UNITS || level < 0 || layer < 0 || !is_name(kind) || (access != gl.READ_ONLY && access != gl.WRITE_ONLY && access != gl.READ_WRITE) || (name != 0 && t as u64 == 0) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if name != 0 && (*t).fixed_levels == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let u: *mut object.ImageUnit = &(*c).image[unit as usize]
+    let_go(u)
+    *u = object.ImageUnit { texture: texture.hold(t), level: level as u32, is_layered: layered, layer: layer as u32, access: access, format: kind, view: 0, picture: 0 as *mut object.Picture }
+    context.touch(c, context.TEXTURES)
+}
+
+// of a cube the faces are the layers
+fn view_new(u: *mut object.ImageUnit, l: *mut object.Level, kind: u32) -> u64 {
+    var order: [u32; 4] = [SAME; 4]
+    let stored: u32 = (*formats.at(formats.sized((*u).format, gl.UNSIGNED_BYTE))).stored
+    let t: *mut object.Texture = (*u).texture
+    if !(*u).is_layered { return picture.view_of_format((*l).picture, stored, picture.KIND_2D, &order, (*l).at, (*l).slice + (*u).layer, 1) }
+    var slices: u32 = texture.slices_of(t, (*l).d)
+    if texture.is_volume(t) { slices = (*(*l).picture).slices }
+    return picture.view_of_format((*l).picture, stored, kind, &order, (*l).at, (*l).slice, slices)
+}
+
+fn is_there(u: *mut object.ImageUnit, l: *mut object.Level) -> bool {
+    let t: *mut object.Texture = (*u).texture
+    if (*u).is_layered { return true }
+    return (*u).layer < texture.slices_of(t, (*l).d)
+}
+
+// Handle for a shader that has declared an image of this type, 0 = there is nothing it could mean.
+fn view_of(c: *mut context.Context, unit: u32, kind: u32) -> u64 {
+    let u: *mut object.ImageUnit = &(*c).image[unit as usize]
+    let t: *mut object.Texture = (*u).texture
+    if t as u64 == 0 || (*u).level >= (*t).fixed_levels { return 0 }
+    let l: *mut object.Level = object.level_of(t, 0, (*u).level)
+    let wanted: usize = opaque.place_of(kind)
+    if (*u).is_layered && texture.kind_at(wanted) != (*t).kind || !(*u).is_layered && wanted != 0 || !is_there(u, l) { return 0 }
+    if (*u).view != 0 && (*u).picture == (*l).picture { return (*u).view }
+    drop_view(u)
+    (*u).view = view_new(u, l, texture.view_kind(t))
+    (*u).picture = picture.hold((*l).picture)
+    return (*u).view
+}

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/locations.fi -- numbers for glUniform*. Shaders may choose some of them, the others get what is left.
+import std.rt
+import std.vec
+import glsl.limits
+import glsl.log
+import glsl.names
+import glsl.types
+import glsl.unit
+import gles.object
+
+export { NOBODY, RESERVED, said, reserve, give }
+
+// entries of Program.locations that are no uniform
+const NOBODY: u32 = 0xFFFFFFFF
+const RESERVED: u32 = 0xFFFFFFFE // chosen by a shader for a uniform nobody uses
+
+// numbers a uniform takes: one for every element of every member
+fn places(t: *mut types.Types, ty: u32) -> u32 {
+    if types.is_array(ty) { return types.length(t, ty) * places(t, types.element(t, ty)) }
+    if !types.is_struct(ty) { return 1 }
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < types.struct_of(t, ty).count {
+        n = n + places(t, types.member_at(t, ty, i).ty)
+        i = i + 1
+    }
+    return n
+}
+
+// the number one of the first `most` shaders has chosen for the uniform of that name, -1 = none
+fn said(units: *mut [*mut unit.Unit; 3], most: usize, name: str) -> i32 {
+    var k: usize = 0
+    while k < most {
+        let u: *mut unit.Unit = (*units)[k]
+        k = k + 1
+        if u as u64 == 0 { continue }
+        var i: usize = 0
+        while i < (*u).ports.len() {
+            let x: unit.Port = (*u).ports[i]
+            if x.kind == unit.P_UNIFORM && x.said_location != unit.NO_LOCATION && names.is(&(*u).names, x.name, name) { return x.said_location as i32 }
+            i = i + 1
+        }
+    }
+    return -1
+}
+
+fn reserve_one(p: *mut object.Program, u: *mut unit.Unit, x: *mut unit.Port, l: *mut log.Log) {
+    let end: u32 = (*x).said_location + places(&(*u).types, (*x).ty)
+    if end > limits.LOCATIONS {
+        log.fail_at(l, 0, (*x).name, &(*u).names, "has a location that is too large")
+        return
+    }
+    while (*p).locations.len() < end as usize { (*p).locations.push(NOBODY) }
+    var i: u32 = (*x).said_location
+    while i < end {
+        if (*p).locations[i as usize] != NOBODY { log.fail_at(l, 0, (*x).name, &(*u).names, "shares its location with another uniform") }
+        (*p).locations[i as usize] = RESERVED
+        i = i + 1
+    }
+}
+
+// what the shaders have chosen, whether anybody uses it or not
+fn reserve(p: *mut object.Program, units: *mut [*mut unit.Unit; 3], l: *mut log.Log) {
+    var stage: usize = 0
+    while stage < object.STAGES {
+        let u: *mut unit.Unit = (*units)[stage]
+        var i: usize = 0
+        while u as u64 != 0 && i < (*u).ports.len() {
+            let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*u).ports, i)
+            i = i + 1
+            if (*x).kind != unit.P_UNIFORM || (*x).said_location == unit.NO_LOCATION || said(units, stage, names.text(&(*u).names, (*x).name)) >= 0 { continue }
+            reserve_one(p, u, x, l)
+        }
+        stage = stage + 1
+    }
+}
+
+fn is_free(p: *mut object.Program, at: usize, n: u32) -> bool {
+    var i: usize = at
+    while i < at + n as usize && i < (*p).locations.len() {
+        if (*p).locations[i] != NOBODY { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn take(p: *mut object.Program, k: usize, at: usize, n: u32) {
+    while (*p).locations.len() < at + n as usize { (*p).locations.push(NOBODY) }
+    var i: usize = at
+    while i < at + n as usize {
+        (*p).locations[i] = k as u32
+        i = i + 1
+    }
+}
+
+// for all uniforms outside of blocks; those with a number of their own keep it
+fn give(p: *mut object.Program, l: *mut log.Log) {
+    var next: usize = 0
+    var i: usize = 0
+    while i < (*p).uniforms.len() {
+        let u: *mut object.Uniform = vec_elem_ptr[object.Uniform](&(*p).uniforms, i)
+        i = i + 1
+        if (*u).block >= 0 || (*u).counters >= 0 { continue }
+        if (*u).location < 0 {
+            var at: usize = next
+            while !is_free(p, at, (*u).count) { at = at + 1 }
+            next = at + (*u).count as usize
+            (*u).location = at as i32
+        }
+        take(p, i - 1, (*u).location as usize, (*u).count)
+    }
+    if next > limits.LOCATIONS as usize { log.fail(l, 0, "too many uniforms") }
+}

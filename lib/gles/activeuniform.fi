@@ -7,7 +7,7 @@ import gles.gl
 import gles.names
 import gles.object
 import gles.program
-import gles.reflect
+import gles.resources
 
 export {
     get_uniform_location, get_active_uniform, get_uniform_indices, get_active_uniformsiv, get_uniform_block_index, get_active_uniform_blockiv, get_active_uniform_block_name, uniform_block_binding,
@@ -72,20 +72,19 @@ fn get_uniform_indices(c: *mut context.Context, name: u32, n: i32, list: u64, ou
     }
 }
 
-fn asked(u: *mut object.Uniform, what: u32, x: *mut u32) -> bool {
-    let inside: bool = (*u).block >= 0
+// the same property under the name of resources.fi; 0 = there is no such one
+fn property_of(what: u32) -> u32 {
     match what {
-        gl.UNIFORM_TYPE => { *x = (*u).kind }
-        gl.UNIFORM_SIZE => { *x = (*u).count }
-        gl.UNIFORM_NAME_LENGTH => { *x = (*u).length + 1 }
-        gl.UNIFORM_BLOCK_INDEX => { *x = (*u).block as% u32 }
-        gl.UNIFORM_OFFSET => { if inside { *x = (*u).offset } else { *x = NOT_FOUND } }
-        gl.UNIFORM_ARRAY_STRIDE => { if inside { *x = (*u).stride } else { *x = NOT_FOUND } }
-        gl.UNIFORM_MATRIX_STRIDE => { if inside { *x = (*u).matrix_stride } else { *x = NOT_FOUND } }
-        gl.UNIFORM_IS_ROW_MAJOR => { *x = (inside && (*u).is_row_major) as u32 }
-        _ => { return false }
+        gl.UNIFORM_TYPE => { return gl.TYPE }
+        gl.UNIFORM_SIZE => { return gl.ARRAY_SIZE }
+        gl.UNIFORM_NAME_LENGTH => { return gl.NAME_LENGTH }
+        gl.UNIFORM_BLOCK_INDEX => { return gl.BLOCK_INDEX }
+        gl.UNIFORM_OFFSET => { return gl.OFFSET }
+        gl.UNIFORM_ARRAY_STRIDE => { return gl.ARRAY_STRIDE }
+        gl.UNIFORM_MATRIX_STRIDE => { return gl.MATRIX_STRIDE }
+        gl.UNIFORM_IS_ROW_MAJOR => { return gl.IS_ROW_MAJOR }
+        _ => { return 0 }
     }
-    return true
 }
 
 fn get_active_uniformsiv(c: *mut context.Context, name: u32, n: i32, indices: u64, what: u32, out: u64) {
@@ -93,6 +92,11 @@ fn get_active_uniformsiv(c: *mut context.Context, name: u32, n: i32, indices: u6
     if p as u64 == 0 { return }
     if n < 0 {
         context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let property: u32 = property_of(what)
+    if property == 0 {
+        context.fail(c, gl.INVALID_ENUM)
         return
     }
     var i: usize = 0
@@ -105,12 +109,7 @@ fn get_active_uniformsiv(c: *mut context.Context, name: u32, n: i32, indices: u6
     }
     i = 0
     while i < n as usize {
-        var x: u32 = 0
-        if !asked(vec_elem_ptr[object.Uniform](&(*p).uniforms, rt.ld32(indices, i) as usize), what, &x) {
-            context.fail(c, gl.INVALID_ENUM)
-            return
-        }
-        rt.st32(out, i, x)
+        rt.st32(out, i, resources.of_uniform(vec_elem_ptr[object.Uniform](&(*p).uniforms, rt.ld32(indices, i) as usize), property))
         i = i + 1
     }
 }
@@ -122,8 +121,8 @@ fn get_uniform_block_index(c: *mut context.Context, name: u32, text: u64) -> u32
     if p as u64 == 0 { return NOT_FOUND }
     let n: u32 = names.length(text)
     var i: usize = 0
-    while i < (*p).blocks.len() {
-        let b: object.Block = (*p).blocks[i]
+    while i < (*p).blocks[object.IN_UNIFORMS].len() {
+        let b: object.Block = (*p).blocks[object.IN_UNIFORMS][i]
         if names.same(&(*p).names, b.name, b.length, text, n) { return i as u32 }
         // the name of an array alone means its first element
         if b.length == n + 3 && names.same(&(*p).names, b.name, n, text, n) && names.same(&(*p).names, b.name + n, 3, "[0]".p as u64, 3) { return i as u32 }
@@ -132,47 +131,26 @@ fn get_uniform_block_index(c: *mut context.Context, name: u32, text: u64) -> u32
     return NOT_FOUND
 }
 
-// blocks of an array share the uniforms of the first one
-fn owner_of(p: *mut object.Program, index: u32) -> i32 {
-    let b: object.Block = (*p).blocks[index as usize]
-    let part: names.Indexed = names.split_index(names.text_of(&(*p).names, b.name), b.length)
-    return index as i32 - part.index as i32
-}
-
-fn members(p: *mut object.Program, index: u32, out: u64) -> u32 {
-    let owner: i32 = owner_of(p, index)
-    var n: u32 = 0
-    var i: usize = 0
-    while i < (*p).uniforms.len() {
-        if (*p).uniforms[i].block == owner {
-            if out != 0 { rt.st32(out, n as usize, i as u32) }
-            n = n + 1
-        }
-        i = i + 1
-    }
-    return n
-}
-
 fn get_active_uniform_blockiv(c: *mut context.Context, name: u32, index: u32, what: u32, out: u64) {
     let p: *mut object.Program = program.linked(c, name)
     if p as u64 == 0 { return }
-    if index as usize >= (*p).blocks.len() {
+    if index as usize >= (*p).blocks[object.IN_UNIFORMS].len() {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    let b: object.Block = (*p).blocks[index as usize]
+    let b: object.Block = (*p).blocks[object.IN_UNIFORMS][index as usize]
     var x: u32 = 0
     match what {
         gl.UNIFORM_BLOCK_BINDING => { x = b.binding }
         gl.UNIFORM_BLOCK_DATA_SIZE => { x = b.bytes }
         gl.UNIFORM_BLOCK_NAME_LENGTH => { x = b.length + 1 }
-        gl.UNIFORM_BLOCK_ACTIVE_UNIFORMS => { x = members(p, index, 0) }
+        gl.UNIFORM_BLOCK_ACTIVE_UNIFORMS => { x = resources.members(p, object.IN_UNIFORMS, index as usize, 0, 0) }
         gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES => {
-            members(p, index, out)
+            resources.members(p, object.IN_UNIFORMS, index as usize, out, (*p).uniforms.len())
             return
         }
-        gl.UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER => { x = (b.slot[0] != object.NOWHERE) as u32 }
-        gl.UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER => { x = (b.slot[1] != object.NOWHERE) as u32 }
+        gl.UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER => { x = (b.slot[object.VERTEX] != object.NOWHERE) as u32 }
+        gl.UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER => { x = (b.slot[object.PIXEL] != object.NOWHERE) as u32 }
         _ => {
             context.fail(c, gl.INVALID_ENUM)
             return
@@ -184,21 +162,21 @@ fn get_active_uniform_blockiv(c: *mut context.Context, name: u32, index: u32, wh
 fn get_active_uniform_block_name(c: *mut context.Context, name: u32, index: u32, room: i32, written: u64, to: u64) {
     let p: *mut object.Program = program.linked(c, name)
     if p as u64 == 0 { return }
-    if index as usize >= (*p).blocks.len() || room < 0 {
+    if index as usize >= (*p).blocks[object.IN_UNIFORMS].len() || room < 0 {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    let b: object.Block = (*p).blocks[index as usize]
+    let b: object.Block = (*p).blocks[object.IN_UNIFORMS][index as usize]
     names.copy_out(names.text_of(&(*p).names, b.name), b.length, room, written, to)
 }
 
 fn uniform_block_binding(c: *mut context.Context, name: u32, index: u32, binding: u32) {
     let p: *mut object.Program = program.find(c, name)
     if p as u64 == 0 { return }
-    if index as usize >= (*p).blocks.len() || binding as usize >= context.SPANS {
+    if index as usize >= (*p).blocks[object.IN_UNIFORMS].len() || binding as usize >= context.SPANS {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    vec_elem_ptr[object.Block](&(*p).blocks, index as usize).binding = binding
+    vec_elem_ptr[object.Block](&(*p).blocks[object.IN_UNIFORMS], index as usize).binding = binding
     context.touch(c, context.BLOCKS)
 }

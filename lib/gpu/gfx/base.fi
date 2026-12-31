@@ -6,7 +6,7 @@ import gpu.i915.chip
 import gpu.i915.memory
 import gpu.gfx.stream
 
-export { begin, bases, flush, flush_with, drain_depth, drain_colors, write_pixel_count, write_nothing, write_number, use_compute, use_draws, address, FLUSH_ALL, FORGET_ALL, STALL }
+export { begin, bases, flush, flush_with, drain_depth, drain_colors, write_pixel_count, write_nothing, write_number, use_compute, use_draws, share, address, FLUSH_ALL, FORGET_ALL, STALL }
 
 const PIPE_CONTROL: u32 = 0x7A000004
 const HDC_FLUSH: u32 = 1 << 9 // Gen12, in the header: caches of the memory unit
@@ -38,6 +38,8 @@ const FORGET_ALL: u32 = STATE_INVALIDATE | CONSTANT_INVALIDATE | TEXTURE_INVALID
 
 const L3_GEN9: u32 = 0x7034
 const L3_GEN12: u32 = 0xB134
+const L3_DRAWS: u32 = 0x60000060 // Gen9: 48 ways for the entries between stages, 48 for everything else
+const L3_SHARED: u32 = 0x60000021 // ... 16 for the entries, 32 are the shared memory of workgroups, 48 for everything else
 const EVERYTHING: u32 = 0xFFFFF001 // size of an area in pages, with the bit that makes it valid
 
 fn is_gen12(s: *mut stream.Stream) -> bool { return (*(*s).d).chip.gen == chip.GEN12 }
@@ -154,9 +156,21 @@ fn select(s: *mut stream.Stream, mode: u32) {
     // The pipelines share their caches, so the old one must be drained. Gen9 also wants no color state while it switches.
     if !is_gen12(s) { stream.command(s, COLOR_CALC) }
     flush(s)
+    if mode != SELECT_COMPUTE { share(s, false) }
     if is_gen12(s) { stream.word(s, mode | SELECT_GEN12) } else { stream.word(s, mode) }
     (*s).computes = mode == SELECT_COMPUTE
     flush_with(s, STALL | SCOREBOARD_STALL)
+}
+
+// Makes room for the shared memory of workgroups. Draws need that room for themselves; Gen12 has a memory of its own for it.
+fn share(s: *mut stream.Stream, on: bool) {
+    if is_gen12(s) || (*s).shares == on { return }
+    flush(s)
+    flush_with(s, DATA_FLUSH | STALL)
+    var ways: u32 = L3_DRAWS
+    if on { ways = L3_SHARED }
+    register(s, L3_GEN9, ways)
+    (*s).shares = on
 }
 
 fn use_compute(s: *mut stream.Stream) { select(s, SELECT_COMPUTE) }
@@ -168,7 +182,7 @@ fn registers_gen9(s: *mut stream.Stream) {
     bits(s, 0x7014, 0x1000, 0x1000) // COMMON_SLICE_CHICKEN2, CS_DEBUG_MODE2: constants come as plain addresses, not gathered
     bits(s, 0x20D8, 0x0090, 0x0090)
     bits(s, 0x2580, 0x0006, 0x0002) // CS_CHICKEN1: compute may be interrupted between workgroups
-    register(s, L3_GEN9, 0x60000060) // 48 ways for the entries between stages, 48 for everything else
+    register(s, L3_GEN9, L3_DRAWS)
 }
 
 fn registers_gen12(s: *mut stream.Stream) {

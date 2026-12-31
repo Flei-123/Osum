@@ -7,7 +7,7 @@ import glsl.types
 import glsl.unit
 import glsl.words
 
-export { is_type, specifier, precision, brackets, members, check_precision }
+export { is_type, specifier, precision, brackets, completes, members, check_precision }
 
 // does a type begin here
 fn is_type(u: *mut unit.Unit) -> bool {
@@ -23,6 +23,17 @@ fn precision(u: *mut unit.Unit) -> u32 {
     return unit.next(u).value
 }
 
+// what "precision highp sampler3D;" has said, 0 = nothing
+fn set_precision(u: *mut unit.Unit, ty: u32) -> u32 {
+    let list: *mut Vec[u32] = &(*u).sampler_precisions
+    var i: usize = (*list).len()
+    while i > 0 {
+        i = i - 2
+        if (*list)[i] == ty { return (*list)[i + 1] }
+    }
+    return 0
+}
+
 // A float without a precision is an error in a fragment shader that has not set one.
 fn check_precision(u: *mut unit.Unit, ty0: u32, said: u32) -> u32 {
     var ty: u32 = ty0
@@ -32,25 +43,57 @@ fn check_precision(u: *mut unit.Unit, ty0: u32, said: u32) -> u32 {
         return said
     }
     if types.is_struct(ty) || types.base(ty) == types.BOOLS { return 0 }
+    if types.is_counter(ty) { return unit.HIGH }
     if types.is_sampler(ty) {
+        if set_precision(u, ty) != 0 { return set_precision(u, ty) }
         // only the two old ones have a precision by themselves
         if types.flavor(ty) & types.EXTERNAL != 0 || types.flavor(ty) == types.D2 || types.flavor(ty) == types.CUBE { return unit.LOW }
-        return (*u).precision[types.SAMPLERS as usize]
+        unit.fail(u, "no precision is set for this kind of sampler")
+        return 0
     }
     let p: u32 = (*u).precision[types.base(ty) as usize]
     if p == 0 && ty != types.VOID { unit.fail(u, "no precision is set for float") }
     return p
 }
 
-// [n] behind a name or type; [] only if the values that follow tell the length: 0
-fn brackets(u: *mut unit.Unit, ty: u32, may_be_open: bool) -> u32 {
-    if !unit.accept(u, b'[') { return ty }
+// [n] behind a name or type; [] only if the values that follow, or the size of a buffer, tell the length: 0
+fn length(u: *mut unit.Unit, may_be_open: bool) -> u32 {
     var n: u32 = 0
     if unit.kind(u) != b']' || !may_be_open { n = expr.length_of(u) }
     unit.expect(u, b']', "']' is missing")
-    if types.is_array(ty) || unit.kind(u) == b'[' { unit.fail(u, "arrays of arrays came with version 3.10") }
+    return n
+}
+
+const DEEPEST: usize = 16
+
+// The first length is the outermost one, and all of them go around those the type has already.
+fn brackets(u: *mut unit.Unit, ty: u32, may_be_open: bool) -> u32 {
+    if unit.kind(u) != b'[' { return ty }
+    var lengths: [u32; 16] = [0; 16]
+    var n: usize = 0
+    while n < DEEPEST && unit.accept(u, b'[') {
+        lengths[n] = length(u, may_be_open)
+        n = n + 1
+    }
+    if (*u).version < 310 && (n > 1 || types.is_array(ty)) { unit.fail(u, "arrays of arrays came with version 3.10") }
     if ty == types.VOID { unit.fail(u, "void has no values") }
-    return types.array_of(&(*u).types, ty, n)
+    var of: u32 = ty
+    var all: u64 = types.elements(&(*u).types, ty) as u64
+    while n != 0 {
+        n = n - 1
+        all = all * lengths[n] as u64
+        if all > expr.LONGEST as u64 { unit.fail(u, "the length of an array is out of range") }
+        of = types.array_of(&(*u).types, of, lengths[n])
+    }
+    return of
+}
+
+// does the type of a value say all lengths that the other one leaves open
+fn completes(t: *mut types.Types, open: u32, full: u32) -> bool {
+    if open == full { return true }
+    if !types.is_array(open) || !types.is_array(full) { return false }
+    let n: u32 = types.length(t, open)
+    return (n == 0 || n == types.length(t, full)) && completes(t, types.element(t, open), types.element(t, full))
 }
 
 fn add_member(u: *mut unit.Unit, list: *mut Vec[types.Member], m: types.Member) {
@@ -63,7 +106,7 @@ fn add_member(u: *mut unit.Unit, list: *mut Vec[types.Member], m: types.Member) 
 }
 
 // one line of a structure or block, behind its qualifiers, of which only a precision counts
-fn members(u: *mut unit.Unit, row_major: bool, list: *mut Vec[types.Member]) {
+fn members(u: *mut unit.Unit, row_major: bool, list: *mut Vec[types.Member], may_be_open: bool) {
     if (*u).said == 0 { (*u).said = precision(u) }
     let said: u32 = (*u).said
     (*u).said = 0
@@ -75,7 +118,7 @@ fn members(u: *mut unit.Unit, row_major: bool, list: *mut Vec[types.Member]) {
     let p: u32 = check_precision(u, of, said)
     while !unit.failed(u) {
         let name: u32 = unit.name(u)
-        add_member(u, list, types.Member { name: name, ty: brackets(u, of, false), precision: p, row_major: row_major })
+        add_member(u, list, types.Member { name: name, ty: brackets(u, of, may_be_open), precision: p, row_major: row_major, access: 0 })
         if !unit.accept(u, b',') { break }
     }
     unit.expect(u, b';', "';' is missing")
@@ -87,7 +130,7 @@ fn structure(u: *mut unit.Unit) -> u32 {
     unit.expect(u, b'{', "'{' is missing")
     var list: Vec[types.Member] = Vec[types.Member].new()
     unit.open_scope(u)
-    while unit.kind(u) != b'}' && !unit.failed(u) { members(u, false, &list) }
+    while unit.kind(u) != b'}' && !unit.failed(u) { members(u, false, &list, false) }
     unit.close_scope(u)
     unit.expect(u, b'}', "'}' is missing")
     if list.len() == 0 { unit.fail(u, "a structure without members") }

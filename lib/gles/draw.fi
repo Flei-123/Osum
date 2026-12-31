@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gles/draw.fi -- glDraw*. Draws that only bring other uniforms than the one before are the most common ones, so they take a short way.
-import std.rt
+import vulkan.vkbind
 import vulkan.vkcpudraw
 import vulkan.vkpipe
 import vulkan.vkrender
@@ -13,20 +13,30 @@ import gles.gl
 import gles.indices
 import gles.inputs
 import gles.object
+import gles.slots
+import gles.stages
 import gles.stream
 import gles.target
 
-export { draw_arrays, draw_arrays_instanced, draw_elements, draw_elements_instanced, draw_range_elements, prepare }
+export { plain, elements, draw_arrays, draw_arrays_instanced, draw_elements, draw_elements_instanced, draw_range_elements, prepare }
 
 // ---- telling the renderer what has changed
 
-fn use_program(c: *mut context.Context) {
+// false = the stages do not fit together
+fn use_program(c: *mut context.Context) -> bool {
     let s: *mut vkrender.State = (*c).state
+    let pipe: u64 = stages.drawing_pipe(c)
+    if pipe == 0 { return false }
     (*c).dirty = (*c).dirty & ~context.PROGRAM
-    (*s).pipe = vkpipe.pipe_of((*(*c).program).pipe)
+    (*s).pipe = vkpipe.pipe_of(pipe)
     (*s).settled = false
-    rt.mem_set((&(*c).descriptors[0]) as u64, 0 as u8, object.STAGES * bindings.SLOTS * 32)
+    var stage: usize = 0
+    while stage < stages.FOR_DRAWING {
+        if (*c).stage[stage] as u64 != 0 { bindings.forget(c, stage) }
+        stage = stage + 1
+    }
     vkcpudraw.forget(&(*s).last)
+    return true
 }
 
 fn use_topology(c: *mut context.Context, topology: u32) {
@@ -36,21 +46,39 @@ fn use_topology(c: *mut context.Context, topology: u32) {
     vkcpudraw.forget(&(*(*c).state).last)
 }
 
+fn has_news(c: *mut context.Context) -> bool { return bindings.has_news(c, object.VERTEX) || bindings.has_news(c, object.PIXEL) }
+
+// what: TEXTURES and BLOCKS; all: the uniforms outside of blocks as well. false = the call has failed
+fn bind_stage(c: *mut context.Context, stage: usize, what: u32, all: bool, kinds: *mut [u32; 96]) -> bool {
+    if what & context.TEXTURES != 0 {
+        if !bindings.textures(c, stage, kinds) {
+            context.fail(c, gl.INVALID_OPERATION)
+            return false
+        }
+        bindings.images(c, stage)
+    }
+    if what & context.BLOCKS != 0 { bindings.blocks(c, stage) }
+    if bindings.uniforms(c, stage, all, 0 as *mut vkbind.Bindings) { return true }
+    context.fail(c, gl.OUT_OF_MEMORY)
+    return false
+}
+
 // false = the call has failed
 fn bind_all(c: *mut context.Context, is_new: bool) -> bool {
     let has_turned: bool = (*c).turn != (*c).stream.turns
-    let changed: u32 = (*c).dirty & (context.TEXTURES | context.BLOCKS)
-    if !is_new && !has_turned && changed == 0 && !bindings.has_news(c) { return true }
-    if changed & context.TEXTURES != 0 && !bindings.textures(c) {
-        context.fail(c, gl.INVALID_OPERATION)
-        return false
+    var changed: u32 = (*c).dirty & (context.TEXTURES | context.BLOCKS)
+    if !is_new && !has_turned && changed == 0 && !has_news(c) { return true }
+    if has_turned { changed = changed | context.BLOCKS }
+    var kinds: [u32; 96] = [0; 96]
+    var stage: usize = 0
+    while stage < stages.FOR_DRAWING {
+        if (*c).stage[stage] as u64 != 0 {
+            if !bind_stage(c, stage, changed, is_new || has_turned, &kinds) { return false }
+            bindings.show(c, stage, &(*(*c).state).bindings)
+        }
+        stage = stage + 1
     }
-    if changed & context.BLOCKS != 0 || has_turned { bindings.blocks(c) }
-    if !bindings.uniforms(c, is_new || has_turned, false) {
-        context.fail(c, gl.OUT_OF_MEMORY)
-        return false
-    }
-    bindings.show(c)
+    vkcpudraw.forget(&(*(*c).state).last)
     (*c).dirty = (*c).dirty & ~(context.TEXTURES | context.BLOCKS)
     return true
 }
@@ -71,7 +99,10 @@ fn gather(c: *mut context.Context, r: *mut inputs.Range) -> bool {
 fn prepare(c: *mut context.Context, topology: u32, r: *mut inputs.Range) -> bool {
     if (*c).attached != (*(*c).drawing).number || (*c).dirty & context.TARGET != 0 { target.open(c) }
     let is_new: bool = (*c).dirty & context.PROGRAM != 0
-    if is_new { use_program(c) }
+    if is_new && !use_program(c) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return false
+    }
     if (*c).dirty & context.LOOK != 0 { fixed.settle(c) }
     use_topology(c, topology)
     let turns: u64 = (*c).stream.turns
@@ -84,10 +115,20 @@ fn prepare(c: *mut context.Context, topology: u32, r: *mut inputs.Range) -> bool
 
 struct Numbers { word: [u64; 8] } // see vkrender.draw
 
+// uniforms outside of blocks, all that has changed
+fn move_uniforms(c: *mut context.Context) -> bool {
+    var stage: usize = 0
+    while stage < stages.FOR_DRAWING {
+        if bindings.has_news(c, stage) && !bindings.uniforms(c, stage, false, &(*(*c).state).bindings) { return false }
+        stage = stage + 1
+    }
+    return true
+}
+
 // short way: true = drawn
 fn repeat(c: *mut context.Context, topology: u32, n: *mut Numbers, indexed: bool) -> bool {
     if !(*c).may_repeat || (*c).fixed.topology != topology || (*c).turn != (*c).stream.turns { return false }
-    if bindings.has_news(c) && !bindings.uniforms(c, false, true) { return false }
+    if !move_uniforms(c) { return false }
     return repeats.draw(&(*c).run, (&(*n).word[0]) as u64, indexed)
 }
 
@@ -96,13 +137,17 @@ fn can_repeat(c: *mut context.Context) -> bool {
     if !engine.present() || inputs.needs_range(c) || (*(*c).state).feedback.on { return false }
     (*c).run = repeats.start(&(*(*c).state).request)
     if (*c).run.p as u64 == 0 { return false }
-    return !repeats.needs_table(&(*p).programs.vertex, 0) && !repeats.needs_table(&(*p).programs.pixel, bindings.SLOTS as u32)
+    return !repeats.needs_table(&(*p).programs.vertex, slots.first_of(object.VERTEX)) && !repeats.needs_table(&(*p).programs.pixel, slots.first_of(object.PIXEL))
 }
 
 fn carry_out(c: *mut context.Context, n: *mut Numbers, indexed: bool) {
     vkrender.draw((*c).state, (&(*n).word[0]) as u64, indexed)
     inputs.mark(c)
-    bindings.mark(c)
+    var stage: usize = 0
+    while stage < stages.FOR_DRAWING {
+        if (*c).stage[stage] as u64 != 0 { bindings.mark(c, stage) }
+        stage = stage + 1
+    }
     stream.used_up(&(*c).stream)
     (*c).may_repeat = can_repeat(c)
 }
@@ -126,7 +171,7 @@ fn check(c: *mut context.Context, mode: u32, first: i32, count: i32, instances: 
         return false
     }
     if !target.is_ready(c, (*c).drawing) { return false }
-    return (*c).program as u64 != 0 && count != 0 && instances != 0
+    return (*c).stage[object.VERTEX] as u64 != 0 && count != 0 && instances != 0
 }
 
 // ---- without indices
@@ -140,7 +185,7 @@ fn plain(c: *mut context.Context, mode: u32, first: i32, count: i32, instances: 
     if !prepare(c, topology, &r) { return }
     if mode == gl.LINE_LOOP {
         var l: indices.List = indices.close_run(c, first as u64, count as u64)
-        carry_out_list(c, &l, instances)
+        carry_out_list(c, &l, instances, 0)
         return
     }
     carry_out(c, &n, false)
@@ -159,26 +204,27 @@ fn use_list(c: *mut context.Context, l: *mut indices.List) {
     vkcpudraw.forget(&(*(*c).state).last)
 }
 
-fn numbers_of(l: *mut indices.List, instances: i32) -> Numbers { return Numbers { word: [0, (*l).count, instances as u64, (*l).first, 0, 0, 0, 0] } }
+fn numbers_of(l: *mut indices.List, instances: i32, base: i32) -> Numbers { return Numbers { word: [0, (*l).count, instances as u64, (*l).first, base as i64 as% u64, 0, 0, 0] } }
 
-fn carry_out_list(c: *mut context.Context, l: *mut indices.List, instances: i32) {
+fn carry_out_list(c: *mut context.Context, l: *mut indices.List, instances: i32, base: i32) {
     if (*l).buffer == 0 { return }
     use_list(c, l)
-    var n: Numbers = numbers_of(l, instances)
+    var n: Numbers = numbers_of(l, instances, base)
     carry_out(c, &n, true)
 }
 
 // a list in the same buffer with the same type as before
-fn repeat_list(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) -> bool {
+fn repeat_list(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32, base: i32) -> bool {
     let each: u64 = indices.bytes_of(kind)
     if !(*c).may_repeat || kind != (*c).index_type || count <= 0 || instances <= 0 || mode == gl.LINE_LOOP || mode > gl.TRIANGLE_FAN { return false }
     if (*(*c).vertex_array).indices as u64 == 0 || at % each != 0 { return false }
-    var n: Numbers = Numbers { word: [0, count as u64, instances as u64, at / each, 0, 0, 0, 0] }
+    var n: Numbers = Numbers { word: [0, count as u64, instances as u64, at / each, base as i64 as% u64, 0, 0, 0] }
     return repeat(c, fixed.topology_of(mode), &n, true)
 }
 
-fn elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) {
-    if repeat_list(c, mode, count, kind, at, instances) { return }
+// base: what comes on top of every index
+fn elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32, base: i32) {
+    if repeat_list(c, mode, count, kind, at, instances, base) { return }
     if indices.bytes_of(kind) == 0 {
         context.fail(c, gl.INVALID_ENUM)
         return
@@ -189,22 +235,22 @@ fn elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, 
     var r: inputs.Range = inputs.Range { first: 0, last: 0, instances: instances as u64 }
     if inputs.needs_range(c) {
         let used: indices.Range = indices.range(c, &l)
-        r.first = used.first
-        r.last = used.last
+        r.first = (used.first as i64 + base as i64) as u64
+        r.last = (used.last as i64 + base as i64) as u64
     }
     if !prepare(c, fixed.topology_of(mode), &r) { return }
     if mode == gl.LINE_LOOP { l = indices.close_list(c, &l) }
     (*c).index_type = kind
-    carry_out_list(c, &l, instances)
+    carry_out_list(c, &l, instances, base)
 }
 
-fn draw_elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64) { elements(c, mode, count, kind, at, 1) }
-fn draw_elements_instanced(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) { elements(c, mode, count, kind, at, instances) }
+fn draw_elements(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64) { elements(c, mode, count, kind, at, 1, 0) }
+fn draw_elements_instanced(c: *mut context.Context, mode: u32, count: i32, kind: u32, at: u64, instances: i32) { elements(c, mode, count, kind, at, instances, 0) }
 
 fn draw_range_elements(c: *mut context.Context, mode: u32, first: u32, last: u32, count: i32, kind: u32, at: u64) {
     if last < first {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    elements(c, mode, count, kind, at, 1)
+    elements(c, mode, count, kind, at, 1, 0)
 }

@@ -3,10 +3,12 @@
 import std.vec
 import glsl.builtin
 import glsl.call
+import glsl.counter
 import glsl.declare
 import glsl.library
 import glsl.module
 import glsl.names
+import glsl.qualifier
 import glsl.refer
 import glsl.shape
 import glsl.statement
@@ -48,10 +50,20 @@ fn direction(u: *mut unit.Unit, is_const: bool) -> u32 {
     return unit.D_IN
 }
 
+// readonly and its like may stand anywhere among the others
+fn memory(u: *mut unit.Unit, access: *mut u32) {
+    while qualifier.access_word(unit.kind(u)) != 0 || unit.kind(u) == words.RESTRICT { *access = *access | qualifier.access_word(unit.next(u).kind) }
+}
+
 fn parameter(u: *mut unit.Unit, symbols: *mut Vec[unit.Symbol]) {
+    var access: u32 = 0
+    memory(u, &access)
     let is_const: bool = unit.accept(u, words.CONST)
+    memory(u, &access)
     let way: u32 = direction(u, is_const)
+    memory(u, &access)
     let said: u32 = typing.precision(u)
+    memory(u, &access)
     if !typing.is_type(u) || unit.kind(u) == words.STRUCT { unit.fail(u, "a type is missing") }
     var ty: u32 = typing.specifier(u)
     if (*u).version >= 300 { ty = typing.brackets(u, ty, false) }
@@ -62,12 +74,14 @@ fn parameter(u: *mut unit.Unit, symbols: *mut Vec[unit.Symbol]) {
     }
     let p: u32 = typing.check_precision(u, ty, said)
     if ty == types.VOID || (way != unit.D_IN && types.has_opaque(&(*u).types, ty)) { unit.fail(u, "no parameter can be of this type") }
+    if access != 0 && !types.is_image(types.innermost(&(*u).types, ty)) { unit.fail(u, "only images have memory qualifiers") }
     var s: unit.Symbol = unit.new_symbol(name, unit.V_LOCAL, ty)
     s.class = spv.SC_FUNCTION
+    s.access = access
     s.precision = p
     if is_const { s.flags = unit.READ_ONLY }
     (*symbols).push(s)
-    (*u).params.push(unit.Param { ty: ty, direction: way, precision: p, read_only: is_const })
+    (*u).params.push(unit.Param { ty: ty, direction: way, precision: p, read_only: is_const, access: access })
 }
 
 fn parameters(u: *mut unit.Unit, symbols: *mut Vec[unit.Symbol]) {
@@ -159,7 +173,13 @@ fn bind(u: *mut unit.Unit, f: *mut unit.Function, symbols: *mut Vec[unit.Symbol]
     while i < (*symbols).len() {
         var s: unit.Symbol = (*symbols)[i]
         var p: unit.Param = (*u).params[(*f).first as usize + i]
-        if types.has_opaque(&(*u).types, s.ty) {
+        if counter.is_one(u, s.ty) {
+            s.id = id
+            s.class = spv.SC_UNIFORM
+            s.flags = unit.READ_ONLY
+            id = id + 1
+        }
+        else if types.has_opaque(&(*u).types, s.ty) {
             s.leaves = id
             s.flags = unit.READ_ONLY
             id = id + opaque_count(u, s.ty)

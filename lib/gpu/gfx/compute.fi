@@ -3,6 +3,7 @@
 
 import std.rt
 import gpu.i915.chip
+import gpu.eu.gen
 import gpu.gfx.stream
 import gpu.gfx.base
 import gpu.gfx.program
@@ -20,6 +21,9 @@ const REGISTER_BYTES: u32 = 32
 const COMMON_REGISTERS: u32 = 1 // see gpu.eu.compute: number of workgroups
 const THREAD_REGISTERS: u32 = 4 // local ids and index
 const MAX_INVOCATIONS: u32 = 1024
+const MAX_SHARED: u32 = 65536 // bytes per workgroup
+const WAITS: u32 = 1 << 21
+const SHARED_AT: u32 = 16
 const MAX_THREADS: u32 = 56 // per workgroup: all of them must fit into the smallest subslice
 
 struct Work {
@@ -34,7 +38,9 @@ struct Work {
 fn invocations(w: *mut Work) -> u32 { return (*w).local[0] * (*w).local[1] * (*w).local[2] }
 fn threads(w: *mut Work) -> u32 { return (invocations(w) + LANES - 1) / LANES }
 
-fn can_run(local: *mut [u32; 3]) -> bool {
+// shared: bytes of shared memory
+fn can_run(local: *mut [u32; 3], shared: u32) -> bool {
+    if shared > MAX_SHARED { return false }
     var n: u64 = 1
     var i: usize = 0
     while i < 3 {
@@ -78,6 +84,19 @@ fn constants(s: *mut stream.Stream, w: *mut Work) {
     rt.st32(p, 3, data.offset)
 }
 
+// size of the shared memory as the hardware wants it: 1 = 1024 bytes, 2 = twice that and so on
+fn shared_steps(bytes: u32) -> u32 {
+    if bytes == 0 { return 0 }
+    var steps: u32 = 1
+    while (512 as u32) << steps < bytes { steps = steps + 1 }
+    return steps
+}
+
+fn group_of(s: *mut gen.Shader) -> u32 {
+    if (*s).waits { return WAITS | (shared_steps((*s).shared) << SHARED_AT) }
+    return shared_steps((*s).shared) << SHARED_AT
+}
+
 fn describe(s: *mut stream.Stream, w: *mut Work) {
     let shader: *mut program.Program = (*w).program
     let d: stream.State = stream.state(s, 32, 64)
@@ -88,7 +107,7 @@ fn describe(s: *mut stream.Stream, w: *mut Work) {
     if entries > 31 { entries = 31 } // only how many to fetch ahead
     rt.st32(d.map, 4, (*w).table | entries)
     rt.st32(d.map, 5, THREAD_REGISTERS << 16)
-    rt.st32(d.map, 6, threads(w))
+    rt.st32(d.map, 6, threads(w) | group_of(&(*shader).shader))
     rt.st32(d.map, 7, COMMON_REGISTERS)
     let p: u64 = stream.command(s, MEDIA_INTERFACE_DESCRIPTOR_LOAD)
     rt.st32(p, 2, 32)
@@ -116,6 +135,7 @@ fn walk(s: *mut stream.Stream, w: *mut Work) {
 // base.use_compute() must be active; results are visible after base.flush()
 fn dispatch(s: *mut stream.Stream, w: *mut Work) {
     if (*w).groups[0] == 0 || (*w).groups[1] == 0 || (*w).groups[2] == 0 { return }
+    if (*(*w).program).shader.shared != 0 { base.share(s, true) }
     base.flush_with(s, base.STALL) // the units may only change while nothing runs
     units(s, w)
     constants(s, w)

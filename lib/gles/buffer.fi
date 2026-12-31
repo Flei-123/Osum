@@ -10,9 +10,10 @@ import gles.gpu
 import gles.object
 import gles.stream
 import gles.table
+import gles.targets
 
 export { let_go, hold, bound, use, is_writable_now, gen_buffers, delete_buffers, is_buffer, bind_buffer, bind_buffer_range, bind_buffer_base, buffer_data, buffer_sub_data, copy_buffer_sub_data,
-    MOST_RENAMED, is_inside, rename, ready_for_cpu, ready_to_read }
+    MOST_RENAMED, is_inside, rename, ready_for_cpu, ready_to_read, span_at, object_of, replace, is_known }
 
 const MOST_RENAMED: u64 = 262144 // bytes; larger buffers wait for the GPU when a part of them changes
 
@@ -47,21 +48,21 @@ fn object_of(c: *mut context.Context, name: u32) -> *mut object.Buffer {
     return b
 }
 
+// a name of glGenBuffers or 0. false = the call has failed
+fn is_known(c: *mut context.Context, name: u32) -> bool {
+    if name == 0 || table.is_taken(&(*(*c).share).buffers, name) { return true }
+    context.fail(c, gl.INVALID_OPERATION)
+    return false
+}
+
 // ---- binding
 
 // 0 = no such target
 fn place(c: *mut context.Context, target: u32) -> *mut *mut object.Buffer {
-    match target {
-        gl.ARRAY_BUFFER => { return &(*c).array_buffer }
-        gl.ELEMENT_ARRAY_BUFFER => { return &(*(*c).vertex_array).indices }
-        gl.COPY_READ_BUFFER => { return &(*c).copy_read }
-        gl.COPY_WRITE_BUFFER => { return &(*c).copy_write }
-        gl.PIXEL_PACK_BUFFER => { return &(*c).pack_buffer }
-        gl.PIXEL_UNPACK_BUFFER => { return &(*c).unpack_buffer }
-        gl.UNIFORM_BUFFER => { return &(*c).uniform_buffer }
-        gl.TRANSFORM_FEEDBACK_BUFFER => { return &(*c).capture_buffer }
-        _ => { return 0 as *mut *mut object.Buffer }
-    }
+    if target == gl.ELEMENT_ARRAY_BUFFER { return &(*(*c).vertex_array).indices }
+    let k: usize = targets.find(target)
+    if k == targets.NONE { return 0 as *mut *mut object.Buffer }
+    return &(*c).buffer[k]
 }
 
 fn replace(at: *mut *mut object.Buffer, b: *mut object.Buffer) {
@@ -84,40 +85,44 @@ fn bind_buffer(c: *mut context.Context, target: u32, name: u32) {
     changed(c, target)
 }
 
-fn bind_span(c: *mut context.Context, target: u32, index: u32, name: u32, offset: u64, bytes: u64) {
+// A numbered place of a target. 0 = the call has failed
+fn span_at(c: *mut context.Context, k: usize, index: u32) -> *mut object.Span {
+    if k < targets.UNIFORM || k == targets.NONE {
+        context.fail(c, gl.INVALID_ENUM)
+        return 0 as *mut object.Span
+    }
+    if index >= (*targets.at(k)).places {
+        context.fail(c, gl.INVALID_VALUE)
+        return 0 as *mut object.Span
+    }
+    if k == targets.CAPTURE { return &(*(*c).feedback).span[index as usize] }
+    return &(*c).span[(k - targets.UNIFORM) * context.SPANS + index as usize]
+}
+
+fn bind_span(c: *mut context.Context, k: usize, s: *mut object.Span, name: u32, offset: u64, bytes: u64) {
     let b: *mut object.Buffer = object_of(c, name)
-    var s: *mut object.Span = &(*c).uniform_span[(index % context.SPANS as u32) as usize]
-    if target == gl.TRANSFORM_FEEDBACK_BUFFER { s = &(*(*c).feedback).span[(index % object.CAPTURES as u32) as usize] }
     replace(&(*s).buffer, b)
     (*s).offset = offset
     (*s).bytes = bytes
-    replace(place(c, target), b)
-    if target == gl.UNIFORM_BUFFER { context.touch(c, context.BLOCKS) }
+    replace(&(*c).buffer[k], b)
+    if k != targets.CAPTURE { context.touch(c, context.BLOCKS) }
 }
 
-// false = the call has failed
-fn has_index(c: *mut context.Context, target: u32, index: u32) -> bool {
-    var most: usize = context.SPANS
-    if target == gl.TRANSFORM_FEEDBACK_BUFFER { most = object.CAPTURES }
-    else if target != gl.UNIFORM_BUFFER {
-        context.fail(c, gl.INVALID_ENUM)
-        return false
-    }
-    if index as usize >= most { context.fail(c, gl.INVALID_VALUE) }
-    return (index as usize) < most
+fn bind_buffer_base(c: *mut context.Context, target: u32, index: u32, name: u32) {
+    let k: usize = targets.find(target)
+    let s: *mut object.Span = span_at(c, k, index)
+    if s as u64 != 0 { bind_span(c, k, s, name, 0, 0) }
 }
-
-fn bind_buffer_base(c: *mut context.Context, target: u32, index: u32, name: u32) { if has_index(c, target, index) { bind_span(c, target, index, name, 0, 0) } }
 
 fn bind_buffer_range(c: *mut context.Context, target: u32, index: u32, name: u32, offset: i64, bytes: i64) {
-    if !has_index(c, target, index) { return }
-    var alignment: i64 = 4
-    if target == gl.UNIFORM_BUFFER { alignment = 64 }
-    if name != 0 && (offset < 0 || bytes <= 0 || offset % alignment != 0 || (target == gl.TRANSFORM_FEEDBACK_BUFFER && bytes % 4 != 0)) {
+    let k: usize = targets.find(target)
+    let s: *mut object.Span = span_at(c, k, index)
+    if s as u64 == 0 { return }
+    if name != 0 && (offset < 0 || bytes <= 0 || offset % (*targets.at(k)).alignment as i64 != 0 || (k == targets.CAPTURE && bytes % 4 != 0)) {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    bind_span(c, target, index, name, offset as u64, bytes as u64)
+    bind_span(c, k, s, name, offset as u64, bytes as u64)
 }
 
 fn bound(c: *mut context.Context, target: u32) -> *mut object.Buffer {
@@ -146,21 +151,21 @@ fn gen_buffers(c: *mut context.Context, n: i32, names: u64) {
 }
 
 fn unbind(c: *mut context.Context, b: *mut object.Buffer) {
-    let targets: [u32; 8] = [gl.ARRAY_BUFFER, gl.ELEMENT_ARRAY_BUFFER, gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, gl.PIXEL_PACK_BUFFER, gl.PIXEL_UNPACK_BUFFER, gl.UNIFORM_BUFFER, gl.TRANSFORM_FEEDBACK_BUFFER]
     let none: *mut object.Buffer = 0 as *mut object.Buffer
     var i: usize = 0
-    while i < 8 {
-        if *place(c, targets[i]) == b { replace(place(c, targets[i]), none) }
+    while i < targets.COUNT {
+        if (*c).buffer[i] == b { replace(&(*c).buffer[i], none) }
         i = i + 1
     }
+    if (*(*c).vertex_array).indices == b { replace(&(*(*c).vertex_array).indices, none) }
     i = 0
     while i < object.ATTRIBUTES {
-        if (*(*c).vertex_array).array[i].buffer == b { replace(&(*(*c).vertex_array).array[i].buffer, none) }
+        if (*(*c).vertex_array).source[i].buffer == b { replace(&(*(*c).vertex_array).source[i].buffer, none) }
         i = i + 1
     }
     i = 0
-    while i < context.SPANS {
-        if (*c).uniform_span[i].buffer == b { replace(&(*c).uniform_span[i].buffer, none) }
+    while i < context.SPANS * targets.SPAN_LISTS {
+        if (*c).span[i].buffer == b { replace(&(*c).span[i].buffer, none) }
         i = i + 1
     }
     i = 0

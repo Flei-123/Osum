@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Writes lib/gles/calls.fi, the functions an application calls, and lib/egl/find.fi, which finds them by name.
 
-    gencalls.py ROOT [INCLUDE]     exit 1 when a function of OpenGL ES 3.0 is missing or takes other parameters than the header says
+    gencalls.py ROOT [INCLUDE]     exit 1 when a function of OpenGL ES 3.1 is missing or takes other parameters than the header says
 
 Every function of lib/gles whose first parameter is the context answers the call of the same name: bind_buffer -> glBindBuffer.
 """
@@ -23,7 +23,7 @@ def firn_type(c_type):
 
 
 def header_calls(include):
-    text = (include / "GLES3/gl3.h").read_text()
+    text = (include / "GLES3/gl31.h").read_text()
     calls = {}
     for result, name, parameters in DECLARED.findall(text):
         types = [] if parameters.strip() == "void" else [re.sub(r"\w+$", "", p.strip()) for p in parameters.split(",")]

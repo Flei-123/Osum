@@ -4,6 +4,8 @@
 import std.rt
 import gpu.ir.eval
 import gpu.ir.prog
+import gpu.ir.op
+import gpu.ir.atomic
 import gpu.eu.inst
 import gpu.eu.gen
 import gpu.eu.enc
@@ -81,8 +83,40 @@ fn table(m: *mut Machine, index: u32, e: *mut eval.Env) -> Table {
     return Table { base: rt.ld64((*e).buffers, slot * 2), len: rt.ld64((*e).buffers, slot * 2 + 1) }
 }
 
+// what the unit does with the word it finds
+fn kind_of(m: *mut Machine, operation: u32) -> u32 {
+    let kinds: [u32; 16] = [0, op.OP_AND, op.OP_OR, op.OP_XOR, prog.EXCHANGE, 0, 0, op.OP_IADD, 0, 0, op.OP_SMAX, op.OP_SMIN, op.OP_UMAX, op.OP_UMIN, prog.COMPARE, 0]
+    let k: u32 = kinds[operation as usize]
+    if k == 0 { (*m).fault = E_MESSAGE }
+    return k
+}
+
+fn change(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
+    let kind: u32 = kind_of(m, ((*x).desc >> 8) & 15)
+    let per_value: u32 = (*x).size / 8
+    let operands: u32 = 1 + (kind == prog.COMPARE) as u32
+    let answers: u32 = ((*x).desc >> 13) & 1
+    let eight: u32 = ((*x).desc >> 12) & 1
+    if eight != (per_value == 1) as u32 || (*x).a_len != per_value || (*x).b_len != operands * per_value || (*x).dst_len != answers * per_value { (*m).fault = E_MESSAGE }
+    var l: u32 = 0
+    while l < (*x).size {
+        if is_on(mask, (*x).first + l) {
+            let t: Table = table(m, (*x).desc & 255, env_of(m, (*x).first + l))
+            let old: u32 = atomic.apply(t.base, t.len, kind, word(m, (*x).a, 0, l) & 0xFFFFFFFC, word(m, (*x).b, operands - 1, l), word(m, (*x).b, 0, l))
+            if answers != 0 { (*m).grf[((*x).dst.nr * 8 + l) as usize] = old }
+        }
+        l = l + 1
+    }
+}
+
+const CHANGE: u32 = 2
+
 fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
     let kind: u32 = ((*x).desc >> 14) & 31
+    if kind == CHANGE {
+        change(m, x, mask)
+        return
+    }
     // a thread with sixteen lanes may send eight addresses
     if ((*x).desc >> 12) & 3 != 16 / (*x).size || (*x).a_len != (*x).size / 8 { (*m).fault = E_MESSAGE }
     var l: u32 = 0
@@ -103,6 +137,9 @@ fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
         l = l + 1
     }
 }
+
+// Memory changes at once here. The answer must have a register, otherwise nothing can wait for it.
+fn fence(m: *mut Machine, x: *mut inst.Inst) { if (*x).dst.file != inst.GRF || (*x).dst_len != 1 || !(*x).header { (*m).fault = E_MESSAGE } }
 
 // ---- sampler
 
@@ -289,5 +326,6 @@ fn send(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
     else if f == inst.SF_SAMPLER { sample(m, x, mask) }
     else if f == inst.SF_URB { write_entry(m, x, mask) }
     else if f == inst.SF_RENDER { write_color(m, x, mask) }
+    else if f == inst.SF_CACHE { fence(m, x) }
     else if f != inst.SF_THREAD { (*m).fault = E_MESSAGE }
 }

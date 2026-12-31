@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/indexing.fi -- elements of arrays, matrices and vectors, at known places and at those only the running shader knows.
+import std.vec
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { constant_index, index, scalar_index, count, open_length }
+
+fn constant_index(u: *mut unit.Unit, v: *mut value.Val, k: u32) -> value.Val {
+    let t: *mut types.Types = &(*u).types
+    if types.is_vector((*v).ty) { return value.pick(u, v, 1, k) }
+    var r: value.Val = *v
+    r.ty = types.step_into(t, (*v).ty)
+    r.id = 0
+    if (*v).known != 0 { r.known = (*v).known + k * types.scalars(t, r.ty) }
+    else if !value.is_place(v) { r.id = value.extract(u, value.load(u, v), r.ty, k) }
+    else {
+        let is_counted: bool = r.place.flat || types.has_binding(t, r.ty)
+        if is_counted && r.place.computed != 0 { computed_sampler(u, &r, types.length(t, (*v).ty), shape.int_constant(u, k as i32)) }
+        else if is_counted { r.place.element = r.place.element * types.length(t, (*v).ty) + k }
+        if r.place.flat { enter_block(u, &r) }
+        else if types.is_in_memory(t, r.ty) { value.deeper(u, &r.place, shape.int_constant(u, k as i32)) }
+    }
+    return r
+}
+
+// id of the place in all arrays around, as one number
+fn scalar_index(u: *mut unit.Unit, p: *mut value.Place) -> u32 {
+    let at: u32 = shape.int_constant(u, (*p).element as i32)
+    if (*p).computed == 0 { return at }
+    return module.value2(&(*u).m, spv.OP_IADD, shape.type_id(u, types.INT, shape.PLAIN), (*p).computed, at)
+}
+
+// The last index in nested arrays of blocks has been read.
+fn enter_block(u: *mut unit.Unit, r: *mut value.Val) {
+    if types.is_array((*r).ty) { return }
+    let at: u32 = scalar_index(u, &(*r).place)
+    (*r).place.flat = false
+    (*r).place.element = 0
+    (*r).place.computed = 0
+    value.deeper(u, &(*r).place, at)
+}
+
+const K_TABLE: u32 = 120
+
+// A constant that is indexed at run time must lie somewhere: a variable that is filled before main() runs.
+fn table_of(u: *mut unit.Unit, id: u32, ty: u32) -> u32 {
+    let key: u64 = module.scalar_key(K_TABLE, id)
+    let there: u32 = module.known(&(*u).m, key)
+    if there != 0 { return there }
+    let table: u32 = module.variable(&(*u).m, shape.pointer(u, ty, spv.SC_PRIVATE, shape.PLAIN), spv.SC_PRIVATE)
+    module.keep(&(*u).m, key, table)
+    let at: usize = module.start(&(*u).initial, spv.OP_STORE)
+    (*u).initial.push(table)
+    (*u).initial.push(id)
+    module.finish(&(*u).initial, at)
+    return table
+}
+
+// gives a value a place to be indexed in
+fn settle(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
+    let id: u32 = value.load(u, v)
+    if (*v).known != 0 { return value.as_place((*v).ty, 0, table_of(u, id, (*v).ty), spv.SC_PRIVATE) }
+    let t: u32 = value.temporary(u, (*v).ty)
+    module.two(&(*u).m, spv.OP_STORE, t, id)
+    return value.as_place((*v).ty, 0, t, spv.SC_FUNCTION)
+}
+
+// v.zyx[i]: the picks become a table that says where component i lies
+fn index_picked(u: *mut unit.Unit, v: *mut value.Val, i: u32) -> value.Val {
+    let at: usize = (*u).pool.len()
+    var k: u32 = 0
+    while k < (*v).place.picks {
+        (*u).pool.push(((*v).place.pick >> (4 * k)) & 15)
+        k = k + 1
+    }
+    var map: value.Val = value.known_value(types.vector(types.INTS, (*v).place.picks), at)
+    map = settle(u, &map)
+    value.deeper(u, &map.place, i)
+    var r: value.Val = *v
+    r.place.picks = 0
+    value.deeper(u, &r.place, value.load_whole(u, &map.place, types.INT))
+    r.ty = types.component((*v).ty)
+    return r
+}
+
+fn computed_index(u: *mut unit.Unit, v: *mut value.Val, i: u32) -> value.Val {
+    let t: *mut types.Types = &(*u).types
+    unit.effect(u) // outside of its condition the index may lie anywhere
+    var r: value.Val = *v
+    if !value.is_place(v) { r = settle(u, v) }
+    r.id = 0
+    if r.place.picks != 0 { return index_picked(u, &r, i) }
+    r.ty = types.step_into(t, (*v).ty)
+    if r.place.flat {
+        computed_sampler(u, &r, types.length(t, (*v).ty), i)
+        enter_block(u, &r)
+        return r
+    }
+    if types.has_binding(t, r.ty) { computed_sampler(u, &r, types.length(t, (*v).ty), i) }
+    if types.is_in_memory(t, r.ty) { value.deeper(u, &r.place, i) }
+    return r
+}
+
+// n: length of the array that is indexed
+fn computed_sampler(u: *mut unit.Unit, r: *mut value.Val, n: u32, i: u32) {
+    let int: u32 = shape.type_id(u, types.INT, shape.PLAIN)
+    if types.is_image(types.innermost(&(*u).types, (*r).ty)) { unit.needs(u, unit.INDEXES_IMAGES) }
+    else if !(*r).place.flat { unit.needs(u, unit.INDEXES_TEXTURES) }
+    (*r).place.element = (*r).place.element * n
+    var sum: u32 = i
+    if (*r).place.computed != 0 {
+        let row: u32 = module.value2(&(*u).m, spv.OP_IMUL, int, (*r).place.computed, shape.int_constant(u, n as i32))
+        sum = module.value2(&(*u).m, spv.OP_IADD, int, row, i)
+    }
+    (*r).place.computed = sum
+}
+
+fn count(u: *mut unit.Unit, ty: u32) -> u32 {
+    if types.is_array(ty) { return types.length(&(*u).types, ty) }
+    if types.is_matrix(ty) { return types.columns(ty) }
+    if types.is_vector(ty) { return types.rows(ty) }
+    return 0
+}
+
+// how many elements the array at the end of a buffer has; v: that array
+fn open_length(u: *mut unit.Unit, v: *mut value.Val) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    let port: *mut unit.Port = unit.port(u, (*unit.symbol(u, (*v).place.symbol)).port)
+    let block: u32 = types.innermost(&(*u).types, (*port).ty)
+    var whole: value.Place = (*v).place
+    whole.n = whole.n - 1
+    let at: u32 = value.access(u, &whole, block)
+    let last: u32 = types.struct_of(&(*u).types, block).count - 1
+    let n: u32 = module.value2(m, spv.OP_ARRAYLENGTH, shape.type_id(u, types.UINT, shape.PLAIN), at, last)
+    return module.value(m, spv.OP_BITCAST, shape.type_id(u, types.INT, shape.PLAIN), n)
+}
+
+fn index(u: *mut unit.Unit, v: *mut value.Val, i: *mut value.Val) -> value.Val {
+    let n: u32 = count(u, (*v).ty)
+    let is_open: bool = types.is_open(&(*u).types, (*v).ty)
+    if n == 0 && !is_open { unit.fail(u, "only arrays, matrices and vectors have elements") }
+    else if !types.is_scalar((*i).ty) || !types.is_whole((*i).ty) { unit.fail(u, "an index is a whole number") }
+    else if (*i).known != 0 {
+        let k: u32 = value.pool_at(u, i, 0)
+        if k < n || (is_open && k < 0x80000000) { return constant_index(u, v, k) }
+        unit.fail(u, "the index is outside")
+    }
+    if unit.failed(u) { return value.nothing() }
+    var at: u32 = value.load(u, i)
+    if types.base((*i).ty) == types.UINTS { at = module.value(&(*u).m, spv.OP_BITCAST, shape.type_id(u, types.INT, shape.PLAIN), at) }
+    return computed_index(u, v, at)
+}

@@ -6,8 +6,9 @@ import std.vec
 
 export {
     Types, Member, Struct, Array, types_new, types_free, VOID, FLOATS, INTS, UINTS, BOOLS, SAMPLERS, FLOAT, INT, UINT, BOOL, VEC2, VEC3, VEC4, IVEC2, IVEC3, IVEC4, UVEC2, UVEC3, UVEC4,
-    vector, matrix, sampler, base, rows, columns, is_scalar, is_vector, is_matrix, is_plain, is_number, is_whole, is_sampler, is_array, is_struct, component, column, array_of, element, length,
+    vector, matrix, sampler, base, rows, columns, is_scalar, is_vector, is_matrix, is_plain, is_number, is_whole, is_sampler, is_array, is_struct, is_simple, component, column, array_of, element, length, elements,
     struct_new, struct_of, member_at, find_member, scalars, has_opaque, has_plain, has_array, has_base, opaques, D2, D3, CUBE, ARRAYED, SHADOW, EXTERNAL, OF_INT, OF_UINT, dimension, flavor, sampled, step_into,
+    IMAGE, MULTI, COUNTER, BUFFER, READ_ONLY, WRITE_ONLY, COHERENT, is_image, is_counter, is_texture, is_open, innermost, axes, size_axes, has_binding, is_in_memory,
 }
 
 // bases
@@ -45,13 +46,22 @@ const SHADOW: u32 = 8
 const OF_INT: u32 = 16
 const OF_UINT: u32 = 32
 const EXTERNAL: u32 = 64
+const IMAGE: u32 = 128 // a picture that is read and written without a sampler
+const MULTI: u32 = 256 // several samples per pixel
+const COUNTER: u32 = 512 // atomic_uint, which lies in a buffer
+const BUFFER: u32 = 3 // a row of pixels out of a buffer, in place of the first three
+
+// Member.access
+const READ_ONLY: u32 = 1
+const WRITE_ONLY: u32 = 2
+const COHERENT: u32 = 4
 
 const FIRST_ARRAY: u32 = 0x10000
 const FIRST_STRUCT: u32 = 0x20000
 
-struct Array { of: u32, length: u32 } // length 0 = not known yet
+struct Array { of: u32, length: u32 } // length 0 = not known yet, or only when the shader runs
 
-struct Member { name: u32, ty: u32, precision: u32, row_major: bool }
+struct Member { name: u32, ty: u32, precision: u32, row_major: bool, access: u32 }
 
 struct Struct { name: u32, first: u32, count: u32 }
 
@@ -68,7 +78,12 @@ fn types_free(t: *mut Types) {
 fn is_plain(ty: u32) -> bool { return ty != 0 && ty < FIRST_ARRAY && ty & 15 != SAMPLERS && ty & 15 != VOID }
 fn is_array(ty: u32) -> bool { return ty >= FIRST_ARRAY && ty < FIRST_STRUCT }
 fn is_struct(ty: u32) -> bool { return ty >= FIRST_STRUCT }
+fn is_simple(ty: u32) -> bool { return ty < FIRST_ARRAY }
+// textures, images and counters alike: what has no value of its own
 fn is_sampler(ty: u32) -> bool { return ty < FIRST_ARRAY && ty & 15 == SAMPLERS }
+fn is_image(ty: u32) -> bool { return is_sampler(ty) && flavor(ty) & IMAGE != 0 }
+fn is_counter(ty: u32) -> bool { return is_sampler(ty) && flavor(ty) & COUNTER != 0 }
+fn is_texture(ty: u32) -> bool { return is_sampler(ty) && flavor(ty) & (IMAGE | COUNTER) == 0 }
 
 fn base(ty: u32) -> u32 { if ty >= FIRST_ARRAY { return 0 } return ty & 15 }
 fn rows(ty: u32) -> u32 { if !is_plain(ty) { return 0 } return (ty >> 4) & 15 }
@@ -85,6 +100,21 @@ fn column(ty: u32) -> u32 { return vector(base(ty), rows(ty)) }
 
 fn flavor(ty: u32) -> u32 { return ty >> 4 }
 fn dimension(ty: u32) -> u32 { return flavor(ty) & 3 }
+
+// numbers that name one pixel, the layer among them
+fn axes(ty: u32) -> u32 {
+    match dimension(ty) {
+        D2 => { return 2 + (flavor(ty) & ARRAYED != 0) as u32 }
+        BUFFER => { return 1 }
+        _ => { return 3 }
+    }
+}
+
+// numbers that tell the size
+fn size_axes(ty: u32) -> u32 {
+    if dimension(ty) == CUBE { return 2 + (flavor(ty) & ARRAYED != 0) as u32 }
+    return axes(ty)
+}
 
 // base of what a sampler gives
 fn sampled(ty: u32) -> u32 {
@@ -106,6 +136,21 @@ fn array_of(t: *mut Types, of: u32, n: u32) -> u32 {
 fn element(t: *mut Types, ty: u32) -> u32 { return (*t).arrays[(ty - FIRST_ARRAY) as usize].of }
 
 fn length(t: *mut Types, ty: u32) -> u32 { return (*t).arrays[(ty - FIRST_ARRAY) as usize].length }
+
+fn innermost(t: *mut Types, ty: u32) -> u32 {
+    var of: u32 = ty
+    while is_array(of) { of = element(t, of) }
+    return of
+}
+
+// of an array and all arrays inside of it
+fn elements(t: *mut Types, ty: u32) -> u32 {
+    if !is_array(ty) { return 1 }
+    return length(t, ty) * elements(t, element(t, ty))
+}
+
+// an array whose length is not known here
+fn is_open(t: *mut Types, ty: u32) -> bool { return is_array(ty) && length(t, ty) == 0 }
 
 // its members are the last `count` ones of the table
 fn struct_new(t: *mut Types, name: u32, count: u32) -> u32 {
@@ -159,6 +204,10 @@ fn opaques(t: *mut Types, ty: u32) -> u32 {
 }
 
 fn has_opaque(t: *mut Types, ty: u32) -> bool { return opaques(t, ty) != 0 }
+
+// Counters are opaque, but they lie in a buffer like plain numbers. Everything else that is opaque is bound one by one.
+fn has_binding(t: *mut Types, ty: u32) -> bool { return has_opaque(t, ty) && !is_counter(innermost(t, ty)) }
+fn is_in_memory(t: *mut Types, ty: u32) -> bool { return has_plain(t, ty) || is_counter(innermost(t, ty)) }
 
 // is there anything besides samplers
 fn has_plain(t: *mut Types, ty: u32) -> bool {

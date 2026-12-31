@@ -3,24 +3,28 @@
 //
 // One line per name: when it is there, the name, then for each form its result, its arguments and what it becomes.
 // There: a = always, n = from 3.00 on, o = only 1.00, v = 1.00 in vertex shaders, l = 1.00 in fragment shaders with the extension for levels,
-//        d = derivatives (fragment shaders, in 1.00 with the extension), t = 1.00 with the extension for volumes
+//        d = derivatives (fragment shaders, in 1.00 with the extension), t = 1.00 with the extension for volumes, m = from 3.10 on, c = the same, only in compute shaders, p = from 3.10 on with the extension for atomic work on pictures
 // Types: G I U B = float, int, uint, bool with any number of components, the same everywhere in the form; V J W C = the same, but at least
-//        two; v = the same as V, but every one has its own number of components; g i u = one number for all components; f k = one float, one int that stay alone; 2 3 = vec2, vec3; M = a matrix; b = bool
-// Becomes: x = instruction of GLSL.std.450, o = instruction of SPIR-V, s = special, t = texture (flags of texture.fi). A texture function has the kind of its textures instead of a
+//        two; v = the same as V, but every one has its own number of components; g i u = one number for all components; f k = one float, one int that stay alone; 2 3 4 = vec2, vec3, vec4; M = a matrix; b = bool; 0 = void
+// Becomes: x = instruction of GLSL.std.450, o = instruction of SPIR-V, s = special, t = texture (flags of texture.fi), i = image.fi, c = counter.fi, a = memory of atomic.fi, b g = barrier
+//          for the device or the group. A texture function has the kind of its textures instead of a
 // result: 2 c 3 = sampler2D, samplerCube, sampler3D only; - = all
 import std.vec
 import glsl.names
+import glsl.newer
 import glsl.unit
 import glsl.extensions
 
-export { Form, form_at, line_at, LINES, prepare, find }
+export { Form, form_at, line_at, prepare, find, takes_place }
 
-const LINES: u32 = 105
+const OLD_LINES: u32 = 105
+const LINES: u32 = OLD_LINES + newer.LINES
 
 fn line_at(i: u32) -> str {
     if i < 53 { return numbers(i) }
     if i < 74 { return others(i) }
-    return textures(i)
+    if i < OLD_LINES { return textures(i) }
+    return newer.line_at(i - OLD_LINES)
 }
 
 fn numbers(i: u32) -> str {
@@ -169,7 +173,9 @@ fn form_at(s: str, k: u32) -> Form {
                 number = number * 10 + byte(s, d) - b'0'
                 d = d + 1
             }
-            return Form { result: byte(s, i), first: first, count: how - 1 - first, how: byte(s, how), number: number }
+            var count: usize = how - 1 - first
+            if byte(s, first) == b'-' { count = 0 }
+            return Form { result: byte(s, i), first: first, count: count, how: byte(s, how), number: number }
         }
         left = left - 1
         i = end + 1
@@ -186,6 +192,9 @@ fn is_there(u: *mut unit.Unit, when: u32) -> bool {
         b'o' => { return old }
         b'v' => { return old && !fragment }
         b'l' => { return old && fragment && (*u).extensions & extensions.TEXTURE_LOD != 0 }
+        b'm' => { return (*u).version >= 310 }
+        b'p' => { return (*u).version >= 310 && (*u).extensions & extensions.IMAGE_ATOMIC != 0 }
+        b'c' => { return (*u).version >= 310 && (*u).stage == unit.COMPUTE }
         b'd' => { return fragment && (!old || (*u).extensions & extensions.DERIVATIVES != 0) }
         _ => { return old && (*u).extensions & extensions.TEXTURE_3D != 0 }
     }
@@ -203,6 +212,9 @@ fn prepare(u: *mut unit.Unit) {
         i = i + 1
     }
 }
+
+// is the first argument memory to be changed; line: from find()
+fn takes_place(line: u32) -> bool { return line != 0 && form_at(line_at(line - 1), 0).how == b'a' }
 
 // line of the function + 1, 0 = the language has none of that name
 fn find(u: *mut unit.Unit, name: u32) -> u32 {

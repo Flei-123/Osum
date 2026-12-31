@@ -2,6 +2,8 @@
 // lib/glsl/refer.fi -- from a name to its value. What the outside world connects to gets its variable here, when it is used for the first
 // time: what a shader only declares costs nothing.
 import std.vec
+import glsl.counter
+import glsl.imageformat
 import glsl.module
 import glsl.packing
 import glsl.shape
@@ -78,6 +80,7 @@ fn sampler_count(t: *mut types.Types, ty: u32, leaf: u32) -> u32 { return leaf_a
 
 // type of the pointer to the samplers at place `leaf`
 fn sampler_pointer(u: *mut unit.Unit, ty: u32, leaf: u32) -> u32 {
+    if counter.is_one(u, ty) { return shape.pointer(u, ty, spv.SC_UNIFORM, shape.TIGHT_COLUMNS) }
     let l: Leaf = leaf_at(&(*u).types, ty, leaf)
     var of: u32 = l.ty
     if l.count != 1 { of = types.array_of(&(*u).types, l.ty, l.count) }
@@ -102,6 +105,11 @@ fn samplers(u: *mut unit.Unit, s: *mut unit.Symbol) {
         p.owner = (*s).port
         p.leaf = i
         p.count = l.count
+        p.said_location = (*unit.port(u, (*s).port)).said_location
+        p.binding = (*unit.port(u, (*s).port)).binding
+        p.format = (*unit.port(u, (*s).port)).format
+        p.access = (*s).access
+        if p.format != 0 { imageformat.note(u, p.id, p.format) }
         if i == 0 { (*s).leaves = p.id }
         (*u).ports.push(p)
         i = i + 1
@@ -112,39 +120,58 @@ fn samplers(u: *mut unit.Unit, s: *mut unit.Symbol) {
 fn uniform(u: *mut unit.Unit, k: u32) -> value.Val {
     let s: *mut unit.Symbol = unit.symbol(u, k)
     let t: *mut types.Types = &(*u).types
+    if counter.is_one(u, (*s).ty) { return counter.refer(u, k) }
     let plain: bool = types.has_plain(t, (*s).ty)
     if (*s).id == 0 {
         (*s).id = 1 // used
         (*unit.port(u, (*s).port)).id = 1
         if plain {
             if (*u).default_block == 0 { (*u).default_block = module.fresh(&(*u).m) }
-            let at: u32 = packing.round_up((*u).default_bytes, packing.alignment(t, (*s).ty))
+            let at: u32 = packing.round_up((*u).default_bytes, packing.alignment(t, (*s).ty, 0))
             (*s).member = (*u).default_members.len() as u32 / 2
             (*u).default_members.push((*s).ty)
             (*u).default_members.push(at)
             (*unit.port(u, (*s).port)).offset = at
-            (*u).default_bytes = at + packing.size(t, (*s).ty, false)
+            (*u).default_bytes = at + packing.size(t, (*s).ty, 0)
         }
         if types.has_opaque(t, (*s).ty) { samplers(u, s) }
     }
-    if !plain { return value.as_place((*s).ty, k, 0, spv.SC_UNIFORM) }
-    var v: value.Val = value.as_place((*s).ty, k, (*u).default_block, spv.SC_UNIFORM)
+    var v: value.Val = value.as_place((*s).ty, k, 0, spv.SC_UNIFORM)
+    v.place.access = (*s).access
+    if !plain { return v }
+    v.place.base = (*u).default_block
     v.place.form = shape.BY_COLUMNS
     value.deeper(u, &v.place, shape.int_constant(u, (*s).member as i32))
     return v
 }
 
-// ---- uniform blocks
+// ---- blocks
+
+// nested arrays become one long one, because descriptors have one number each
+fn unrolled(t: *mut types.Types, ty: u32) -> u32 {
+    if !types.is_array(ty) { return ty }
+    var n: u32 = 1
+    var of: u32 = ty
+    while types.is_array(of) {
+        n = n * types.length(t, of)
+        of = types.element(t, of)
+    }
+    return types.array_of(t, of, n)
+}
 
 fn block(u: *mut unit.Unit, k: u32) -> value.Val {
     let s: *mut unit.Symbol = unit.symbol(u, k)
     let p: *mut unit.Port = unit.port(u, (*s).port)
+    let form: u32 = shape.form_for((*p).packing)
+    let ty: u32 = unrolled(&(*u).types, (*p).ty)
     if (*p).id == 0 {
-        shape.block_type(u, (*p).ty)
-        (*p).id = module.variable(&(*u).m, shape.pointer(u, (*p).ty, spv.SC_UNIFORM, shape.BY_COLUMNS), spv.SC_UNIFORM)
+        shape.block_type(u, ty, form, (*p).kind == unit.P_STORAGE)
+        (*p).id = module.variable(&(*u).m, shape.pointer(u, ty, spv.SC_UNIFORM, form), spv.SC_UNIFORM)
     }
     var v: value.Val = value.as_place((*p).ty, k, (*p).id, spv.SC_UNIFORM)
-    v.place.form = shape.BY_COLUMNS
+    v.place.form = form
+    v.place.flat = ty != (*p).ty
+    v.place.access = (*p).access
     if (*s).kind == unit.V_MEMBER { return value.member(u, &v, (*s).member) }
     return v
 }
@@ -155,6 +182,8 @@ fn refer(u: *mut unit.Unit, k: u32) -> value.Val {
         unit.V_CONST => { return value.known_value((*s).ty, (*s).known as usize - 1) }
         unit.V_LOCAL => {
             var v: value.Val = value.as_place((*s).ty, k, (*s).id, (*s).class)
+            v.place.access = (*s).access
+            if counter.is_one(u, (*s).ty) { v.place.form = shape.TIGHT_COLUMNS }
             v.fixed = (*s).flags & unit.FIXED != 0
             return v
         }

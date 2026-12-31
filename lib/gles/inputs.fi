@@ -12,7 +12,7 @@ import gles.gl
 import gles.object
 import gles.stream
 
-export { Range, gather, mark, needs_range, is_mapped }
+export { Range, element_bytes, gather, mark, needs_range, is_mapped }
 
 struct Range { first: u64, last: u64, instances: u64 } // vertices a draw reads
 
@@ -32,9 +32,13 @@ fn element_bytes(a: *mut object.Array) -> u32 {
     return component_bytes((*a).kind) * (*a).size
 }
 
-fn stride_of(a: *mut object.Array) -> u32 {
-    if (*a).stride != 0 { return (*a).stride }
-    return element_bytes(a)
+// an array together with its source; at: with the offset of the array
+struct Fetch { array: *mut object.Array, buffer: *mut object.Buffer, at: u64, stride: u32, divisor: u32 }
+
+fn fetch_of(v: *mut object.VertexArray, k: usize) -> Fetch {
+    let a: *mut object.Array = &(*v).array[k]
+    let s: *mut object.Source = &(*v).source[(*a).source as usize]
+    return Fetch { array: a, buffer: (*s).buffer, at: (*s).at + (*a).offset as u64, stride: (*s).stride, divisor: (*s).divisor }
 }
 
 // numbers of 32 bits that are not floats, but a shader wants them to be
@@ -93,7 +97,7 @@ fn copy_element(a: *mut object.Array, from: u64, to: u64) {
 }
 
 // address of element 0 and bytes that may be read from there
-fn source_of(a: *mut object.Array, bytes: *mut u64) -> u64 {
+fn source_of(a: *mut Fetch, bytes: *mut u64) -> u64 {
     let b: *mut object.Buffer = (*a).buffer
     if b as u64 == 0 {
         *bytes = 0xFFFFFFFFFFFF
@@ -105,7 +109,7 @@ fn source_of(a: *mut object.Array, bytes: *mut u64) -> u64 {
     return (*b).store.at + (*a).at
 }
 
-fn elements(a: *mut object.Array, r: *mut Range) -> Range {
+fn elements(a: *mut Fetch, r: *mut Range) -> Range {
     if (*a).divisor == 0 { return *r }
     var last: u64 = 0
     if (*r).instances != 0 { last = ((*r).instances - 1) / (*a).divisor as u64 }
@@ -113,17 +117,17 @@ fn elements(a: *mut object.Array, r: *mut Range) -> Range {
 }
 
 // The elements a draw needs, at the place where they would lie if all in front of them were there as well.
-fn copied(c: *mut context.Context, a: *mut object.Array, r: *mut Range) -> stream.Place {
+fn copied(c: *mut context.Context, a: *mut Fetch, r: *mut Range) -> stream.Place {
     let e: Range = elements(a, r)
     var room: u64 = 0
     let from: u64 = source_of(a, &room)
-    let each: u64 = element_bytes(a) as u64
+    let each: u64 = element_bytes((*a).array) as u64
     let to: stream.Place = stream.take(&(*c).stream, (e.last + 1) * each, 16)
     if to.at == 0 { return to }
-    let stride: u64 = stride_of(a) as u64
+    let stride: u64 = (*a).stride as u64
     var i: u64 = e.first
     while i <= e.last {
-        if i * stride + each <= room { copy_element(a, from + i * stride, to.at + i * each) } else { rt.mem_set(to.at + i * each, 0 as u8, each as usize) }
+        if i * stride + each <= room { copy_element((*a).array, from + i * stride, to.at + i * each) } else { rt.mem_set(to.at + i * each, 0 as u8, each as usize) }
         i = i + 1
     }
     return to
@@ -140,40 +144,40 @@ fn single(c: *mut context.Context, k: usize) -> Found {
     return Found { input: vkpipe.Input { location: k as u32, format: f, stride: 0, divisor: 0 }, buffer: p.buffer, offset: p.offset }
 }
 
-fn is_copied(a: *mut object.Array) -> bool {
+fn is_copied(a: *mut Fetch) -> bool {
     let b: *mut object.Buffer = (*a).buffer
-    if b as u64 == 0 || is_converted(a) { return true }
-    return (*b).store.buffer == 0 || (*a).at % component_bytes((*a).kind) as u64 != 0 || stride_of(a) % component_bytes((*a).kind) != 0
+    if b as u64 == 0 || is_converted((*a).array) { return true }
+    return (*b).store.buffer == 0 || (*a).at % component_bytes((*(*a).array).kind) as u64 != 0 || (*a).stride % component_bytes((*(*a).array).kind) != 0
 }
 
 fn one(c: *mut context.Context, k: usize, r: *mut Range) -> Found {
-    let a: *mut object.Array = &(*(*c).vertex_array).array[k]
-    if !(*a).is_on { return single(c, k) }
-    var f: Found = Found { input: vkpipe.Input { location: k as u32, format: format_of(a), stride: stride_of(a), divisor: (*a).divisor }, buffer: 0, offset: (*a).at }
-    if is_copied(a) {
-        let p: stream.Place = copied(c, a, r)
-        f.input.stride = element_bytes(a)
+    if !(*(*c).vertex_array).array[k].is_on { return single(c, k) }
+    var a: Fetch = fetch_of((*c).vertex_array, k)
+    var f: Found = Found { input: vkpipe.Input { location: k as u32, format: format_of(a.array), stride: a.stride, divisor: a.divisor }, buffer: 0, offset: a.at }
+    if is_copied(&a) {
+        let p: stream.Place = copied(c, &a, r)
+        f.input.stride = element_bytes(a.array)
         f.buffer = p.buffer
         f.offset = p.offset
         return f
     }
-    buffer.use((*a).buffer)
-    f.buffer = (*(*a).buffer).store.buffer
+    buffer.use(a.buffer)
+    f.buffer = (*a.buffer).store.buffer
     return f
 }
 
 fn is_streamed(c: *mut context.Context, k: usize) -> bool {
-    let a: *mut object.Array = &(*(*c).vertex_array).array[k]
-    return (*a).is_on && is_copied(a)
+    var a: Fetch = fetch_of((*c).vertex_array, k)
+    return (*a.array).is_on && is_copied(&a)
 }
 
 // does the program read an array whose elements have to be copied, so that a draw has to know which ones
 fn needs_range(c: *mut context.Context) -> bool {
-    let list: *mut Vec[object.Input] = &(*(*c).program).inputs
+    let list: *mut Vec[object.Input] = &(*(*c).stage[object.VERTEX]).inputs
     var i: usize = 0
     while i < (*list).len() {
         var k: u32 = 0
-        while k < (*list)[i].count {
+        while k < (*list)[i].count && (*list)[i].location >= 0 {
             if is_streamed(c, ((*list)[i].location as u32 + k) as usize) { return true }
             k = k + 1
         }
@@ -185,12 +189,12 @@ fn needs_range(c: *mut context.Context) -> bool {
 // Tells the renderer where the inputs of the program lie. false = a format nobody can read
 fn gather(c: *mut context.Context, r: *mut Range) -> bool {
     var list: [vkpipe.Input; 16] = [vkpipe.Input { location: 0, format: 0, stride: 0, divisor: 0 }; 16]
-    let inputs: *mut Vec[object.Input] = &(*(*c).program).inputs
+    let inputs: *mut Vec[object.Input] = &(*(*c).stage[object.VERTEX]).inputs
     var n: usize = 0
     var i: usize = 0
     while i < (*inputs).len() {
         var k: u32 = 0
-        while k < (*inputs)[i].count && n < object.ATTRIBUTES {
+        while k < (*inputs)[i].count && n < object.ATTRIBUTES && (*inputs)[i].location >= 0 { // built-in ones have none
             let f: Found = one(c, ((*inputs)[i].location as u32 + k) as usize, r)
             list[n] = f.input
             (*(*c).state).vertex_buffer[n * 2] = f.buffer
@@ -214,7 +218,8 @@ fn mark(c: *mut context.Context) {
     let v: *mut object.VertexArray = (*c).vertex_array
     var i: usize = 0
     while i < object.ATTRIBUTES {
-        if (*v).array[i].is_on && (*v).array[i].buffer as u64 != 0 { buffer.use((*v).array[i].buffer) }
+        let b: *mut object.Buffer = (*v).source[(*v).array[i].source as usize].buffer
+        if (*v).array[i].is_on && b as u64 != 0 { buffer.use(b) }
         i = i + 1
     }
     if (*v).indices as u64 != 0 { buffer.use((*v).indices) }
@@ -226,7 +231,7 @@ fn is_mapped(c: *mut context.Context) -> bool {
     if (*v).indices as u64 != 0 && (*(*v).indices).is_mapped { return true }
     var i: usize = 0
     while i < object.ATTRIBUTES {
-        let b: *mut object.Buffer = (*v).array[i].buffer
+        let b: *mut object.Buffer = (*v).source[(*v).array[i].source as usize].buffer
         if (*v).array[i].is_on && b as u64 != 0 && (*b).is_mapped { return true }
         i = i + 1
     }

@@ -10,7 +10,7 @@ cd /build/cts
 [ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo "cts commit differs"; exit 1; }
 python3 external/fetch_sources.py > /build/fetch.log 2>&1 || { tail -10 /build/fetch.log; exit 1; }
 case ${4:-gl} in
-    gl) targets="deqp-gles2 deqp-gles3" ;;
+    gl) targets="deqp-gles2 deqp-gles3 deqp-gles31 glcts" ;;
     vk) targets="deqp-vk" ;;
     *) echo "unknown API $4"; exit 1 ;;
 esac
@@ -27,10 +27,14 @@ if [ "${4:-gl}" = vk ]; then
     echo "DEQPBUILD inner ok"
     exit 0
 fi
-cp out/modules/gles2/deqp-gles2 out/modules/gles3/deqp-gles3 /build/out/
-cp -r out/modules/gles2/gles2 /build/out/gles2
-cp -r out/modules/gles3/gles3 /build/out/gles3
-strip /build/out/deqp-gles2 /build/out/deqp-gles3
+for api in gles2 gles3 gles31; do
+    cp "out/modules/$api/deqp-$api" /build/out/
+    cp -r "out/modules/$api/$api" "/build/out/$api"
+    strip "/build/out/deqp-$api"
+done
+cp -r out/external/openglcts/modules /build/out/glcts.d
+rm -rf /build/out/glcts.d/CMakeFiles /build/out/glcts.d/*.a /build/out/glcts.d/runner
+strip /build/out/glcts.d/glcts
 gcc -O2 -o /build/out/glprobe /build/glprobe.c -lEGL || exit 1
 strip /build/out/glprobe
 gcc -O2 -Wall -o /build/out/fbprobe /build/fbprobe.c -lEGL || exit 1

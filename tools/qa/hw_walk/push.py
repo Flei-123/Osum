@@ -7,17 +7,17 @@
 import base64
 import gzip
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from bridge import Bridge
 
 TRIES = 4
 CHUNK_BYTES = 24000  # base64 of it stays below the size of one bridge job
 
-# applets are called through busybox: its shell does not find them by name on every image
-JOIN = """B=/bin/busybox; i=0; t=%d; f=%s
-while [ $i -lt $t ]; do n=$($B printf %%s.part%%02d $f $i); $B cat $n && $B rm $n; i=$((i+1)); done > $f.gz
-$B gunzip -c $f.gz > $f && $B rm $f.gz && $B chmod 755 $f
-"""
+# the device answers a job every second or so, but takes several at once
+WRITERS = 8
+# parts that one program of the device joins
+JOINED = 50
 
 
 def must(reply, what):
@@ -35,17 +35,46 @@ def write(bridge, path, data):
         raise SystemExit("write %s: %s %s" % (path, reply.http, reply.text[:300]))
 
 
-def exists(bridge, path):
+def listed(bridge, path):
+    """The answer of ls. A lost answer is not a "no": that would send large copies again."""
     for _ in range(TRIES):
-        reply = bridge.run("/bin/ls " + path)
+        reply = bridge.run("/bin/ls -la " + path)
         if reply.done:
-            return reply.exit_code == 0
-    raise SystemExit("the device does not answer")  # a lost answer is not a "no": that would send large copies again
+            return reply
+    raise SystemExit("the device does not answer")
+
+
+def exists(bridge, path):
+    return listed(bridge, path).exit_code == 0
 
 
 def size_of(bridge, path):
-    words = bridge.run("/bin/ls -la " + path).body.split()
-    return next((int(w) for w in words if w.isdigit()), -1)
+    return next((int(w) for w in listed(bridge, path).body.split() if w.isdigit()), -1)
+
+
+def join_lines(names, target, packed):
+    """Applets are called through busybox: its shell does not find them by name on every image."""
+    tool = "/bin/busybox " if packed else "/bin/"
+    whole = target + ".gz" if packed else target
+    lines = []
+    for i in range(0, len(names), JOINED):
+        some = " ".join(names[i:i + JOINED])
+        lines.append("%scat %s %s %s || exit 1" % (tool, some, ">>" if i else ">", whole))
+        lines.append("%srm %s" % (tool, some))
+    if packed:
+        lines.append("{0}gunzip -c {1} > {2} && {0}rm {1}".format(tool, whole, target))
+    return lines + ["%schmod 755 %s" % (tool, target)]
+
+
+def scripts(lines):
+    """A script must fit into one job as well."""
+    text = ""
+    for line in lines:
+        if text and len(text) + len(line) >= CHUNK_BYTES:
+            yield text
+            text = ""
+        text += line + "\n"
+    yield text
 
 
 def main(device, source, target):
@@ -55,20 +84,16 @@ def main(device, source, target):
     sent = gzip.compress(data) if unpacks else data
     parts = [sent[i:i + CHUNK_BYTES] for i in range(0, len(sent), CHUNK_BYTES)]
     names = ["%s.part%02d" % (target, i) for i in range(len(parts))]
-    for name, part in zip(names, parts):
-        write(bridge, name, part)
+    with ThreadPoolExecutor(WRITERS) as pool:
+        list(pool.map(lambda name, part: write(bridge, name, part), names, parts))
     # a job may only have a few words, so the rest runs as a script
-    if unpacks:
-        script = JOIN % (len(parts), target)
-    else:
-        lines = ["/bin/cat %s %s %s" % (name, ">>" if i else ">", target) for i, name in enumerate(names)]
-        lines += ["/bin/chmod 755 " + target] + ["/bin/rm " + name for name in names]
-        script = "\n".join(lines) + "\n"
-    write(bridge, target + ".sh", script.encode())
-    must(bridge.run("%s %s.sh" % ("/bin/busybox sh" if unpacks else "/bin/sh", target), timeout=60), "assemble")
+    for script in scripts(join_lines(names, target, unpacks)):
+        write(bridge, target + ".sh", script.encode())
+        must(bridge.run("%s %s.sh" % ("/bin/busybox sh" if unpacks else "/bin/sh", target), timeout=60), "assemble")
     bridge.run("/bin/rm %s.sh" % target)
-    if size_of(bridge, target) != len(data):
-        raise SystemExit("the copy has a different size")
+    size = size_of(bridge, target)
+    if size != len(data):
+        raise SystemExit("the copy has %d bytes instead of %d" % (size, len(data)))
     print("copied %d bytes in %d parts" % (len(data), len(parts)))
 
 
