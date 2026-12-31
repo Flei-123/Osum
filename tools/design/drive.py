@@ -576,7 +576,7 @@ class Fahrer:
         t = read_2(self.serial)
         m = None
         for m in re.finditer(
-                r"wm: fen i=\d+ id=%d x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % wid,
+                r"wm: (?:fen i=\d+|abgelegt) id=%d x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % wid,
                 t):
             pass
         if m is None:
@@ -1465,7 +1465,7 @@ def main():
             t = arg.split()
             wid = int(t[0])
             if wid < 0:
-                ids = re.findall(r"wm: fen i=\d+ id=(\d+) x=\d+ y=\d+ w=\d+ h=\d+ lay=\d+ fl=0 ", read_2(f.serial))
+                ids = re.findall(r"wm: fen i=\d+ id=(\d+) x=\d+ y=\d+ w=\d+ h=\d+ lay=\d+ fl=(?:0|64) ", read_2(f.serial))
                 wid = int(ids[-1]) if ids else 0
             dx, dy = (int(v) for v in t[1].split(","))
             g = f.fenstergeom(wid)
@@ -1481,7 +1481,7 @@ def main():
             t = arg.split()
             wid = int(t[0])
             if wid < 0:
-                ids = re.findall(r"wm: fen i=\d+ id=(\d+) x=\d+ y=\d+ w=\d+ h=\d+ lay=\d+ fl=0 ", read_2(f.serial))
+                ids = re.findall(r"wm: fen i=\d+ id=(\d+) x=\d+ y=\d+ w=\d+ h=\d+ lay=\d+ fl=(?:0|64) ", read_2(f.serial))
                 wid = int(ids[-1]) if ids else 0
             dx, dy = (int(v) for v in t[1].split(","))
             g = f.fenstergeom(wid)
