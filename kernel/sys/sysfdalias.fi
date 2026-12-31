@@ -2,6 +2,11 @@
 
 import lib.kstate
 import ipc.uio
+import fs.procfs.pfproc
+import lib.kstate.ksproc
+import sched.ctr
+import sched.taskconst
+import sched.taskslot
 
 export {
     NONE, target_fd, follow_task_link
@@ -80,31 +85,82 @@ fn target_fd(buf: u64, len: u64) -> u64 {
     return NONE
 }
 
-// /proc/self/exe and /proc/self/cwd are links that calls which follow links have to
-// resolve themselves: procfs is not walked like a disk file system. Chromium re-executes
-// itself through /proc/self/exe. Replaces the name in `buf` with the target (already
-// resolved, so no cwd or chroot prefix may be added again) and returns its length, or 0.
-fn follow_task_link(state: u64, t: u64, buf: u64, len: u64) -> u64 {
-    var exe_t: [u8; 14] = "/proc/self/exe"
-    var cwd_t: [u8; 14] = "/proc/self/cwd"
-    let is_exe: bool = equals(buf, len, (&exe_t[0]) as u64, 14)
-    if !is_exe && !equals(buf, len, (&cwd_t[0]) as u64, 14) {
+// The task behind "/proc/self/" or "/proc/<pid>/" at the start of `buf`; `at` receives the offset
+// of the entry name. ksproc.MAX_TASKS = not such a path, or the caller may not follow that task's links.
+fn link_task(state: u64, me: u64, buf: u64, len: u64, at: *mut u64) -> u64 {
+    var proc_t: [u8; 6] = "/proc/"
+    var self_t: [u8; 4] = "self"
+    if !has_prefix(buf, len, (&proc_t[0]) as u64, 6) {
+        return ksproc.MAX_TASKS
+    }
+    var end: u64 = 6
+    while end < len && kstate.get8(buf + end) != 47 {
+        end = end + 1
+    }
+    if end >= len {
+        return ksproc.MAX_TASKS
+    }
+    *at = end + 1
+    if equals(buf + 6, end - 6, (&self_t[0]) as u64, 4) {
+        return me
+    }
+    let pid: u64 = number_after(buf, end, 6)
+    if end == 6 || pid == NONE {
+        return ksproc.MAX_TASKS
+    }
+    let t: u64 = pfproc.slot_of_pid(state, pid)
+    if t >= ksproc.MAX_TASKS || t == me {
+        return t
+    }
+    // The target path skips the caller's chroot prefix, so a jailed caller would escape through it.
+    let euid: u64 = taskslot.tget(state, me, taskconst.T_EUID)
+    if ctr.root_len(state, ctr.ctr_of(state, me)) != 0 || (euid != 0 && euid != taskslot.tget(state, t, taskconst.T_EUID)) {
+        return ksproc.MAX_TASKS
+    }
+    return t
+}
+
+// /proc/<task>/{exe,cwd,root} are links that calls which follow links have to resolve themselves:
+// procfs is not walked like a disk file system. Chromium re-executes itself through
+// /proc/self/exe, PipeWire opens /proc/<pid>/root. Replaces the name in `buf` with the target
+// (already resolved, so no cwd or chroot prefix may be added again) and returns its length, or 0.
+fn follow_task_link(state: u64, me: u64, buf: u64, len: u64) -> u64 {
+    var exe_t: [u8; 3] = "exe"
+    var cwd_t: [u8; 3] = "cwd"
+    var root_t: [u8; 4] = "root"
+    var at: u64 = 0
+    let t: u64 = link_task(state, me, buf, len, (&at) as *mut u64)
+    if t >= ksproc.MAX_TASKS {
+        return 0
+    }
+    let is_exe: bool = equals(buf + at, len - at, (&exe_t[0]) as u64, 3)
+    let is_cwd: bool = equals(buf + at, len - at, (&cwd_t[0]) as u64, 3)
+    let is_root: bool = equals(buf + at, len - at, (&root_t[0]) as u64, 4)
+    if !is_exe && !is_cwd && !is_root {
         return 0
     }
     var n: u64 = 0
     if is_exe {
         n = uio.exe_len(state, t)
-    } else {
+    } else if is_cwd {
         n = uio.cwd_len(state, t)
+    } else {
+        n = ctr.root_len(state, ctr.ctr_of(state, t))
     }
     var i: u64 = 0
     while i < n {
         if is_exe {
             kstate.set8(buf + i, uio.exe_at(state, t, i) as u8)
-        } else {
+        } else if is_cwd {
             kstate.set8(buf + i, uio.cwd_at(state, t, i) as u8)
+        } else {
+            kstate.set8(buf + i, ctr.root_at(state, ctr.ctr_of(state, t), i) as u8)
         }
         i = i + 1
+    }
+    if is_root && n == 0 {
+        kstate.set8(buf, 47 as u8)
+        n = 1
     }
     kstate.set8(buf + n, 0 as u8)
     return n

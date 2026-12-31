@@ -2,6 +2,7 @@
 # tools/linuxapps/fxpage.sh <workdir> <outdir> -- Firefox in QEMU on one page, screenshots in <outdir>/shots.
 # Env: FX_PAGE=<host html file> replaces the built-in page. FX_PREFS=<host file> is appended to user.js. FX_KEY=<qemu key> with FX_KEY_AT=<seconds> presses the
 # key once.
+# FX_CDM=<dir from probes/fetch-widevine.sh> preinstalls the Widevine module.
 # FX_WAIT=<seconds> is how long the guest keeps Firefox up (default 420).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -28,6 +29,10 @@ DP=$!
 trap 'kill $DP 2>/dev/null' EXIT
 PAGE_SPEC=
 [ -z "${FX_PAGE:-}" ] || PAGE_SPEC="/etc/fxpage.html=$(realpath "$FX_PAGE")@644"
+if [ -n "${FX_CDM:-}" ]; then
+    PAGE_SPEC="$PAGE_SPEC /etc/cdm/@755"
+    for f in libwidevinecdm.so manifest.json version prefs; do PAGE_SPEC="$PAGE_SPEC /etc/cdm/$f=$(realpath "$FX_CDM/$f")@755"; done
+fi
 [ -z "${FX_PREFS:-}" ] || PAGE_SPEC="$PAGE_SPEC /etc/fxprefs=$(realpath "$FX_PREFS")@644"
 if [ -n "${FX_WAIT:-}" ]; then
     echo "$FX_WAIT" > "$OUT/fxwait"
