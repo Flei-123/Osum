@@ -28,7 +28,7 @@ mkdir -p "$TMPD/bin"
 WLB=${WLBUILD:-/root/wl-build}
 PROGS="sh sleep echo cat ls wayd"
 POPUP_X=40; POPUP_Y=50; POPUP_W=120; POPUP_H=80
-PARENT_W=300; EDGE_INSIDE=20; RING_CLEAR=6; RING_SHADE=4; PARENT_GREY=242; SHADE_EXPECT=121; TOLERANCE=2
+PARENT_W=300; EDGE_INSIDE=20; RING_CLEAR=6; RING_SHADE=4; CHILD_AT=28; PARENT_GREY=242; SHADE_EXPECT=121; TOLERANCE=2
 
 echo "== 1. build =="
 . tools/lib/firnenv.sh
@@ -200,6 +200,8 @@ near "$c_clear" "$PARENT_GREY,$PARENT_GREY,$PARENT_GREY" && ok "alpha 0 shows th
 near "$c_shade" "$SHADE_EXPECT,$SHADE_EXPECT,$SHADE_EXPECT" && near "$c_shade_far" "$SHADE_EXPECT,$SHADE_EXPECT,$SHADE_EXPECT" \
     && ok "half-black pixels are blended with the parent ($c_shade, $c_shade_far)" || bad "shade pixels $c_shade $c_shade_far (want about $SHADE_EXPECT)"
 [ "$c_core" = "224,0,0" ] && ok "opaque pixels stay as they are" || bad "opaque pixel is $c_core"
+c_child=$(pixels "$TMPD/ring.ppm" $((PX + CHILD_AT)) $((PY + CHILD_AT)))
+[ "$c_child" = "0,176,0" ] && ok "an XRGB child with a zero fourth byte is drawn over the ARGB popup" || bad "XRGB child pixel is $c_child (want 0,176,0)"
 
 echo "== 6. popup hanging over the parent's edge =="
 M=$(L | wc -l)

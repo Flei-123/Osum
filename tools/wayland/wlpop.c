@@ -30,6 +30,11 @@
 #define RING_CLEAR 6
 #define RING_SHADE 4
 #define RING_SHADE_PIXEL 0x80000000u
+/* XRGB child of the ring popup with a zero fourth byte, as GPU buffers have it: it must still be drawn */
+#define CHILD_X 20
+#define CHILD_Y 20
+#define CHILD_SIDE 16
+#define CHILD_PIXEL 0x0000B000u
 
 static const char *name = "?";
 static struct wl_compositor *comp;
@@ -39,6 +44,9 @@ static struct wl_seat *seat;
 static struct wl_display *dpy;
 static struct wl_surface *parent_surface;
 static struct wl_surface *popup_surface;
+static struct wl_subcompositor *subcomp;
+static struct wl_surface *child_surface;
+static struct wl_subsurface *child_role;
 static int parent_configured;
 static int popup_configured;
 static int popup_gone;
@@ -140,6 +148,8 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t n, const char *i
 {
     if (!strcmp(iface, "wl_compositor"))
         comp = wl_registry_bind(r, n, &wl_compositor_interface, 1);
+    else if (!strcmp(iface, "wl_subcompositor"))
+        subcomp = wl_registry_bind(r, n, &wl_subcompositor_interface, 1);
     else if (!strcmp(iface, "wl_shm"))
         shm = wl_registry_bind(r, n, &wl_shm_interface, 1);
     else if (!strcmp(iface, "xdg_wm_base"))
@@ -256,6 +266,30 @@ static struct xdg_positioner *make_positioner(void)
     return pos;
 }
 
+static void open_child(void)
+{
+    struct wl_buffer *b;
+    if (!subcomp)
+        return;
+    child_surface = wl_compositor_create_surface(comp);
+    child_role = wl_subcompositor_get_subsurface(subcomp, child_surface, popup_surface);
+    wl_subsurface_set_position(child_role, CHILD_X, CHILD_Y);
+    b = make_solid(CHILD_SIDE, CHILD_SIDE, CHILD_PIXEL, 0);
+    wl_surface_attach(child_surface, b, 0, 0);
+    wl_surface_damage(child_surface, 0, 0, CHILD_SIDE, CHILD_SIDE);
+    wl_surface_commit(child_surface);
+    wl_surface_commit(popup_surface);
+}
+
+static void close_child(void)
+{
+    if (!child_surface)
+        return;
+    wl_subsurface_destroy(child_role);
+    wl_surface_destroy(child_surface);
+    child_surface = NULL;
+}
+
 static void open_popup(int ring)
 {
     struct xdg_positioner *pos = make_positioner();
@@ -280,6 +314,8 @@ static void open_popup(int ring)
     wl_surface_attach(popup_surface, b, 0, 0);
     wl_surface_damage(popup_surface, 0, 0, POPUP_W, POPUP_H);
     wl_surface_commit(popup_surface);
+    if (ring)
+        open_child();
     wl_display_roundtrip(dpy);
     say(ring ? "popup ring up" : "popup up");
 }
@@ -385,6 +421,7 @@ int main(int argc, char **argv)
             open_popup(1);
         }
         if (popup_gone && popup_surface) {
+            close_child();
             xdg_popup_destroy(popup_obj);
             xdg_surface_destroy(popup_xdg);
             wl_surface_destroy(popup_surface);
