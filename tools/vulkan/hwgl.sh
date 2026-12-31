@@ -23,7 +23,7 @@ cat > "$D/rounds.sh" <<EOF
 /bin/cp $ON_DEVICE.so $ON_DEVICE.lib/libvulkan.so.1
 /bin/mkdir $ON_DEVICE.gles
 /bin/cp $ON_DEVICE.egl $ON_DEVICE.gles/libEGL.so.1
-/bin/cp $ON_DEVICE.egl $ON_DEVICE.gles/libGLESv2.so.2
+/bin/busybox ln -s libEGL.so.1 $ON_DEVICE.gles/libGLESv2.so.2
 for round in 1 2; do
 echo driver own
 LD_LIBRARY_PATH=$ON_DEVICE.gles OSUM_VULKAN=gpu $ON_DEVICE.gl $SCENE 2>&1
