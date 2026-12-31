@@ -16,6 +16,8 @@ do
   sleep 10
 done
 act call store.status
+cat /var/log/lx-linuxrt.log
+cat /var/log/lx-wine.log
 echo ==EXE==
 lxapp wine start /users/tester/hello.exe
 echo start-rc=$?
