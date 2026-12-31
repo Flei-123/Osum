@@ -35,7 +35,7 @@ for api in ("gles2", "gles3"):
 PYTHON
 }
 
-if ! hw_run "/bin/ls $ON_DEVICE.suite/deqp-gles3" 20 | grep -q '^/.*deqp-gles3'; then
+if ! hw_has "$ON_DEVICE.suite/deqp-gles3"; then
     tar -C "$SUITE" -cJf "$D/suite" deqp-gles2 deqp-gles3 gles2 gles3
     hw_push "$D/suite" "$ON_DEVICE.txz"
     script "cd /tmp; B=/bin/busybox; \$B mkdir -p $ON_DEVICE.suite; \$B xz -dc $ON_DEVICE.txz > $ON_DEVICE.tar; cd $ON_DEVICE.suite && \$B tar -xf $ON_DEVICE.tar; \$B rm $ON_DEVICE.txz $ON_DEVICE.tar" 60

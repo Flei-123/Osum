@@ -35,6 +35,14 @@ def write(bridge, path, data):
         raise SystemExit("write %s: %s %s" % (path, reply.http, reply.text[:300]))
 
 
+def exists(bridge, path):
+    for _ in range(TRIES):
+        reply = bridge.run("/bin/ls " + path)
+        if reply.done:
+            return reply.exit_code == 0
+    raise SystemExit("the device does not answer")  # a lost answer is not a "no": that would send large copies again
+
+
 def size_of(bridge, path):
     words = bridge.run("/bin/ls -la " + path).body.split()
     return next((int(w) for w in words if w.isdigit()), -1)
@@ -43,7 +51,7 @@ def size_of(bridge, path):
 def main(device, source, target):
     data = open(source, "rb").read()
     bridge = Bridge(device=device)
-    unpacks = bridge.run("/bin/ls /bin/busybox").exit_code == 0
+    unpacks = exists(bridge, "/bin/busybox")
     sent = gzip.compress(data) if unpacks else data
     parts = [sent[i:i + CHUNK_BYTES] for i in range(0, len(sent), CHUNK_BYTES)]
     names = ["%s.part%02d" % (target, i) for i in range(len(parts))]

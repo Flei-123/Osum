@@ -15,6 +15,16 @@ EOF
 
 hw_push() { python3 tools/qa/hw_walk/push.py "$DEVICE" "$1" "$2" > /dev/null; }
 
+hw_has() { # <path on the device>
+    python3 - "$DEVICE" "$1" <<'EOF'
+import sys
+sys.path.insert(0, "tools/qa/hw_walk")
+from bridge import Bridge
+from push import exists
+sys.exit(not exists(Bridge(device=sys.argv[1]), sys.argv[2]))
+EOF
+}
+
 hw_run() { # <command on the device> <seconds>
     python3 - "$DEVICE" "$@" <<'EOF'
 import sys
