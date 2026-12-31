@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/copyimage.fi -- glCopyImageSubData: bits of pixels from one texture or renderbuffer into another one, whatever they mean there.
+import gpu.pixel.format
+import gpu.pixel.sheet
+import vulkan.vkimage
+import gles.context
+import gles.formats
+import gles.gl
+import gles.look
+import gles.object
+import gles.picture
+import gles.renderbuffer
+import gles.table
+import gles.target
+import gles.texture
+import gles.viewclass
+
+export { copy_image_sub_data }
+
+// One of the two images as the application names it. texture: of a cube the faces are pictures of their own
+struct Side { texture: *mut object.Texture, level: u32, picture: *mut object.Picture, at: u32, slice: u32, w: u32, h: u32, d: u32, format: u32 }
+
+struct Corner { x: i32, y: i32, z: i32 }
+struct Size { w: i32, h: i32, d: i32 }
+
+fn failed(c: *mut context.Context, reason: u32) -> bool {
+    context.fail(c, reason)
+    return false
+}
+
+// ---- finding the images
+
+fn is_texture(kind: u32) -> bool { return kind != gl.TEXTURE_BUFFER && !texture.is_face(kind) && (texture.has_parameters(kind) || texture.has_samples(kind)) }
+
+fn find_renderbuffer(c: *mut context.Context, name: u32, level: i32, s: *mut Side) -> bool {
+    let r: *mut object.Renderbuffer = renderbuffer.named(c, name)
+    if r as u64 == 0 || level != 0 { return failed(c, gl.INVALID_VALUE) }
+    *s = Side { texture: 0 as *mut object.Texture, level: 0, picture: (*r).picture, at: (*r).at, slice: (*r).slice, w: (*r).w, h: (*r).h, d: 1, format: (*r).format }
+    if (*r).picture as u64 == 0 { return failed(c, gl.INVALID_OPERATION) }
+    target.leave(c)
+    return true
+}
+
+// a texture has to be complete with its own way of being read, though nobody reads it here
+fn is_whole(t: *mut object.Texture) -> bool {
+    texture.settle(t)
+    return (*t).is_complete && ((*t).has_chain || !look.needs_chain(&(*t).look) || texture.has_samples((*t).kind))
+}
+
+fn find_texture(c: *mut context.Context, name: u32, kind: u32, level: i32, s: *mut Side) -> bool {
+    let t: *mut object.Texture = table.get(&(*(*c).share).textures, name) as *mut object.Texture
+    if t as u64 == 0 { return failed(c, gl.INVALID_VALUE) }
+    if (*t).kind != kind { return failed(c, gl.INVALID_ENUM) }
+    if !is_whole(t) { return failed(c, gl.INVALID_OPERATION) }
+    if level < 0 || level as usize >= object.LEVELS { return failed(c, gl.INVALID_VALUE) }
+    let l: *mut object.Level = object.level_of(t, 0, level as u32)
+    if (*l).picture as u64 == 0 { return failed(c, gl.INVALID_VALUE) }
+    *s = Side { texture: t, level: level as u32, picture: (*l).picture, at: (*l).at, slice: (*l).slice, w: (*l).w, h: (*l).h, d: (*l).d, format: (*l).format }
+    if kind == gl.TEXTURE_CUBE_MAP { (*s).d = object.FACES as u32 }
+    if (*t).is_attached { target.leave(c) }
+    return true
+}
+
+fn find(c: *mut context.Context, name: u32, kind: u32, level: i32, s: *mut Side) -> bool {
+    if name == 0 { return failed(c, gl.INVALID_VALUE) }
+    if kind == gl.RENDERBUFFER { return find_renderbuffer(c, name, level, s) }
+    if !is_texture(kind) { return failed(c, gl.INVALID_ENUM) }
+    return find_texture(c, name, kind, level, s)
+}
+
+// ---- checks
+
+fn across(s: *mut Side) -> u32 { return format.pixels_across((*(*s).picture).stored) }
+fn down(s: *mut Side) -> u32 { return format.pixels_down((*(*s).picture).stored) }
+
+fn reaches(at: i32, n: i32, all: u32) -> bool { return at >= 0 && n >= 0 && at as i64 + n as i64 <= all as i64 }
+
+fn is_inside(s: *mut Side, at: *mut Corner, n: *mut Size) -> bool {
+    return reaches((*at).x, (*n).w, (*s).w) && reaches((*at).y, (*n).h, (*s).h) && reaches((*at).z, (*n).d, (*s).d)
+}
+
+fn ends_well(at: i32, n: i32, side: u32, all: u32) -> bool { return n as u32 % side == 0 || (at + n) as u32 == all }
+
+// The source ends with a block or at the edge. Both start with one.
+fn is_aligned(a: *mut Side, from: *mut Corner, n: *mut Size, b: *mut Side, to: *mut Corner) -> bool {
+    let starts: bool = (*from).x as u32 % across(a) == 0 && (*from).y as u32 % down(a) == 0 && (*to).x as u32 % across(b) == 0 && (*to).y as u32 % down(b) == 0
+    return starts && ends_well((*from).x, (*n).w, across(a), (*a).w) && ends_well((*from).y, (*n).h, down(a), (*a).h)
+}
+
+// What the pixels of the source cover in the target, where a block may have another size. The last block may stand over the edge.
+fn size_in(a: *mut Side, n: *mut Size, b: *mut Side, to: *mut Corner) -> Size {
+    if across(a) == across(b) && down(a) == down(b) { return *n }
+    var r: Size = Size { w: (sheet.units_across((*n).w as u32, (*(*a).picture).stored) * across(b)) as i32, h: (sheet.units_down((*n).h as u32, (*(*a).picture).stored) * down(b)) as i32, d: (*n).d }
+    let right: i32 = (*b).w as i32 - (*to).x
+    let bottom: i32 = (*b).h as i32 - (*to).y
+    if right > 0 && r.w - right > 0 && r.w - right < across(b) as i32 { r.w = right }
+    if bottom > 0 && r.h - bottom > 0 && r.h - bottom < down(b) as i32 { r.h = bottom }
+    return r
+}
+
+fn check(c: *mut context.Context, a: *mut Side, from: *mut Corner, n: *mut Size, b: *mut Side, to: *mut Corner) -> bool {
+    if !is_inside(a, from, n) || (*to).x < 0 || (*to).y < 0 || !is_aligned(a, from, n, b, to) { return failed(c, gl.INVALID_VALUE) }
+    var there: Size = size_in(a, n, b, to)
+    if !is_inside(b, to, &there) { return failed(c, gl.INVALID_VALUE) }
+    if !viewclass.go_together((*a).format, (*b).format) || (*(*a).picture).samples != (*(*b).picture).samples { return failed(c, gl.INVALID_OPERATION) }
+    return true
+}
+
+// ---- copying
+
+struct Slice { picture: *mut object.Picture, at: u32, slice: u32 }
+
+fn slice_of(s: *mut Side, z: u32) -> Slice {
+    if (*s).texture as u64 == 0 || (*(*s).texture).kind != gl.TEXTURE_CUBE_MAP { return Slice { picture: (*s).picture, at: (*s).at, slice: (*s).slice + z } }
+    let l: *mut object.Level = object.level_of((*s).texture, z, (*s).level)
+    return Slice { picture: (*l).picture, at: (*l).at, slice: (*l).slice + z }
+}
+
+// the samples of a layer lie behind each other
+fn copy_slice(a: Slice, from: *mut Corner, b: Slice, to: *mut Corner, n: *mut Size) {
+    let aspects: u32 = picture.aspects_of((*b.picture).stored)
+    let samples: u32 = (*b.picture).samples
+    var k: u32 = 0
+    while k < samples {
+        var x: picture.Place = picture.Place { level: a.at, slice: a.slice * samples + k, x: (*from).x as u32, y: (*from).y as u32, w: (*n).w as u32, h: (*n).h as u32 }
+        var y: picture.Place = picture.Place { level: b.at, slice: b.slice * samples + k, x: (*to).x as u32, y: (*to).y as u32, w: 0, h: 0 }
+        if aspects & ~vkimage.STENCIL != 0 { picture.copy(a.picture, &x, b.picture, &y, aspects & ~vkimage.STENCIL) }
+        if aspects & vkimage.STENCIL != 0 { picture.copy(a.picture, &x, b.picture, &y, vkimage.STENCIL) }
+        k = k + 1
+    }
+}
+
+fn copy_image_sub_data(c: *mut context.Context, name: u32, kind: u32, level: i32, x: i32, y: i32, z: i32, to_name: u32, to_kind: u32, to_level: i32, to_x: i32, to_y: i32, to_z: i32, w: i32, h: i32, d: i32) {
+    let none: Side = Side { texture: 0 as *mut object.Texture, level: 0, picture: 0 as *mut object.Picture, at: 0, slice: 0, w: 0, h: 0, d: 0, format: formats.NONE }
+    var a: Side = none
+    var b: Side = none
+    var from: Corner = Corner { x: x, y: y, z: z }
+    var to: Corner = Corner { x: to_x, y: to_y, z: to_z }
+    var n: Size = Size { w: w, h: h, d: d }
+    if !find(c, name, kind, level, &a) || !find(c, to_name, to_kind, to_level, &b) || !check(c, &a, &from, &n, &b, &to) { return }
+    if w == 0 || h == 0 { return }
+    (*c).may_repeat = false
+    var k: u32 = 0
+    while k < d as u32 {
+        copy_slice(slice_of(&a, z as u32 + k), &from, slice_of(&b, to_z as u32 + k), &to, &n)
+        k = k + 1
+    }
+}
