@@ -17,7 +17,7 @@ compare() { # <directory of lib> <working directory>
     FIRNLIB="$1" "$FIRNC" --profile=app tools/pixel/layouts.fi -o "$2/layouts" > "$2/log" 2>&1 || { echo "FAIL  build layouts"; grep -A4 '^error' "$2/log" | head -20; return 2; }
     [ "$2" = "$T/isl" ] || cp "$T/isl/tool" "$2/tool"
     "$2/layouts" "$2/records" || { echo "FAIL  layouts"; return 1; }
-    tools/gpuref/run.sh "$2" /work/tool /work/records
+    tools/gpuref/inside.sh "$2" /work/tool /work/records
 }
 compare "$PWD/lib" "$T/isl" || exit 1
 mutant() { # <name> <file below lib> <sed expression>

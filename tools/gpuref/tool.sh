@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/gpuref/tool.sh <source.c> <directory> -- builds a small program against Mesa's Intel libraries (decoder, isl, device info) as
-#   <directory>/tool, to be started with run.sh. Exit 77 without the reference.
+#   <directory>/tool, to be started with inside.sh. Exit 77 without the reference.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 W=$2
@@ -14,4 +14,4 @@ like() { ninja -t commands "$1" | tail -1 | sed "s#src/intel/tools/aubinator.p/a
 eval "$(like src/intel/tools/aubinator.p/aubinator.c.o)"
 eval "$(like src/intel/tools/aubinator)"
 S
-bash "$here/run.sh" "$W" bash /work/build.sh
+bash "$here/inside.sh" "$W" bash /work/build.sh
