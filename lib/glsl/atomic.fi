@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/atomic.fi -- changes to memory nobody can come between, and barriers.
+import std.vec
+import glsl.expr
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { memory, change, barrier, EXCHANGE, COMPARE_EXCHANGE, SCOPE_DEVICE, SCOPE_WORKGROUP }
+
+const EXCHANGE: u32 = 229
+const COMPARE_EXCHANGE: u32 = 230
+const UMIN: u32 = 237 // the one for signed numbers stands in front of each
+const UMAX: u32 = 239
+const OP_CONTROL_BARRIER: u32 = 224
+const OP_MEMORY_BARRIER: u32 = 225
+
+const SCOPE_DEVICE: u32 = 1
+const SCOPE_WORKGROUP: u32 = 2
+const GROUP_ORDER: u32 = 0x108 // shared memory, both ways
+
+fn for_type(op: u32, ty: u32) -> u32 {
+    if types.base(ty) == types.INTS && (op == UMIN || op == UMAX) { return op - 1 }
+    return op
+}
+
+// first: place of the operands in the list. The result is the value from before.
+fn change(u: *mut unit.Unit, op: u32, ty: u32, pointer: u32, list: *mut Vec[value.Val], first: usize) -> value.Val {
+    let m: *mut module.Module = &(*u).m
+    unit.effect(u)
+    let from: usize = module.args(m)
+    module.arg(m, pointer)
+    module.arg(m, shape.uint_constant(u, SCOPE_DEVICE))
+    module.arg(m, shape.uint_constant(u, 0)) // other memory stays in no order
+    if op == COMPARE_EXCHANGE {
+        module.arg(m, shape.uint_constant(u, 0))
+        module.arg(m, value.load(u, vec_elem_ptr[value.Val](list, first + 1)))
+    }
+    if first < (*list).len() { module.arg(m, value.load(u, vec_elem_ptr[value.Val](list, first))) }
+    return value.result(ty, module.with_args(m, for_type(op, ty), shape.type_id(u, ty, shape.PLAIN), from))
+}
+
+fn fits(op: u32, list: *mut Vec[value.Val]) -> bool {
+    if (*list).len() != 2 + (op == COMPARE_EXCHANGE) as usize { return false }
+    let ty: u32 = (*list)[0].ty
+    if ty != types.INT && ty != types.UINT { return false }
+    return (*list)[1].ty == ty && (*list)[(*list).len() - 1].ty == ty
+}
+
+// atomicAdd() and its like
+fn memory(u: *mut unit.Unit, op: u32, list: *mut Vec[value.Val]) -> value.Val {
+    if !fits(op, list) { unit.fail(u, "no function of that name takes these arguments") }
+    if unit.failed(u) { return value.nothing() }
+    let to: *mut value.Val = vec_elem_ptr[value.Val](list, 0)
+    let is_common: bool = (*to).place.class == spv.SC_UNIFORM || (*to).place.class == spv.SC_WORKGROUP
+    if !is_common || !expr.is_writable(u, to) || (*to).place.access & types.WRITE_ONLY != 0 { unit.fail(u, "only variables in buffers and shared ones have atomic functions") }
+    if unit.failed(u) { return value.nothing() }
+    return change(u, op, (*to).ty, value.pointer_to(u, to), list, 1)
+}
+
+// order: what of SPIR-V's memory semantics it waits for, 0 = barrier(), where the whole group meets
+fn barrier(u: *mut unit.Unit, order: u32, scope: u32) {
+    let m: *mut module.Module = &(*u).m
+    unit.effect(u)
+    if order != 0 {
+        module.two(m, OP_MEMORY_BARRIER, shape.uint_constant(u, scope), shape.uint_constant(u, order))
+        return
+    }
+    let group: u32 = shape.uint_constant(u, SCOPE_WORKGROUP)
+    module.three(m, OP_CONTROL_BARRIER, group, group, shape.uint_constant(u, GROUP_ORDER))
+}

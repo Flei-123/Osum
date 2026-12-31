@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/counter.fi -- atomic counters. All with the same binding lie in one buffer, which is a block with one member per uniform.
+import std.vec
+import glsl.atomic
+import glsl.limits
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { is_one, take_place, continue_at, refer, call, finish, BYTES }
+
+const BYTES: u32 = 4
+const DECREMENT: u32 = 233
+const OP_ATOMIC_LOAD: u32 = 227
+
+fn is_one(u: *mut unit.Unit, ty: u32) -> bool { return types.is_counter(types.innermost(&(*u).types, ty)) }
+
+// ---- where they lie
+
+// port of the buffer, for unit.port()
+fn buffer(u: *mut unit.Unit, binding: u32) -> u32 {
+    var i: usize = 0
+    while i < (*u).ports.len() {
+        if (*u).ports[i].kind == unit.P_COUNTERS && (*u).ports[i].binding == binding { return i as u32 + 1 }
+        i = i + 1
+    }
+    var p: unit.Port = unit.port_new(unit.P_COUNTERS, 0, types.VOID)
+    p.binding = binding
+    (*u).ports.push(p)
+    return i as u32 + 1
+}
+
+fn check(u: *mut unit.Unit, binding: u32, offset: u32) {
+    if binding >= limits.COUNTER_BUFFERS { unit.fail(u, "there are not so many buffers for counters") }
+    if offset % BYTES != 0 { unit.fail(u, "the offset of a counter is a multiple of four") }
+}
+
+// layout(binding = ..., offset = ...) uniform atomic_uint;
+fn continue_at(u: *mut unit.Unit, binding: u32, offset: u32) {
+    check(u, binding, offset)
+    if !unit.failed(u) { (*unit.port(u, buffer(u, binding))).offset = offset }
+}
+
+fn is_free(u: *mut unit.Unit, binding: u32, from: u32, end: u32) -> bool {
+    var i: usize = 0
+    while i < (*u).ports.len() {
+        let p: unit.Port = (*u).ports[i]
+        i = i + 1
+        if p.kind != unit.P_UNIFORM || p.binding != binding || !is_one(u, p.ty) || p.owner == 0 { continue }
+        if from < p.offset + BYTES * types.elements(&(*u).types, p.ty) && p.offset < end { return false }
+    }
+    return true
+}
+
+// k: port of the uniform
+fn take_place(u: *mut unit.Unit, k: u32, said: u32) {
+    let binding: u32 = (*unit.port(u, k)).binding
+    let b: u32 = buffer(u, binding)
+    var at: u32 = said
+    if said == unit.NO_LOCATION { at = (*unit.port(u, b)).offset }
+    check(u, binding, at)
+    let end: u32 = at + BYTES * types.elements(&(*u).types, (*unit.port(u, k)).ty)
+    if !unit.failed(u) && !is_free(u, binding, at, end) { unit.fail(u, "another counter lies there") }
+    (*unit.port(u, k)).offset = at
+    (*unit.port(u, k)).owner = b
+    (*unit.port(u, b)).offset = end
+}
+
+// ---- in the module
+
+// member of the block, in the order of the uniforms
+fn member_of(u: *mut unit.Unit, k: u32) -> u32 {
+    var n: u32 = 0
+    var i: usize = 0
+    while i + 1 < k as usize {
+        n = n + is_member(u, i, (*unit.port(u, k)).owner) as u32
+        i = i + 1
+    }
+    return n
+}
+
+fn is_member(u: *mut unit.Unit, i: usize, buffer: u32) -> bool { return (*u).ports[i].kind == unit.P_UNIFORM && (*u).ports[i].owner == buffer }
+
+// s: number of the uniform's symbol
+fn refer(u: *mut unit.Unit, s: u32) -> value.Val {
+    let k: u32 = (*unit.symbol(u, s)).port
+    let b: *mut unit.Port = unit.port(u, (*unit.port(u, k)).owner)
+    if (*b).id == 0 { (*b).id = module.fresh(&(*u).m) }
+    (*unit.port(u, k)).id = 1 // used
+    var v: value.Val = value.as_place((*unit.symbol(u, s)).ty, s, (*b).id, spv.SC_UNIFORM)
+    v.place.form = shape.TIGHT_COLUMNS
+    value.deeper(u, &v.place, shape.int_constant(u, member_of(u, k) as i32))
+    return v
+}
+
+fn define(u: *mut unit.Unit, b: u32) {
+    let id: u32 = (*unit.port(u, b)).id
+    var members: Vec[u32] = Vec[u32].new()
+    var i: usize = 0
+    while i < (*u).ports.len() {
+        if is_member(u, i, b) {
+            members.push((*u).ports[i].ty)
+            members.push((*u).ports[i].offset)
+        }
+        i = i + 1
+    }
+    shape.block_of(u, id, &members, shape.TIGHT_COLUMNS, spv.DEC_BUFFERBLOCK)
+    vec_free[u32](&members)
+}
+
+// the buffers, once all counters are known
+fn finish(u: *mut unit.Unit) {
+    var i: u32 = 0
+    while i < (*u).ports.len() as u32 {
+        i = i + 1
+        let p: *mut unit.Port = unit.port(u, i)
+        if (*p).kind == unit.P_COUNTERS && (*p).id != 0 { define(u, i) }
+    }
+}
+
+// op: of SPIR-V
+fn call(u: *mut unit.Unit, op: u32, list: *mut Vec[value.Val]) -> value.Val {
+    if (*list).len() != 1 || !types.is_counter((*list)[0].ty) {
+        unit.fail(u, "no function of that name takes these arguments")
+        return value.nothing()
+    }
+    let v: *mut value.Val = vec_elem_ptr[value.Val](list, 0)
+    let pointer: u32 = value.pointer_to(u, v)
+    let int: u32 = shape.type_id(u, types.UINT, shape.PLAIN)
+    if op == OP_ATOMIC_LOAD {
+        unit.effect(u)
+        return value.result(types.UINT, module.value(&(*u).m, spv.OP_LOAD, int, pointer))
+    }
+    let old: value.Val = atomic.change(u, op, types.UINT, pointer, list, 1)
+    if op != DECREMENT { return old }
+    // counting down gives the new value
+    return value.result(types.UINT, module.value2(&(*u).m, spv.OP_ISUB, int, old.id, shape.uint_constant(u, 1)))
+}

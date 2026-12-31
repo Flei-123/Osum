@@ -4,6 +4,7 @@ import std.vec
 import glsl.builtin
 import glsl.call
 import glsl.construct
+import glsl.indexing
 import glsl.library
 import glsl.logic
 import glsl.names
@@ -17,7 +18,7 @@ import glsl.value
 import glsl.words
 import spirv.spv
 
-export { expression, assignment, constant, binary, length_of, condition, put, arguments }
+export { expression, assignment, constant, binary, length_of, condition, put, arguments, is_writable }
 
 // ---- places that can be written
 
@@ -37,7 +38,8 @@ fn is_writable(u: *mut unit.Unit, v: *mut value.Val) -> bool {
     let p: *mut value.Place = &(*v).place
     if (*p).base == 0 || (*p).symbol == 0 || is_repeated(p) { return false }
     if (*unit.symbol(u, (*p).symbol)).flags & unit.READ_ONLY != 0 { return false }
-    return (*p).class == spv.SC_FUNCTION || (*p).class == spv.SC_PRIVATE || (*p).class == spv.SC_OUTPUT
+    if (*p).access & types.READ_ONLY != 0 { return false }
+    return (*p).class == spv.SC_FUNCTION || (*p).class == spv.SC_PRIVATE || (*p).class == spv.SC_OUTPUT || (*p).class == spv.SC_UNIFORM || (*p).class == spv.SC_WORKGROUP
 }
 
 fn assign(u: *mut unit.Unit, to: *mut value.Val, from: *mut value.Val) -> value.Val {
@@ -68,13 +70,15 @@ fn update(u: *mut unit.Unit, op: u32, to: *mut value.Val, by: *mut value.Val) ->
 
 // ---- operands
 
-fn arguments(u: *mut unit.Unit, list: *mut Vec[value.Val]) {
+// first_stays: the first one is a place, whose value is not asked for
+fn arguments(u: *mut unit.Unit, list: *mut Vec[value.Val], first_stays: bool) {
     unit.expect(u, b'(', "'(' is missing")
     if unit.kind(u) == words.TYPE && unit.ahead(u, 1) == b')' && unit.token(u).value == types.VOID { unit.next(u) }
     while unit.kind(u) != b')' && !unit.failed(u) {
         var v: value.Val = assignment(u)
         // it counts as it is now, not as a later argument leaves it
-        if !types.has_opaque(&(*u).types, v.ty) && !unit.failed(u) { value.load(u, &v) }
+        let stays: bool = (first_stays && (*list).len() == 0) || v.place.access & types.WRITE_ONLY != 0
+        if !stays && !types.has_opaque(&(*u).types, v.ty) && !unit.failed(u) { value.load(u, &v) }
         (*list).push(v)
         if unit.kind(u) != b')' { unit.expect(u, b',', "',' or ')' is missing") }
         if unit.kind(u) == b')' && unit.before(u) == b',' { unit.fail(u, "an argument is missing") }
@@ -85,18 +89,13 @@ fn arguments(u: *mut unit.Unit, list: *mut Vec[value.Val]) {
 fn constructor(u: *mut unit.Unit) -> value.Val {
     let ty: u32 = typing.specifier(u)
     var list: Vec[value.Val] = Vec[value.Val].new()
-    var of: u32 = ty
-    var is_open: bool = false
-    if unit.accept(u, b'[') {
-        if (*u).version < 300 { unit.fail(u, "arrays have no constructor") }
-        if unit.accept(u, b']') { is_open = true } else {
-            of = types.array_of(&(*u).types, ty, length_of(u))
-            unit.expect(u, b']', "']' is missing")
-        }
-        if types.is_array(ty) || unit.kind(u) == b'[' { unit.fail(u, "arrays of arrays") }
+    if unit.kind(u) == b'[' && (*u).version < 300 { unit.fail(u, "arrays have no constructor") }
+    var of: u32 = typing.brackets(u, ty, true)
+    arguments(u, &list, false)
+    if types.is_array(of) && types.elements(&(*u).types, of) == 0 && list.len() != 0 {
+        let full: u32 = types.array_of(&(*u).types, list[0].ty, list.len() as u32)
+        if typing.completes(&(*u).types, of, full) { of = full }
     }
-    arguments(u, &list)
-    if is_open && list.len() != 0 { of = types.array_of(&(*u).types, ty, list.len() as u32) }
     let r: value.Val = construct.construct(u, of, &list)
     vec_free[value.Val](&list)
     return r
@@ -105,9 +104,9 @@ fn constructor(u: *mut unit.Unit) -> value.Val {
 fn call_by_name(u: *mut unit.Unit) -> value.Val {
     let name: u32 = unit.name(u)
     var list: Vec[value.Val] = Vec[value.Val].new()
-    arguments(u, &list)
-    var r: value.Val = value.nothing()
     let line: u32 = library.find(u, name)
+    arguments(u, &list, library.takes_place(line))
+    var r: value.Val = value.nothing()
     let own: u32 = call.find(u, name, &list)
     if unit.failed(u) { return r }
     if own != 0 { r = call.call(u, own - 1, &list) }
@@ -180,6 +179,7 @@ fn swizzle(u: *mut unit.Unit, v: *mut value.Val, name: u32) -> value.Val {
 fn length(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
     unit.expect(u, b'(', "'(' is missing")
     unit.expect(u, b')', "')' is missing")
+    if types.is_open(&(*u).types, (*v).ty) && !unit.failed(u) { return value.result(types.INT, indexing.open_length(u, v)) }
     return value.of_uint(u, types.INT, types.length(&(*u).types, (*v).ty))
 }
 
@@ -204,9 +204,8 @@ fn element(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
     var i: value.Val = expression(u)
     unit.expect(u, b']', "']' is missing")
     if unit.failed(u) { return value.nothing() }
-    // the one of an array of blocks and of samplers must be known in 3.00
-    if (*u).version >= 300 && !i.fixed && types.has_opaque(&(*u).types, (*v).ty) { unit.fail(u, "samplers need a constant index") }
-    var r: value.Val = value.index(u, v, &i)
+    if (*u).version >= 300 && !i.fixed && types.has_binding(&(*u).types, (*v).ty) { unit.fail(u, "samplers need a constant index") }
+    var r: value.Val = indexing.index(u, v, &i)
     r.fixed = (*v).fixed && i.fixed
     return r
 }

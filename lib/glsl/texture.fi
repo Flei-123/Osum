@@ -3,6 +3,7 @@
 //
 // All functions are one with switches: divide by the last coordinate, choose the level, move by whole texels, give the slopes.
 import std.vec
+import glsl.indexing
 import glsl.module
 import glsl.refer
 import glsl.shape
@@ -19,11 +20,15 @@ const OFFSET: u32 = 4
 const GRAD: u32 = 8
 const FETCH: u32 = 16
 const SIZE: u32 = 32
+const GATHER: u32 = 64
 
 const OPERAND_BIAS: u32 = 1
 const OPERAND_LOD: u32 = 2
 const OPERAND_GRAD: u32 = 4
 const OPERAND_OFFSET: u32 = 8 // a constant one
+const OPERAND_SAMPLE: u32 = 64
+const OP_GATHER: u32 = 96 // behind it the one that compares
+const OP_QUERY_SIZE: u32 = 104 // of images with one level
 
 struct Read {
     u: *mut unit.Unit,
@@ -40,6 +45,7 @@ struct Read {
     dx: u32,
     dy: u32,
     offset: u32,
+    sample: u32,
 }
 
 fn wrong(r: *mut Read) -> u32 {
@@ -59,10 +65,7 @@ fn pointer_to(u: *mut unit.Unit, v: *mut value.Val) -> u32 {
     let s: *mut unit.Symbol = unit.symbol(u, k)
     let base: u32 = (*s).leaves + (*v).place.leaf
     if refer.sampler_count(&(*u).types, (*s).ty, (*v).place.leaf) == 1 { return base }
-    var at: u32 = shape.int_constant(u, (*v).place.element as i32)
-    if (*v).place.computed != 0 {
-        at = module.value2(&(*u).m, spv.OP_IADD, shape.type_id(u, types.INT, shape.PLAIN), (*v).place.computed, at)
-    }
+    let at: u32 = indexing.scalar_index(u, &(*v).place)
     return module.value2(&(*u).m, spv.OP_ACCESSCHAIN, shape.pointer(u, (*v).ty, spv.SC_UNIFORMCONSTANT, shape.PLAIN), base, at)
 }
 
@@ -157,6 +160,7 @@ fn push_operands(r: *mut Read) {
         module.arg(m, (*r).dy)
     }
     if (*r).offset != 0 { module.arg(m, (*r).offset) }
+    if (*r).sample != 0 { module.arg(m, (*r).sample) }
 }
 
 fn sample(r: *mut Read, image: u32) -> value.Val {
@@ -177,6 +181,36 @@ fn sample(r: *mut Read, image: u32) -> value.Val {
     return value.result(ty, module.with_args(m, code, ty_id(r, ty), at))
 }
 
+// the component to gather, which must be known; without one it is the first
+fn component(r: *mut Read) -> u32 {
+    let u: *mut unit.Unit = (*r).u
+    if (*r).next == (*(*r).list).len() { return shape.int_constant(u, 0) }
+    let v: *mut value.Val = vec_elem_ptr[value.Val]((*r).list, (*r).next)
+    if (*v).known == 0 || value.pool_at(u, v, 0) > 3 { unit.fail(u, "the component must be a constant from 0 to 3") }
+    return argument(r, types.INT)
+}
+
+// one component of each of the four pixels around
+fn gather(r: *mut Read, image: u32) -> value.Val {
+    let m: *mut module.Module = &(*(*r).u).m
+    var code: u32 = OP_GATHER
+    (*r).coordinate = argument(r, types.vector(types.FLOATS, (*r).dims + is_layered(r)))
+    if types.flavor((*r).sampler) & types.SHADOW != 0 {
+        code = OP_GATHER + 1
+        (*r).reference = argument(r, types.FLOAT)
+    }
+    offset(r)
+    if code == OP_GATHER { (*r).reference = component(r) }
+    if unit.failed((*r).u) { return value.nothing() }
+    let at: usize = module.args(m)
+    module.arg(m, image)
+    module.arg(m, (*r).coordinate)
+    module.arg(m, (*r).reference)
+    push_operands(r)
+    let ty: u32 = types.vector(types.sampled((*r).sampler), 4)
+    return value.result(ty, module.with_args(m, code, ty_id(r, ty), at))
+}
+
 fn bare_image(r: *mut Read, image: u32) -> u32 {
     let u: *mut unit.Unit = (*r).u
     return module.value(&(*u).m, spv.OP_IMAGE, shape.image_type(u, (*r).sampler), image)
@@ -187,8 +221,13 @@ fn is_layered(r: *mut Read) -> u32 { return (types.flavor((*r).sampler) & types.
 fn fetch(r: *mut Read, image: u32) -> value.Val {
     let m: *mut module.Module = &(*(*r).u).m
     (*r).coordinate = argument(r, types.vector(types.INTS, (*r).dims + is_layered(r)))
-    (*r).level = argument(r, types.INT)
-    (*r).operands = OPERAND_LOD
+    if is_multi((*r).sampler) {
+        (*r).sample = argument(r, types.INT)
+        (*r).operands = OPERAND_SAMPLE
+    } else {
+        (*r).level = argument(r, types.INT)
+        (*r).operands = OPERAND_LOD
+    }
     offset(r)
     if unit.failed((*r).u) { return value.nothing() }
     let bare: u32 = bare_image(r, image)
@@ -202,14 +241,15 @@ fn fetch(r: *mut Read, image: u32) -> value.Val {
 
 fn size(r: *mut Read, image: u32) -> value.Val {
     let u: *mut unit.Unit = (*r).u
+    let ty: u32 = types.vector(types.INTS, types.size_axes((*r).sampler))
+    unit.needs(u, unit.ASKS_FOR_SIZE)
+    if is_multi((*r).sampler) { return value.result(ty, module.value(&(*u).m, OP_QUERY_SIZE, ty_id(r, ty), bare_image(r, image))) }
     let level: u32 = argument(r, types.INT)
-    var n: u32 = (*r).dims + is_layered(r)
-    if types.dimension((*r).sampler) == types.CUBE { n = 2 }
-    let ty: u32 = types.vector(types.INTS, n)
-    (*u).queries = true
     let bare: u32 = bare_image(r, image)
     return value.result(ty, module.value2(&(*u).m, spv.OP_IMAGESIZELOD, ty_id(r, ty), bare, level))
 }
+
+fn is_multi(sampler: u32) -> bool { return types.flavor(sampler) & types.MULTI != 0 }
 
 fn is_kind(letter: u32, sampler: u32) -> bool {
     match letter {
@@ -226,6 +266,8 @@ fn is_there(sampler: u32, how: u32) -> bool {
     let is_layered: bool = types.flavor(sampler) & types.ARRAYED != 0
     let is_shadow: bool = types.flavor(sampler) & types.SHADOW != 0
     if how & SIZE != 0 { return true }
+    if is_multi(sampler) { return how == FETCH }
+    if how & GATHER != 0 { return types.dimension(sampler) != types.D3 && !(is_cube && how & OFFSET != 0) }
     if how & FETCH != 0 && (is_cube || is_shadow) { return false }
     if how & OFFSET != 0 && (is_cube || (is_shadow && is_layered && how & GRAD == 0)) { return false }
     if how & PROJ != 0 && (is_cube || is_layered) { return false }
@@ -234,8 +276,8 @@ fn is_there(sampler: u32, how: u32) -> bool {
 
 // kind: see library.fi
 fn call(u: *mut unit.Unit, kind: u32, how: u32, list: *mut Vec[value.Val]) -> value.Val {
-    var r: Read = Read { u: u, how: how, list: list, next: 1, sampler: 0, dims: 2, coordinate: 0, reference: 0, operands: 0, bias: 0, level: 0, dx: 0, dy: 0, offset: 0 }
-    if (*list).len() < 2 {
+    var r: Read = Read { u: u, how: how, list: list, next: 1, sampler: 0, dims: 2, coordinate: 0, reference: 0, operands: 0, bias: 0, level: 0, dx: 0, dy: 0, offset: 0, sample: 0 }
+    if (*list).len() < 2 - (how & SIZE != 0) as usize || !types.is_texture((*list)[0].ty) {
         wrong(&r)
         return value.nothing()
     }
@@ -249,6 +291,7 @@ fn call(u: *mut unit.Unit, kind: u32, how: u32, list: *mut Vec[value.Val]) -> va
     var v: value.Val = value.nothing()
     if how & FETCH != 0 { v = fetch(&r, image) }
     else if how & SIZE != 0 { v = size(&r, image) }
+    else if how & GATHER != 0 { v = gather(&r, image) }
     else {
         coordinates(&r)
         options(&r)

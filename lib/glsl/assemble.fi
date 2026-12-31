@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/glsl/assemble.fi -- the parts of a finished shader become one SPIR-V module.
 import std.vec
+import glsl.counter
 import glsl.function
 import glsl.module
 import glsl.names
@@ -14,8 +15,10 @@ import spirv.spv
 export { finish, words, built_in, load }
 
 const VERSION: u32 = 0x00010000
-const CAP_IMAGE_QUERY: u32 = 50
-const CAP_SAMPLED_ARRAYS: u32 = 29 // of images, indexed at run time
+const MODE_EARLY_TESTS: u32 = 9
+// what the bits of unit.needs() are called in SPIR-V
+const NEEDS: u32 = 6
+static CAPABILITIES: [u32; 6] = [50, 29, 31, 55, 56, 25]
 const HALF: u32 = 0x3F000000
 
 // ---- what stands around main()
@@ -131,10 +134,12 @@ fn is_used(u: *mut unit.Unit, name: str) -> bool {
 fn finish(u: *mut unit.Unit) {
     let main: u32 = check_functions(u)
     if is_used(u, "gl_FragColor") && is_used(u, "gl_FragData") { unit.fail(u, "gl_FragColor and gl_FragData exclude each other") }
+    if (*u).stage == unit.COMPUTE && !(*u).has_local_size { unit.fail(u, "the size of the group is missing") }
     if unit.failed(u) { return }
     function.keep_initial(u)
     entry(u, main)
-    if (*u).default_block != 0 { shape.default_block(u) }
+    if (*u).default_block != 0 { shape.block_of(u, (*u).default_block, &(*u).default_members, shape.BY_COLUMNS, spv.DEC_BLOCK) }
+    counter.finish(u)
 }
 
 // ---- the module
@@ -162,8 +167,11 @@ fn push_text(to: *mut Vec[u32], s: str) {
 
 fn head(u: *mut unit.Unit, to: *mut Vec[u32]) {
     capability(to, spv.CAP_SHADER)
-    if (*u).queries { capability(to, CAP_IMAGE_QUERY) }
-    if (*u).sampler_arrays { capability(to, CAP_SAMPLED_ARRAYS) }
+    var i: u32 = 0
+    while i < NEEDS {
+        if (*u).needed & ((1 as u32) << i) != 0 { capability(to, CAPABILITIES[i as usize]) }
+        i = i + 1
+    }
     var at: usize = module.start(to, spv.OP_EXTINSTIMPORT)
     (*to).push(module.GLSL_ID)
     push_text(to, "GLSL.std.450")
@@ -181,6 +189,18 @@ fn head(u: *mut unit.Unit, to: *mut Vec[u32]) {
     module.finish(to, at)
     if (*u).stage == unit.FRAGMENT { mode(u, to, spv.MODE_ORIGINUPPERLEFT) }
     if (*u).sets_depth { mode(u, to, spv.MODE_DEPTHREPLACING) }
+    if (*u).early_tests { mode(u, to, MODE_EARLY_TESTS) }
+    if (*u).stage == unit.COMPUTE { group_size(u, to) }
+}
+
+fn group_size(u: *mut unit.Unit, to: *mut Vec[u32]) {
+    let at: usize = module.start(to, spv.OP_EXECUTIONMODE)
+    (*to).push((*u).entry)
+    (*to).push(spv.MODE_LOCALSIZE)
+    (*to).push((*u).local_size[0])
+    (*to).push((*u).local_size[1])
+    (*to).push((*u).local_size[2])
+    module.finish(to, at)
 }
 
 fn mode(u: *mut unit.Unit, to: *mut Vec[u32], which: u32) {

@@ -78,7 +78,7 @@ struct Walk {
     element: u32, // of all arrays around the place
 }
 
-struct Spot { offset: u32, row_major: bool }
+struct Spot { offset: u32, rules: u32 } // rules: see glsl/packing.fi
 
 fn put(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
     let t: *mut types.Types = &(*(*w).u).types
@@ -129,12 +129,12 @@ fn described(w: *mut Walk, name: *mut rt.Buf, ty: u32, of: u32, s: Spot) -> obje
     rt.buf_push_bytes(&(*(*w).p).names, rt.buf_ptr(name), rt.buf_len(name))
     var u: object.Uniform = object.Uniform {
         name: at, length: rt.buf_len(name) as u32, kind: type_name(of), count: 1, is_array: ty != of, at: [object.NOWHERE, object.NOWHERE], stride: 0, columns: types.columns(of), rows: types.rows(of),
-        location: -1, unit: object.NOWHERE, block: (*w).block, offset: s.offset, matrix_stride: 0, is_row_major: s.row_major && types.is_matrix(of),
+        location: -1, unit: object.NOWHERE, block: (*w).block, offset: s.offset, matrix_stride: 0, is_row_major: s.rules & packing.ROWS != 0 && types.is_matrix(of),
     }
     if ty != of { u.count = types.length(t, ty) }
     if types.is_sampler(of) { return u }
-    if ty != of { u.stride = packing.stride(t, of, s.row_major) }
-    if types.is_matrix(of) { u.matrix_stride = packing.matrix_stride() }
+    if ty != of { u.stride = packing.stride(t, of, s.rules) }
+    if types.is_matrix(of) { u.matrix_stride = packing.matrix_stride(of, s.rules) }
     return u
 }
 
@@ -157,7 +157,7 @@ fn walk_elements(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
         texts.append(&b, "[")
         texts.append_number(&b, i)
         texts.append(&b, "]")
-        walk(w, &b, of, Spot { offset: s.offset + i * packing.stride(t, of, s.row_major), row_major: s.row_major })
+        walk(w, &b, of, Spot { offset: s.offset + i * packing.stride(t, of, s.rules), rules: s.rules })
         rt.buf_free(&b)
         i = i + 1
     }
@@ -180,7 +180,7 @@ fn walk(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
         var b: rt.Buf = child(name)
         if rt.buf_len(&b) != 0 { texts.append(&b, ".") }
         texts.append(&b, names.text(&(*(*w).u).names, m.name))
-        walk(w, &b, m.ty, Spot { offset: s.offset + packing.member_offset(t, ty, i, s.row_major), row_major: s.row_major || m.row_major })
+        walk(w, &b, m.ty, Spot { offset: s.offset + packing.member_offset(t, ty, i, s.rules), rules: packing.inside(s.rules, m) })
         rt.buf_free(&b)
         i = i + 1
     }
@@ -192,7 +192,7 @@ fn add_uniforms(p: *mut object.Program, u: *mut unit.Unit, stage: usize, k: u32)
     var w: Walk = Walk { p: p, u: u, stage: stage, block: -1, port: k, leaf: 0, element: 0 }
     var b: rt.Buf = rt.buf_new()
     texts.append(&b, names.text(&(*u).names, (*port).name))
-    walk(&w, &b, (*port).ty, Spot { offset: (*port).offset, row_major: false })
+    walk(&w, &b, (*port).ty, Spot { offset: (*port).offset, rules: 0 })
     rt.buf_free(&b)
 }
 
@@ -203,12 +203,12 @@ fn add_block(p: *mut object.Program, u: *mut unit.Unit, port: *mut unit.Port, in
     if types.is_array(ty) { ty = types.element(&(*u).types, ty) }
     var b: rt.Buf = rt.buf_new()
     if (*port).instance != 0 { texts.append(&b, names.text(&(*u).names, (*port).name)) }
-    walk(&w, &b, ty, Spot { offset: 0, row_major: false })
+    walk(&w, &b, ty, Spot { offset: 0, rules: 0 })
     rt.buf_free(&b)
 }
 
 fn block_bytes(u: *mut unit.Unit, port: *mut unit.Port) -> u32 {
     var ty: u32 = (*port).ty
     if types.is_array(ty) { ty = types.element(&(*u).types, ty) }
-    return packing.size(&(*u).types, ty, false)
+    return packing.size(&(*u).types, ty, 0)
 }

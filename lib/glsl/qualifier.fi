@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/qualifier.fi -- the words in front of a type.
+import glsl.expr
+import glsl.names
+import glsl.scan
+import glsl.types
+import glsl.unit
+import glsl.value
+import glsl.words
+
+export { Qualifiers, qualifiers, access_word, is_bare }
+
+struct Qualifiers {
+    storage: u32, // the keyword, 0 = none
+    flags: u32,
+    precision: u32,
+    access: u32, // see types.Member
+    location: u32,
+    binding: u32,
+    offset: u32,
+    format: u32, // of an image: the word, 0 = none
+    rows: u32, // 0 = not said, 1 = column_major, 2 = row_major
+    has_layout: bool,
+    packing: u32, // of a block, 0 = not said
+    size: [u32; 3], // local_size, 0 = not said
+    early_tests: bool,
+}
+
+fn none() -> Qualifiers {
+    return Qualifiers {
+        storage: 0, flags: 0, precision: 0, access: 0, location: unit.NO_LOCATION, binding: unit.NO_LOCATION, offset: unit.NO_LOCATION, format: 0, rows: 0, has_layout: false, packing: 0, size: [0; 3], early_tests: false,
+    }
+}
+
+// Is there nothing but a precision and what says how matrices lie? Then it goes with a member of a block.
+fn is_bare(q: *mut Qualifiers) -> bool {
+    return (*q).flags == 0 && (*q).location == unit.NO_LOCATION && (*q).binding == unit.NO_LOCATION && (*q).offset == unit.NO_LOCATION && (*q).format == 0 && (*q).packing == 0 && (*q).size[0] == 0 && !(*q).early_tests
+}
+
+// ---- layout
+
+// = a number that is not negative; before 3.10 it had to be written out
+fn number(u: *mut unit.Unit) -> u32 {
+    unit.expect(u, b'=', "'=' is missing")
+    if (*u).version < 310 {
+        if unit.kind(u) != words.INT && unit.kind(u) != words.UINT { unit.fail(u, "a number is missing") }
+        return unit.next(u).value
+    }
+    var v: value.Val = expr.constant(u)
+    if unit.failed(u) { return 0 }
+    if v.known == 0 || !types.is_scalar(v.ty) || !types.is_whole(v.ty) { unit.fail(u, "a whole number is missing") }
+    if unit.failed(u) { return 0 }
+    let x: u32 = value.pool_at(u, &v, 0)
+    if types.base(v.ty) == types.INTS && x >= 0x80000000 { unit.fail(u, "the number is negative") }
+    return x
+}
+
+fn local_size(u: *mut unit.Unit, q: *mut Qualifiers, axis: usize) {
+    (*q).size[axis] = number(u)
+    if (*q).size[axis] == 0 { unit.fail(u, "a local size cannot be zero") }
+}
+
+fn is_format(u: *mut unit.Unit, n: u32) -> bool {
+    let all: [str; 13] = ["rgba32f", "rgba16f", "r32f", "rgba8", "rgba8_snorm", "rgba32i", "rgba16i", "rgba8i", "r32i", "rgba32ui", "rgba16ui", "rgba8ui", "r32ui"]
+    var i: usize = 0
+    while i < 13 {
+        if unit.is_named(u, n, all[i]) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn modern_word(u: *mut unit.Unit, q: *mut Qualifiers, n: u32) -> bool {
+    if (*u).version < 310 { return false }
+    if unit.is_named(u, n, "binding") { (*q).binding = number(u) }
+    else if unit.is_named(u, n, "offset") { (*q).offset = number(u) }
+    else if unit.is_named(u, n, "std430") { (*q).packing = unit.STD430 }
+    else if unit.is_named(u, n, "local_size_x") { local_size(u, q, 0) }
+    else if unit.is_named(u, n, "local_size_y") { local_size(u, q, 1) }
+    else if unit.is_named(u, n, "local_size_z") { local_size(u, q, 2) }
+    else if unit.is_named(u, n, "early_fragment_tests") { (*q).early_tests = true }
+    else if is_format(u, n) { (*q).format = n }
+    else { return false }
+    return true
+}
+
+fn layout_word(u: *mut unit.Unit, q: *mut Qualifiers) {
+    if unit.accept(u, words.SHARED) {
+        (*q).packing = unit.SHARED
+        return
+    }
+    let n: u32 = unit.name(u)
+    if unit.is_named(u, n, "location") { (*q).location = number(u) }
+    else if unit.is_named(u, n, "row_major") { (*q).rows = 2 }
+    else if unit.is_named(u, n, "column_major") { (*q).rows = 1 }
+    else if unit.is_named(u, n, "shared") { (*q).packing = unit.SHARED }
+    else if unit.is_named(u, n, "packed") { (*q).packing = unit.PACKED }
+    else if unit.is_named(u, n, "std140") { (*q).packing = unit.STD140 }
+    else if !modern_word(u, q, n) { unit.fail_at(u, n, "is no layout") }
+}
+
+fn layout(u: *mut unit.Unit, q: *mut Qualifiers) {
+    (*q).has_layout = true
+    unit.expect(u, b'(', "'(' is missing")
+    while !unit.failed(u) {
+        layout_word(u, q)
+        if !unit.accept(u, b',') { break }
+    }
+    unit.expect(u, b')', "')' is missing")
+}
+
+// ---- all of them
+
+// Before 3.10 the order was part of the grammar. There is only one of each kind.
+fn rank_of(k: u32) -> u32 {
+    match k {
+        words.INVARIANT => { return 1 }
+        words.LAYOUT => { return 2 }
+        words.FLAT => { return 3 }
+        words.SMOOTH => { return 3 }
+        words.CENTROID => { return 4 }
+        words.PRECISE => { return 6 }
+        _ => { return 5 }
+    }
+}
+
+// what readonly and its like say, 0 = another word
+fn access_word(k: u32) -> u32 {
+    match k {
+        words.READONLY => { return types.READ_ONLY }
+        words.WRITEONLY => { return types.WRITE_ONLY }
+        words.COHERENT => { return types.COHERENT }
+        words.VOLATILE => { return types.COHERENT }
+        _ => { return 0 }
+    }
+}
+
+fn take(u: *mut unit.Unit, q: *mut Qualifiers, t: scan.Token) -> bool {
+    match t.kind {
+        words.CONST => { (*q).storage = t.kind }
+        words.ATTRIBUTE => { (*q).storage = t.kind }
+        words.VARYING => { (*q).storage = t.kind }
+        words.UNIFORM => { (*q).storage = t.kind }
+        words.BUFFER => { (*q).storage = t.kind }
+        words.SHARED => { (*q).storage = t.kind }
+        words.IN => { (*q).storage = t.kind }
+        words.OUT => { (*q).storage = t.kind }
+        words.PRECISE => { (*q).precision = t.value }
+        words.CENTROID => { (*q).flags = (*q).flags | unit.CENTROID }
+        words.FLAT => { (*q).flags = (*q).flags | unit.FLAT }
+        words.SMOOTH => {}
+        words.INVARIANT => { (*q).flags = (*q).flags | unit.INVARIANT }
+        words.LAYOUT => {}
+        words.RESTRICT => {}
+        _ => {
+            let access: u32 = access_word(t.kind)
+            (*q).access = (*q).access | access
+            return access != 0
+        }
+    }
+    return true
+}
+
+fn qualifiers(u: *mut unit.Unit) -> Qualifiers {
+    var q: Qualifiers = none()
+    var last: u32 = 0
+    var seen: u32 = 0
+    while !unit.failed(u) {
+        let k: u32 = unit.kind(u)
+        if !take(u, &q, unit.token(u)) { break }
+        let rank: u32 = rank_of(k)
+        let is_memory: bool = access_word(k) != 0 || k == words.RESTRICT
+        if (*u).version < 310 && rank <= last { unit.fail(u, "these qualifiers exclude each other or stand in the wrong order") }
+        if !is_memory && k != words.LAYOUT && seen & ((1 as u32) << rank) != 0 { unit.fail(u, "these qualifiers exclude each other") }
+        last = rank
+        if !is_memory { seen = seen | (1 as u32) << rank }
+        if unit.next(u).kind == words.LAYOUT { layout(u, &q) }
+    }
+    return q
+}
