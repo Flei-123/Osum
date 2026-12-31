@@ -59,6 +59,7 @@ def app(name, flip=False):
 
 
 app("stubapp")
+app("otherapp")
 app("badapp", flip=True)
 runtime_path = os.path.join(OUT, "linuxrt.tar")
 make_tar(runtime_path, ["lib"], "lib/ld-musl-x86_64.so.1", b"musl", 0o755)
@@ -70,5 +71,8 @@ write_package("needrt", needrt_path, 1)
 write_config("needrt", "kind=runtime\nproc=needrt\ncheck=/usr/lib/needrt.so\n")
 app("needapp")  # stub binary like stubapp; the config below adds the extra runtime
 write_config("needapp", "exec=needapp\nproc=needapp\ncheck=/usr/bin/needapp\nneeds=needrt\n")
+# xfx.installed() wants a marker of at least one digest length.
+open(os.path.join(OUT, "xfx.installed"), "w").write("0" * 64 + "\n")
+open(os.path.join(OUT, "user.js"), "w").write("\n")
 open(os.path.join(OUT, "passwd"), "w").write("root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/home/tester:/bin/sh\n")
 open(os.path.join(OUT, "group"), "w").write("root:x:0:\ntester:x:1000:\n")
