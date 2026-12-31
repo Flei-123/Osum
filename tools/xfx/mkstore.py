@@ -30,6 +30,7 @@ titel=Firefox
 info=Web browser
 keys=firefox,browser,web,internet
 handle=konsole
+{arch}
 datei=start {start}
 datei=xfx.manifest {manifest}
 datei=user.js {userjs}
@@ -120,7 +121,7 @@ def main():
             handle.write(opkstart.system_start("xfx"))
         build_symbol(symbol)
         with open(recipe, "w") as handle:
-            handle.write(RECIPE.format(version=args.version, start=start,
+            handle.write(RECIPE.format(version=args.version, arch=opkstart.PAYLOAD_ARCH, start=start,
                                        manifest=manifest, userjs=args.user_js, meta=meta,
                                        info=info, symbol=symbol))
         package = os.path.join(args.out, "firefox-%s.opk" % args.version.split(".")[0])

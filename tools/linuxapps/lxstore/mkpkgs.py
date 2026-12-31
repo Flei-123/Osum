@@ -126,7 +126,8 @@ def write(path, text):
 
 def recipe_text(fields, files, needs):
     lines = ["name=%s" % fields["name"], "version=%s" % fields["version"], "titel=%s" % fields["title"],
-             "info=%s" % fields["summary"], "keys=%s" % fields["keys"], "handle=konsole"]
+             "info=%s" % fields["summary"], "keys=%s" % fields["keys"], "handle=konsole",
+             opkstart.PAYLOAD_ARCH]
     if needs:
         lines.append("deps=%s" % ",".join(needs))
     if fields.get("role"):
