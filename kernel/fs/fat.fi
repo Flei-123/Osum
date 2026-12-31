@@ -804,10 +804,9 @@ fn dir_sector(state: u64, m: u64, first: u64, i: u64) -> u64 {
 }
 
 fn dir_walk(state: u64, m: u64, first: u64, want: u64, out_name: u64,
-    out_lba: u64, out_off: u64) -> u64 {
+    out_lba: u64, out_off: u64, out_place: u64) -> u64 {
     let secs: u64 = dir_sectors(state, m, first)
     let lfn: u64 = buf(state, LFNBUF)
-    var seen: u64 = 0
     var have_lfn: bool = false
     var lfn_len: u64 = 0
     var s: u64 = 0
@@ -877,12 +876,12 @@ fn dir_walk(state: u64, m: u64, first: u64, want: u64, out_name: u64,
                 }
                 have_lfn = false
                 lfn_len = 0
-                seen = seen + 1
+                let place: u64 = s * (BS / 32) + k + 1
                 var hit: bool = false
                 if want == 0 {
                     hit = name_eq((&name[0]) as u64, buf(state, CMPBUF))
                 } else {
-                    hit = seen == want
+                    hit = place >= want
                 }
                 if hit {
                     var i: u64 = 0
@@ -895,6 +894,9 @@ fn dir_walk(state: u64, m: u64, first: u64, want: u64, out_name: u64,
                     let size: u64 = octets.le32(e + 28)
                     __mmio_write64(out_lba as *mut u64, lba)
                     __mmio_write64(out_off as *mut u64, k * 32)
+                    if out_place != 0 {
+                        __mmio_write64(out_place as *mut u64, place)
+                    }
                     return node_get(state, m, clus, size, attr, lba, k * 32)
                 }
             }
@@ -932,7 +934,7 @@ fn dir_find(state: u64, m: u64, dir_clus: u64, name: u64) -> u64 {
     var off: u64 = 0
     copy_name(buf(state, CMPBUF), name, 72)
     return dir_walk(state, m, dir_clus, 0, (&junk[0]) as u64,
-        (&lba) as u64, (&off) as u64)
+        (&lba) as u64, (&off) as u64, 0)
 }
 
 // ------------------------------------------------------ path resolution
@@ -1671,6 +1673,7 @@ fn f_readdir__inner(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     }
     var lba: u64 = 0
     var off: u64 = 0
+    var place: u64 = 0
     let clus: u64 = nget(state, dir, N_CLUS)
     if clus == sget(state, m, S_ROOT) {
         if index == 0 {
@@ -1684,11 +1687,16 @@ fn f_readdir__inner(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
             kstate.set8(out + 2, 0 as u8)
             return dir
         }
-        return dir_walk(state, m, clus, index - 1, out, (&lba) as u64,
-            (&off) as u64)
+        // `.` and `..` are positions 0 and 1 here, so the first place of the directory is position 2.
+        let node: u64 = dir_walk(state, m, clus, index - 1, out, (&lba) as u64,
+            (&off) as u64, (&place) as u64)
+        vfsops.set_next_pos(out, place + 2)
+        return node
     }
-    return dir_walk(state, m, clus, index + 1, out, (&lba) as u64,
-        (&off) as u64)
+    let node: u64 = dir_walk(state, m, clus, index + 1, out, (&lba) as u64,
+        (&off) as u64, (&place) as u64)
+    vfsops.set_next_pos(out, place)
+    return node
 }
 
 fn f_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
@@ -1810,7 +1818,7 @@ fn dir_remove(state: u64, m: u64, dir_clus: u64, name: u64, detach: bool) -> boo
     var off: u64 = 0
     copy_name(buf(state, CMPBUF), name, 72)
     let node: u64 = dir_walk(state, m, dir_clus, 0, (&found[0]) as u64,
-        (&lba) as u64, (&off) as u64)
+        (&lba) as u64, (&off) as u64, 0)
     if node == 0 {
         return false
     }
@@ -1918,7 +1926,7 @@ fn f_unlink__inner(state: u64, m: u64, path: u64) -> u64 {
         var l: u64 = 0
         var o: u64 = 0
         if dir_walk(state, m, clus, 3, (&junk[0]) as u64, (&l) as u64,
-            (&o) as u64) != 0 {
+            (&o) as u64, 0) != 0 {
             return 39 // ENOTEMPTY
         }
     }

@@ -419,7 +419,7 @@ fn block_of(state: u64, m: u64, iptr: u64, lblock: u64, ino: u64) -> u64 {
 
 // ------------------------------------------------------- Verzeichnisse
 fn dir_walk(state: u64, m: u64, dir_iptr_ino: u64, want: u64,
-    out_name: u64) -> u64 {
+    out_name: u64, out_place: u64) -> u64 {
     let iptr: u64 = inode_load(state, m, dir_iptr_ino)
     if iptr == 0 {
         return 0
@@ -432,7 +432,6 @@ fn dir_walk(state: u64, m: u64, dir_iptr_ino: u64, want: u64,
     if bs == 0 {
         return 0
     }
-    var seen: u64 = 0
     var lblock: u64 = 0
     while lblock * bs < size {
         let pblock: u64 = block_of(state, m, iptr, lblock,
@@ -452,13 +451,13 @@ fn dir_walk(state: u64, m: u64, dir_iptr_ino: u64, want: u64,
                     off = bs
                 } else {
                     if ino != 0 && namelen != 0 {
-                        seen = seen + 1
+                        let place: u64 = lblock * bs + off + 1
                         var treffer: bool = false
                         if want == 0 {
                             treffer = name_eq(e + 0x08, namelen,
                                 buf(state, NAMBUF))
                         } else {
-                            treffer = seen == want
+                            treffer = place >= want
                         }
                         if treffer {
                             if out_name != 0 {
@@ -469,6 +468,9 @@ fn dir_walk(state: u64, m: u64, dir_iptr_ino: u64, want: u64,
                                     i = i + 1
                                 }
                                 kstate.set8(out_name + i, 0 as u8)
+                            }
+                            if out_place != 0 {
+                                __mmio_write64(out_place as *mut u64, place)
                             }
                             return ino
                         }
@@ -662,7 +664,7 @@ fn f_lookup__inner(state: u64, m: u64, path: u64) -> u64 {
             going = false
         } else {
             copy_name(buf(state, NAMBUF), (&seg[0]) as u64, 256)
-            let next: u64 = dir_walk(state, m, ino, 0, 0)
+            let next: u64 = dir_walk(state, m, ino, 0, 0, 0)
             if next == 0 {
                 return 0
             }
@@ -694,10 +696,12 @@ fn f_readdir__inner(state: u64, m: u64, dir: u64, index: u64,
     if ino == 0 {
         return 0
     }
-    let gefunden: u64 = dir_walk(state, m, ino, index + 1, out)
+    var place: u64 = 0
+    let gefunden: u64 = dir_walk(state, m, ino, index + 1, out, (&place) as u64)
     if gefunden == 0 {
         return 0
     }
+    vfsops.set_next_pos(out, place)
     let iptr: u64 = inode_load(state, m, gefunden)
     if iptr == 0 {
         return 0

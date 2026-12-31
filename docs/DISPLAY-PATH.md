@@ -61,7 +61,7 @@ still to be measured: the Surface was offline on 18.12.2026 (needs entry in proj
 
 A child surface (Firefox draws its whole content in one) with an ARGB buffer was painted pixel by pixel as soon as the
 damage touched a transparent pixel, one `WM_FILL` call per colour run, followed by a whole-window `WM_FLUSH`. Now
-`wd_paint.blit_sub` sends opaque rows as blocks and shades only the remaining rows into a scratch row; `WM_BLIT` is the
+`wd_alphablit.paint` sends opaque runs as rectangles and blends only the other pixels, row by row; `WM_BLIT` is the
 only write path, so damage is exact. `ZC_LARGE=1` (1824x1000 window on 1920x1080, QEMU KVM, loaded server):
 
 | ARGB layer with 12 px rounded corners, per commit | before | after |
