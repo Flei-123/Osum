@@ -73,7 +73,7 @@ def crop_ppm(path, rect):
 # Controls of the quick settings panel by the word of their `qs:` report line (kernel/user/qspanel/qpreport.fi).
 PANEL_WORDS = {"qslight": "slider light", "qsvol": "slider vol", "qsmprev": "mprev", "qsmplay": "mplay", "qsmnext": "mnext",
                "qsmixmute": "mixmute", "qsmixslider": "mixslider", "qsbat": "batbtn", "qsmute": "mutebtn", "qssound": "soundbtn",
-               "qsall": "allbtn", "qsoff": "offbtn", "qsback": "pwback", "qssaver": "saver", "qsbtswitch": "btswitch"}
+               "qsall": "allbtn", "qsoff": "offbtn", "qsback": "pwback", "qssaver": "saver", "qspwmore": "pwmore", "qsbtswitch": "btswitch"}
 PANEL_ROWS = {"qskachel": "qs: kachel n=%s slot=\\d+", "qsnetkey": "qsnet: box k=%s", "qspw": "qs: pwrow n=%s",
               "qsoffrow": "qs: offrow n=%s", "qsbtrow": "qs: btrow n=%s"}
 

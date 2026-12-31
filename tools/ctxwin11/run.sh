@@ -8,8 +8,8 @@
 #   1. JUMP LIST of the pinned file manager (right click on its icon): `taskbar: jumplist n=7` = Recent title + 2 recent
 #      folders (seeded in $HOME/config/recent/explorer.list) + Tasks title + 1 manifest task + launch row + unpin row; the menu is
 #      centred over the icon (x + w/2 = cx); Down skips the Recent TITLE (row 0 does not change, row 1 gets the hover pill)
-#   2. TRAY menus (right click): network n=3, clock n=1; sound n=3 and its first row picked by keyboard = mixer (w=18)
-#      (the QEMU machine has no battery and no microphone field: those two menus are not in this gate)
+#   2. TRAY menu (right click on the clock): n=1, its row picked by keyboard = time settings (w=22). Network, sound and battery
+#      have no menu (gate qstray); the microphone field does not exist on this machine
 # COUNTER-PROOF: this tree with the tray menus and the jump list sections switched off (mutant) has no tray menu line and
 # a jump list with only 3 rows.
 set -uo pipefail
@@ -40,23 +40,13 @@ warte 2
 foto 02-jump-key
 taste esc
 warte 2
-rklickauf netz
-warte 3
-foto 03-net
-taste esc
-warte 2
 rklickauf uhr
 warte 3
-foto 04-clock
-taste esc
-warte 2
-rklickauf ton
-warte 3
-foto 05-sound
+foto 03-clock
 taste down
 taste ret
 warte 8
-foto 06-after
+foto 04-after
 EOT
 
 run_tree() { # <tree> <out> <uiscale>
@@ -98,8 +88,8 @@ run_tree "$BT" "$TMPD/old" 1 &
 wait
 
 check_scale() { # <dir> <label>
-    local S="$1/o/serial.txt" L=$2 jl ml nl cl sl
-    if [ ! -s "$1/o/06-after.ppm" ]; then
+    local S="$1/o/serial.txt" L=$2 jl ml cl
+    if [ ! -s "$1/o/04-after.ppm" ]; then
         bad "$L: no pictures: $(tail -n 3 "$1/o.log" | tr '\n' ' ')"; return
     fi
     jl=$(grep -a -m1 'taskbar: jumplist n=' "$S")
@@ -121,16 +111,14 @@ check_scale() { # <dir> <label>
     d1=$(diffpix "$1/o/01-jump.ppm" "$1/o/02-jump-key.ppm" "$x" $((y + ys1)) "$w" "$zh")
     [ "$d0" -lt 20 ] && ok "$L: the Recent title does not react to the keyboard ($d0 pixels)" || bad "$L: the title row changed ($d0 pixels)"
     [ "$d1" -gt 100 ] && ok "$L: Down lands on the first entry (pill + focus ring, $d1 pixels)" || bad "$L: no hover on row 1 ($d1 pixels)"
-    nl=$(grep -a -m1 'taskbar: context tray c=8 ' "$S"); cl=$(grep -a -m1 'taskbar: context tray c=11 ' "$S"); sl=$(grep -a -m1 'taskbar: context tray c=9 ' "$S")
-    [ -n "$nl" ] && [ "$(field "$nl" n)" = 3 ] && ok "$L: network menu has 3 rows" || bad "$L: network menu: '$nl'"
+    cl=$(grep -a -m1 'taskbar: context tray c=11 ' "$S")
     [ -n "$cl" ] && [ "$(field "$cl" n)" = 1 ] && ok "$L: clock menu has 1 row" || bad "$L: clock menu: '$cl'"
-    [ -n "$sl" ] && [ "$(field "$sl" n)" = 3 ] && ok "$L: sound menu has 3 rows" || bad "$L: sound menu: '$sl'"
-    grep -aq 'taskbar: context empty w=18' "$S" && ok "$L: sound row 0 (volume mixer) picked by keyboard" || bad "$L: no 'context empty w=18'"
-    if [ -n "$nl" ]; then
+    grep -aq 'taskbar: context empty w=22' "$S" && ok "$L: clock row 0 (time settings) picked by keyboard" || bad "$L: no 'context empty w=22'"
+    if [ -n "$cl" ]; then
         local nx ny nw nh
-        nx=$(field "$nl" x); ny=$(field "$nl" y); nw=$(field "$nl" w); nh=$(field "$nl" h)
-        d0=$(diffpix "$1/o/00-bar.ppm" "$1/o/03-net.ppm" "$nx" "$ny" "$nw" "$nh")
-        [ "$d0" -gt $((nw * nh / 3)) ] && ok "$L: the network menu is in the picture ($d0 pixels)" || bad "$L: network menu not drawn ($d0 pixels)"
+        nx=$(field "$cl" x); ny=$(field "$cl" y); nw=$(field "$cl" w); nh=$(field "$cl" h)
+        d0=$(diffpix "$1/o/00-bar.ppm" "$1/o/03-clock.ppm" "$nx" "$ny" "$nw" "$nh")
+        [ "$d0" -gt $((nw * nh / 3)) ] && ok "$L: the clock menu is in the picture ($d0 pixels)" || bad "$L: clock menu not drawn ($d0 pixels)"
     fi
 }
 check_scale "$TMPD/s1" "100%"
@@ -148,4 +136,4 @@ else
     jn=$(grep -a -m1 'taskbar: jumplist n=' "$SO" | sed -E 's/.* n=([0-9]+).*/\1/')
     [ "${jn:-0}" -lt 7 ] && ok "COUNTER-PROOF mutant: jump list has only ${jn:-0} rows" || bad "COUNTER-PROOF: the mutant has $jn rows"
 fi
-summary_emit "$pass" "$fail" 14
+summary_emit "$pass" "$fail" 12
