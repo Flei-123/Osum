@@ -3,20 +3,23 @@ profile kernel
 
 // A driver that took the boot display over and then shows nothing there (failed probe, no usable mode, no buffer handed
 // over) leaves a dark screen, and a person in front of it cannot tell that from a freeze. Locking the package and
-// restarting brings the firmware's picture back.
+// restarting brings the firmware's picture back. For an unproven update the same verdict means: back to the old
+// package. A display update that looks fine still needs a person's word (bus/drvtrial).
 
 import bus.drvguard
+import bus.drvtrial
 import bus.pci
 import diag.bindwatch
 import gfx.drm.dispowner
 import gfx.fb
 import klog
 
-export { mark, check }
+export { mark, check, check_trial }
 
 // Long enough for the klog line to reach the screen and the disk.
 const RESTART_DELAY_S: u64 = 5
 const BARS: u64 = 6
+const CLASS_DISPLAY: u64 = 3
 
 static mut klog_src: [u8; 10] = "drvrescue\0"
 
@@ -39,13 +42,29 @@ fn shows_picture(state: u64, idx: u64) -> bool {
     return false
 }
 
+// Took the boot display over and left it dark.
+fn dark(state: u64, idx: u64, claims_before: u64) -> bool {
+    return dispowner.grants() != claims_before && !fb.adopted() && shows_picture(state, idx)
+}
+
 // After a bind of package `name` on the device at PCI index `idx`, whether it reports success or not.
 fn check(state: u64, name: u64, idx: u64, claims_before: u64) {
-    if dispowner.grants() == claims_before || fb.adopted() || !shows_picture(state, idx) {
+    if !dark(state, idx, claims_before) {
         return
     }
     var msg: [u8; 48] = "display takeover failed, locking and restarting\0"
     klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&msg[0]) as u64)
     drvguard.condemn(state, name)
     bindwatch.restart_in(state, RESTART_DELAY_S)
+}
+
+// The same moment for an unproven update.
+fn check_trial(state: u64, name: u64, idx: u64, claims_before: u64, bound: bool) {
+    if !bound || dark(state, idx, claims_before) {
+        drvtrial.reject(state, name)
+        return
+    }
+    if dispowner.grants() != claims_before || pci.get(state, idx, pci.E_CLASS) == CLASS_DISPLAY {
+        drvtrial.await_answer(state, name)
+    }
 }

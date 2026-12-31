@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// A driver update is a candidate, not the installed package: userland puts it into /lib/drivers/.next-<name> and the
+// installed one stays untouched. The candidate binds under the marker trial/<name>, and that one start decides:
+//   kept/<name>      proven: userland moves the candidate over the installed package
+//   rejected/<name>  never bound again; the installed package takes over with the next start
+// A driver without a screen is proven like any new driver (drvguard.confirm). A display driver only by a person saying
+// the picture is there (`keep` on /dev/drvctl): no code can tell a black panel from a good one, so silence restarts.
+
+import lib.kstate
+import lib.kstate.ksproc
+import bus.drvinf
+import bus.drvmark
+import diag.bindwatch
+import diag.cmdopt
+import sched.sched
+import sched.taskconst
+import klog
+import serial
+
+export { judge, blocked, proven, open, cancel, reject, await_answer, awaiting, awaited_name, seconds_left, keep, confirm,
+    task_body }
+
+const MAX_AWAITED: u64 = 4
+const NAME_CAP: u64 = 24
+const ANSWER_S: u64 = 300
+const TICKS_PER_S: u64 = 100
+const POLL_TICKS: u64 = 100
+// Long enough for the klog line to reach the screen and the disk.
+const RESTART_DELAY_S: u64 = 5
+const MSG_CAP: u64 = 96
+
+// Display candidates waiting for a person, NAME_CAP bytes each.
+static mut awaited: [u8; 96] = [0 as u8; 96]
+static mut n_awaited: u64 = 0
+static mut asked_at: u64 = 0
+static mut wait_ticks: u64 = 0
+static mut timing: u64 = 0
+static mut klog_src: [u8; 9] = "drvtrial\0"
+static mut w_keep: [u8; 8] = "drvkeep\0"
+
+fn say(state: u64, level: u64, head: u64, name: u64) {
+    var msg: [u8; 96] = [0 as u8; 96]
+    let n: u64 = drvmark.put((&msg[0]) as u64, 0, head, MSG_CAP)
+    let _end: u64 = drvmark.put((&msg[0]) as u64, n, name, MSG_CAP)
+    klog.say(state, level, (&klog_src[0]) as u64, (&msg[0]) as u64)
+    serial.puts((&klog_src[0]) as u64)
+    serial.put(58 as u8)
+    serial.put(32 as u8)
+    serial.puts((&msg[0]) as u64)
+    serial.nl()
+}
+
+// Every record the attempt left behind goes: the lock or strike belongs to the candidate, not to the installed package
+// (a locked name never gets a candidate bound in the first place).
+fn file_rejected(state: u64, name: u64) -> bool {
+    var m: [u8; 45] = "update rejected, the previous driver stays: \0"
+    let _binding: bool = drvmark.drop(state, drvmark.BINDING, name)
+    let _unproven: bool = drvmark.drop(state, drvmark.UNPROVEN, name)
+    let _suspect: bool = drvmark.drop(state, drvmark.SUSPECT, name)
+    let _locked: bool = drvmark.drop(state, drvmark.LOCKED, name)
+    say(state, klog.L_ERROR, (&m[0]) as u64, name)
+    return drvmark.move(state, drvmark.TRIAL, drvmark.REJECTED, name)
+}
+
+// Once per boot, after drvguard judged and before the first bind. `died_in_bind`: the last start ended inside a bind,
+// so drvguard knows the culprit and every other candidate is innocent and gets its turn again.
+fn judge(state: u64, died_in_bind: bool) {
+    var name: [u8; 24] = [0 as u8; 24]
+    let p: u64 = (&name[0]) as u64
+    var changed: bool = false
+    while drvmark.entry(state, drvmark.TRIAL, 0, p) {
+        var done: bool = false
+        if died_in_bind && !drvmark.has(state, drvmark.LOCKED, p) {
+            done = drvmark.drop(state, drvmark.TRIAL, p)
+        } else {
+            done = file_rejected(state, p)
+        }
+        if !done {
+            // The record stays and blocked() keeps the candidate out.
+            return
+        }
+        changed = true
+    }
+    if changed {
+        let _flushed: bool = drvmark.commit(state)
+    }
+}
+
+fn blocked(state: u64, name: u64) -> bool {
+    return drvmark.has(state, drvmark.REJECTED, name) || drvmark.has(state, drvmark.TRIAL, name)
+}
+
+fn proven(state: u64, name: u64) -> bool {
+    return drvmark.has(state, drvmark.KEPT, name)
+}
+
+// Not flushed here: drvguard.arm commits this record together with its own, before any driver code runs.
+fn open(state: u64, name: u64) -> bool {
+    var m: [u8; 18] = "trying update of \0"
+    if !drvmark.set(state, drvmark.TRIAL, name) {
+        return false
+    }
+    say(state, klog.L_INFO, (&m[0]) as u64, name)
+    return true
+}
+
+fn cancel(state: u64, name: u64) {
+    let _gone: bool = drvmark.drop(state, drvmark.TRIAL, name)
+}
+
+fn awaiting() -> u64 {
+    return n_awaited
+}
+
+fn awaited_name(i: u64) -> u64 {
+    return ((&awaited[0]) as u64) + i * NAME_CAP
+}
+
+fn find_awaited(name: u64) -> u64 {
+    var i: u64 = 0
+    while i < n_awaited {
+        if drvinf.text_eq(awaited_name(i), name) {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_AWAITED
+}
+
+fn forget_awaited(name: u64) -> bool {
+    let at: u64 = find_awaited(name)
+    if at == MAX_AWAITED {
+        return false
+    }
+    n_awaited = n_awaited - 1
+    var k: u64 = 0
+    while at < n_awaited && k < NAME_CAP {
+        kstate.set8(awaited_name(at) + k, kstate.get8(awaited_name(n_awaited) + k) as u8)
+        k = k + 1
+    }
+    return true
+}
+
+// Rejects the candidate for good and restarts, which brings the installed package back.
+fn reject(state: u64, name: u64) {
+    var copy: [u8; 24] = [0 as u8; 24]
+    let _n: u64 = drvmark.put((&copy[0]) as u64, 0, name, NAME_CAP)
+    let _was: bool = forget_awaited((&copy[0]) as u64)
+    let _filed: bool = file_rejected(state, (&copy[0]) as u64)
+    let _flushed: bool = drvmark.commit(state)
+    bindwatch.restart_in(state, RESTART_DELAY_S)
+}
+
+fn seconds_left(state: u64) -> u64 {
+    let gone: u64 = kstate.get(state, ksproc.TICKS) - asked_at
+    if n_awaited == 0 || gone >= wait_ticks {
+        return 0
+    }
+    return (wait_ticks - gone) / TICKS_PER_S
+}
+
+fn start_timer(state: u64) -> bool {
+    if timing != 0 {
+        return true
+    }
+    asked_at = kstate.get(state, ksproc.TICKS)
+    wait_ticks = cmdopt.number(state, (&w_keep[0]) as u64, ANSWER_S) * TICKS_PER_S
+    let t: u64 = sched.create(state, taskconst.K_DRVTRIAL, 1, 0, 0)
+    if t == 0 {
+        return false
+    }
+    timing = 1
+    sched.start(state, t)
+    return true
+}
+
+// The bind of a display candidate returned: from now on it needs a person's word.
+fn await_answer(state: u64, name: u64) {
+    if find_awaited(name) != MAX_AWAITED {
+        return
+    }
+    // Nobody to wait for without a slot or a timer: an unanswered candidate must never stay.
+    if n_awaited >= MAX_AWAITED || !start_timer(state) {
+        reject(state, name)
+        return
+    }
+    let _n: u64 = drvmark.put(awaited_name(n_awaited), 0, name, NAME_CAP)
+    n_awaited = n_awaited + 1
+}
+
+fn accept(state: u64, name: u64) -> bool {
+    var m: [u8; 18] = "new driver kept: \0"
+    if !drvmark.move(state, drvmark.TRIAL, drvmark.KEPT, name) {
+        return false
+    }
+    say(state, klog.L_INFO, (&m[0]) as u64, name)
+    return drvmark.commit(state)
+}
+
+// A person confirmed the picture.
+fn keep(state: u64, name: u64) -> bool {
+    return forget_awaited(name) && accept(state, name)
+}
+
+// The machine is demonstrably alive: candidates that need no person are proven. A record still in "binding" is not.
+fn confirm(state: u64) {
+    var name: [u8; 24] = [0 as u8; 24]
+    let p: u64 = (&name[0]) as u64
+    var i: u64 = 0
+    while drvmark.entry(state, drvmark.TRIAL, i, p) {
+        if find_awaited(p) != MAX_AWAITED || drvmark.has(state, drvmark.BINDING, p) || !accept(state, p) {
+            i = i + 1
+        }
+    }
+}
+
+fn task_body(state: u64) {
+    var m: [u8; 30] = "nobody confirmed the screen: \0"
+    while n_awaited != 0 && seconds_left(state) != 0 {
+        sched.sleep_ticks(state, POLL_TICKS)
+    }
+    while n_awaited != 0 {
+        say(state, klog.L_ERROR, (&m[0]) as u64, awaited_name(0))
+        reject(state, awaited_name(0))
+    }
+    timing = 0
+}

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/animwin.fi -- test program of tools/idleapps: a foreign window that changes its picture 30 times a
+// second, and after a while says how often each desktop program woke up meanwhile (nr_switches of
+// /proc/<pid>/sched). Wakeups and not CPU ticks: a program that wakes for microseconds between two timer ticks is
+// charged nothing, so ticks cannot see a polling loop in a virtual machine.
+profile app
+
+import ulib
+import libc.clockapi
+import lineout
+import fuiapp
+import fuiscene
+import procwakes
+
+export { u_start }
+
+static mut t_title: [u8; 9] = "Animated\0"
+static mut frame: u64 = 0
+
+const FRAME_MS: u64 = 33
+const BOX_KEY: u64 = 1
+const COLOR_STEP: u64 = 0x030507
+// the desktop settles after this program's window appeared, then the wakeups are counted
+const SETTLE_MS: u64 = 8000
+const MEASURE_MS: u64 = 30000
+
+fn draw(key: u64, x: u64, y: u64, w: u64, h: u64) {
+    fuiscene.cv_round_raw(x, y, w, h, 0, (0xFF000000 | ((frame *% COLOR_STEP) & 0xFFFFFF)) as u32)
+}
+
+fn build() {
+    let _c: usize = fuiscene.canvas2(fuiscene.root(), BOX_KEY, 300, 180, draw)
+}
+
+fn animate(ms: u64) {
+    let end: u64 = clockapi.mono_ms() + ms
+    while fuiscene.alive() && clockapi.mono_ms() < end {
+        frame = frame + 1
+        fuiscene.refresh()
+        let _k: u64 = fuiscene.pump()
+        let _s: u64 = clockapi.sleep_ms(FRAME_MS)
+    }
+}
+
+fn u_start(args: u64) -> u64 {
+    if !fuiscene.open(900, 40, 320, 220, (&t_title[0 as usize]) as u64, build) {
+        return 1
+    }
+    animate(SETTLE_MS)
+    procwakes.start()
+    animate(MEASURE_MS)
+    procwakes.report(MEASURE_MS)
+    while fuiscene.alive() {
+        animate(MEASURE_MS)
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

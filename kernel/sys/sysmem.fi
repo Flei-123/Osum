@@ -432,8 +432,29 @@ fn map_anon(state: u64, me: u64, addr: u64, len: u64, prot: u64, flags: u64) -> 
     return base
 }
 
+// A lazy shared mapping has no page table entry before the first touch, so it has nowhere to keep new rights. The pages
+// about to change rights are brought in first; what is not part of a mapping stays absent and the change still fails.
+fn fill_shared_arena(state: u64, me: u64, base: u64, pages: u64) {
+    // only the part inside the arena: mprotect runs on every allocation of a JIT or malloc and must not walk the rest
+    var p: u64 = base
+    if p < procfault.SHM_ARENA_BASE {
+        p = procfault.SHM_ARENA_BASE
+    }
+    var end: u64 = base + pages * sysconst.PAGE
+    if end > procfault.SHM_ARENA_TOP {
+        end = procfault.SHM_ARENA_TOP
+    }
+    while p < end {
+        if procmap.page_free(state, me, p) {
+            let _in: bool = procfault.demand_fault(state, me, p, 0)
+        }
+        p = p + sysconst.PAGE
+    }
+}
+
 // The rights of a range of mapped pages; 0 = done. One flush at the end.
 fn set_range_prot(state: u64, me: u64, base: u64, pages: u64, prot: u64) -> u64 {
+    fill_shared_arena(state, me, base, pages)
     let r: u64 = procprotect.protect_run(state, me, base, pages, (prot & PROT_READ) != 0, (prot & PROT_WRITE) != 0, (prot & PROT_EXEC) != 0)
     procspace.tlb_flush_shared(state, me, tlbstat.SITE_PROTECT_RANGE)
     return r
@@ -856,8 +877,11 @@ fn shm_map_undo(state: u64, me: u64, base: u64, done: u64) -> u64 {
     return sysuser.neg(errno.E_NOMEM)
 }
 
-fn marker_bits(state: u64, writing: bool, cow: bool, cow_write_ok: bool) -> u64 {
-    var bits: u64 = procbase.PAGE_USER | procbase.PAGE_SHARED | procpt.nx(state)
+fn marker_bits(state: u64, writing: bool, cow: bool, cow_write_ok: bool, exec: bool) -> u64 {
+    var bits: u64 = procbase.PAGE_USER | procbase.PAGE_SHARED
+    if !exec {
+        bits = bits | procpt.nx(state)
+    }
     if cow {
         bits = bits | procbase.PAGE_COW
         if cow_write_ok {
@@ -899,7 +923,9 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
     let writing: bool = (prot & PROT_WRITE) != 0
     var base: u64 = 0
     let backed: bool = (unixsock.shm_flags(state, i) & unixsock.SMF_FILE) != 0
-    let lazy: bool = unixsock.shm_lazy(state, i) && !backed && !cow
+    // A JIT maps one object twice and runs the PROT_EXEC view. The lazy arena cannot carry that right, so such a view is present.
+    let exec: bool = (prot & PROT_EXEC) != 0
+    let lazy: bool = unixsock.shm_lazy(state, i) && !backed && !cow && !exec
     if at != 0 {
         let at_end: u64 = at + pages * sysconst.PAGE
         if (at & (sysconst.PAGE - 1)) != 0 || at_end < at || !fixed_zone_ok(state, me, at, at_end) {
@@ -928,16 +954,16 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
             }
         }
         if frame == 0 && backed {
-            if !procfmap.place(state, me, base + p * sysconst.PAGE, marker_bits(state, writing, cow, cow_write_ok)) {
+            if !procfmap.place(state, me, base + p * sysconst.PAGE, marker_bits(state, writing, cow, cow_write_ok, exec)) {
                 return shm_map_undo(state, me, base, p)
             }
         }
         if frame != 0 {
             var placed: bool = false
             if cow {
-                placed = procmap.map_frame_cow(state, me, base + p * sysconst.PAGE, frame, cow_write_ok)
+                placed = procmap.map_frame_cow(state, me, base + p * sysconst.PAGE, frame, cow_write_ok, exec)
             } else {
-                placed = procmap.map_frame_cached(state, me, base + p * sysconst.PAGE, frame, writing, cache)
+                placed = procmap.map_frame_cached(state, me, base + p * sysconst.PAGE, frame, writing, cache, exec)
             }
             if !placed {
                 return shm_map_undo(state, me, base, p)

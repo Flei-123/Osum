@@ -123,3 +123,27 @@ USB/ACPI auto-bind (only PCI binds; USB/ACPI are listed), hot-plug rescan, right
 - Install order: bundle hash against the signed catalog, unpack to `/tmp/drvfeed/stage`, firmware hash against the catalog, manifest signature (`drvpkg.verify_dir`), manifest `fw=` hash against the staged firmware, `drvctl install`, firmware copied to `/lib/firmware`, `drvctl load`. Any failed check stops before anything is installed. Exit codes: 2 catalog, 3 unknown, 4 compat policy, 5 bundle hash, 7 firmware hash, 8 drvctl, 9 signature.
 - Kernel: `load <name>` on `/dev/drvctl` rescans `/lib/drivers` for packages that were not in the boot index (`drvstore.scan_new`), so a freshly installed package binds without reboot. A package name that was rejected at boot and reinstalled still needs a reboot.
 - Open: Store window tab, `store.drivers*` actions in `stored`, double click on `.drv`, USB/ACPI auto-bind, live feed publication (see roadmap r45).
+
+## 14. A replaced package gets one trial start (31.12.2026, gate `tools/drvstore/trial.part.sh`)
+
+An installed package is never overwritten by a new version. `drvctl install`, `opk` and `ota` (lines
+`sysfile driverpkg`) all go through `kernel/user/drvinstall.fi`, which puts the new version into
+`/lib/drivers/.next-<name>` (`drvcand.fi`). The kernel binds that candidate under a marker and one start decides
+(`kernel/bus/drvtrial.fi`, markers `/var/lib/drvguard/{trial,kept,rejected}/<name>`):
+
+| the start | result |
+|---|---|
+| driver without a screen: bind returns, machine survives 30 s or shuts down in order | kept |
+| display driver: a person answers "yes" (`drvctl ask`, started by `ota boot`; or `drvctl keep <name>`) | kept |
+| display driver: nobody answers in 300 s (boot word `drvkeep=<s>`), or "no" | restart, rejected |
+| bind fails or leaves the screen dark | restart, rejected |
+| machine dies, or is switched off before the answer | rejected at the next start |
+
+Kept: the candidate replaces the package (old one stays `.prev-<name>`). Rejected: set aside as `.bad-<name>`; the
+installed package binds again and is not locked. The same version is not fetched again; `drvctl retry <name>` offers
+it once more. `/proc/drivers` shows `pkg <name> update-awaits-answer s=<n>` while a question is open.
+
+The signature of a candidate that `ota` stages for a new kernel is checked by that kernel at boot (the running one may
+not know its ABI or a rotated key); every file is already pinned by the signed update list. Clients from before this
+change do not know `driverpkg` lines: they update kernel and programs, and the new `ota` then stages the drivers.
+Not covered: shared firmware in `/lib/firmware` (`sysfile driver` lines) is still replaced in place.

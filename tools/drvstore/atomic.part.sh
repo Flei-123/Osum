@@ -50,20 +50,29 @@ cat /lib/drivers/.prev-swapme/driver.inf
 echo ==GOOD==
 drvctl install /t/at/v2
 cat /lib/drivers/swapme/driver.inf
-echo ==PREV==
-cat /lib/drivers/.prev-swapme/driver.inf
+echo ==WAITS==
+cat /lib/drivers/.next-swapme/driver.inf
 echo ==A1END==
 EOS
 cat > "$D/a2.sh" <<'EOS'
 echo ==A2==
 cat /proc/drivers
-cat /lib/drivers/swapme/driver.inf
 echo ==A2END==
 EOS
-mkimg atom1 $(atfiles v1 /lib/drivers/swapme) $ATSRC "/t/a1.sh=$D/a1.sh" "/t/a2.sh=$D/a2.sh" /etc/
+cat > "$D/a3.sh" <<'EOS'
+drvctl ask
+echo ==A3==
+cat /lib/drivers/swapme/driver.inf
+echo ==PREV==
+cat /lib/drivers/.prev-swapme/driver.inf
+echo ==A3END==
+EOS
+mkimg atom1 $(atfiles v1 /lib/drivers/swapme) $ATSRC "/t/a1.sh=$D/a1.sh" "/t/a2.sh=$D/a2.sh" "/t/a3.sh=$D/a3.sh" /etc/
 SCRIPT=/t/a1.sh runvm atom1 "" -device edu
 cp "$D/d-atom1.img" "$D/d-atom2.img"
 SCRIPT=/t/a2.sh runvm atom2 "" -device edu
+cp "$D/d-atom2.img" "$D/d-atom3.img"
+SCRIPT=/t/a3.sh runvm atom3 "" -device edu
 A1="$D/atom1.klar"
 for bad_pkg in garbage wrongabi nomod; do
     has "$A1" "drvctl: package is not valid, refused: /t/at/$bad_pkg" "atomic install: $bad_pkg package refused with the boot-time rules"
@@ -81,11 +90,15 @@ awk '/==NOSTAGE==/{f=1} /==NOPREV==/{f=0} f' "$A1" > "$D/a1.stage"
 hasnot "$D/a1.stage" "name=swapme" "atomic install: no staging dir left behind"
 awk '/==NOPREV==/{f=1} /==GOOD==/{f=0} f' "$A1" > "$D/a1.noprev"
 hasnot "$D/a1.noprev" "name=swapme" "atomic install: refusals leave no backup dir"
-awk '/==GOOD==/{f=1} /==PREV==/{f=0} f' "$A1" > "$D/a1.good"
+awk '/==GOOD==/{f=1} /==WAITS==/{f=0} f' "$A1" > "$D/a1.good"
 has "$D/a1.good" "installed swapme (active after reboot)" "atomic install: valid package installed"
-has "$D/a1.good" "version=2" "atomic install: valid package replaced the old one"
-awk '/==PREV==/{f=1} /==A1END==/{f=0} f' "$A1" > "$D/a1.prev"
-has "$D/a1.prev" "version=1" "atomic install: replaced package kept as .prev-swapme"
+has "$D/a1.good" "version=1" "atomic install: the installed package is not overwritten"
+awk '/==WAITS==/{f=1} /==A1END==/{f=0} f' "$A1" > "$D/a1.waits"
+has "$D/a1.waits" "version=2" "atomic install: the new version waits for its trial start"
+awk '/==A3==/{f=1} /==PREV==/{f=0} f' "$D/atom3.klar" > "$D/a3.live"
+has "$D/a3.live" "version=2" "atomic install: the proven version replaced the old one"
+awk '/==PREV==/{f=1} /==A3END==/{f=0} f' "$D/atom3.klar" > "$D/a3.prev"
+has "$D/a3.prev" "version=1" "atomic install: replaced package kept as .prev-swapme"
 has "$D/atom2.klar" "drvstore: pkg swapme ok" "atomic install reboot: new package valid at boot"
 hasnot "$D/atom2.klar" "falling back to previous package" "atomic install reboot: no fallback for a valid package"
 hasnot "$D/atom2.klar" "pkg swapme rejected" "atomic install reboot: /proc/drivers lists no problem package"

@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/sched/sched/schedtick.fi -- who a timer tick is charged to: task, processor and cycle counters.
+profile kernel
+
+import arch.cpu
+import arch.x86_64.apic
+import apprights.policy
+import lib.kstate
+import lib.kstate.ksproc
+import sched.hrt
+import sched.sched.schedbase
+import sched.taskconst
+import sched.taskslot
+import sync.atomic
+
+export { account }
+
+static mut cpu0_last_tick: u64 = 0
+
+fn idle_task(state: u64, me: u64) -> u64 {
+    var it: u64 = cpu.get(state, me, cpu.C_IDLE)
+    if it == 0 {
+        it = kstate.get(state, ksproc.IDLE)
+    }
+    if it < ksproc.MAX_TASKS {
+        return it
+    }
+    return 0
+}
+
+fn charge_ticks(state: u64, task: u64, me: u64, ticks: u64, idle: bool) {
+    taskslot.tset(state, task, taskconst.T_TICKS, taskslot.tget(state, task, taskconst.T_TICKS) + ticks)
+    let ap_cpu: u64 = policy.acct_addr(taskslot.task_at(state, task) + taskconst.T_ORIGIN, policy.A_CPU)
+    if ap_cpu != 0 {
+        atomic.fetch_add(ap_cpu, ticks)
+    }
+    if idle {
+        cpu.add(state, me, cpu.C_IDLETICKS, ticks)
+    }
+}
+
+// Ticks of the global clock that CPU 0 slept through since its last tick. It slows its timer only while it has nothing
+// to run, so they are idle time -- also when this first tick after the quiet stretch already finds the task that the
+// wake-up started.
+fn slept_ticks(state: u64) -> u64 {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    var slept: u64 = 0
+    if cpu0_last_tick != 0 && now > cpu0_last_tick + 1 && hrt.cpu0_quiet_tick() {
+        slept = now - cpu0_last_tick - 1
+    }
+    cpu0_last_tick = now
+    hrt.clear_cpu0_quiet_tick()
+    return slept
+}
+
+fn charge_cycles(state: u64, me: u64, slept: u64, idle_now: bool) {
+    let now: u64 = apic.tsc()
+    let last: u64 = cpu.x_get(state, me, cpu.X_LASTTSC)
+    cpu.x_set(state, me, cpu.X_LASTTSC, now)
+    if last == 0 || now <= last {
+        return
+    }
+    let span: u64 = now - last
+    cpu.x_add(state, me, cpu.X_TOTCYC, span)
+    if idle_now {
+        cpu.x_add(state, me, cpu.X_IDLECYC, span)
+    } else if slept != 0 {
+        cpu.x_add(state, me, cpu.X_IDLECYC, span - span / (slept + 1))
+    }
+}
+
+// Charges the tick on processor `me`, which interrupted `cur`. Returns whether the processor was idle.
+// Needs L_SCHED.
+fn account(state: u64, me: u64, cur: u64) -> bool {
+    var tick_to: u64 = cur
+    var in_wait: bool = false
+    // a task that halts inside a wait is idling, not working
+    if me < 8 && schedbase.desk_hlt[me as usize] != 0 {
+        in_wait = true
+        let it: u64 = idle_task(state, me)
+        if it != 0 {
+            tick_to = it
+        }
+    }
+    let idle_now: bool = taskslot.tget(state, cur, taskconst.T_KIND) == taskconst.K_IDLE || in_wait
+    var slept: u64 = 0
+    if me == 0 {
+        slept = slept_ticks(state)
+    }
+    if slept != 0 {
+        let it: u64 = idle_task(state, me)
+        if it != 0 {
+            charge_ticks(state, it, me, slept, true)
+        }
+    }
+    charge_ticks(state, tick_to, me, 1, idle_now)
+    charge_cycles(state, me, slept, idle_now)
+    return idle_now
+}

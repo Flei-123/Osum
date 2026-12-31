@@ -529,5 +529,6 @@ hasnot "$D/rm2.klar" "mousedemo: init" "counter-proof mouse slot: module init op
 . tools/drvstore/atomic.part.sh
 . tools/drvstore/guard.part.sh
 . tools/drvstore/manual.part.sh
+. tools/drvstore/trial.part.sh
 echo "DRVSTORE: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

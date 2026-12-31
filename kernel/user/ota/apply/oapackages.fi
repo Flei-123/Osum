@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Brings installed driver packages to the stand (`sysfile driverpkg` lines): each changed package is fetched complete
+// into /system/drv/<name>/ and handed to the installer, which puts it next to the installed one as the candidate for a
+// trial start (drvcand, kernel/bus/drvtrial.fi). A package counts as current when the installed, the waiting or the
+// rejected copy matches the signed list: a rejected version is not fetched over and over.
+
+import ulib
+import libc.text
+import ota.otabase
+import ota.otacmd
+import ota.apply.oadrivers
+import ota.apply.oafetch
+import ota.apply.oafiles
+import drvdirs
+import drvinstall
+import drvpkg
+
+export { pending, fetch, install }
+
+const MODE_COUNT: u64 = 0
+const MODE_FETCH: u64 = 1
+const MODE_INSTALL: u64 = 2
+const PACKAGE_MAX: u64 = 24
+const PATH_MAX: u64 = 60
+
+static mut P_ROOT: [u8; 13] = "/lib/drivers\0"
+static mut P_SYSTEM: [u8; 12] = "/system/drv\0"
+static mut PRE_LIVE: [u8; 1] = "\0"
+static mut PRE_NEXT: [u8; 7] = ".next-\0"
+static mut PRE_BAD: [u8; 6] = ".bad-\0"
+static mut E_FETCH: [u8; 42] = "ota: driver download or check failed for \0"
+static mut E_INSTALL: [u8; 35] = "ota: driver package not accepted: \0"
+static mut S_STAGED: [u8; 43] = "system: driver waits for its trial start: \0"
+
+// The fields of the line read last.
+static mut L_SHA: [u8; 72] = [0 as u8; 72]
+static mut L_SRV: [u8; 128] = [0 as u8; 128]
+static mut L_PATH: [u8; 64] = [0 as u8; 64]
+static mut L_PACKAGE: [u8; 28] = [0 as u8; 28]
+static mut L_NUMBER: [u8; 24] = [0 as u8; 24]
+static mut l_len: u64 = 0
+static mut l_wanted: bool = false
+static mut walk_failed: bool = false
+
+fn read_line(k: u64) -> bool {
+    let f: u64 = oadrivers.package_line(k)
+    if f == 0 {
+        return false
+    }
+    let e: u64 = (&otabase.VZ[0 as usize]) as u64 + otabase.vz_len
+    otacmd.field(f, e, 0, (&L_SHA[0 as usize]) as u64, 70)
+    otacmd.field(f, e, 1, (&L_NUMBER[0 as usize]) as u64, 20)
+    otacmd.field(f, e, 2, (&L_SRV[0 as usize]) as u64, 120)
+    otacmd.field(f, e, 3, (&L_PATH[0 as usize]) as u64, PATH_MAX)
+    otacmd.field(f, e, 4, (&L_PACKAGE[0 as usize]) as u64, PACKAGE_MAX)
+    l_len = ulib.to_num((&L_NUMBER[0 as usize]) as u64)
+    l_wanted = oadrivers.wanted(f, e)
+    return true
+}
+
+// The member name of the current line when it lies in <root>/<package>/, else 0.
+fn member() -> u64 {
+    var prefix: [u8; 64] = [0 as u8; 64]
+    let p: u64 = (&prefix[0 as usize]) as u64
+    drvpkg.join(p, (&P_ROOT[0 as usize]) as u64, (&L_PACKAGE[0 as usize]) as u64)
+    otacmd.slash(p)
+    let n: u64 = text.length(p)
+    let path: u64 = (&L_PATH[0 as usize]) as u64
+    if !ulib.strneq(path, p, n) || !drvpkg.valid_file(path + n) {
+        return 0
+    }
+    return path + n
+}
+
+fn member_path(out: u64, root: u64, prefix: u64, package: u64, file: u64) {
+    var dir: [u8; 96] = [0 as u8; 96]
+    drvdirs.dot_dir((&dir[0 as usize]) as u64, root, prefix, package)
+    drvpkg.join(out, (&dir[0 as usize]) as u64, file)
+}
+
+// Every member of `package` under <root>/<prefix><package>/ matches the list.
+fn copy_matches(package: u64, prefix: u64) -> bool {
+    var path: [u8; 160] = [0 as u8; 160]
+    var k: u64 = 0
+    while read_line(k) {
+        if ulib.streq((&L_PACKAGE[0 as usize]) as u64, package) {
+            let file: u64 = member()
+            if file == 0 {
+                return false
+            }
+            member_path((&path[0 as usize]) as u64, (&P_ROOT[0 as usize]) as u64, prefix, package, file)
+            if !oafiles.su_item_cached(l_len, (&L_SHA[0 as usize]) as u64, (&path[0 as usize]) as u64) {
+                return false
+            }
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn current(package: u64) -> bool {
+    return copy_matches(package, (&PRE_LIVE[0 as usize]) as u64)
+        || copy_matches(package, (&PRE_NEXT[0 as usize]) as u64)
+        || copy_matches(package, (&PRE_BAD[0 as usize]) as u64)
+}
+
+fn fetch_members(package: u64, stage: u64) -> bool {
+    var path: [u8; 160] = [0 as u8; 160]
+    ulib.sys(ulib.SYS_MKDIR, (&P_SYSTEM[0 as usize]) as u64, 0, 0)
+    ulib.sys(ulib.SYS_MKDIR, stage, 0, 0)
+    var k: u64 = 0
+    while read_line(k) {
+        if ulib.streq((&L_PACKAGE[0 as usize]) as u64, package) {
+            let file: u64 = member()
+            if file == 0 {
+                return false
+            }
+            drvpkg.join((&path[0 as usize]) as u64, stage, file)
+            if !oafetch.su_fetch_item((&L_PATH[0 as usize]) as u64, (&L_SRV[0 as usize]) as u64, l_len,
+                (&L_SHA[0 as usize]) as u64, (&path[0 as usize]) as u64) {
+                return false
+            }
+            oafiles.su_progress(l_len)
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn bring(package: u64, mode: u64, kernel_judges: bool) -> bool {
+    var stage: [u8; 96] = [0 as u8; 96]
+    let dir: u64 = (&stage[0 as usize]) as u64
+    drvpkg.join(dir, (&P_SYSTEM[0 as usize]) as u64, package)
+    if !fetch_members(package, dir) {
+        otacmd.err((&E_FETCH[0 as usize]) as u64, package)
+        return false
+    }
+    if mode != MODE_INSTALL {
+        return true
+    }
+    let rc: u64 = drvinstall.install_dir(dir, (&P_ROOT[0 as usize]) as u64, kernel_judges)
+    drvdirs.discard_dir(dir)
+    if rc != drvinstall.INSTALL_OK {
+        otacmd.err((&E_INSTALL[0 as usize]) as u64, package)
+        return false
+    }
+    otacmd.sagt((&S_STAGED[0 as usize]) as u64, package)
+    ulib.nl()
+    return true
+}
+
+// Is line k the first one of its package?
+fn first_line(k: u64, package: u64) -> bool {
+    var j: u64 = 0
+    while j < k && read_line(j) {
+        if ulib.streq((&L_PACKAGE[0 as usize]) as u64, package) {
+            return false
+        }
+        j = j + 1
+    }
+    return true
+}
+
+// Walks every installed package that has lines; returns how many are not current, or does `mode` on those.
+fn walk(mode: u64, kernel_judges: bool) -> u64 {
+    var package: [u8; 28] = [0 as u8; 28]
+    let p: u64 = (&package[0 as usize]) as u64
+    var changed: u64 = 0
+    var k: u64 = 0
+    walk_failed = false
+    while read_line(k) {
+        ulib.strcpy(p, (&L_PACKAGE[0 as usize]) as u64)
+        if l_wanted && drvpkg.valid_name(p) && first_line(k, p) && !current(p) {
+            changed = changed + 1
+            if mode != MODE_COUNT && !bring(p, mode, kernel_judges) {
+                walk_failed = true
+            }
+        }
+        k = k + 1
+    }
+    return changed
+}
+
+// Packages the stand has in another version than this device.
+fn pending() -> u64 {
+    return walk(MODE_COUNT, false)
+}
+
+// Download only, so the apply itself needs no network for them.
+fn fetch() -> bool {
+    let _n: u64 = walk(MODE_FETCH, false)
+    return !walk_failed
+}
+
+// False when a package could not be staged; the others still wait for their trial and the repair run retries.
+fn install(kernel_judges: bool) -> bool {
+    let _n: u64 = walk(MODE_INSTALL, kernel_judges)
+    return !walk_failed
+}
