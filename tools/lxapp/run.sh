@@ -123,6 +123,8 @@ echo @@log
 cat /var/log/wayd.log
 echo @@applog
 cat /var/log/lx-stubapp.log
+echo @@xfxlog
+cat /var/log/xfx.log
 echo @@end
 SCRIPT
 
@@ -191,7 +193,7 @@ has "$M" log 'xfxstub: wayd uid=1000' "wayd logs to its own file"
 strays=$(grep -lE '"(/bin/)?wayd\\0"' kernel/user/*.fi | grep -vx 'kernel/user/waydsession.fi')
 [ -z "$strays" ] && ok "no launcher handles wayd on its own" || bad "wayd handled outside waydsession.fi: $strays"
 has "$M" applog 'xfxstub: stubapp uid=1000 home=/home/tester xdg=/run/xfx-1000 args=3' "app got argv from lx.app and the session env"
-has "$M" log 'xfxstub: stubapp .* tz=Europe/Vienna' "the app knows the time zone of the desktop"
-has "$M" log 'xfxstub: /usr/lib/firefox/firefox .* tz=Europe/Vienna' "Firefox knows the time zone of the desktop"
+has "$M" applog 'xfxstub: stubapp .* tz=Europe/Vienna' "the app knows the time zone of the desktop"
+has "$M" xfxlog 'xfxstub: /usr/lib/firefox/firefox .* tz=Europe/Vienna' "Firefox knows the time zone of the desktop"
 echo "LXAPP: $pass passed, $fail failed"
 [ "$fail" = 0 ]
