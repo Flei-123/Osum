@@ -53,6 +53,37 @@ print(end='', file=sys.stderr)
 open(sys.argv[1], 'wb').write(listing.load_opk().ed25519_public(open(sys.argv[2], 'rb').read()))" "$T/pubother" "$T/secret2.key"
 expect_fail "foreign key aborts" verify "$OTHERKEY" "$T/pubother"
 
+# Driver packages: the shipped kernel trusts the release key only, anything else would leave a device without the driver.
+mkdir -p "$T/keys"
+for k in shipped other; do head -c 32 /dev/urandom > "$T/keys/$k.seed"; done
+python3 -c "
+import sys; sys.path.insert(0, 'tools/module'); import mkomod
+print(mkomod.pubkey(open(sys.argv[1], 'rb').read()).hex())" "$T/keys/shipped.seed" > "$T/keys/shipped.keys"
+printf 'module body' > "$T/keys/body"
+drivers() { # <dir> <manifest seed> <module seed>
+    python3 - "$T/keys/body" "$1/demo" "$2" "$3" <<'EOS'
+import os, sys
+sys.path.insert(0, "tools/module")
+import mkomod
+body, package = open(sys.argv[1], "rb").read(), sys.argv[2]
+manifest_seed, module_seed = (open(p, "rb").read() for p in sys.argv[3:5])
+manifest = b"name=demo\nversion=1\nmodule=demo.omod\n"
+os.makedirs(package)
+for name, data in (("driver.inf", manifest), ("driver.inf.sig", mkomod.ed25519_sign(manifest_seed, manifest)),
+                   ("demo.omod", body + mkomod.ed25519_sign(module_seed, body))):
+    open(os.path.join(package, name), "wb").write(data)
+EOS
+}
+drivers "$T/drv-good" "$T/keys/shipped.seed" "$T/keys/shipped.seed"
+drivers "$T/drv-badinf" "$T/keys/other.seed" "$T/keys/shipped.seed"
+drivers "$T/drv-badmod" "$T/keys/shipped.seed" "$T/keys/other.seed"
+expect_ok "drivers signed with the kernel's key are published" stand drv --drivers "$T/drv-good" --module-keys "$T/keys/shipped.keys"
+expect_fail "a manifest signed with another key is refused" stand badinf --drivers "$T/drv-badinf" --module-keys "$T/keys/shipped.keys"
+expect_fail "a module signed with another key is refused" stand badmod --drivers "$T/drv-badmod" --module-keys "$T/keys/shipped.keys"
+expect_fail "without --module-keys only the release key counts" stand strict --drivers "$T/drv-good"
+grep -q "not signed by an accepted key" "$T/pub.log" && ok "the refusal names the signature" || bad "the refusal names the signature"
+grep -q "^export OSUM_MODULE_SEED=.*seed release" tools/ota/feed-dev.sh && ok "the feed signs its drivers with the release key" || bad "the feed signs its drivers with the release key"
+
 expect_fail "--apply with --stand is refused" bash tools/ota/publish.sh --stand "$GOOD" --pub "$T/pubgood" --apply
 
 mkdir -p "$T/livefeed/aktuell"

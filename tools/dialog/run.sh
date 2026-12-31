@@ -121,6 +121,9 @@ run_cfg() {
     local NL; NL=$(grep -ac 'wm: trusted dialog layout' "$G")
     local NW; NW=$(grep -a 'wm: trusted dialog layout' "$G" | grep -ac " w=$((456 * scale)) ")
     [ "$NL" -ge 9 ] && [ "$NW" = "$NL" ] && ok "[$tag] all $NL dialogs are $((456 * scale)) px wide (scale $scale)" || bad "[$tag] dialog width wrong: $NW of $NL are $((456 * scale)) px"
+    # The text of the first dialog is longer than one line: every word has to show, on two lines.
+    grep -a 'wm: trusted dialog layout' "$G" | sed -n 1p | grep -q ' lines=2 ' && ok "[$tag] a long text wraps instead of being cut" \
+        || bad "[$tag] long text not wrapped:$(grep -a 'wm: trusted dialog layout' "$G" | sed -n 1p | grep -o ' lines=[0-9]*')"
     local NT; NT=$(grep -a 'wm: trusted dialog layout' "$G" | grep -acE " title=[A-Za-z0-9]+")
     [ "$NT" = "$NL" ] && ok "[$tag] every dialog header carries a title" || bad "[$tag] dialog without header title: $NT of $NL"
     for f in m1-message m2-confirm-default m3-confirm-yes m4-warning m5-error m6-critical m7-consent m8-wrongkey m9-error-again; do

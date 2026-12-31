@@ -10,53 +10,22 @@ A package is taken only if every signature verifies against a key of --accept
 (default: keys.transition), so a tampered package is never blessed with the new key.
 """
 import argparse
-import glob
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import mkomod  # noqa: E402
+import pkgsig  # noqa: E402
 import signkey  # noqa: E402
-
-
-def trusted_keys(path):
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    with open(path) as f:
-        lines = [line.strip() for line in f]
-    return [Ed25519PublicKey.from_public_bytes(bytes.fromhex(line))
-            for line in lines if line and not line.startswith("#")]
-
-
-def read(path):
-    with open(path, "rb") as f:
-        return f.read()
-
-
-def require_signed(keys, message, signature, what):
-    from cryptography.exceptions import InvalidSignature
-    for key in keys:
-        try:
-            key.verify(signature, message)
-            return
-        except InvalidSignature:
-            pass
-    sys.exit("resign: %s is not signed by an accepted key" % what)
 
 
 def resigned_files(package, keys, seed):
     """Returns {file name: new content} for one package."""
-    inf = read(os.path.join(package, "driver.inf"))
-    require_signed(keys, inf, read(os.path.join(package, "driver.inf.sig")), package)
+    inf, bodies = pkgsig.verified_bodies(package, keys)
     files = {"driver.inf": inf, "driver.inf.sig": mkomod.ed25519_sign(seed, inf)}
-    modules = sorted(glob.glob(os.path.join(package, "*.omod")))
-    if not modules:
-        sys.exit("resign: %s has no module" % package)
-    for module in modules:
-        data = read(module)
-        body = data[:-mkomod.SIGLEN]
-        require_signed(keys, body, data[-mkomod.SIGLEN:], module)
-        files[os.path.basename(module)] = body + mkomod.ed25519_sign(seed, body)
+    for module, body in bodies.items():
+        files[module] = body + mkomod.ed25519_sign(seed, body)
     return files
 
 
@@ -68,7 +37,7 @@ def main(argv):
     ap.add_argument("--accept", default=os.path.join(HERE, "keys.transition"))
     args = ap.parse_args(argv)
     seed = signkey.read_seed(args.seed or signkey.seed_path("release"))
-    keys = trusted_keys(args.accept)
+    keys = pkgsig.trusted_keys(args.accept)
     # Everything is checked and signed before the first file is written: no half-rotated set.
     plan = {}
     for package in args.packages:

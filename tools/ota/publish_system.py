@@ -33,6 +33,8 @@ SELFUPDATE stage 2 (docs/SELFUPDATE.md):
 --drivers DIR   driver packages built from the same checkout (tools/ota/driver_packages.py); a device
                 renews the ones it already has, together with the kernel:
                   sysfile <TAB> driver <TAB> sha256 <TAB> octets <TAB> f<count>-d<n>-<file> <TAB> <path> <TAB> <package>
+--module-keys FILE  keys the kernel of this stand trusts (default tools/module/keys.release); a driver
+                package signed with any other key is refused, because the device would refuse it too.
 --links FILE    one `syslink <TAB> <dest> <TAB> /bin/<name>` line per line "<dest> /bin/<name>" of FILE: after
                 the swap <dest> is a second name (hard link) of the new /bin file.
 --gz            gzip transport (r1246): also publish <file>.gz of the kernel and of every overlay file
@@ -135,7 +137,7 @@ def main():
     img, feed, chan = a[0], a[1], a[2]
     opt = {"--bund": None, "--key": None, "--count": None, "--min-from": "0", "--notes": None,
            "--name": "", "--overlay": None, "--roots": None, "--links": None, "--split-gz": None,
-           "--drivers": None}
+           "--drivers": None, "--module-keys": driver_packages.SHIPPED_KEYS}
     flags = set()
     i = 3
     while i < len(a):
@@ -246,7 +248,7 @@ def main():
         if want_gz:
             gz_make(fn, srv, raw, bad_gz)
     if opt["--drivers"]:
-        for i, (dest, package, raw) in enumerate(driver_packages.collect(opt["--drivers"])):
+        for i, (dest, package, raw) in enumerate(driver_packages.collect(opt["--drivers"], opt["--module-keys"])):
             srv = "f%d-d%d-%s" % (count, i, os.path.basename(dest))
             open(os.path.join(out, srv), "wb").write(raw)
             lines.append("sysfile\t%s\t%s\t%d\t%s\t%s\t%s" % (

@@ -11,6 +11,7 @@ PATH_LIMIT=60
 
 mkdir -p "$T/img"
 python3 -I tools/appreg/build.py "$ROOT" "$T/img/appreg" > "$T/reg.log" 2>&1 && ok "registry builds" || { cat "$T/reg.log"; bad "registry build"; }
+python3 -I tools/brand/editionprofile.py . "$T/img/editions" > "$T/ed.log" 2>&1 && ok "edition profiles build" || { cat "$T/ed.log"; bad "edition profiles"; }
 
 stage() { bash tools/ota/stage-extras.sh "$1" "$2" > "$2.log" 2>&1; }
 
@@ -32,6 +33,7 @@ for dir in "$T/img/appreg/usr/share/appreg"/*/; do
     cmp -s "$dir/symbol" "$T/x1/usr/share/appreg/$id/symbol" || wrong=$((wrong+1))
 done
 [ "$apps" -ge 10 ] && [ "$wrong" = 0 ] && ok "registry staged for $apps apps, symbols identical" || bad "registry staging: $apps apps, $wrong differ"
+diff -r "$T/img/editions" "$T/x1/etc/editions" > /dev/null && ok "edition profiles staged (product name)" || bad "edition profiles missing or different"
 
 long=$(cd "$T/x1" && find . -type f | sed 's#^\.##' | awk -v m=$PATH_LIMIT 'length($0) > m' | wc -l)
 [ "$long" = 0 ] && ok "all staged paths fit $PATH_LIMIT characters" || bad "$long staged paths too long"
@@ -43,6 +45,7 @@ OVERLAY_ASSETS="$T/empty.txt" stage "$T/img" "$T/x2"
 [ -e "$T/x2/lib/icons.ttf" ] && bad "counter-proof: empty asset list still stages the font" || ok "counter-proof: empty asset list stages no font"
 
 mkdir -p "$T/noreg"
+cp -a "$T/img/editions" "$T/noreg/"
 stage "$T/noreg" "$T/x3" && bad "counter-proof: missing registry not detected" || ok "counter-proof: missing registry fails the staging"
 
 # Pinned firmware (BT + WLAN) rides in the dev feed. Skipped when the server has no cache (the stick builder skips the same way).

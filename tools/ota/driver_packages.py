@@ -6,9 +6,16 @@ DIR/firmware/<f>   firmware that lives in /lib/firmware, named by a `fw=` line o
 """
 import os
 import re
+import sys
+
+MODULE_TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module")
+sys.path.insert(0, MODULE_TOOLS)
+import pkgsig  # noqa: E402
 
 NAME_OK = re.compile(r"[a-z0-9][a-z0-9_-]{0,22}")
 FILE_OK = re.compile(r"[A-Za-z0-9._-]{1,59}")
+# What shipped (--product) kernels trust, tools/build-kernel.sh.
+SHIPPED_KEYS = os.path.join(MODULE_TOOLS, "keys.release")
 PATH_MAX = 60  # the device reads the path field into 60 bytes
 
 
@@ -45,8 +52,12 @@ def line_kind(dest):
     return "driverpkg" if dest.startswith("/lib/drivers/") else "driver"
 
 
-def collect(root):
-    """(device path, package, bytes) for every file the stand carries."""
+def collect(root, keys_file=SHIPPED_KEYS):
+    """(device path, package, bytes) for every file the stand carries.
+
+    A package the kernel of the stand would refuse costs the device its driver, so it ends the publishing.
+    """
+    keys = pkgsig.trusted_keys(keys_file)
     entries = []
     for name in sorted(os.listdir(root)):
         package = os.path.join(root, name)
@@ -55,7 +66,7 @@ def collect(root):
             continue
         if not NAME_OK.fullmatch(name):
             raise SystemExit("driver package name not allowed: %r" % name)
-        inf = _read(manifest)
+        inf, _ = pkgsig.verified_bodies(package, keys)
         members = sorted(set(_members(inf)))
         for member in members:
             entries.append(_entry("/lib/drivers/%s/%s" % (name, member), name,
