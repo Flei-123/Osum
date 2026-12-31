@@ -1,4 +1,5 @@
 #!/bin/busybox sh
+# Every tool is spelled `busybox <applet>`: the system's own /bin/grep and friends take other options.
 export WINEPREFIX=${WINEPREFIX:-$HOME/.wine}
 export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-/tmp/wayland-0}
 template=${WINE_PREFIX_TEMPLATE:-/opt/pfx-template}
@@ -8,11 +9,11 @@ driver_wait=${WINERUN_DRIVER_WAIT:-240}
 settle=${WINERUN_SETTLE:-12}
 app_debug=${WINEDEBUG:--all}
 
-[ -d "$WINEPREFIX" ] || { [ -d "$template" ] && cp -a "$template" "$WINEPREFIX"; }
+[ -d "$WINEPREFIX" ] || { [ -d "$template" ] && busybox cp -a "$template" "$WINEPREFIX"; }
 [ -d "$WINEPREFIX" ] && busybox stat -c %Y /usr/share/wine/wine.inf > "$WINEPREFIX/.update-timestamp"
 
 explorer_alive() {
-    [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2> /dev/null
+    [ -s "$pidfile" ] && kill -0 "$(busybox cat "$pidfile")" 2> /dev/null
 }
 
 start_explorer() {
@@ -20,12 +21,12 @@ start_explorer() {
     echo $! > "$pidfile"
     waited=0
     while [ "$waited" -lt "$driver_wait" ]; do
-        grep -a -q -E 'winewayland|waylanddrv' "$log" && break
-        sleep 2
+        busybox grep -a -q -E 'winewayland|waylanddrv' "$log" && break
+        busybox sleep 2
         waited=$((waited + 2))
     done
     echo "winerun: driver wait ${waited}s"
-    sleep "$settle"
+    busybox sleep "$settle"
 }
 
 explorer_alive || start_explorer
