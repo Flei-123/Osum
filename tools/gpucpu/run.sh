@@ -13,7 +13,7 @@ build "$PWD/lib" "$T/test" || { echo "FAIL  build"; grep -v '^warning' "$T/test.
 timeout 60 "$T/test" || rc=1
 mutant() { # <name> <file below lib/gpu/cpu> <sed expression>
     local d="$T/$1"
-    mkdir -p "$d/lib"; cp -r lib/gpu "$d/lib/gpu"
+    mkdir -p "$d"; cp -r lib "$d/lib"
     sed -i "$3" "$d/lib/gpu/cpu/$2"
     if cmp -s "lib/gpu/cpu/$2" "$d/lib/gpu/cpu/$2"; then echo "FAIL  mutant $1 changed nothing"
     elif ! build "$d/lib" "$d/test"; then echo "FAIL  mutant $1 does not build"
