@@ -19,7 +19,7 @@ for sub in (("linuxapps", "lxstore"), ("linuxapps",), ("lib",)):
     sys.path.append(os.path.join(ROOT, "tools", *sub))
 import registry
 import setup
-import tree
+import devtree
 import fetch
 import mkpkgs
 import packsplit
@@ -40,7 +40,7 @@ def needs_of(name, names):
 
 def config_text(name, needs):
     lines = ["kind=runtime", "proc=%s" % name.replace("-", "")[:mkpkgs.PROC_NAME_MAX],
-             "check=/%s/%s" % (tree.MARKER_DIR, name)]
+             "check=/%s/%s" % (devtree.MARKER_DIR, name)]
     return "\n".join(lines + ["needs=%s" % n for n in needs]) + "\n"
 
 
@@ -48,19 +48,19 @@ def stage_package(name, pinned, cache, work):
     stage = os.path.join(work, "root-" + name)
     os.makedirs(stage)
     for row in pinned:
-        tree.extract(fetch.fetch_verified(row.filename, row.sha256, cache), stage)
-    tree.normalize(stage)
+        devtree.extract(fetch.fetch_verified(row.filename, row.sha256, cache), stage)
+    devtree.normalize(stage)
     setup.run(name, stage, cache, {row.deb: row.version for row in pinned})
-    tree.check_loadable(stage)
+    devtree.check_loadable(stage)
     listing = "".join("%s %s\n" % (row.deb, row.version) for row in pinned)
-    tree.write_file(stage, "%s/%s" % (tree.MARKER_DIR, name), listing or VERSION + "\n")
+    devtree.write_file(stage, "%s/%s" % (devtree.MARKER_DIR, name), listing or VERSION + "\n")
     return stage
 
 
 def build_one(package, names, rows, args, work):
     stage = stage_package(package.name, [r for r in rows if r.package == package.name], args.cache, work)
     tar_path = os.path.join(work, package.name + ".tar")
-    mkpkgs.make_tar(stage, tree.files(stage), tar_path)
+    mkpkgs.make_tar(stage, devtree.files(stage), tar_path)
     shutil.rmtree(stage)
     needs = needs_of(package.name, names)
     fields = {"name": package.name, "title": package.title, "summary": package.summary, "category": "System",
