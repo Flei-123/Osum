@@ -8,9 +8,7 @@ D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
 cat > "$D/script.txt" <<'SCRIPT'
 warteauf 'launcher: ready' || 90
-warte 40
-taste f12
-warte 3
+warteauf '^deskperf: seconds=' || 60
 SCRIPT
 bash tools/design/capture.sh "$D/run" uitrace=yes accel=kvm drehbuch="$D/script.txt" \
     "extra=wigapp=/bin/deskperf,seconds=5 wighalt=150" "progs=desktop taskbar settings launcher explorer edit sh echo ls cat theme deskperf" > "$D/capture.log" 2>&1
