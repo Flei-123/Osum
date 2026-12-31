@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Runs the conformance tests of OpenGL ES on our own OpenGL, or over Mesa's Zink on a Vulkan driver.
 
-    gles.py LIBRARY|lavapipe RESULTS [--groups FILE] [--cases FILE] [--jobs N] [--against RESULTS]
+    gles.py LIBRARY|lavapipe RESULTS [--groups FILE] [--cases FILE] [--jobs N] [--every N] [--against RESULTS] [--strict REASONS]
 
 LIBRARY is our libEGL.so.1, or our libvulkan.so.1 below Zink. --groups: lines "gles3 pattern", by default the groups of tools/mesa. --cases: single cases instead.
+--every takes each Nth of them. --strict: exit 1 when a case fails or is missing for a reason that is not one of the lines of the file.
 --against names the cases that failed here and passed there, for example on lavapipe. Needs the root of tools/gpuref/zink.sh.
 """
 import argparse
@@ -80,6 +81,19 @@ def compare(names, found, path):
     print(f"fail here, pass there: {len(worse)}; not offered here, pass there: {len(missing)}")
 
 
+def is_wrong(verdict, reasons):
+    kind, words = verdict
+    return kind not in GOOD or (kind == "NotSupported" and not any(reason in words for reason in reasons))
+
+
+def judge(names, found, path):
+    reasons = [line.strip() for line in open(path) if line.strip()]
+    wrong = [name for name in names if is_wrong(found[name], reasons)]
+    for name in wrong:
+        print("WRONG", name, *found[name])
+    return not wrong
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("library")
@@ -87,9 +101,12 @@ def main():
     parser.add_argument("--groups", default=HERE.parent / "mesa/deqp-groups.txt")
     parser.add_argument("--cases")
     parser.add_argument("--jobs", type=int, default=16)
+    parser.add_argument("--every", type=int, default=1)
     parser.add_argument("--against")
+    parser.add_argument("--strict")
     options = parser.parse_args()
     names = open(options.cases).read().split() if options.cases else cases_of(options.groups)
+    names = names[::options.every]
     found = {}
     for api in sorted({api_of(name) for name in names}):
         own = [name for name in names if api_of(name) == api]
@@ -102,6 +119,8 @@ def main():
     deqprun.summary(names, found, lambda name: ".".join(name.split(".")[:3]))
     if options.against:
         compare(names, found, options.against)
+    if options.strict and not (names and judge(names, found, options.strict)):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

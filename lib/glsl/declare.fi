@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/glsl/declare.fi -- declarations: variables of every kind, uniform blocks, default precisions.
 import std.vec
+import glsl.block
 import glsl.expr
 import glsl.function
 import glsl.module
@@ -14,7 +15,7 @@ import glsl.value
 import glsl.words
 import spirv.spv
 
-export { global, local, begins, Qualifiers, name_is_free }
+export { global, local, begins, qualifiers, Qualifiers, name_is_free }
 
 struct Qualifiers {
     storage: u32, // the keyword, 0 = none
@@ -241,83 +242,6 @@ fn declarator(u: *mut unit.Unit, q: *mut Qualifiers, ty: u32, p: u32) {
     if (*q).storage != 0 && unit.kind(u) == b'=' { unit.fail_at(u, n, "this variable has no initial value") }
 }
 
-// ---- uniform blocks
-
-fn block_members(u: *mut unit.Unit, rows: u32, list: *mut Vec[types.Member]) {
-    unit.open_scope(u)
-    while unit.kind(u) != b'}' && !unit.failed(u) {
-        let q: Qualifiers = qualifiers(u)
-        if q.flags != 0 || q.location != unit.NO_LOCATION || q.packing != 0 || (q.storage != 0 && q.storage != words.UNIFORM) { unit.fail(u, "this does not go with a member") }
-        (*u).said = q.precision
-        var by_rows: bool = rows == 2
-        if q.rows != 0 { by_rows = q.rows == 2 }
-        typing.members(u, by_rows, list)
-    }
-    unit.close_scope(u)
-}
-
-fn block_names(u: *mut unit.Unit, ty: u32, port: u32) {
-    var i: u32 = 0
-    while i < types.struct_of(&(*u).types, ty).count && !unit.failed(u) {
-        let m: types.Member = types.member_at(&(*u).types, ty, i)
-        name_is_free(u, m.name)
-        var s: unit.Symbol = unit.new_symbol(m.name, unit.V_MEMBER, m.ty)
-        s.port = port
-        s.member = i
-        s.flags = unit.READ_ONLY
-        unit.declare(u, s)
-        i = i + 1
-    }
-}
-
-fn block(u: *mut unit.Unit, q: *mut Qualifiers) {
-    let n: u32 = unit.name(u)
-    if (*q).flags != 0 || (*q).location != unit.NO_LOCATION { unit.fail_at(u, n, "this does not go with a block") }
-    var rows: u32 = (*q).rows
-    if rows == 0 && (*u).block_rows { rows = 2 }
-    var packing: u32 = (*q).packing
-    if packing == 0 { packing = (*u).block_packing }
-    unit.expect(u, b'{', "'{' is missing")
-    var list: Vec[types.Member] = Vec[types.Member].new()
-    block_members(u, rows, &list)
-    unit.expect(u, b'}', "'}' is missing")
-    if list.len() == 0 { unit.fail(u, "a block without members") }
-    name_is_free(u, n)
-    var i: usize = 0
-    while i < list.len() {
-        if types.has_opaque(&(*u).types, list[i].ty) { unit.fail(u, "samplers cannot lie in a block") }
-        (*u).types.members.push(list[i])
-        i = i + 1
-    }
-    let ty: u32 = types.struct_new(&(*u).types, n, list.len() as u32)
-    vec_free[types.Member](&list)
-    if !unit.failed(u) { place_block(u, n, ty, packing) }
-    unit.expect(u, b';', "';' is missing")
-}
-
-fn place_block(u: *mut unit.Unit, n: u32, ty: u32, packing: u32) {
-    var p: unit.Port = unit.port_new(unit.P_BLOCK, n, ty)
-    p.packing = packing
-    // no other block may have the name, but it is not one that expressions know
-    var named: unit.Symbol = unit.new_symbol(n, unit.V_BLOCK_NAME, ty)
-    named.port = (*u).ports.len() as u32 + 1
-    unit.declare(u, named)
-    if unit.kind(u) != words.NAME {
-        (*u).ports.push(p)
-        block_names(u, ty, named.port)
-        return
-    }
-    p.instance = unit.name(u)
-    p.ty = typing.brackets(u, ty, false)
-    if p.ty != ty { p.count = types.length(&(*u).types, p.ty) }
-    name_is_free(u, p.instance)
-    var s: unit.Symbol = unit.new_symbol(p.instance, unit.V_BLOCK, p.ty)
-    s.port = named.port
-    s.flags = unit.READ_ONLY
-    (*u).ports.push(p)
-    unit.declare(u, s)
-}
-
 // ---- statements about everything that follows
 
 fn default_precision(u: *mut unit.Unit) {
@@ -331,12 +255,6 @@ fn default_precision(u: *mut unit.Unit) {
 }
 
 fn is_invariant_kind(u: *mut unit.Unit, k: u32) -> bool { return k == unit.V_OUTPUT || (k == unit.V_INPUT && may_be_invariant(u, true)) }
-
-// layout(...) uniform;
-fn block_defaults(u: *mut unit.Unit, q: *mut Qualifiers) {
-    if (*q).rows != 0 { (*u).block_rows = (*q).rows == 2 }
-    if (*q).packing != 0 { (*u).block_packing = (*q).packing }
-}
 
 // invariant gl_Position, color;
 fn invariants(u: *mut unit.Unit) {
@@ -391,8 +309,8 @@ fn global(u: *mut unit.Unit) {
     }
     var q: Qualifiers = qualifiers(u)
     if q.flags == unit.INVARIANT && q.storage == 0 && unit.kind(u) == words.NAME { invariants(u) }
-    else if q.storage == words.UNIFORM && unit.accept(u, b';') { block_defaults(u, &q) }
-    else if q.storage == words.UNIFORM && unit.kind(u) == words.NAME && unit.ahead(u, 1) == b'{' { block(u, &q) }
+    else if q.storage == words.UNIFORM && unit.accept(u, b';') { block.defaults(u, &q) }
+    else if q.storage == words.UNIFORM && unit.kind(u) == words.NAME && unit.ahead(u, 1) == b'{' { block.block(u, &q) }
     else { typed(u, &q) }
 }
 

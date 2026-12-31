@@ -14,8 +14,8 @@ library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 | `context.fi` `life.fi` | the state of a context, its birth and end |
 | `object.fi` `table.fi` | objects, names -> objects |
 | `gpu.fi` `stream.fi` | memory a job may still read, memory for what a draw takes along |
-| `buffer.fi` `vertexarray.fi` `inputs.fi` `indices.fi` | vertices and indices |
-| `shader.fi` `program.fi` `link.fi` `pipeline.fi` `reflect.fi` `activeuniform.fi` | shaders (translated by `lib/glsl`) and programs |
+| `buffer.fi` `mapping.fi` `vertexarray.fi` `inputs.fi` `indices.fi` | vertices and indices |
+| `shader.fi` `program.fi` `link.fi` `capture.fi` `pipeline.fi` `reflect.fi` `activeuniform.fi` | shaders (translated by `lib/glsl`) and programs |
 | `uniform.fi` `bindings.fi` | what shaders read |
 | `formats.fi` `convert.fi` `unpack.fi` `picture.fi` | formats, pixels in and out |
 | `texture.fi` `teximage.fi` `compressed.fi` `etc2.fi` `texparam.fi` `look.fi` `mipmap.fi` `copytex.fi` | textures |

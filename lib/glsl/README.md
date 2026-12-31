@@ -16,7 +16,7 @@ Translates shaders of OpenGL ES 2.0 and 3.0 (GLSL ES 1.00 and 3.00) into SPIR-V,
 | `unit.fi` | everything known about the shader at hand; the ports are what other stages and the application connect to |
 | `types.fi` `packing.fi` `shape.fi` | types, their std140 layout, their form in SPIR-V |
 | `module.fi` `assemble.fi` | writer of instructions, the finished module |
-| `declare.fi` `typing.fi` `function.fi` `call.fi` | declarations |
+| `declare.fi` `block.fi` `typing.fi` `function.fi` `call.fi` | declarations |
 | `statement.fi` `loops.fi` | statements |
 | `expr.fi` `value.fi` `refer.fi` `construct.fi` `operate.fi` `logic.fi` | expressions |
 | `fold.fi` `foldmath.fi` | constant expressions |

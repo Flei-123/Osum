@@ -46,7 +46,7 @@ mutant() { # <name> <file below lib/glsl> <sed expression>
 }
 {
     mutant colors assemble.fi 's/is_used(u, "gl_FragColor") \&\& /false \&\& /' &
-    mutant order declare.fi 's/if complete || .* { unit.fail/if false { unit.fail/' &
+    mutant order declare.fi 's/if rank <= last {/if false {/' &
     mutant depth assemble.fi 's/spv.MODE_ORIGINUPPERLEFT/spv.MODE_DEPTHREPLACING/' &
     wait
 } > "$T/mutants"
