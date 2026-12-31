@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one Wayland server of a desktop session. Every Linux app launcher attaches to it; no launcher may stop it,
+// because all running Linux apps of the user lose their display with it.
+profile kernel
+
+import ulib
+import libc.clockapi
+import xfxio
+import xfxproc
+import xfxready
+
+export { installed, prepare, ensure, OK, E_SPAWN, E_NOT_READY }
+
+const OK: u64 = 0
+const E_SPAWN: u64 = 1
+const E_NOT_READY: u64 = 2
+
+const SYS_CHOWN: u64 = 92
+const SYS_CHMOD: u64 = 90
+const O_LOG: u64 = 1089
+const LOG_MODE: u64 = 420
+const DIR_MODE: u64 = 448
+const READY_POLLS: u64 = 80
+const LOCK_POLLS: u64 = 120
+const POLL_MS: u64 = 100
+const WAYD_ARGC: u64 = 4
+
+static mut P_WAYD: [u8; 10] = "/bin/wayd\0"
+static mut P_LOG: [u8; 18] = "/var/log/wayd.log\0"
+static mut N_WAYD: [u8; 5] = "wayd\0"
+static mut S_RUNTIME: [u8; 10] = "/run/xfx-\0"
+static mut S_RECORD: [u8; 11] = "/run/wayd-\0"
+static mut S_LOCK: [u8; 6] = ".lock\0"
+static mut S_SOCKET: [u8; 11] = "/wayland-0\0"
+// Rounds of the main loop (practically endless) and "default idle limit".
+static mut A_ROUNDS: [u8; 11] = "2000000000\0"
+static mut A_EMPTY: [u8; 2] = "0\0"
+
+fn installed() -> bool {
+    return xfxio.exists((&P_WAYD[0 as usize]) as u64)
+}
+
+fn user_path(prefix: u64, uid: u64, out: u64) {
+    var digits: [u8; 24] = [0 as u8; 24]
+    ulib.strcpy(out, prefix)
+    xfxio.num_text(uid, (&digits[0 as usize]) as u64)
+    ulib.strcat(out, (&digits[0 as usize]) as u64)
+}
+
+// Creates the XDG runtime directory of `uid` and names it and the session socket in it.
+fn prepare(uid: u64, gid: u64, runtime_dir: u64, socket: u64) {
+    user_path((&S_RUNTIME[0 as usize]) as u64, uid, runtime_dir)
+    ulib.sys(ulib.SYS_MKDIR, runtime_dir, DIR_MODE, 0)
+    ulib.sys(SYS_CHOWN, runtime_dir, uid, gid)
+    ulib.sys(SYS_CHMOD, runtime_dir, DIR_MODE, 0)
+    ulib.strcpy(socket, runtime_dir)
+    ulib.strcat(socket, (&S_SOCKET[0 as usize]) as u64)
+}
+
+fn running(record: u64, uid: u64) -> bool {
+    let pid: u64 = xfxio.pid_field(record, 0)
+    return xfxproc.proc_ok(pid, (&N_WAYD[0 as usize]) as u64) && xfxproc.proc_uid(pid) == uid
+}
+
+// mkdir is atomic. A holder that died leaves the directory behind; after the longest possible start it is taken over.
+fn lock(path: u64) {
+    var i: u64 = 0
+    while i < LOCK_POLLS && ulib.bad(ulib.sys(ulib.SYS_MKDIR, path, DIR_MODE, 0)) {
+        clockapi.sleep_ms(POLL_MS)
+        i = i + 1
+    }
+}
+
+fn wait_ready(mark: u64) -> bool {
+    var i: u64 = 0
+    while i < READY_POLLS {
+        if xfxready.wayd_ready((&P_LOG[0 as usize]) as u64, mark) {
+            return true
+        }
+        clockapi.sleep_ms(POLL_MS)
+        i = i + 1
+    }
+    return false
+}
+
+// The server outlives the app that started it, so it logs to its own file and not to that app's log.
+fn spawn_logged(socket: u64) -> u64 {
+    var argv: [u64; 5] = [0 as u64; 5]
+    argv[0] = (&N_WAYD[0 as usize]) as u64
+    argv[1] = socket
+    argv[2] = (&A_ROUNDS[0 as usize]) as u64
+    argv[3] = (&A_EMPTY[0 as usize]) as u64
+    let out: u64 = ulib.sys(ulib.SYS_DUP, 1, 0, 0)
+    let err: u64 = ulib.sys(ulib.SYS_DUP, 2, 0, 0)
+    let log: u64 = ulib.sys(ulib.SYS_OPEN, (&P_LOG[0 as usize]) as u64, O_LOG, LOG_MODE)
+    if !ulib.bad(log) {
+        ulib.sys(ulib.SYS_DUP2, log, 1, 0)
+        ulib.sys(ulib.SYS_DUP2, log, 2, 0)
+        ulib.sys(ulib.SYS_CLOSE, log, 0, 0)
+    }
+    let pid: u64 = ulib.spawn_user((&P_WAYD[0 as usize]) as u64, (&argv[0 as usize]) as u64, WAYD_ARGC)
+    ulib.sys(ulib.SYS_DUP2, out, 1, 0)
+    ulib.sys(ulib.SYS_DUP2, err, 2, 0)
+    ulib.sys(ulib.SYS_CLOSE, out, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, err, 0, 0)
+    return pid
+}
+
+fn start_server(record: u64, uid: u64, socket: u64) -> u64 {
+    let mark: u64 = xfxready.log_mark((&P_LOG[0 as usize]) as u64)
+    let pid: u64 = spawn_logged(socket)
+    if ulib.bad(pid) {
+        return E_SPAWN
+    }
+    if !wait_ready(mark) || xfxproc.proc_uid(pid) != uid {
+        ulib.sys(ulib.SYS_KILL, pid, 143, 0)
+        return E_NOT_READY
+    }
+    xfxio.store_pid(record, pid, uid)
+    return OK
+}
+
+// Makes sure the server of `uid` answers on `socket`; a running one is left alone. The environment the server
+// inherits must already be set (`ulib.set_env`).
+fn ensure(uid: u64, socket: u64) -> u64 {
+    var record: [u8; 64] = [0 as u8; 64]
+    var guard: [u8; 72] = [0 as u8; 72]
+    let at: u64 = (&record[0 as usize]) as u64
+    let held: u64 = (&guard[0 as usize]) as u64
+    user_path((&S_RECORD[0 as usize]) as u64, uid, at)
+    ulib.strcpy(held, at)
+    ulib.strcat(held, (&S_LOCK[0 as usize]) as u64)
+    lock(held)
+    var result: u64 = OK
+    if !running(at, uid) {
+        result = start_server(at, uid, socket)
+    }
+    ulib.sys(ulib.SYS_RMDIR, held, 0, 0)
+    return result
+}

@@ -39,7 +39,7 @@ cp "$OUT/spec.in" "$OUT/spec.base"
     while [ "$r" -le "$ROUNDS" ]; do
         echo "echo XLROUND $r"
         echo "/bin/xfx start"
-        echo "grep -a wayd /var/log/xfx.log"
+        echo "grep -a wayd /var/log/wayd.log"
         echo "sleep $UP_SECONDS"
         echo "echo XLUP $r"
         echo "cat /proc/loadavg"
@@ -96,10 +96,10 @@ while [ "$r" -le "$ROUNDS" ]; do
     tasks_up=$(awk -v r="$r" '$1=="XLUP"&&$2==r{f=1;next} f&&/^[0-9.]+ [0-9.]+ [0-9.]+ [0-9]+\/[0-9]+/{split($4,a,"/"); print a[2]; exit}' "$S")
     echo "  INFO  round $r: ${tasks_up:-?} live tasks"
     shm_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/ShmObjects:/{print $2; exit}' "$S")
-    procs_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/^xfxt: proc /{if($3=="firefox"||$3=="wayd")n++} f&&/^(XLROUND|XLEND)/{exit} END{print n+0}' "$S")
+    procs_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/^xfxt: proc /{if($3=="firefox")n++} f&&/^(XLROUND|XLEND)/{exit} END{print n+0}' "$S")
     zombies_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/^xfxt: zombies /{print $3; exit}' "$S")
     [ "${zombies_down:-1}" = 0 ] && ok "round $r: no zombie left after stop" || bad "round $r: ${zombies_down:-?} zombies left after stop"
-    [ "${procs_down:-1}" = 0 ] && ok "round $r: no firefox/wayd process after stop" || bad "round $r: $procs_down firefox/wayd processes left after stop"
+    [ "${procs_down:-1}" = 0 ] && ok "round $r: no firefox process after stop" || bad "round $r: $procs_down firefox processes left after stop"
     [ -n "$shm_down" ] && [ "$shm_down" -le $((base + 2)) ] && ok "round $r: ShmObjects $shm_down back to base $base" || bad "round $r: ShmObjects $shm_down after stop (base $base)"
     r=$((r + 1))
 done
