@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The imported picture of every window slot, kept while the slot shows the same shared-memory object.
+
+import gpu.vk
+import gpu.vk_mem
+import gpu.vk_dmabuf
+import pipeline
+import scene
+import shmimport
+import wmclient
+
+export { Cache, blank, update }
+
+const SYS_CLOSE: i64 = 3
+
+struct Cache {
+    picture: [u64; 32], // object number per slot, 0 = nothing imported
+    imports: [vk_dmabuf.Import; 32],
+}
+
+fn blank() -> Cache {
+    return Cache { picture: [0; 32], imports: [vk_dmabuf.none(); 32] }
+}
+
+fn import_window(x: *mut vk_mem.X, v: *mut vk.Vk, card: i64, window: u64) -> vk_dmabuf.Import {
+    let fd: i64 = wmclient.picture_fd(window)
+    if fd < 0 {
+        return vk_dmabuf.none()
+    }
+    let d: vk_dmabuf.Import = shmimport.from_shm(x, v, card, fd, vk_mem.U_STORAGE)
+    let _c: i64 = syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+    return d
+}
+
+fn drop(x: *mut vk_mem.X, c: *mut Cache, slot: usize) {
+    unsafe {
+        if (*c).picture[slot] != 0 {
+            vk_dmabuf.release(x, &(*c).imports[slot])
+            (*c).picture[slot] = 0
+        }
+    }
+}
+
+fn shown(s: *mut scene.Scene, slot: usize) -> bool {
+    unsafe {
+        return (*s).before[slot].used
+    }
+}
+
+// Imports what is new in the planned scene and frees what left it. False: a picture cannot be shown, so the whole
+// screen must go back to the kernel. Call between frames only.
+fn update(x: *mut vk_mem.X, v: *mut vk.Vk, card: i64, c: *mut Cache, p: *mut pipeline.Pipeline, frame: u64,
+    s: *mut scene.Scene) -> bool {
+    var slot: usize = 0
+    while slot < scene.MAX_LAYERS {
+        if !shown(s, slot) {
+            drop(x, c, slot)
+        }
+        slot = slot + 1
+    }
+    unsafe {
+        var i: usize = 0
+        while i < (*s).count {
+            let l: scene.Layer = (*s).layers[i]
+            if (*c).picture[l.slot] != l.picture {
+                drop(x, c, l.slot)
+                (*c).imports[l.slot] = import_window(x, v, card, l.window)
+                if !(*c).imports[l.slot].ok || (*c).imports[l.slot].size < l.pitch * ((l.body.y1 - l.body.y0) as u64) {
+                    return false
+                }
+                (*c).picture[l.slot] = l.picture
+                pipeline.bind_buffers(x, p, l.slot, (*c).imports[l.slot].buf, frame)
+            }
+            i = i + 1
+        }
+    }
+    return true
+}

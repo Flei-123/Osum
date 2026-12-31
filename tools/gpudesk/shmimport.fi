@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// A shared-memory descriptor as a Vulkan buffer without a copy: the driver module exports its pages as a dma-buf
+// (compat/linuxkpi/shim/include/osum/shmexport.h) and Vulkan imports that.
+
+import gpu.vk
+import gpu.vk_mem
+import gpu.vk_dmabuf
+
+export { from_shm, from_dmabuf }
+
+const SYS_CLOSE: i64 = 3
+const SYS_LSEEK: i64 = 8
+const SYS_IOCTL: i64 = 16
+const SEEK_END: i64 = 2
+const IOCTL_SHM_EXPORT: i64 = 0xC0104F01
+
+fn close(fd: i64) {
+    let _r: i64 = syscall(SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+}
+
+// Takes over `dmabuf`: Vulkan owns it after success, it is closed after a failure.
+fn from_dmabuf(x: *mut vk_mem.X, v: *mut vk.Vk, dmabuf: i64, usage: u64) -> vk_dmabuf.Import {
+    let size: i64 = syscall(SYS_LSEEK, dmabuf, 0, SEEK_END, 0, 0, 0)
+    var d: vk_dmabuf.Import = vk_dmabuf.none()
+    if size > 0 {
+        d = vk_dmabuf.import_buffer(x, v, dmabuf as u64, size as u64, usage)
+    }
+    if !d.ok {
+        close(dmabuf)
+    }
+    return d
+}
+
+// `shm` stays the caller's. `card` is a node of the driver module.
+fn from_shm(x: *mut vk_mem.X, v: *mut vk.Vk, card: i64, shm: i64, usage: u64) -> vk_dmabuf.Import {
+    // struct osum_shm_export: shm_fd, dmabuf_fd, flags, pad
+    var request: [i32; 4] = [shm as i32, 0 - 1, 0 as i32, 0 as i32]
+    var at: u64 = 0
+    unsafe {
+        at = (&request[0]) as u64
+    }
+    if syscall(SYS_IOCTL, card, IOCTL_SHM_EXPORT, at as i64, 0, 0, 0) != 0 || request[1] < 0 {
+        return vk_dmabuf.none()
+    }
+    return from_dmabuf(x, v, request[1] as i64, usage)
+}

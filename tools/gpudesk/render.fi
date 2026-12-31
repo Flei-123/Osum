@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One frame: the damaged rectangle is composed into an off-screen frame buffer and then copied in one step into the
+// scan-out, so the lit screen never shows a half-drawn stack. A bounded fence wait turns a GPU hang into a failure.
+
+import gpu.vk
+import gpu.vk_mem
+import pipeline
+import rect
+import scene
+
+export { Target, frame, submit_and_wait }
+
+const BACKDROP: u64 = 0xFF000000
+const MODE_FILL: u64 = 0
+const MODE_OPAQUE: u64 = 1
+const MODE_ALPHA: u64 = 2
+const MODE_SHADOW: u64 = 3
+const COMPUTE_STAGE: u64 = 0x800
+const TRANSFER_STAGE: u64 = 0x1000
+const SHADER_ACCESS: u64 = 0x60 // read | write
+const TRANSFER_READ: u64 = 0x800
+const GROUP: i64 = 8
+const HANG_TIMEOUT_NS: u64 = 1000000000
+
+struct Target {
+    frame: u64, // off-screen composition buffer
+    scanout: u64, // 0 = keep the result in `frame` only (host test)
+    pitch: u64, // bytes, the same for both
+}
+
+fn barrier(x: *mut vk_mem.X, cmd: u64, from_access: u64, to_stage: u64, to_access: u64) {
+    unsafe {
+        (*x).top = 0
+        let b: u64 = vk_mem.xsa(x, 24)
+        vk_mem.w32(b, 0, 46) // MEMORY_BARRIER
+        vk_mem.w32(b, 16, from_access)
+        vk_mem.w32(b, 20, to_access)
+        vk_mem.cx(x, vk_mem.X_CMD_BARRIER, cmd, COMPUTE_STAGE, to_stage, 0, 1, b, 0, 0, 0, 0)
+    }
+}
+
+fn push(x: *mut vk_mem.X, cmd: u64, layout: u64, area: rect.Rect, l: scene.Layer, mode: u64, value: u64, pitch: u64) {
+    unsafe {
+        (*x).top = 0
+        let at: u64 = vk_mem.xsa(x, 56)
+        vk_mem.w32(at, 0, area.x0 as u64)
+        vk_mem.w32(at, 4, area.y0 as u64)
+        vk_mem.w32(at, 8, area.x1 as u64)
+        vk_mem.w32(at, 12, area.y1 as u64)
+        vk_mem.w32(at, 16, (l.body.x0 as u64) & 0xFFFFFFFF) // negative positions travel as two's complement
+        vk_mem.w32(at, 20, (l.body.y0 as u64) & 0xFFFFFFFF)
+        vk_mem.w32(at, 24, (l.body.x1 as u64) & 0xFFFFFFFF)
+        vk_mem.w32(at, 28, (l.body.y1 as u64) & 0xFFFFFFFF)
+        vk_mem.w32(at, 32, pitch / 4)
+        vk_mem.w32(at, 36, l.pitch / 4)
+        vk_mem.w32(at, 40, l.radius)
+        vk_mem.w32(at, 44, value)
+        vk_mem.w32(at, 48, mode)
+        vk_mem.cx(x, vk_mem.X_CMD_PUSH, cmd, layout, 0x20, 0, pipeline.PUSH_BYTES, at, 0, 0, 0, 0)
+    }
+}
+
+fn dispatch(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, set: usize, area: rect.Rect, l: scene.Layer,
+    mode: u64, value: u64, pitch: u64) {
+    if rect.empty(area) {
+        return
+    }
+    unsafe {
+        (*x).top = 0
+        let sets: u64 = vk_mem.xsa(x, 8)
+        vk_mem.w64(sets, 0, (*p).sets[set])
+        vk_mem.cx(x, vk_mem.X_CMD_BIND_DS, cmd, 1, (*p).layout, 0, 1, sets, 0, 0, 0, 0)
+    }
+    unsafe {
+        push(x, cmd, (*p).layout, area, l, mode, value, pitch)
+    }
+    let across: u64 = ((area.x1 - area.x0 + GROUP - 1) / GROUP) as u64
+    let down: u64 = ((area.y1 - area.y0 + GROUP - 1) / GROUP) as u64
+    vk_mem.cx(x, vk_mem.X_CMD_DISPATCH, cmd, across, down, 1, 0, 0, 0, 0, 0, 0)
+    barrier(x, cmd, SHADER_ACCESS, COMPUTE_STAGE, SHADER_ACCESS)
+}
+
+fn record_layers(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, s: *mut scene.Scene, pitch: u64) {
+    unsafe {
+        let damage: rect.Rect = (*s).damage
+        dispatch(x, p, cmd, pipeline.BACKDROP_SET, damage, (*s).layers[0], MODE_FILL, BACKDROP, pitch)
+        var i: usize = 0
+        while i < (*s).count {
+            let l: scene.Layer = (*s).layers[i]
+            if l.shadow {
+                dispatch(x, p, cmd, l.slot, rect.clip(l.outer, damage), l, MODE_SHADOW, l.opacity, pitch)
+            }
+            var mode: u64 = MODE_OPAQUE
+            if l.alpha {
+                mode = MODE_ALPHA
+            }
+            dispatch(x, p, cmd, l.slot, rect.clip(l.body, damage), l, mode, l.opacity, pitch)
+            i = i + 1
+        }
+    }
+}
+
+// Whole rows: a region per row was measured far slower than one full-width band (docs/GPU-PLAN.md 17.1).
+fn record_copy(x: *mut vk_mem.X, cmd: u64, t: Target, damage: rect.Rect) {
+    barrier(x, cmd, SHADER_ACCESS, TRANSFER_STAGE, TRANSFER_READ)
+    (*x).top = 0
+    let region: u64 = vk_mem.xsa(x, 24)
+    let offset: u64 = (damage.y0 as u64) * t.pitch
+    vk_mem.w64(region, 0, offset)
+    vk_mem.w64(region, 8, offset)
+    vk_mem.w64(region, 16, ((damage.y1 - damage.y0) as u64) * t.pitch)
+    vk_mem.cx(x, vk_mem.X_CMD_COPY_BUF, cmd, t.frame, t.scanout, 1, region, 0, 0, 0, 0, 0)
+}
+
+fn record(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, t: Target, s: *mut scene.Scene) -> bool {
+    unsafe {
+        (*x).top = 0
+        let begin: u64 = vk_mem.xsa(x, 32)
+        vk_mem.w32(begin, 0, 42) // COMMAND_BUFFER_BEGIN_INFO
+        vk_mem.w32(begin, 16, 1) // ONE_TIME_SUBMIT
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_BEGIN_CMD, cmd, begin, 0, 0, 0, 0, 0, 0, 0, 0)) {
+            return false
+        }
+        vk_mem.cx(x, vk_mem.X_CMD_BIND_PIPE, cmd, 1, (*p).pipe, 0, 0, 0, 0, 0, 0, 0)
+        record_layers(x, p, cmd, s, t.pitch)
+        if t.scanout != 0 {
+            record_copy(x, cmd, t, (*s).damage)
+        }
+        return vk_mem.good(vk_mem.cx(x, vk_mem.X_END_CMD, cmd, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    }
+}
+
+fn submit_and_wait(x: *mut vk_mem.X, v: *mut vk.Vk) -> bool {
+    unsafe {
+        (*x).top = 0
+        let fences: u64 = vk_mem.xsa(x, 8)
+        vk_mem.w64(fences, 0, (*v).fence)
+        vk_mem.cx(x, vk_mem.X_RESET_FENCES, (*x).dev, 1, fences, 0, 0, 0, 0, 0, 0, 0)
+        let list: u64 = vk_mem.xsa(x, 8)
+        vk_mem.w64(list, 0, (*v).cmd)
+        let info: u64 = vk_mem.xsa(x, 72)
+        vk_mem.w32(info, 0, 4) // SUBMIT_INFO
+        vk_mem.w32(info, 40, 1)
+        vk_mem.w64(info, 48, list)
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_SUBMIT, (*x).queue, 1, info, (*v).fence, 0, 0, 0, 0, 0, 0)) {
+            return false
+        }
+        // VK_TIMEOUT is a positive result, so only exactly 0 means the frame is done
+        return (vk_mem.cx(x, vk_mem.X_WAIT_FENCES, (*x).dev, 1, fences, 1, HANG_TIMEOUT_NS, 0, 0, 0, 0, 0) & 0xFFFFFFFF) == 0
+    }
+}
+
+fn frame(x: *mut vk_mem.X, v: *mut vk.Vk, p: *mut pipeline.Pipeline, t: Target, s: *mut scene.Scene) -> bool {
+    unsafe {
+        if rect.empty((*s).damage) {
+            return true
+        }
+        if !record(x, p, (*v).cmd, t, s) {
+            return false
+        }
+        return submit_and_wait(x, v)
+    }
+}

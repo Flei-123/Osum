@@ -26,6 +26,8 @@ import gfx.ttf
 import gfx.drm.kmspause
 import ui.wm.wmanim
 import ui.wm.wmbase
+import ui.wm.wmbuffer
+import ui.wm.wmcontentdmg
 import ui.wm.wmblur
 import ui.wm.wmblurplan
 import ui.wm.wmcaption
@@ -41,6 +43,7 @@ import ui.wm.wmpanes
 import libc.cpuid
 import libc.numeric
 import ui.wm.wmmag
+import ui.wm.wmown
 import ui.wmplug
 import ui.wm.wmpresent
 import ui.wm.wmresize
@@ -101,13 +104,6 @@ fn rgn_take(state: u64, out: u64, bx0: u64, by0: u64, bx1: u64, by1: u64) -> u64
     return n
 }
 
-fn win_shm(state: u64, i: u64) -> u64 {
-    if !wmbase.valid(state, i) {
-        return 0
-    }
-    return wmlayout.wg(state, i, wmlayout.W_SHM)
-}
-
 const TAB_MAGIC: u64 = 0x42415457
 
 const TAB_ROW: u64 = 12
@@ -116,6 +112,23 @@ const TAB_HEAD: u64 = 16
 
 fn tab_plain(state: u64, i: u64) -> bool {
     return wmcull.plain_window(state, i)
+}
+
+// Damage words of the window table, one per window SLOT (row word 0, high half): rows move, slots do not.
+const TAB_DMG: u64 = TAB_HEAD + 32 * TAB_ROW
+const TAB_F_PIXEL_ALPHA: u64 = 0x1000000000000
+
+fn tab_publish_damage(state: u64) {
+    let f: u64 = wmlayout.gs(state, wmlayout.S_TABF)
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        var word: u64 = 0
+        if wmlayout.wg(state, i, wmlayout.W_USED) != 0 {
+            word = wmcontentdmg.packed_take(i, wmlayout.wg(state, i, wmlayout.W_W), wmlayout.wg(state, i, wmlayout.W_H))
+        }
+        wmanim.tw(f, TAB_DMG + i, word)
+        i = i + 1
+    }
 }
 
 const CHR_MAGIC: u64 = 0x52484357
@@ -167,7 +180,11 @@ fn tab_publish(state: u64) {
             if wmbase.deko(state, i) && !win_hidden(state, i) {
                 shad = 1
             }
-            wmanim.tw(f, r + 11, (wmlayout.wg(state, i, wmlayout.W_OPAC) & 0xFFFFFFFF) | (plain << 32) | (shad << 33) | wmblurpub.row_bits(state, i))
+            var alpha: u64 = 0
+            if wmbase.pixel_alpha(state, i) {
+                alpha = TAB_F_PIXEL_ALPHA
+            }
+            wmanim.tw(f, r + 11, (wmlayout.wg(state, i, wmlayout.W_OPAC) & 0xFFFFFFFF) | (plain << 32) | (shad << 33) | wmblurpub.row_bits(state, i) | alpha)
 
             let cf: u64 = wmlayout.gs(state, wmlayout.S_CHRF)
             if cf != 0 {
@@ -405,7 +422,10 @@ fn cp_flush_locked(state: u64, by_comp: bool) -> u64 {
     if wmlayout.gs(state, wmlayout.S_PL_ON) != 0 {
         pl_t0 = time.tsc()
     }
-    if x1 > x0 && y1 > y0 {
+    if wmown.active() {
+        // the compositor showed it itself; the kernel's back buffer is stale and must not reach the screen
+        area = (x1 - x0) * (y1 - y0)
+    } else if x1 > x0 && y1 > y0 {
         if wmlayout.gs(state, wmlayout.S_VSYNC) != 0 {
 
             if fb.flip_on(state) {
@@ -453,6 +473,10 @@ fn cp_detach_locked(state: u64, why: u64) {
     serial.nl()
 
     let _px: u64 = cp_flush_locked(state, false)
+    if wmown.active() {
+        wmown.set(false)
+        wmbase.damage_all(state)
+    }
     wmlayout.ss(state, wmlayout.S_CP_TASK, 0)
     wmlayout.ss(state, wmlayout.S_CP_PID, 0)
     wmlayout.ss(state, wmlayout.S_CP_NDET, wmlayout.gs(state, wmlayout.S_CP_NDET) + 1)
@@ -470,6 +494,10 @@ fn cp_watch(state: u64) {
         cp_detach_locked(state, 1)
         return
     }
+    if wmown.active() && !wmown.allowed(state) {
+        cp_detach_locked(state, 4)
+        return
+    }
     if fb.nowatch_an(state) {
         return
     }
@@ -480,7 +508,12 @@ fn cp_watch(state: u64) {
     let t0: u64 = wmlayout.gs(state, wmlayout.S_CP_T0)
     let now: u64 = time.tsc()
     if kh >= 1000 && t0 != 0 && now > t0 && tscdelta.between(t0, now) / kh >= CP_LIMIT_MS {
-        let _px: u64 = cp_flush_locked(state, false)
+        if wmown.active() {
+            // nothing to flush for it: give it another period before the next miss is counted
+            wmlayout.ss(state, wmlayout.S_CP_T0, now)
+        } else {
+            let _px: u64 = cp_flush_locked(state, false)
+        }
         wmlayout.ss(state, wmlayout.S_CP_NMISS, wmlayout.gs(state, wmlayout.S_CP_NMISS) + 1)
         wmlayout.ss(state, wmlayout.S_CP_MISS, wmlayout.gs(state, wmlayout.S_CP_MISS) + 1)
         if wmlayout.gs(state, wmlayout.S_CP_MISS) >= CP_MAXMISS {
@@ -519,7 +552,7 @@ fn pl_hash(state: u64) -> u64 {
     var h: u64 = 0xCBF29CE484222325
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
-        if win_shm(state, i) != 0 && !win_hidden(state, i) {
+        if wmbuffer.client_shared(state, i) && !win_hidden(state, i) {
             let b: u64 = wmlayout.wg(state, i, wmlayout.W_BUF)
             let n: u64 = wmlayout.wg(state, i, wmlayout.W_BUFBYTES) / 8
             if b != 0 {
@@ -1202,6 +1235,13 @@ fn compose_one(state: u64) -> u64 {
     wmlayout.ss(state, wmlayout.S_FRAME, wmlayout.gs(state, wmlayout.S_FRAME) + 1)
 
     wmplug.sweep(state)
+
+    if wmown.active() {
+        var taken: [u64; 64] = [0 as u64; 64]
+        let _n: u64 = rgn_take(state, (&taken[0]) as u64, x0, y0, x1, y1)
+        cp_hand(state, x0, y0, x1, y1)
+        return (x1 - x0) * (y1 - y0)
+    }
 
     let t_start: u64 = time.tsc()
 

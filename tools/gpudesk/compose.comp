@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One pass of the desktop compositor over one rectangle: backdrop, window picture or window shadow. Buffers, not images:
+// an imported dma-buf of a window is linear memory with a pitch. Push constants: render.fi `push`.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer Picture { uint source[]; };
+layout(std430, binding = 1) buffer Frame { uint target[]; };
+
+layout(push_constant) uniform Pass {
+    ivec4 clip;  // x0 y0 x1 y1 on the screen
+    ivec4 body;  // x0 y0 x1 y1 of the window picture on the screen
+    uint targetPitch; // pixels
+    uint sourcePitch; // pixels
+    uint radius;
+    uint opacity;     // 0..255; the backdrop colour in FILL mode
+    uint mode;
+} p;
+
+const uint FILL = 0u;
+const uint OPAQUE_PICTURE = 1u;
+const uint ALPHA_PICTURE = 2u;
+const uint SHADOW = 3u;
+const float SHADOW_SPREAD = 16.0; // scene.fi SHADOW_SPREAD
+const float SHADOW_STRENGTH = 0.35;
+
+// Signed distance of a pixel centre from the rounded rectangle of the window, negative inside.
+float distanceToBody(ivec2 at) {
+    vec2 half_size = vec2(p.body.zw - p.body.xy) * 0.5;
+    vec2 from_centre = abs(vec2(at) + 0.5 - (vec2(p.body.xy) + half_size));
+    vec2 q = from_centre - half_size + float(p.radius);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - float(p.radius);
+}
+
+void main() {
+    ivec2 at = p.clip.xy + ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= p.clip.z || at.y >= p.clip.w)
+        return;
+    uint index = uint(at.y) * p.targetPitch + uint(at.x);
+    if (p.mode == FILL) {
+        target[index] = p.opacity;
+        return;
+    }
+    vec4 colour;
+    if (p.mode == SHADOW) {
+        float d = distanceToBody(at);
+        float fade = clamp(1.0 - d / SHADOW_SPREAD, 0.0, 1.0);
+        // only outside the window: a translucent window must not sit on its own shadow
+        float a = SHADOW_STRENGTH * fade * fade * clamp(d + 0.5, 0.0, 1.0) * float(p.opacity) / 255.0;
+        colour = vec4(0.0, 0.0, 0.0, a);
+    } else {
+        ivec2 inside = at - p.body.xy;
+        colour = unpackUnorm4x8(source[uint(inside.y) * p.sourcePitch + uint(inside.x)]);
+        if (p.mode == OPAQUE_PICTURE)
+            colour.a = 1.0;
+        float coverage = p.radius == 0u ? 1.0 : clamp(0.5 - distanceToBody(at), 0.0, 1.0);
+        colour *= coverage * float(p.opacity) / 255.0; // premultiplied: colour and alpha scale together
+    }
+    vec4 below = unpackUnorm4x8(target[index]);
+    vec4 result = colour + below * (1.0 - colour.a);
+    result.a = 1.0;
+    target[index] = packUnorm4x8(result);
+}
