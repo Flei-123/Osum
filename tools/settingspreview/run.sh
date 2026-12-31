@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/settingspreview/run.sh -- pictures of the REAL Settings app (kernel/user/settings.fi) without booting QEMU.
 #
-#   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.5|2]
+#   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.25|1.5|2] [radius=N]
 #                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [scheme=<name>] [out=<dir>] [settle=<ms>]
 #                                                      [pointer="<x>,<y>,<buttons> ..."]
 #
@@ -14,10 +14,10 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 HERE=tools/settingspreview
 
-pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" scheme="" out="" settle=400 pointer=""
+pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" radius="" scheme="" out="" settle=400 pointer=""
 for a in "$@"; do
     case "$a" in
-        mode=*|res=*|scale=*|lang=*|text=*|fake=*|scheme=*|out=*|settle=*|pointer=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
+        mode=*|res=*|scale=*|lang=*|text=*|fake=*|radius=*|scheme=*|out=*|settle=*|pointer=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
         all) pages=($(awk '/^page /{print $2}' kernel/user/settings.d/settings.pagemap | sort -n | uniq)) ;;
         ''|*[!0-9]*) echo "settingspreview: unknown argument '$a'" >&2; exit 2 ;;
         *) pages+=("$a") ;;
@@ -28,7 +28,7 @@ done
 [ "$fake" = all ] && fake=wifi,net,touchpad,touchscreen,mouse,sleep,battery,lid,profile,backlight,gfx,multihead,audio,mic,usbnet,bt
 case "$mode" in light|dark) ;; *) echo "settingspreview: mode must be light|dark" >&2; exit 2 ;; esac
 [[ $res =~ ^[0-9]+x[0-9]+$ ]] || { echo "settingspreview: res must look like 1280x800" >&2; exit 2; }
-case "$scale" in 1) pct=100 ;; 1.5) pct=150 ;; 2) pct=200 ;; *) echo "settingspreview: scale must be 1|1.5|2" >&2; exit 2 ;; esac
+case "$scale" in 1) pct=100 ;; 1.25) pct=125 ;; 1.5) pct=150 ;; 2) pct=200 ;; *) echo "settingspreview: scale must be 1|1.25|1.5|2" >&2; exit 2 ;; esac
 [ -n "$out" ] || out="$ROOT/settingspreview-out"
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -50,7 +50,7 @@ trap 'rm -rf "$W"' EXIT
 ) 9> "$CACHE/lock" || exit 1
 
 # 2. the file tree the app sees; every page gets its own copy (the app writes state files)
-bash "$HERE/fixture.sh" "$W/base" mode="$mode" lang="$lang" text="$text" fake="$fake" ${scheme:+scheme="$scheme"} || exit 1
+bash "$HERE/fixture.sh" "$W/base" mode="$mode" lang="$lang" text="$text" fake="$fake" ${scheme:+scheme="$scheme"} ${radius:+radius="$radius"} || exit 1
 mkdir -p "$W/out"
 
 # Screen size the guest reports; the window is the app's own 1000x700 unless the screen is smaller.

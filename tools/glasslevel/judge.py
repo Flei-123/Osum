@@ -11,7 +11,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from check import read_ppm  # noqa: E402
 
 # The Settings window covers x 20..1200 of 1280x800: a strip of the side list below its last entry, no text in it.
-WINDOW = (40, 560, 150, 120)
+WINDOW = (40, 640, 150, 60)
+# Without glass that strip is --solid of dark.fss (#1a2740 to #0f1727) under the side list's wash: these are its bounds
+# per channel, with room for the dithering of the gradient. Anything shining through leaves them.
+SOLID_SIDE = ((9, 30), (17, 40), (30, 66))
 MIN_CHANGE = 4.0
 SAME = 1.0
 STRONGER = 1.25
@@ -26,6 +29,13 @@ def difference(first, second, rect):
         row = (y * width + x0) * 3
         total += sum(abs(p - q) for p, q in zip(a[row:row + w * 3], b[row:row + w * 3]))
     return total / (w * h * 3)
+
+
+def outside(picture, rect, bounds):
+    width, _, px = picture
+    x0, y0, w, h = rect
+    spots = ((y * width + x) * 3 for y in range(y0, y0 + h) for x in range(x0, x0 + w))
+    return sum(not all(low <= px[at + c] <= high for c, (low, high) in enumerate(bounds)) for at in spots)
 
 
 def strip_mean(picture, x0, x1, y0, y1):
@@ -46,6 +56,8 @@ def main():
         bad += not good
         print(("OK   " if good else "FAIL ") + text)
 
+    through = outside(shots["off"], WINDOW, SOLID_SIDE)
+    check(through == 0, "window: off is opaque (%d pixels let the backdrop through)" % through)
     for name, rect in (("window", WINDOW), ("bar", bar)):
         subtle = difference(shots["subtle"], shots["off"], rect)
         strong = difference(shots["strong"], shots["off"], rect)
