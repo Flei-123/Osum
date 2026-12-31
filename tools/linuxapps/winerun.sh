@@ -29,4 +29,8 @@ start_explorer() {
 }
 
 explorer_alive || start_explorer
+# msiexec reads a leading slash as a switch, so it needs the Windows spelling of the path.
+case ${1:-} in
+    *.[mM][sS][iI]) set -- msiexec /i "$(WINEDEBUG=-all /usr/bin/winepath -w "$1")" ;;
+esac
 WINEDEBUG=$app_debug exec /usr/bin/wine64 "$@"
