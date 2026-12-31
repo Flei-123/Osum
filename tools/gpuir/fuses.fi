@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpuir/fuses.fi -- which products and sums optimize.fuse_sums() turns into one FMAD, and that the FMAD computes the same.
+
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.opt.optimize
+
+static mut FAILED: bool = false
+
+fn check(name: str, ok: bool) {
+    if ok { io.fmt_print(f"OK    {name}\n") }
+    else {
+        FAILED = true
+        io.fmt_print(f"FAIL  {name}\n")
+    }
+}
+
+fn count(p: *mut prog.Prog, code: u32) -> u32 {
+    var found: u32 = 0
+    var i: u32 = 0
+    while i < (*p).n {
+        if prog.ins_op(p, i) == code { found = found + 1 }
+        i = i + 1
+    }
+    return found
+}
+
+fn input(p: *mut prog.Prog, slot: u32) -> u32 { return prog.ldin(p, op.T_F, slot) }
+fn product(p: *mut prog.Prog) -> u32 { return prog.bin(p, op.OP_FMUL, input(p, 0), input(p, 1)) }
+
+fn fused(p: *mut prog.Prog) -> bool {
+    optimize.fuse_sums(p)
+    let done: bool = count(p, op.OP_FMAD) == 1 && count(p, op.OP_FMUL) == 0 && count(p, op.OP_FADD) == 0
+    prog.prog_free(p)
+    return done
+}
+
+fn untouched(p: *mut prog.Prog) -> bool {
+    optimize.fuse_sums(p)
+    let same: bool = count(p, op.OP_FMAD) == 0
+    prog.prog_free(p)
+    return same
+}
+
+// operands of the only FMAD are the inputs 0, 1 and 2 in this order
+fn in_order(p: *mut prog.Prog) -> bool {
+    optimize.fuse_sums(p)
+    var i: u32 = 0
+    while i < (*p).n && prog.ins_op(p, i) != op.OP_FMAD { i = i + 1 }
+    var right: bool = i < (*p).n
+    var k: u32 = 0
+    while right && k < 3 {
+        right = prog.ins_imm(p, prog.ins_arg(p, i, k)) == k
+        k = k + 1
+    }
+    prog.prog_free(p)
+    return right
+}
+
+fn sum(product_first: bool) -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let m: u32 = product(&p)
+    if product_first { prog.stout(&p, 0, prog.bin(&p, op.OP_FADD, m, input(&p, 2))) }
+    else { prog.stout(&p, 0, prog.bin(&p, op.OP_FADD, input(&p, 2), m)) }
+    return p
+}
+
+fn exact() -> prog.Prog {
+    var p: prog.Prog = sum(true)
+    p.exact = true
+    return p
+}
+
+fn read_twice() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let m: u32 = product(&p)
+    prog.stout(&p, 0, prog.bin(&p, op.OP_FADD, m, input(&p, 2)))
+    prog.stout(&p, 1, m)
+    return p
+}
+
+fn with_constants(factor: bool) -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    var b: u32 = input(&p, 1)
+    if factor { b = prog.fconst(&p, 3.0f) }
+    prog.stout(&p, 0, prog.bin(&p, op.OP_FADD, prog.bin(&p, op.OP_FMUL, input(&p, 0), b), prog.fconst(&p, 5.0f)))
+    return p
+}
+
+fn main(start: u64) -> i32 {
+    var p: prog.Prog = sum(true)
+    check("a product with one reader and a sum are one instruction", fused(&p))
+    p = sum(true)
+    check("factors and addend keep their places", in_order(&p))
+    p = sum(false)
+    check("the same with the product as second operand", in_order(&p))
+    p = with_constants(false)
+    check("one constant does not matter", fused(&p))
+    p = with_constants(true)
+    check("two constants would need more registers than they save", untouched(&p))
+    p = read_twice()
+    check("a product somebody else reads stays", untouched(&p))
+    p = exact()
+    check("an exact program stays as it is", untouched(&p))
+    return FAILED as i32
+}

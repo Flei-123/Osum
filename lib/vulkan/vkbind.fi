@@ -15,7 +15,7 @@ import vulkan.vktexel
 import spirv.ir.mem
 
 export {
-    Bindings, bindings_new, bindings_free, bind_set, push, push_descriptor, refresh, describe_units, view_at, texels_at, sampler_of_slot, sampler_at, frozen, SLOTS, is_private,
+    Bindings, Memory, memory_of, bindings_new, bindings_free, bind_set, push, push_descriptor, push_uniforms, own_places, refresh, describe_units, view_at, texels_at, sampler_of_slot, sampler_at, frozen, SLOTS, is_private,
     SETS, PUSH_BYTES,
 }
 
@@ -24,6 +24,9 @@ const SETS: usize = 7
 const PER_SET: usize = 32
 const SLOT_PUSH: u32 = 255
 const PUSH_BYTES: u64 = 128
+
+// What is too large to be cleared for every command buffer. The table is cleared, the records are not: no program reads one that nobody wrote.
+struct Memory { table: u64, units: u64 }
 
 struct Bindings {
     table: u64, // u64 pairs (address, bytes)
@@ -35,7 +38,7 @@ struct Bindings {
     dynamic: [u64; 7], // which of them the bound set has, one bit each; the others are 0
     filled: [usize; 7], // places of the table that a set may have written
     pushed: [u64; 16],
-    units: [u32; 8192], // records of texture.unit: of the pixel shader, then of the vertex shader
+    units: u64, // records of texture.unit: of the pixel shader, then of the vertex shader
     pictures: [u32; 896], // see mem.SLOT_PICTURES
     numbers: [u32; 224], // see mem.SLOT_NUMBERS
     stale: u32, // sets whose part of the table is old, one bit each
@@ -44,20 +47,29 @@ struct Bindings {
 
 fn table_bytes() -> usize { return (SLOTS as usize) * 16 }
 
-// The table points into b, which must stay where it is.
-fn bindings_new(b: *mut Bindings) -> bool {
-    rt.mem_set(b as u64, 0 as u8, size_of[Bindings]())
-    (*b).table = rt.heap_alloc(table_bytes())
-    if (*b).table == 0 { return false }
+fn units_bytes() -> usize { return 2 * state.MAX_UNITS * unit.UNIT_BYTES as usize }
+
+fn memory_of(b: *mut Bindings) -> Memory { return Memory { table: (*b).table, units: (*b).units } }
+
+// b: all zero; the table points into it, so it must stay where it is. m: of bindings that are no longer used, or zero
+fn bindings_new(b: *mut Bindings, m: Memory) -> bool {
+    (*b).table = m.table
+    (*b).units = m.units
+    if (*b).table == 0 { (*b).table = rt.heap_alloc(table_bytes()) }
+    if (*b).units == 0 { (*b).units = rt.heap_alloc(units_bytes()) }
+    if (*b).table == 0 || (*b).units == 0 { return false }
     rt.mem_set((*b).table, 0 as u8, table_bytes())
     put_buffer(b, SLOT_PUSH, (&(*b).pushed[0]) as u64, PUSH_BYTES)
     put_buffer(b, mem.SLOT_NUMBERS, (&(*b).numbers[0]) as u64, (SETS * PER_SET) as u64 * 4)
     put_buffer(b, mem.SLOT_PICTURES, (&(*b).pictures[0]) as u64, (SETS * PER_SET) as u64 * mem.PICTURE_WORDS as u64 * 4)
-    put_buffer(b, unit.UNIT_BUFFER, (&(*b).units[0]) as u64, 2 * state.MAX_UNITS as u64 * unit.UNIT_BYTES as u64)
+    put_buffer(b, unit.UNIT_BUFFER, (*b).units, units_bytes() as u64)
     return true
 }
 
-fn bindings_free(b: *mut Bindings) { if (*b).table != 0 { rt.heap_free((*b).table, table_bytes()) } }
+fn bindings_free(b: *mut Bindings) {
+    if (*b).table != 0 { rt.heap_free((*b).table, table_bytes()) }
+    if (*b).units != 0 { rt.heap_free((*b).units, units_bytes()) }
+}
 
 fn put_buffer(b: *mut Bindings, slot: u32, address: u64, bytes: u64) {
     rt.st64((*b).table, (slot as usize) * 2, address)
@@ -86,9 +98,32 @@ fn push_descriptor(b: *mut Bindings, rec: u64) {
         take_offsets(b, number, 0, 0)
     }
     rt.mem_copy(own + (slot * vkslots.SLOT_BYTES) as u64, rec + 32, count * vkslots.SLOT_BYTES)
-    var slots: usize = (*b).slots[number]
-    if slot + count > slots { slots = slot + count }
-    show(b, number, own, slots)
+    if slot + count > (*b).slots[number] { (*b).slots[number] = slot + count }
+    if (*b).block[number] != own {
+        show(b, number, own, (*b).slots[number])
+        return
+    }
+    refresh_slots(b, number, slot, slot + count)
+    (*b).version = (*b).version + 1
+}
+
+// The same for the draws of a run: true when the record only replaces uniform buffers in places that `fixed` does not name (one bit each), so
+// that nothing but the pushed constants changes. Otherwise nothing has happened.
+fn push_uniforms(b: *mut Bindings, rec: u64, fixed: u32) -> bool {
+    let number: usize = rt.ld64(rec, 1) as usize // a compute bind point makes it too large
+    let slot: usize = rt.ld64(rec, 2) as usize
+    let end: usize = slot + rt.ld64(rec, 3) as usize
+    let own: u64 = (&(*b).own[0]) as u64
+    if number != (*b).own_set || (*b).block[number] != own || end > (*b).slots[number] { return false }
+    var place: usize = slot
+    var from: u64 = rec + 32
+    while place < end {
+        if rt.ld64(from, 0) != vkdesc.T_UNIFORM || (fixed >> (place as u32)) & 1 != 0 { return false }
+        from = from + (vkslots.SLOT_BYTES as u64)
+        place = place + 1
+    }
+    push_descriptor(b, rec)
+    return true
 }
 
 // record: set number (upper half: bind point), set, mask of the bindings with a dynamic offset, the offsets in binding order, 32 bits each
@@ -128,11 +163,20 @@ fn push(b: *mut Bindings, rec: u64) {
 // tables of this driver, not memory of the application: a GPU needs a copy for every draw
 fn is_private(slot: u32) -> bool { return slot == SLOT_PUSH || slot == mem.SLOT_NUMBERS || slot == mem.SLOT_PICTURES }
 
+// slot: of a shader. Its bit when it lies in the set whose descriptors are pushed
+fn own_places(b: *mut Bindings, slot: u32) -> u32 {
+    if (slot as usize) / PER_SET != (*b).own_set { return 0 }
+    return (1 as u32) << (slot % PER_SET as u32)
+}
+
 // d: descriptor of a buffer, see vkslots
 fn put_memory(b: *mut Bindings, slot: usize, d: u64) {
     let offset: u64 = (*b).offset[slot]
     let rest: u64 = rt.ld64(d, 3)
-    if offset >= rest { return }
+    if offset >= rest {
+        put_buffer(b, slot as u32, 0, 0)
+        return
+    }
     var bytes: u64 = rt.ld64(d, 2)
     if bytes > rest - offset { bytes = rest - offset }
     put_buffer(b, slot as u32, rt.ld64(d, 1) + offset, bytes)
@@ -158,31 +202,39 @@ fn put_picture(b: *mut Bindings, slot: usize, handle: u64) {
     put_words(b, slot, &words)
 }
 
-fn refresh_set(b: *mut Bindings, number: usize) {
-    let first: u64 = (*b).block[number]
-    var n: usize = 0
-    if first != 0 { n = (*b).slots[number] }
-    rt.mem_set((*b).table + (number * PER_SET * 16) as u64, 0 as u8, (*b).filled[number] * 16)
-    (*b).filled[number] = n
-    var binding: usize = 0
-    while binding < n {
-        let slot: usize = number * PER_SET + binding
-        let d: u64 = first + (binding * vkslots.SLOT_BYTES) as u64
-        let t: u64 = rt.ld64(d, 0)
-        if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot, d) }
-        if t == vkdesc.T_STORAGE { (*b).numbers[slot] = rt.ld64((*b).table, slot * 2 + 1) as u32 }
-        if t == vkdesc.T_TEXELS {
-            var words: [u32; 4] = [vktexel.count(rt.ld64(d, 1)), 1, 1, 1]
-            put_words(b, slot, &words)
-        }
-        if holds_view(t) { put_picture(b, slot, rt.ld64(d, 1)) }
-        binding = binding + 1
+// one place of the table from its descriptor; what is no buffer has no address there
+fn refresh_slot(b: *mut Bindings, slot: usize, d: u64) {
+    let t: u64 = rt.ld64(d, 0)
+    if t == vkdesc.T_UNIFORM || t == vkdesc.T_STORAGE { put_memory(b, slot, d) } else { put_buffer(b, slot as u32, 0, 0) }
+    if t == vkdesc.T_STORAGE { (*b).numbers[slot] = rt.ld64((*b).table, slot * 2 + 1) as u32 }
+    if t == vkdesc.T_TEXELS {
+        var words: [u32; 4] = [vktexel.count(rt.ld64(d, 1)), 1, 1, 1]
+        put_words(b, slot, &words)
     }
+    if holds_view(t) { put_picture(b, slot, rt.ld64(d, 1)) }
+}
+
+fn refresh_slots(b: *mut Bindings, number: usize, from: usize, end: usize) {
+    var place: usize = from
+    while place < end {
+        refresh_slot(b, number * PER_SET + place, (*b).block[number] + (place * vkslots.SLOT_BYTES) as u64)
+        place = place + 1
+    }
+    if end > (*b).filled[number] { (*b).filled[number] = end }
+}
+
+fn refresh_set(b: *mut Bindings, number: usize) {
+    var n: usize = 0
+    if (*b).block[number] != 0 { n = (*b).slots[number] }
+    if (*b).filled[number] > n { rt.mem_set((*b).table + ((number * PER_SET + n) * 16) as u64, 0 as u8, ((*b).filled[number] - n) * 16) }
+    (*b).filled[number] = 0
+    refresh_slots(b, number, 0, n)
 }
 
 fn refresh(b: *mut Bindings) {
+    if (*b).stale == 0 { return }
     var number: usize = 0
-    while (*b).stale != 0 && number < SETS {
+    while number < SETS {
         if ((*b).stale >> (number as u32)) & 1 != 0 { refresh_set(b, number) }
         number = number + 1
     }
@@ -213,7 +265,7 @@ fn sampler_of_slot(b: *mut Bindings, slot: u32) -> u64 {
 fn sampler_at(b: *mut Bindings, slot: u32) -> vksampler.Sampler { return vksampler.sampler_of(sampler_of_slot(b, slot)) }
 
 fn put_unit(b: *mut Bindings, u: *mut lower.Units, k: usize, r: *mut unit.Record, t: vkunit.Texels) {
-    unit.store((&(*b).units[0]) as u64 + ((*u).first as u64 + k as u64) * (unit.UNIT_BYTES as u64), r)
+    unit.store((*b).units + ((*u).first as u64 + k as u64) * (unit.UNIT_BYTES as u64), r)
     put_buffer(b, (*u).image[k], t.at, t.bytes)
 }
 
@@ -261,7 +313,7 @@ fn copied(memory: *mut arena.Arena, from: u64, bytes: usize) -> u64 {
 fn copied_units(b: *mut Bindings, memory: *mut arena.Arena, pixel: usize, vertex: usize) -> u64 {
     let each: usize = unit.UNIT_BYTES as usize
     let second: u64 = (state.MAX_UNITS * each) as u64
-    let from: u64 = (&(*b).units[0]) as u64
+    let from: u64 = (*b).units
     var bytes: usize = pixel * each
     if vertex != 0 { bytes = second as usize + vertex * each }
     let at: u64 = arena.take(memory, bytes + 1)

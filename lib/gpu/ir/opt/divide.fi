@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/divide.fi -- division by a constant as multiplication. No processor divides whole numbers quickly, and shaders do it for
+// every vertex or pixel to find a row and a column.
+//
+// n / d = n * m >> (32 + s) with m a little above 2^(32 + s) / d. The error of m must stay below 2^s / 2^(bits of n - 32)
+// (Granlund and Montgomery, "Division by invariant integers using multiplication").
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { by_constant }
+
+const TOP: u32 = 0x80000000
+
+fn number(p: *mut prog.Prog, x: u32) -> u32 { return prog.iconst(p, x) }
+fn right(p: *mut prog.Prog, code: u32, x: u32, n: u32) -> u32 {
+    if n == 0 { return x }
+    return prog.bin(p, code, x, number(p, n))
+}
+
+fn is_power(d: u32) -> bool { return (d & (d - 1)) == 0 }
+
+fn log2(d: u32) -> u32 {
+    var n: u32 = 0
+    while (d >> n) > 1 { n = n + 1 }
+    return n
+}
+
+// n, d: unsigned, d not zero
+fn unsigned(p: *mut prog.Prog, n: u32, d: u32) -> u32 {
+    let s: u32 = log2(d)
+    if is_power(d) { return right(p, op.OP_SHR, n, s) }
+    if d > TOP { return prog.un(p, op.OP_B2I, prog.bin(p, op.OP_ULE, number(p, d), n)) }
+    let whole: u64 = (1 as u64) << (32 + s) as u64
+    let m: u64 = whole / (d as u64) + 1
+    if m * (d as u64) - whole < (1 as u64) << (s as u64) { return right(p, op.OP_SHR, prog.bin(p, op.OP_UMULH, n, number(p, m as u32)), s) }
+    // One more bit is needed. The factor is then 2^32 + m, and n + high would not fit into a word: it is halved on the way
+    let longer: u64 = (whole * 2) / (d as u64) + 1
+    let high: u32 = prog.bin(p, op.OP_UMULH, n, number(p, (longer & 0xFFFFFFFF) as u32))
+    let half: u32 = right(p, op.OP_SHR, prog.bin(p, op.OP_ISUB, n, high), 1)
+    return right(p, op.OP_SHR, prog.bin(p, op.OP_IADD, half, high), s)
+}
+
+// n / 2^k towards zero: negative numbers are pushed up before the shift
+fn signed_by_power(p: *mut prog.Prog, n: u32, k: u32) -> u32 {
+    if k == 0 { return n }
+    let push: u32 = right(p, op.OP_SHR, right(p, op.OP_SAR, n, 31), 32 - k)
+    return right(p, op.OP_SAR, prog.bin(p, op.OP_IADD, n, push), k)
+}
+
+// n: signed, d: the magnitude, 3 .. 2^31 - 1 and no power of two
+fn signed_by_magnitude(p: *mut prog.Prog, n: u32, d: u32) -> u32 {
+    let s: u32 = log2(d)
+    let m: u32 = (((1 as u64) << (32 + s) as u64) / (d as u64) + 1) as u32
+    let sign: u32 = right(p, op.OP_SAR, n, 31) // all ones for a negative number
+    // read as unsigned, a negative n is 2^32 too large, and the upper half by m
+    let high: u32 = prog.bin(p, op.OP_ISUB, prog.bin(p, op.OP_UMULH, n, number(p, m)), prog.bin(p, op.OP_AND, sign, number(p, m)))
+    return prog.bin(p, op.OP_ISUB, right(p, op.OP_SAR, high, s), sign)
+}
+
+fn signed(p: *mut prog.Prog, n: u32, d: u32) -> u32 {
+    if d == TOP { return prog.un(p, op.OP_B2I, prog.bin(p, op.OP_IEQ, n, number(p, d))) }
+    var size: u32 = d
+    if d > TOP { size = 0 -% d }
+    var q: u32 = 0
+    if is_power(size) { q = signed_by_power(p, n, log2(size)) } else { q = signed_by_magnitude(p, n, size) }
+    if d < TOP { return q }
+    return prog.bin(p, op.OP_ISUB, number(p, 0), q)
+}
+
+// code: SDIV, UDIV, SREM or UREM. d is not zero
+fn by_constant(p: *mut prog.Prog, code: u32, n: u32, d: u32) -> u32 {
+    if code == op.OP_UREM && is_power(d) { return prog.bin(p, op.OP_AND, n, number(p, d - 1)) }
+    if code == op.OP_UDIV { return unsigned(p, n, d) }
+    if code == op.OP_SDIV { return signed(p, n, d) }
+    var q: u32 = 0
+    if code == op.OP_UREM { q = unsigned(p, n, d) } else { q = signed(p, n, d) }
+    return prog.bin(p, op.OP_ISUB, n, prog.bin(p, op.OP_IMUL, q, number(p, d)))
+}

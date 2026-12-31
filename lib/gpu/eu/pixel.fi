@@ -12,9 +12,10 @@ import gpu.eu.inst
 import gpu.eu.enc
 import gpu.eu.gen
 import gpu.eu.slots
+import gpu.eu.aim
 import spirv.ir.interface
 
-export { layout, prolog, input, finish, is_flat, plane_start }
+export { layout, prolog, input, seats, finish, is_flat, plane_start }
 
 const FIRST: u32 = 2
 const PLANES: u32 = 2 // registers per attribute
@@ -182,10 +183,14 @@ fn is_flat(g: *mut gen.Gen, i: u32) -> bool {
 fn varying(g: *mut gen.Gen, i: u32) {
     let start: inst.Reg = plane_start(g, prog.ins_imm((*g).p, i))
     let across: inst.Reg = inst.scalar(start.nr, start.sub - 12, inst.F)
-    let down: inst.Reg = inst.scalar(start.nr, start.sub - 8, inst.F)
     var weights: u32 = (*g).weights
     if mode(g, i) == interface.LINEAR { weights = (*g).weights_linear }
     let d: inst.Reg = gen.dst(g, i, inst.F)
+    if (*g).gen == enc.GEN9 {
+        gen.two(g, inst.PLN, d, across, inst.grf(weights, inst.F))
+        return
+    }
+    let down: inst.Reg = inst.scalar(start.nr, start.sub - 8, inst.F)
     var k: u32 = 0
     while k < (*g).wide {
         let t: inst.Reg = inst.grf(gen.T0 + k, inst.F)
@@ -248,6 +253,17 @@ fn header(g: *mut gen.Gen, target: u32) -> u32 {
     gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE, INDEX, inst.UD), inst.imm(inst.UD, target)))
     if (*(*g).out).discards { gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE + 1, COVERAGE, inst.UW), inst.flag_reg(gen.LIVE))) }
     return HEADER_REGISTERS
+}
+
+// Several targets have several messages, all in the same registers.
+fn seats(g: *mut gen.Gen) {
+    if (*g).targets != 1 { return }
+    var c: u32 = 0
+    while c < 4 {
+        aim.at_result(g, c, gen.MESSAGE + c * (*g).wide)
+        if (*(*g).out).two_colors { aim.at_result(g, slots.SECOND_COLOR + c, gen.MESSAGE + 4 + c) }
+        c = c + 1
+    }
 }
 
 fn write(g: *mut gen.Gen, target: u32, last: bool) {

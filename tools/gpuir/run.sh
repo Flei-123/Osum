@@ -8,12 +8,14 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpuir/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in test accuracy native stores; do
+for t in test accuracy native stores divisors fuses; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -v '^warning' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/test" || rc=1
 "$T/accuracy" || rc=1
 "$T/stores" || rc=1
+"$T/divisors" || rc=1
+"$T/fuses" || rc=1
 "$T/native" "${RANDOM_PROGRAMS:-4000}" || rc=1
 mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     local d="$T/$2"
@@ -25,6 +27,8 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     else echo "OK    mutant $2 is red"; fi
 }
 {
+    mutant fuses exactness opt/optimize.fi 's/if !(\*p).exact \&\& apply/if apply/' &
+    mutant fuses readers opt/fuse.fi 's/ \&\& rt.ld32(readers, a as usize) == ONCE//' &
     mutant test scope verify.fi 's/if !open_scope(s, .*$//' &
     mutant test continue eval.fi 's/(\*m).paused\[d\] = (\*m).paused\[d\] | (\*m).exec/(*m).paused[d] = 0/' &
     mutant test bounds eval.fi 's/(at as u64) + 4 > len/at == 1/' &
@@ -53,6 +57,9 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant native tableorder opt/tables.fi 's/if state \& READ != 0 || moved/if moved/' &
     mutant native tableend opt/tables.fi 's/return prog.sel(dst, inside, row\[0\].*/return row[0]/' &
     mutant native pixelmask x86/pixels.fi 's/if (\*g).depth == 0 \&\& !(\*g).partial { v = /if true { v = /' &
+    mutant divisors longfactor opt/divide.fi 's/if m \* (d as u64) - whole < .*{ return/if true { return/' &
+    mutant divisors roundup opt/divide.fi 's/return prog.bin(p, op.OP_ISUB, right(p, op.OP_SAR, high, s), sign)/return right(p, op.OP_SAR, high, s)/' &
+    mutant divisors oddlanes x86/arith.fi 's/^const ODD_LANES: u32 = 0xAA/const ODD_LANES: u32 = 0/' &
     mutant native packorder x86/arith.fi 's/0x0C040800, 0x0D050901, 0x0E060A02, 0x0F070B03, 0x0C/0x0C080400, 0x0D050901, 0x0E060A02, 0x0F070B03, 0x0C/' &
     mutant native allvalid x86/memory.fi 's/enc.vex(a, ins.TESTPS, gen.S2, 0, gen.word(g, ONES))/enc.vex(a, ins.TESTPS, gen.S2, 0, gen.word(g, 0))/' &
     mutant native tworoundings scalar.fi 's/bits(fused(f_of(a), f_of(b), f_of(c)))/bits(f_of(a) * f_of(b) + f_of(c))/' &

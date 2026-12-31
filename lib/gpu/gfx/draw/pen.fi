@@ -18,7 +18,7 @@ import gpu.gfx.draw.shade
 import gpu.gfx.draw.tests
 import gpu.gfx.draw.colors
 
-export { Pen, start, resume, prepare, stands, draw, can_draw, barrier }
+export { Pen, start, resume, prepare, stands, draw, has_numbers, repeat, can_draw, barrier }
 
 struct Pen {
     s: *mut stream.Stream,
@@ -30,12 +30,13 @@ struct Pen {
     input: u64,
     places: shade.Places,
     numbers: [u32; 2], // first vertex and first instance
+    quiet: u64, // length of the stream up to which nothing is left to flush
 }
 
 fn start(s: *mut stream.Stream) -> Pen {
     base.begin(s, false)
     start.start(s)
-    return Pen { s: s, seen: fetch.seen_new(), bound: tests.none_bound(), painted: colors.none_painted(), look: 0, input: 0, places: shade.places_none(), numbers: [0; 2] }
+    return Pen { s: s, seen: fetch.seen_new(), bound: tests.none_bound(), painted: colors.none_painted(), look: 0, input: 0, places: shade.places_none(), numbers: [0; 2], quiet: stream.length(s) }
 }
 
 // behind compute shaders, which share parts of the state with the draws
@@ -59,10 +60,13 @@ fn stands(p: *mut Pen, look: u64) -> bool { return look != 0 && (*p).look == loo
 
 // later draws see everything the earlier ones wrote, whatever they use it for
 fn barrier(p: *mut Pen) {
+    // each one waits until the GPU is empty, so a second one in a row costs time and gives nothing
+    if (*p).quiet == stream.length((*p).s) { return }
     base.flush((*p).s)
     fetch.forget((*p).s, &(*p).seen)
     (*p).painted = colors.none_painted()
     (*p).look = 0
+    (*p).quiet = stream.length((*p).s)
 }
 
 fn can_draw(d: *mut types.Draw) -> bool { return shade.fits((*d).vertex, (*d).pixel) }
@@ -84,6 +88,19 @@ fn draw(p: *mut Pen, d: *mut types.Draw) {
     fetch.primitive((*p).s, d)
     (*p).look = (*d).look
     (*p).input = (*d).input
+}
+
+// Does the vertex shader still get the right numbers without fetch.renumber()?
+fn has_numbers(p: *mut Pen, d: *mut types.Draw) -> bool {
+    if !(*(*d).vertex).shader.draw_ids { return true }
+    let now: [u32; 2] = fetch.numbers(d)
+    return now[0] == (*p).numbers[0] && now[1] == (*p).numbers[1]
+}
+
+// The draw before once more with other pushes and other numbers, see has_numbers(); it must stand.
+fn repeat(p: *mut Pen, d: *mut types.Draw) {
+    shade.push_again((*p).s, d, &(*p).places)
+    fetch.primitive((*p).s, d)
 }
 
 fn targets(p: *mut Pen, d: *mut types.Draw) {

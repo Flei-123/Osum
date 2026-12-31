@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpuir/divisors.fi -- divisions by a constant after the optimizer (lib/gpu/ir/opt/divide.fi) == real divisions, for divisors and
+// numbers at the edges and for random ones. Both the evaluator and the machine code run them.
+
+import std.rt
+import std.io
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.scalar
+import gpu.ir.opt.optimize
+import gpu.ir.x86.compile
+
+const CODES: u32 = 4 // SDIV UDIV SREM UREM
+const ROUNDS: u32 = 6
+const RANDOM_DIVISORS: u32 = 400
+
+static mut SEED: u32 = 12345
+static mut WRONG: u32 = 0
+static mut LEFT: u32 = 0
+
+fn random() -> u32 {
+    SEED = SEED ^ (SEED << 13)
+    SEED = SEED ^ (SEED >> 17)
+    SEED = SEED ^ (SEED << 5)
+    return SEED
+}
+
+fn program(d: u32) -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let n: u32 = prog.ldin(&p, op.T_I, 0)
+    var k: u32 = 0
+    while k < CODES {
+        prog.stout(&p, k, prog.bin(&p, op.OP_SDIV + k, n, prog.iconst(&p, d)))
+        k = k + 1
+    }
+    return p
+}
+
+fn count_divisions(p: *mut prog.Prog) -> u32 {
+    var found: u32 = 0
+    var i: u32 = 0
+    while i < (*p).n {
+        let code: u32 = prog.ins_op(p, i)
+        if code >= op.OP_SDIV && code <= op.OP_UREM { found = found + 1 }
+        i = i + 1
+    }
+    return found
+}
+
+// near a multiple of d, near the ends of the range, or anywhere
+fn dividend(d: u32, round: u32, lane: u32) -> u32 {
+    let near: u32 = lane % 3 -% 1
+    if round == 0 { return near +% (lane / 3) *% 0x7FFFFFFF }
+    if round == 1 { return (0xFFFFFFFF / d) *% d +% near -% (lane / 3) *% d }
+    if round == 2 { return (random() / d) *% d +% near }
+    if round == 3 { return 0 -% ((random() >> 1) / d) *% d +% near }
+    return random() >> (random() & 31)
+}
+
+fn compare(d: u32, inputs: *mut [u32; 8], got: *mut [u32; 32], who: str) {
+    var k: u32 = 0
+    while k < CODES * 8 {
+        let n: u32 = (*inputs)[(k % 8) as usize]
+        let want: u32 = scalar.arith(op.OP_SDIV + k / 8, n, d, 0)
+        let have: u32 = (*got)[k as usize]
+        if want != have {
+            WRONG = WRONG + 1
+            if WRONG < 10 { io.fmt_print(f"      {who}: {op.name(op.OP_SDIV + k / 8)} {n} by {d} gives {have}, not {want}\n") }
+        }
+        k = k + 1
+    }
+}
+
+fn check(d: u32) {
+    var p: prog.Prog = program(d)
+    if optimize.optimize(&p).code != 0 { WRONG = WRONG + 1 }
+    LEFT = LEFT + count_divisions(&p)
+    var code: compile.Code = compile.compile(&p)
+    let block: u64 = rt.heap_alloc(code.work + 32)
+    let memory: u64 = (block + 31) & ~(31 as u64)
+    var round: u32 = 0
+    while round < ROUNDS {
+        var inputs: [u32; 8] = [0 as u32; 8]
+        var lane: u32 = 0
+        while lane < 8 {
+            inputs[lane as usize] = dividend(d, round, lane)
+            lane = lane + 1
+        }
+        var slow: [u32; 32] = [0 as u32; 32]
+        var e: eval.Env = eval.env_new((&inputs[0]) as u64, (&slow[0]) as u64)
+        if eval.run(&p, &e, 0xFF) != 0 { WRONG = WRONG + 1 }
+        compare(d, &inputs, &slow, "evaluator")
+        var fast: [u32; 32] = [0 as u32; 32]
+        var f: eval.Env = eval.env_new((&inputs[0]) as u64, (&fast[0]) as u64)
+        if compile.run(&code, &f, 0xFF, memory) != 0 { WRONG = WRONG + 1 }
+        compare(d, &inputs, &fast, "machine code")
+        round = round + 1
+    }
+    rt.heap_free(block, code.work + 32)
+    compile.release(&code)
+    prog.prog_free(&p)
+}
+
+fn main() -> i32 {
+    var d: u32 = 1
+    while d <= 300 {
+        check(d)
+        check(0 -% d)
+        d = d + 1
+    }
+    var bit: u32 = 8
+    while bit < 32 {
+        let power: u32 = (1 as u32) << bit
+        check(power - 1)
+        check(power)
+        check(power + 1)
+        check(0 -% power)
+        bit = bit + 1
+    }
+    var k: u32 = 0
+    while k < RANDOM_DIVISORS {
+        check((random() >> (random() % 24)) | 1)
+        check((random() >> (random() % 24)) | 2)
+        k = k + 1
+    }
+    if LEFT != 0 { io.fmt_print(f"FAIL  {LEFT} divisions by a constant are left\n") }
+    if WRONG != 0 { io.fmt_print(f"FAIL  {WRONG} wrong results of divisions by a constant\n") }
+    if LEFT + WRONG != 0 { return 1 }
+    io.print("OK    divisions by constants are multiplications with the same results\n")
+    return 0
+}

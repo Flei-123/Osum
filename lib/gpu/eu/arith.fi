@@ -177,6 +177,41 @@ fn multiply(g: *mut gen.Gen, i: u32) {
     else { gen.two(g, inst.MUL, gen.dst(g, i, inst.D), gen.arg(g, i, 0, inst.D), gen.arg(g, i, 1, inst.D)) }
 }
 
+// ---- upper half of the 64-bit product
+
+fn high_by_accumulator(g: *mut gen.Gen, d: inst.Reg, a: inst.Reg, b: inst.Reg) {
+    var low: inst.Reg = inst.imm(inst.UW, b.bits & 0xFFFF)
+    if b.file != inst.IMM { low = half(b, 0) }
+    // it holds whole numbers for eight lanes
+    var k: u32 = 0
+    while k < (*g).wide {
+        gen.eight(gen.two(g, inst.MUL, inst.accumulator(inst.UD), inst.part(a, k), inst.part(low, k)), k)
+        gen.eight(gen.two(g, inst.MACH, inst.part(d, k), inst.part(a, k), inst.part(b, k)), k)
+        k = k + 1
+    }
+}
+
+// Written out with halves, because swsb.fi does not know the accumulator. No sum exceeds 32 bits.
+fn high_by_halves(g: *mut gen.Gen, d: inst.Reg, a: inst.Reg, b: inst.Reg) {
+    let t: inst.Reg = inst.grf(gen.T0, inst.UD)
+    let sum: inst.Reg = inst.grf(gen.T1, inst.UD)
+    gen.two(g, inst.MUL, t, half(a, 0), half(b, 0))
+    gen.two(g, inst.MUL, sum, half(a, 1), half(b, 0))
+    gen.two(g, inst.ADD, sum, sum, half(t, 1))
+    gen.two(g, inst.MUL, t, half(a, 0), half(b, 1))
+    gen.two(g, inst.ADD, t, t, half(sum, 0))
+    gen.two(g, inst.ADD, sum, half(sum, 1), half(t, 1))
+    gen.two(g, inst.MUL, t, half(a, 1), half(b, 1))
+    gen.two(g, inst.ADD, d, t, sum)
+}
+
+fn multiply_high(g: *mut gen.Gen, i: u32) {
+    let d: inst.Reg = gen.dst(g, i, inst.UD)
+    let a: inst.Reg = gen.reg_arg(g, i, 0, inst.UD)
+    if (*g).gen == enc.GEN9 { high_by_accumulator(g, d, a, gen.arg(g, i, 1, inst.UD)) }
+    else { high_by_halves(g, d, a, gen.reg_arg(g, i, 1, inst.UD)) }
+}
+
 // ---- one operand
 
 fn round_up(g: *mut gen.Gen, i: u32) {
@@ -262,6 +297,7 @@ fn emit(g: *mut gen.Gen, i: u32) -> bool {
     else if c == op.OP_FMAD { gen.three(g, gen.dst(g, i, inst.F), gen.reg_arg(g, i, 2, inst.F), gen.reg_arg(g, i, 0, inst.F), gen.reg_arg(g, i, 1, inst.F)) }
     else if c == op.OP_FDIV { divide(g, i) }
     else if c == op.OP_IMUL { multiply(g, i) }
+    else if c == op.OP_UMULH { multiply_high(g, i) }
     else if c >= op.OP_SDIV && c <= op.OP_UREM { integer_divide(g, i) }
     else { return unary(g, i, c) }
     return true

@@ -6,6 +6,7 @@
 // What accepted shaders draw is checked by tools/spirv/ir (values) and tools/vulkan (pictures).
 import std.rt
 import std.io
+import spirv.spv
 import spirv.parse
 import spirv.validate
 import spirv.ir.specialize
@@ -164,6 +165,43 @@ fn test_refusals(hcode: u64, hn: usize) {
     check("empty / zero length input -> error", val_words(bad, 0) != 0)
 }
 
+// position of the first instruction of a kind, 0 = there is none
+fn first_of(code: u64, n: usize, op: u32) -> usize {
+    var at: usize = 5
+    while at < n {
+        let w: u32 = rt.ld32(code, at)
+        if w & 0xFFFF == op { return at }
+        at = at + (w >> 16) as usize
+    }
+    return 0
+}
+
+fn is_exact(code: u64, n: usize) -> bool {
+    var m: parse.Module = parse.module_zero()
+    var p: prog.Prog = prog.prog_new()
+    let ok: bool = parse.module_open(&m, code, n) == 0 && translate.translate(&m, translate.FRAGMENT, 0, &p).code == 0 && p.exact
+    prog.prog_free(&p)
+    parse.module_close(&m)
+    return ok
+}
+
+// the module with one more decoration in front of its first one
+fn test_exact(hcode: u64, hn: usize) {
+    let bytes: usize = (hn + 3) * 4 + 16
+    let more: u64 = rt.heap_alloc(bytes)
+    let at: usize = first_of(hcode, hn, spv.OP_DECORATE)
+    rt.mem_copy(more, hcode, at * 4)
+    rt.mem_copy(more + ((at + 3) * 4) as u64, hcode + (at * 4) as u64, (hn - at) * 4)
+    rt.st32(more, at, (3 << 16) | spv.OP_DECORATE)
+    rt.st32(more, at + 1, rt.ld32(hcode, at + 1))
+    rt.st32(more, at + 2, spv.DEC_NOCONTRACTION)
+    check("NoContraction makes the program exact", is_exact(more, hn + 3))
+    rt.st32(more, at + 2, spv.DEC_INVARIANT)
+    check("Invariant does, too", is_exact(more, hn + 3))
+    check("without them the driver may fuse", at != 0 && !is_exact(hcode, hn))
+    rt.heap_free(more, bytes)
+}
+
 fn test_file(path: u64, seed: u32) {
     var b: rt.Buf = rt.buf_new()
     let read: bool = rt.read_file(path, &b)
@@ -207,6 +245,7 @@ fn main(start: u64) -> i32 {
     let hn: usize = build_flat()
     check("hand-assembled module is accepted", whole_way(wbuf, hn))
     test_refusals(wbuf, hn)
+    test_exact(wbuf, hn)
     fuzz(wbuf, hn, 4242)
     test_garbage()
     var i: usize = 1

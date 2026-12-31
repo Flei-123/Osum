@@ -4,10 +4,13 @@
 // Jobs have numbers that count up from 1. They run in that order, so a job that is done says the same of all before it.
 // One thread opens and sends; any thread may ask for a job.
 
+import std.rt
 import gpu.i915.device
+import gpu.i915.memory
+import gpu.gfx.base
 import gpu.gfx.stream
 
-export { Ring, SLOTS, DONE, RUNNING, LOST, NOBODY, fill, open, send, wait }
+export { Ring, SLOTS, DONE, RUNNING, LOST, NOBODY, fill, open, send, wait, pending }
 
 const SLOTS: usize = 6
 // what became of a job
@@ -23,6 +26,7 @@ struct Ring {
     at: usize,
     sent: u64, // number of the last job
     done: u64, // of the last one known to be done; may be old
+    reached: memory.Buffer, // the GPU writes the number of every job here at its end, so nobody has to ask the kernel
 }
 
 fn fill(r: *mut Ring, d: *mut device.Device) {
@@ -36,11 +40,48 @@ fn fill(r: *mut Ring, d: *mut device.Device) {
     (*r).at = 0
     (*r).sent = 0
     (*r).done = 0
+    (*r).reached = memory.make(d, 8, memory.STATE)
+}
+
+// The stream whose job ended last: its memory is still in the caches. SLOTS = all of them are at work
+fn warmest(r: *mut Ring) -> usize {
+    var best: usize = SLOTS
+    var i: usize = 0
+    while i < SLOTS {
+        if (*r).job[i] <= (*r).done && (best == SLOTS || (*r).job[i] > (*r).job[best]) { best = i }
+        i = i + 1
+    }
+    return best
+}
+
+fn oldest(r: *mut Ring) -> usize {
+    var best: usize = 0
+    var i: usize = 1
+    while i < SLOTS {
+        if (*r).job[i] < (*r).job[best] { best = i }
+        i = i + 1
+    }
+    return best
+}
+
+// 0 = not known
+fn reached(r: *mut Ring) -> u64 {
+    if (*r).reached.map == 0 { return 0 }
+    return rt.ld64((*r).reached.map, 0)
+}
+
+// jobs the GPU still has to do
+fn pending(r: *mut Ring) -> u64 {
+    let now: u64 = reached(r)
+    if now > (*r).done { (*r).done = now }
+    return (*r).sent - (*r).done
 }
 
 // The stream for the next job, which is number sent + 1. 0 = no memory, or the GPU does not get on for that many nanoseconds
 fn open(r: *mut Ring, nanoseconds: i64) -> *mut stream.Stream {
-    let next: usize = ((*r).at + 1) % SLOTS
+    pending(r)
+    var next: usize = warmest(r)
+    if next == SLOTS { next = oldest(r) }
     if wait(r, (*r).job[next], nanoseconds) != DONE { return 0 as *mut stream.Stream }
     (*r).at = next
     let s: *mut stream.Stream = &(*r).stream[next]
@@ -48,9 +89,11 @@ fn open(r: *mut Ring, nanoseconds: i64) -> *mut stream.Stream {
     return s
 }
 
-// false = it will never run
+// The last command must be base.flush(). false = it will never run
 fn send(r: *mut Ring) -> bool {
-    if !stream.submit(&(*r).stream[(*r).at]) { return false }
+    let s: *mut stream.Stream = &(*r).stream[(*r).at]
+    if (*r).reached.map != 0 { base.write_number(s, (*r).reached.at, (*r).sent + 1) }
+    if !stream.submit(s) { return false }
     // whoever reads the new count must find the job
     (*r).job[(*r).at] = (*r).sent + 1
     (*r).sent = (*r).sent + 1
@@ -59,7 +102,7 @@ fn send(r: *mut Ring) -> bool {
 
 // A stream that is not found has been taken for a newer job, and that only happens once its old one is done.
 fn wait(r: *mut Ring, job: u64, nanoseconds: i64) -> u32 {
-    if job <= (*r).done { return DONE }
+    if job <= (*r).done || job <= reached(r) { return DONE }
     var i: usize = 0
     while i < SLOTS && (*r).job[i] != job { i = i + 1 }
     if i < SLOTS && !stream.wait(&(*r).stream[i], nanoseconds) {

@@ -17,6 +17,8 @@ add(8)          g53<1>D         g54<8,8,1>D     7D              { align1 1Q };
 mul(8)          g55<1>F         g56<8,8,1>F     0xbf000000F     { align1 1Q };
 mul(8)          g57<1>D         g58<8,8,1>D     g59<16,8,2>UW   { align1 1Q };
 mul(8)          g60<1>D         g61<8,8,1>D     0x0009UW        { align1 1Q };
+mul(8)          acc0<1>UD       g61<8,8,1>UD    0xaaabUW        { align1 1Q };
+mach(8)         g60<1>UD        g61<8,8,1>UD    0xaaaaaaabUD    { align1 1Q AccWrEnable };
 and(8)          g62<1>UD        g63<8,8,1>UD    0x0000001fUD    { align1 1Q };
 or(8)           g64<1>UD        g65<8,8,1>UD    g66<8,8,1>UD    { align1 1Q };
 xor(8)          g67<1>UD        g68<8,8,1>UD    g69<8,8,1>UD    { align1 1Q };
@@ -37,6 +39,8 @@ mad(8)          g100<1>F        g101<4,4,1>F    g102<4,4,1>F    g103<4,4,1>F { a
 mad(8)          g100<1>F        -g104<4,4,1>F   g105<4,4,1>F    (abs)g106<4,4,1>F { align16 1Q };
 mad(8)          g100<1>F        g4.3<0,1,0>F    g4.0<0,1,0>F    g2<4,4,1>F { align16 1Q };
 mad(8)          g100<1>F        g101<4,4,1>F    -g4.5<0,1,0>F   -g5.7<0,1,0>F { align16 1Q };
+pln(8)          g100<1>F        g8<0,1,0>F      g2<8,8,1>F      { align1 1Q };
+pln(8)          g101<1>F        g9.4<0,1,0>F    g4<8,8,1>F      { align1 1Q };
 sends(8)        g120UD          g112UD          nullUD            0x04420304                0x00000000
                             sampler MsgDesc: sample { align1 1Q };
 sends(8)        g120UD          g112UD          nullUD            0x02106e05                0x00000000

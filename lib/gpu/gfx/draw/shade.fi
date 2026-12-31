@@ -10,7 +10,7 @@ import gpu.gfx.program
 import gpu.gfx.draw.types
 import gpu.gfx.draw.fetch
 
-export { shade, no_pixels, Places, places_none, resources, fits }
+export { shade, no_pixels, Places, places_none, resources, push_again, fits }
 
 const URB_VS_GEN9: u32 = 0x78300000 // then HS, DS, GS
 const URB_VS_GEN12: u32 = 0x78580001
@@ -190,14 +190,13 @@ fn no_pixels(s: *mut stream.Stream) {
 
 // ---- what the shaders read
 
-// where the shaders of a draw find their things
-struct Places { samplers: [u32; 2], table: [u32; 2], push: [[u64; 3]; 2] }
+// what the shaders of the last draw read
+struct Places { vertex: types.Reads, pixel: types.Reads }
 
-fn places_none() -> Places { return Places { samplers: [0; 2], table: [0; 2], push: [[0; 3]; 2] } }
+// the commands that tell one of the shaders
+struct Tell { samplers: u32, constants: u32, table: u32 }
 
-fn places_of(r: *mut types.Draw) -> Places {
-    return Places { samplers: [(*r).vertex_samplers, (*r).pixel_samplers], table: [(*r).vertex_table, (*r).pixel_table], push: [(*r).vertex_push, (*r).pixel_push] }
-}
+fn places_none() -> Places { return Places { vertex: types.reads_none(), pixel: types.reads_none() } }
 
 fn same_pushes(a: *mut [u64; 3], b: *mut [u64; 3]) -> bool { return (*a)[0] == (*b)[0] && (*a)[1] == (*b)[1] && (*a)[2] == (*b)[2] }
 
@@ -214,22 +213,33 @@ fn pushes(s: *mut stream.Stream, header: u32, x: *mut gen.Shader, at: *mut [u64;
     }
 }
 
-// before: of the last draw; known: they still count. New pushes only count from the next table on, so that one comes behind them.
-fn resources(s: *mut stream.Stream, r: *mut types.Draw, before: *mut Places, known: bool) {
-    let shader: [*mut gen.Shader; 2] = [&(*(*r).vertex).shader, &(*(*r).pixel).shader]
-    let constants: [u32; 2] = [CONSTANT_VS_GEN9, CONSTANT_PS_GEN9]
-    let samplers: [u32; 2] = [SAMPLERS_VS, SAMPLERS_PS]
-    let tables: [u32; 2] = [TABLE_VS, TABLE_PS]
-    var now: Places = places_of(r)
-    var i: usize = 0
-    while i < 2 {
-        if !known || now.samplers[i] != (*before).samplers[i] { put(s, samplers[i], 1, now.samplers[i]) }
-        let pushed: bool = !is_gen12(s) && (!known || !same_pushes(&now.push[i], &(*before).push[i]))
-        if pushed { pushes(s, constants[i], shader[i], &now.push[i]) }
-        if pushed || !known || now.table[i] != (*before).table[i] { put(s, tables[i], 1, now.table[i]) }
-        i = i + 1
-    }
-    unsafe { *before = now }
+// known: `last` still counts. New pushes only count from the next table on, so that one comes behind them.
+fn stage(s: *mut stream.Stream, tell: *mut Tell, x: *mut gen.Shader, now: *mut types.Reads, last: *mut types.Reads, known: bool) {
+    if !known || (*now).samplers != (*last).samplers { put(s, (*tell).samplers, 1, (*now).samplers) }
+    let pushed: bool = !(known && same_pushes(&(*now).push, &(*last).push)) && !is_gen12(s)
+    if pushed { pushes(s, (*tell).constants, x, &(*now).push) }
+    if pushed || !known || (*now).table != (*last).table { put(s, (*tell).table, 1, (*now).table) }
+    unsafe { *last = *now }
+}
+
+fn push_stage(s: *mut stream.Stream, constants: u32, table: u32, x: *mut gen.Shader, now: *mut types.Reads, last: *mut types.Reads) {
+    if same_pushes(&(*now).push, &(*last).push) { return }
+    pushes(s, constants, x, &(*now).push)
+    put(s, table, 1, (*now).table)
+    (*last).push = (*now).push
+}
+
+// like resources() when nothing but the pushes is new
+fn push_again(s: *mut stream.Stream, r: *mut types.Draw, last: *mut Places) {
+    push_stage(s, CONSTANT_VS_GEN9, TABLE_VS, &(*(*r).vertex).shader, &(*r).vertex_reads, &(*last).vertex)
+    push_stage(s, CONSTANT_PS_GEN9, TABLE_PS, &(*(*r).pixel).shader, &(*r).pixel_reads, &(*last).pixel)
+}
+
+fn resources(s: *mut stream.Stream, r: *mut types.Draw, last: *mut Places, known: bool) {
+    var vertex: Tell = Tell { samplers: SAMPLERS_VS, constants: CONSTANT_VS_GEN9, table: TABLE_VS }
+    var pixel: Tell = Tell { samplers: SAMPLERS_PS, constants: CONSTANT_PS_GEN9, table: TABLE_PS }
+    stage(s, &vertex, &(*(*r).vertex).shader, &(*r).vertex_reads, &(*last).vertex, known)
+    stage(s, &pixel, &(*(*r).pixel).shader, &(*r).pixel_reads, &(*last).pixel, known)
 }
 
 // ---- color

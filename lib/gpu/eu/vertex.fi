@@ -9,11 +9,14 @@ import gpu.ir.prog
 import gpu.eu.inst
 import gpu.eu.gen
 import gpu.eu.slots
+import gpu.eu.aim
 
-export { layout, input, finish }
+export { layout, input, seats, finish }
 
 const FIRST: u32 = 2
 const PER_ELEMENT: u32 = 4
+const VEC4: u32 = 4
+const HANDLES: u32 = 1 // register
 const URB_WRITE: u32 = 7 // eight lanes, one handle each
 
 // notes the elements the shader reads; returns the first register behind them
@@ -34,6 +37,7 @@ fn layout(g: *mut gen.Gen) -> u32 {
     (*o).ninputs = members(used, &(*o).input[0])
     var n: u32 = (*o).ninputs as u32
     if (*o).draw_ids { n = n + 1 }
+    (*o).noutputs = members(written(g), &(*o).output[0])
     return FIRST + (*o).pushed + n * PER_ELEMENT
 }
 
@@ -85,16 +89,53 @@ fn written(g: *mut gen.Gen) -> u32 {
     return set
 }
 
+// ---- messages of two vec4: header and position, then the varyings
+
+// The last message must come from the upper registers. The others are built where texture reads arrive on the way, and take the handles
+// from where they are.
+fn data_of(last: bool) -> u32 {
+    if last { return gen.MESSAGE + 1 }
+    return gen.RESULT
+}
+
+// number of the first varying in the last message
+fn last_pair(o: *mut gen.Shader) -> usize { return ((*o).noutputs - 1) / 2 * 2 }
+
+fn seat(g: *mut gen.Gen, slot: u32, to: u32) {
+    var c: u32 = 0
+    while c < VEC4 {
+        aim.at_result(g, slot + c, to + c)
+        c = c + 1
+    }
+}
+
+// The messages between the first and the last one reuse the registers of the first one, so their values cannot wait there.
+fn seats(g: *mut gen.Gen) {
+    let o: *mut gen.Shader = (*g).out
+    seat(g, slots.POSITION, data_of((*o).noutputs == 0) + VEC4)
+    if (*o).noutputs == 0 { return }
+    var n: usize = last_pair(o)
+    var to: u32 = data_of(true)
+    while n < (*o).noutputs {
+        seat(g, (*o).output[n] * VEC4, to)
+        to = to + VEC4
+        n = n + 1
+    }
+}
+
 fn send_pair(g: *mut gen.Gen, at: u32, count: u32, last: bool) {
-    let handles: inst.Reg = inst.grf(gen.MESSAGE, inst.UD)
-    gen.one(g, inst.MOV, handles, inst.grf(1, inst.UD))
+    var handles: inst.Reg = inst.grf(HANDLES, inst.UD)
+    if last {
+        handles = inst.grf(gen.MESSAGE, inst.UD)
+        gen.one(g, inst.MOV, handles, inst.grf(HANDLES, inst.UD))
+    }
     let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), handles)
-    (*x).b = inst.grf(gen.MESSAGE + 1, inst.UD)
+    (*x).b = inst.grf(data_of(last), inst.UD)
     (*x).function = inst.SF_URB
     (*x).desc = (at << 4) | URB_WRITE
     (*x).header = true
     (*x).a_len = 1
-    (*x).b_len = count * 4
+    (*x).b_len = count * VEC4
     (*x).last = last
 }
 
@@ -107,22 +148,27 @@ fn header(g: *mut gen.Gen, to: u32) {
     gen.results(g, to + 3, slots.POINT_SIZE, 1)
 }
 
+fn varyings(g: *mut gen.Gen, n: usize) {
+    let o: *mut gen.Shader = (*g).out
+    let last: bool = n == last_pair(o)
+    var count: u32 = 0
+    while count < 2 && n + (count as usize) < (*o).noutputs {
+        gen.results(g, data_of(last) + count * VEC4, (*o).output[n + (count as usize)] * VEC4, VEC4)
+        count = count + 1
+    }
+    send_pair(g, 2 + (n as u32), count, last)
+}
+
 fn finish(g: *mut gen.Gen) {
     let o: *mut gen.Shader = (*g).out
-    (*o).noutputs = members(written(g), &(*o).output[0])
     (*o).sized = (*g).result[slots.POINT_SIZE as usize] != op.NONE
-    let data: u32 = gen.MESSAGE + 1
-    header(g, data)
-    gen.results(g, data + 4, slots.POSITION, 4)
-    send_pair(g, 0, 2, (*o).noutputs == 0)
+    let alone: bool = (*o).noutputs == 0
+    header(g, data_of(alone))
+    gen.results(g, data_of(alone) + VEC4, slots.POSITION, VEC4)
+    send_pair(g, 0, 2, alone)
     var n: usize = 0
     while n < (*o).noutputs {
-        var count: u32 = 0
-        while count < 2 && n + (count as usize) < (*o).noutputs {
-            gen.results(g, data + count * 4, (*o).output[n + (count as usize)] * 4, 4)
-            count = count + 1
-        }
-        send_pair(g, 2 + (n as u32), count, n + 2 >= (*o).noutputs)
+        varyings(g, n)
         n = n + 2
     }
 }
