@@ -16,7 +16,7 @@
 # This run: the eh6 machine with an e1000 on a `-netdev socket,udp=` link that carries
 # broadcast frames (tools/netdidle/flood.py, 40 per second) and `ps` listings 45 s apart:
 #   1. netd (pid = index from `nic: netd=N` + 1) uses < 15 % of the core;
-#   2. the widget's method (everything but the idle task) < 15 %;
+#   2. the widget's method (everything but the idle task) < 15 %, with no slept time missing from the ticks;
 #   3. COUNTER-PROOF, kernel word `netdhot` (the old rule): netd is high again.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -29,6 +29,7 @@ export DESIGNBUILD="$TMPD/build"
 : > "$TMPD/flag"
 FPS=${FPS:-40}
 CTL_FPS=${CTL_FPS:-150}
+MIN_TICKS=7000
 
 run() { # run <name> <frames per second> <extra kernel words>
     local name=$1 fps=$2; shift 2
@@ -62,6 +63,10 @@ measure fix
 # eh6 runs with `noproc`, so the netd pid comes from the kernel's own line `nic: netd=N`
 grep -aq 'nic: netd=[0-9]' "$TMPD/fix/serial.txt" && ok "netd pid known from 'nic: netd=N'" || bad "no 'nic: netd=N' line (netd not started?)"
 n=$(pct "$TMPD/fix.netd"); b=$(pct "$TMPD/fix.busy")
+# The script's two listing intervals of 45 s are at least 9000 ticks. Far fewer means the kernel threw away time it
+# slept through (kernel/sched/sched/schedtick.fi), and every busy percentage below is then inflated.
+t=$(sed -n 's/.*span=\([0-9]*\).*/\1/p' "$TMPD/fix.busy" | head -1)
+[ "${t:-0}" -ge "$MIN_TICKS" ] && ok "no tick gets lost: the listings account for ${t} ticks (at least $MIN_TICKS)" || bad "only ${t:-0} ticks accounted (at least $MIN_TICKS): idle time gets lost"
 awk -v s="${n:--1}" 'BEGIN{exit !(s >= 0 && s < 15)}' && ok "netd uses ${n} % of the core under $FPS frames/s (limit 15 %)" || bad "netd uses ${n:-?} % (limit 15 %)"
 awk -v s="${b:--1}" 'BEGIN{exit !(s >= 0 && s < 15)}' && ok "widget method: the core is ${b} % busy (limit 15 %)" || bad "widget method: ${b:-?} % busy (limit 15 %)"
 

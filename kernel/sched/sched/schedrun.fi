@@ -19,6 +19,7 @@ import sched.sched.schedbase
 import sched.sched.schedbuddy
 import sched.sched.schedcpu
 import sched.sched.schedtask
+import sched.sched.schedtick
 
 fn state_cas(state: u64, i: u64, from: u64, to: u64) -> bool {
     if i >= ksproc.MAX_TASKS {
@@ -252,45 +253,7 @@ fn on_tick(state: u64) {
         hrt.retune_here(state)
     }
     let cur: u64 = schedcpu.current(state)
-    var tick_to: u64 = cur
-    var in_wait: bool = false
-    if me < 8 && schedbase.desk_hlt[me as usize] != 0 {
-        in_wait = true
-        var it: u64 = cpu.get(state, me, cpu.C_IDLE)
-        if it == 0 {
-            it = kstate.get(state, ksproc.IDLE)
-        }
-        if it != 0 && it < ksproc.MAX_TASKS {
-            tick_to = it
-        }
-    }
-    let idle_now: bool = taskslot.tget(state, cur, taskconst.T_KIND) == taskconst.K_IDLE || in_wait
-    var tick_step: u64 = 1
-    if me == 0 {
-        let now_ticks: u64 = kstate.get(state, ksproc.TICKS)
-        if cpu0_last_tick != 0 && now_ticks > cpu0_last_tick && idle_now && hrt.cpu0_quiet_tick() {
-            tick_step = now_ticks - cpu0_last_tick
-        }
-        cpu0_last_tick = now_ticks
-        hrt.clear_cpu0_quiet_tick()
-    }
-    taskslot.tset(state, tick_to, taskconst.T_TICKS, taskslot.tget(state, tick_to, taskconst.T_TICKS) + tick_step)
-    let ap_cpu: u64 = policy.acct_addr(taskslot.task_at(state, tick_to) + taskconst.T_ORIGIN, policy.A_CPU)
-    if ap_cpu != 0 {
-        atomic.fetch_add(ap_cpu, tick_step)
-    }
-    if idle_now {
-        cpu.add(state, me, cpu.C_IDLETICKS, tick_step)
-    }
-    let tsc_now: u64 = apic.tsc()
-    let tsc_last: u64 = cpu.x_get(state, me, cpu.X_LASTTSC)
-    if tsc_last != 0 && tsc_now > tsc_last {
-        cpu.x_add(state, me, cpu.X_TOTCYC, tsc_now - tsc_last)
-        if idle_now {
-            cpu.x_add(state, me, cpu.X_IDLECYC, tsc_now - tsc_last)
-        }
-    }
-    cpu.x_set(state, me, cpu.X_LASTTSC, tsc_now)
+    let idle_now: bool = schedtick.account(state, me, cur)
     if me != 0 && cpu.x_get(state, me, cpu.X_PEND) != 0 {
         cpu.x_add(state, me, cpu.X_KICKRX, 1)
     }
@@ -365,8 +328,6 @@ fn dead_sleeps(state: u64) -> u64 {
     }
     return sum
 }
-
-static mut cpu0_last_tick: u64 = 0
 
 fn input_seq() -> u64 {
     return schedbase.input_irq_seq
