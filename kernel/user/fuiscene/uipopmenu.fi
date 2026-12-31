@@ -9,15 +9,17 @@ import uikit.uiscale
 import fuiscene
 import uikit.uiflyout
 import uikit.uisys
+import lineout
 import fuiapp.host.axtree.haxrun
 
-export { init, open, open_centered, set_head, set_row_image, close, is_open, step, x, y, w, h, rows, window, NONE, DISMISSED, MAX_ROWS }
+export { init, open, open_centered, set_head, set_row_image, close, is_open, step, x, y, w, h, rows, window, NONE, DISMISSED }
 
 const NONE: u64 = 0xFFFFFFFFFFFFFFFF
 
 const DISMISSED: u64 = 0xFFFFFFFFFFFFFFFE
 
-const MAX_ROWS: u64 = 16
+// Rows the window shows at once; a longer list scrolls inside it.
+const VISIBLE_ROWS: u64 = 16
 
 const ROW_PT: u64 = 36
 
@@ -62,8 +64,7 @@ fn init() -> bool {
     if pm_win != NONE {
         return true
     }
-    pm_win = fuiscene.win_open_plain(0, 0, full_w(), full_h(),
-        (&pm_title[0 as usize]) as u64, hostwinp.L_MENU, build)
+    pm_win = fuiscene.win_open_popup(full_w(), full_h(), (&pm_title[0 as usize]) as u64, build)
     if pm_win == fuiscene.BADWIN {
         pm_win = NONE
         return false
@@ -73,6 +74,8 @@ fn init() -> bool {
     fuiscene.keys_always(true)
     pm_handle = fuiscene.handle()
     let _v: u64 = hostwin.win_state(pm_handle, hostwinp.WS_HIDDEN, 1)
+    // already on its menu layer before the first use, so task bars never list it (refused without focus: `open` sets it)
+    let _t: u64 = hostwin.win_state(pm_handle, hostwinp.WS_TRANSIENT, hostwinp.TRANSIENT_MENU)
     pageshell.prepare(pm_handle)
     let _u: bool = fuiscene.win_select(back)
     return true
@@ -162,11 +165,44 @@ fn full_w() -> u64 {
 }
 
 fn full_h() -> u64 {
-    return uiscale.sp(MAX_ROWS * ROW_PT + EXTRA_PT)
+    let tall: u64 = uiscale.sp(VISIBLE_ROWS * ROW_PT + EXTRA_PT)
+    if tall > hosthead.screen_h() {
+        return hosthead.screen_h()
+    }
+    return tall
+}
+
+// The gates find the popup's rows by name from this line (tools/design/drive.py `poprow<n>`).
+fn say_geom() {
+    if !fuiscene.trace_on() {
+        return
+    }
+    var head: [u8; 15] = "popup: geom x=\0"
+    var at_y: [u8; 4] = " y=\0"
+    var at_w: [u8; 4] = " w=\0"
+    var at_h: [u8; 4] = " h=\0"
+    let _a: u64 = lineout.add_text((&head[0 as usize]) as u64)
+    lineout.add_num(pm_x)
+    let _b: u64 = lineout.add_text((&at_y[0 as usize]) as u64)
+    lineout.add_num(pm_y)
+    let _c: u64 = lineout.add_text((&at_w[0 as usize]) as u64)
+    lineout.add_num(pm_w)
+    let _d: u64 = lineout.add_text((&at_h[0 as usize]) as u64)
+    lineout.add_num(pm_h)
+    lineout.end_line()
+}
+
+fn say_closed() {
+    if !fuiscene.trace_on() {
+        return
+    }
+    var gone: [u8; 14] = "popup: closed\0"
+    let _a: u64 = lineout.add_text((&gone[0 as usize]) as u64)
+    lineout.end_line()
 }
 
 fn open(sx: u64, sy: u64, items: u64, n: u64) -> bool {
-    if pm_win == NONE || pm_open != 0 || n == 0 || n > MAX_ROWS {
+    if pm_win == NONE || pm_open != 0 || n == 0 {
         fuiscene.menu_head(0, 0)
         return false
     }
@@ -187,8 +223,9 @@ fn open(sx: u64, sy: u64, items: u64, n: u64) -> bool {
     }
     pm_rows = n
     paint()
+    // Borrows the keyboard: the program that opened the menu keeps its focus and its active title bar.
+    let _k: u64 = hostwin.win_state(pm_handle, hostwinp.WS_TRANSIENT, hostwinp.TRANSIENT_MENU)
     let _v: u64 = hostwin.win_state(pm_handle, hostwinp.WS_HIDDEN, 0)
-    let _k: u64 = hostwin.win_state(pm_handle, hostwinp.WS_KEYS, 1)
     let _a: u64 = hostwin.win_act(uisys.sys3w(hostwinp.WM_INFO, pm_handle, hostwinp.WI_ID, 0), hostwinp.WA_RAISE)
     let _f: bool = fuiscene.win_select(pm_win)
     fuiscene.focus_canvas()
@@ -196,6 +233,7 @@ fn open(sx: u64, sy: u64, items: u64, n: u64) -> bool {
     pm_btn_last = hosthead.mouse_btn() & BUTTON_MASK
     pm_focus_seen = 0
     pm_open = 1
+    say_geom()
     return true
 }
 
@@ -204,6 +242,7 @@ fn close() {
         return
     }
     pm_open = 0
+    say_closed()
     let back: u64 = fuiscene.win_cur()
     let _s: bool = fuiscene.win_select(pm_win)
     fuiscene.menu_close()

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Transient windows: a popup menu or a tooltip that belongs to what the user is doing right now.
+// A menu BORROWS the keyboard: keys go to it while S_FOCUS stays where it was, so the program's title bar stays
+// active. The borrow ends with the next focus change or when the window is hidden; a tooltip is hidden with it.
+import lib.kstate
+import ui.wm.wmbase
+import ui.wm.wmdamage
+import ui.wm.wmevent
+import ui.wm.wmgate
+import ui.wm.wmlayout
+
+export { NONE, MENU, TIP, may_attach, attach, detach, focus_moved, pointer_moved }
+
+const NONE: u64 = 0
+const MENU: u64 = 1
+const TIP: u64 = 2
+
+fn owns(state: u64, i: u64, me: u64) -> bool {
+    return i < wmbase.MAX_WIN && wmbase.valid(state, i) && wmlayout.wg(state, i, wmlayout.W_OWNER) == me
+}
+
+// The unprivileged rule: these layers lie above every program and a menu takes keystrokes, so only the program the
+// user is working with may ask. The desktop never holds the focus of a menu click, hence the pointer exception.
+fn may_attach(state: u64, me: u64, kind: u64) -> bool {
+    if owns(state, wmbase.focus(state), me) {
+        return true
+    }
+    let under: u64 = wmgate.hit(state, wmlayout.gs(state, wmlayout.S_CURX) as i64,
+        wmlayout.gs(state, wmlayout.S_CURY) as i64)
+    if !owns(state, under, me) {
+        return false
+    }
+    return kind == TIP || wmlayout.wg(state, under, wmlayout.W_LAYER) == wmlayout.L_DESK
+}
+
+fn set_flags(state: u64, i: u64, on: u64, off: u64) {
+    wmlayout.wsv(state, i, wmlayout.W_FLAGS, (wmlayout.wg(state, i, wmlayout.W_FLAGS) & ~off) | on)
+}
+
+fn attach(state: u64, i: u64, kind: u64) {
+    if kind == MENU {
+        set_flags(state, i, wmlayout.F_TRANSIENT | wmlayout.F_BORROW, 0)
+        wmevent.ev_push(state, i, wmlayout.E_FOCUS, 0, 0, 1)
+        return
+    }
+    set_flags(state, i, wmlayout.F_TRANSIENT, wmlayout.F_BORROW)
+}
+
+fn detach(state: u64, i: u64) {
+    if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_BORROW) != 0 {
+        wmevent.ev_push(state, i, wmlayout.E_FOCUS, 0, 0, 0)
+    }
+    set_flags(state, i, 0, wmlayout.F_TRANSIENT | wmlayout.F_BORROW)
+}
+
+// A tooltip goes; the event wakes its program, which then finds the window hidden.
+fn hide_tip(state: u64, i: u64) {
+    set_flags(state, i, wmlayout.F_HIDDEN, 0)
+    wmdamage.damage_win(state, i)
+    detach(state, i)
+    wmevent.ev_push(state, i, wmlayout.E_FOCUS, 0, 0, 0)
+}
+
+fn is_tip(state: u64, i: u64) -> bool {
+    let kind_bits: u64 = wmlayout.F_TRANSIENT | wmlayout.F_BORROW | wmlayout.F_HIDDEN
+    return wmbase.valid(state, i) && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & kind_bits) == wmlayout.F_TRANSIENT
+}
+
+fn focus_moved(state: u64) {
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        if is_tip(state, i) {
+            hide_tip(state, i)
+        } else if wmbase.valid(state, i) {
+            detach(state, i)
+        }
+        i = i + 1
+    }
+}
+
+// No program hears that the pointer left its windows: a tooltip must not outlive that.
+fn pointer_moved(state: u64) {
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        if is_tip(state, i) {
+            let under: u64 = wmgate.hit(state, wmlayout.gs(state, wmlayout.S_CURX) as i64,
+                wmlayout.gs(state, wmlayout.S_CURY) as i64)
+            if !owns(state, under, wmlayout.wg(state, i, wmlayout.W_OWNER)) {
+                hide_tip(state, i)
+            }
+        }
+        i = i + 1
+    }
+}

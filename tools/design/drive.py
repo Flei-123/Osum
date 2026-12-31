@@ -23,6 +23,7 @@
     oskrect<NAME>   key NAME of the on-screen keyboard (osk: rect name=), osktrect<NAME> element of the witness window
     dmrect<NAME>    element NAME of the device manager (devmgr: rect name=, screen pixels)
     camrect<NAME>   control NAME of the Camera app (camera: rect name=, screen pixels)
+    app.<prog>.<key> poprow<N> tip   see popupnames.py
     lrect<N>        Widget N des Starters  (launcher: rect id=N ...)
     frect<NAME|N>   element of the file manager (explorer: rect id=N, names in EXPLORER_IDS)
     fplace<N> ftabzeile<N>  row N of its sidebar / of its list
@@ -35,8 +36,10 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import guestwait
 import keymap
+import popupnames
 import shapechrome
 
 try:
@@ -657,6 +660,8 @@ class Fahrer:
                 pass
             return m
 
+        if name.startswith(("app.", "poprow")) or name == "tip":
+            return popupnames.rect(name, t)
         if name in ("cap_min", "cap_max", "cap_close"):
             return self.caption_box(name[4:])
         if name in ("start_alle", "start_zurueck", "start_power", "start_feld"):
