@@ -1,0 +1,7 @@
+# tools/gles
+
+Generators and the gate of `lib/gles` and `lib/egl`.
+
+- `genenums.py ROOT [INCLUDE]`: numbers of OpenGL and EGL from the headers of Khronos -> `lib/gles/gl.fi`, `lib/egl/number.fi`.
+- `gencalls.py ROOT [INCLUDE]`: exported functions -> `lib/gles/calls.fi`, `lib/egl/find.fi`. Exit 1 when a function of `gl3.h` is missing.
+- `aliases.txt`: names of extensions for functions that exist without the ending as well.
