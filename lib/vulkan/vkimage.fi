@@ -3,11 +3,13 @@
 //
 // The GPU wants tiles, the CPU renderer wants rows. An image with tiles gets a second copy in rows as soon as the CPU asks for it; each
 // side says before it starts whether it writes, and the other copy is brought up to date when it is needed. Nobody else may know the layout.
+// Depth and stencil with several samples differ in the place of each sample too, see gpu/pixel/weave.fi and gpu_sheet_of().
 // All levels and slices of an image share one sheet, see lib/gpu/pixel/sheet.fi; sizes and places count its units.
 import std.rt
 import gpu.i915.chip
 import gpu.pixel.format
 import gpu.pixel.sheet
+import gpu.pixel.weave
 import gpu.gfx.tile
 import vulkan.vkobj
 import vulkan.vkmemory
@@ -15,7 +17,7 @@ import vulkan.intel.engine
 import vulkan.intel.sides
 
 export {
-    Shape, Part, Rows, shape_flat, rows_plain, create, destroy, bind, start, new_with_memory, free_with_memory, has_memory, width, height, format_of, sheet_of, is_volume, slices, samples, plane, bytes_per_unit,
+    Shape, Part, Rows, shape_flat, rows_plain, create, destroy, bind, start, new_with_memory, free_with_memory, has_memory, width, height, format_of, sheet_of, gpu_sheet_of, is_woven, is_volume, slices, samples, plane, bytes_per_unit,
     layout_of, side_of, row_bytes, rows_for_cpu, memory_for_gpu, transfer, required_bytes, alignment, COLOR, DEPTH, STENCIL,
 }
 
@@ -80,13 +82,22 @@ fn sheet_of(h: u64) -> sheet.Sheet {
     return s
 }
 
+// Has the copy for the GPU another sheet? Images with several samples have one level.
+fn is_woven(h: u64) -> bool { return samples(h) != 1 && !is_plain(h) && format.is_depth(format_of(h)) }
+
+// what the tiles show; everybody else means sheet_of()
+fn gpu_sheet_of(h: u64) -> sheet.Sheet {
+    if !is_woven(h) { return sheet_of(h) }
+    return sheet.sheet_new(format_of(h), weave.side(width(h) as u32), weave.side(height(h) as u32), 1, slices(h) / samples(h), false, is_gen12())
+}
+
 fn row_bytes(h: u64) -> u64 {
     var s: sheet.Sheet = sheet_of(h)
     return sheet.row_bytes(&s)
 }
 
 fn layout_of(h: u64) -> tile.Layout {
-    var s: sheet.Sheet = sheet_of(h)
+    var s: sheet.Sheet = gpu_sheet_of(h)
     return tile.layout((get(h, STATE) & MODE) as u32, sheet.row_bytes(&s), sheet.rows(&s))
 }
 
@@ -135,7 +146,7 @@ fn create_one(s: *mut Shape, f: u32) -> u64 {
     set(image, ACROSS, (*s).rows.across as u64)
     set(image, START, (*s).rows.start)
     set(image, STATE, mode_for(f, (*s).tiles) as u64 | ROWS_OLD)
-    if get(image, STATE) & MODE == tile.Y as u64 && (*s).levels == 1 && get(image, SLICES) == 1 { set(image, SIDE, sides.side_new(f, (*s).width, (*s).height)) }
+    if get(image, STATE) & MODE == tile.Y as u64 && (*s).levels == 1 && (*s).slices == 1 { set(image, SIDE, sides.side_new(f, (*s).width, (*s).height, (*s).samples)) }
     return image
 }
 
@@ -208,9 +219,38 @@ fn free_with_memory(h: u64) {
 
 fn mark(h: u64, old: u64) { set(h, STATE, get(h, STATE) & MODE | old) }
 
-fn everything(h: u64) -> tile.Part {
+fn copy_sheet(h: u64, s: *mut sheet.Sheet, rows: u64, store: bool) {
+    var l: tile.Layout = layout_of(h)
+    tile.copy(&l, memory_at(h), tile.Part { x: 0, y: 0, w: sheet.row_bytes(s), h: sheet.rows(s) }, rows, sheet.row_bytes(s), store)
+}
+
+// the woven sheet in rows, on its way between the tiles and the copy for the CPU
+fn copy_woven(h: u64, store: bool) -> bool {
+    var there: sheet.Sheet = gpu_sheet_of(h)
+    var here: sheet.Sheet = sheet_of(h)
+    let bytes: usize = sheet.bytes(&there) as usize
+    let woven: u64 = rt.heap_alloc(bytes)
+    if woven == 0 { return false }
+    if !store { copy_sheet(h, &there, woven, false) }
+    let pitch: u64 = sheet.row_bytes(&here)
+    var layer: u32 = 0
+    while layer < there.slices {
+        let first: u64 = get(h, ROWS) + sheet.place(&here, 0, layer * samples(h)).y as u64 * pitch
+        let at: u64 = woven + sheet.place(&there, 0, layer).y as u64 * sheet.row_bytes(&there)
+        weave.copy(at, sheet.row_bytes(&there), first, pitch, here.slice_rows as u64, here.width, here.height, bytes_per_unit(h), store)
+        layer = layer + 1
+    }
+    if store { copy_sheet(h, &there, woven, true) }
+    rt.heap_free(woven, bytes)
+    return true
+}
+
+// Between the tiles and the copy for the CPU; store = into the tiles. false = no memory
+fn exchange(h: u64, store: bool) -> bool {
+    if is_woven(h) { return copy_woven(h, store) }
     var s: sheet.Sheet = sheet_of(h)
-    return tile.Part { x: 0, y: 0, w: sheet.row_bytes(&s), h: sheet.rows(&s) }
+    copy_sheet(h, &s, get(h, ROWS), store)
+    return true
 }
 
 // The whole sheet in rows without gaps, 0 = no memory. Draws that are still on their way to the GPU end up in it, too.
@@ -227,8 +267,7 @@ fn rows_for_cpu(h: u64, writes: bool) -> u64 {
         set(h, ROWS, rows)
     }
     if get(h, STATE) & ROWS_OLD != 0 {
-        var l: tile.Layout = layout_of(h)
-        tile.copy(&l, at, everything(h), rows, row_bytes(h), false)
+        if !exchange(h, false) { return 0 }
         mark(h, 0)
     }
     if writes { mark(h, TILES_OLD) }
@@ -241,8 +280,7 @@ fn memory_for_gpu(h: u64, writes: bool) -> u64 {
     let at: u64 = memory_at(h)
     if at == 0 || is_plain(h) { return at }
     if get(h, STATE) & TILES_OLD != 0 {
-        var l: tile.Layout = layout_of(h)
-        tile.copy(&l, at, everything(h), get(h, ROWS), row_bytes(h), true)
+        if !exchange(h, true) { return 0 }
         mark(h, 0)
     }
     if writes { mark(h, ROWS_OLD) }
@@ -259,7 +297,8 @@ fn transfer(h: u64, p: *mut Part, plain: u64, pitch: u64, store: bool) -> bool {
     let part: tile.Part = tile.Part { x: (at.x + (*p).x) as u64 * bytes, y: (at.y + (*p).y) as u64, w: (*p).w as u64 * bytes, h: (*p).h as u64 }
     sides.resolve(side_of(h))
     engine.finish()
-    if get(h, STATE) & TILES_OLD != 0 {
+    if is_woven(h) && rows_for_cpu(h, store) == 0 { return false }
+    if get(h, STATE) & TILES_OLD != 0 || is_woven(h) {
         var in_rows: tile.Layout = tile.layout(tile.LINEAR, sheet.row_bytes(&s), sheet.rows(&s))
         tile.copy(&in_rows, get(h, ROWS), part, plain, pitch, store)
         return true

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/pixel/weave.fi -- depth and stencil with four samples per pixel. The hardware wants them woven into a picture of twice the width and
+// height: two by two pixels share four by four fields, and in each quarter of those lie the same samples of all four pixels. Everybody else
+// here keeps every sample in a slice of its own, layer * 4 + sample.
+
+import std.rt
+import gpu.pixel.places
+
+export { side, across, down, copy }
+
+// of the woven picture, for `pixels` on that side
+fn side(pixels: u32) -> u32 { return (pixels + 1) / 2 * 4 }
+
+fn spread(at: u32, upper: u32) -> u32 { return ((at & ~(1 as u32)) << 1) | (upper << 1) | (at & 1) }
+
+fn across(x: u32, sample: u32) -> u32 { return spread(x, sample & 1) }
+fn down(y: u32, sample: u32) -> u32 { return spread(y, sample >> 1) }
+
+fn move(to: u64, from: u64, bytes: u64) {
+    if bytes == 1 { rt.st8(to, 0, rt.ld8(from, 0)) }
+    else if bytes == 2 { rt.st16(to, 0, rt.ld16(from, 0)) }
+    else { rt.st32(to, 0, rt.ld32(from, 0)) }
+}
+
+// One layer. slices: its first sample, `pitch` bytes per row and `rows` rows per sample; bytes: of a pixel; weaves: into the woven picture
+fn copy(woven: u64, woven_pitch: u64, slices: u64, pitch: u64, rows: u64, w: u32, h: u32, bytes: u64, weaves: bool) {
+    var sample: u32 = 0
+    while sample < places.MANY {
+        var y: u32 = 0
+        while y < h {
+            let there: u64 = woven + (down(y, sample) as u64) * woven_pitch
+            let here: u64 = slices + ((sample as u64) * rows + (y as u64)) * pitch
+            var x: u32 = 0
+            while x < w {
+                let a: u64 = there + (across(x, sample) as u64) * bytes
+                let b: u64 = here + (x as u64) * bytes
+                if weaves { move(a, b, bytes) } else { move(b, a, bytes) }
+                x = x + 1
+            }
+            y = y + 1
+        }
+        sample = sample + 1
+    }
+}

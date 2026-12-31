@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/samples.fi -- pixel shaders and the four samples of a pixel: the number and the place of the one at hand, interpolation at
+// different places of the pixel, and reads of single samples from a texture.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.slots
+import gpu.pixel.places
+import cases
+import spirv.ir.interface
+
+const ONE: u32 = 0x3F800000
+const NUMBERS: u32 = 0x3120 // sample of each quad, four bits per quad
+const LAYER: u32 = 3
+const STORED: u32 = 0xE4 // what the notes of the texture say about every pixel
+
+fn options(which: u32, lanes: u32, runs: u32) -> gen.Options {
+    var o: gen.Options = cases.pixels(which, lanes, 0)
+    o.runs = runs
+    return o
+}
+
+fn sixteenth(at: i32) -> f32 { return 0.5f + (at as f32) / places.SIXTEENTHS }
+
+// ---- the sample at hand
+
+fn its_own(which: u32, lanes: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    prog.stout(&p, 0, prog.un(&p, op.OP_I2F, prog.ldin(&p, op.T_I, slots.SAMPLE_ID)))
+    prog.stout(&p, 1, prog.un(&p, op.OP_I2F, prog.ldin(&p, op.T_I, slots.SAMPLE_BIT)))
+    prog.stout(&p, 2, prog.ldin(&p, op.T_F, slots.SAMPLE_PLACE))
+    prog.stout(&p, 3, prog.ldin(&p, op.T_F, slots.FRAG_COORD + 1))
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, options(which, lanes, gen.AT_SAMPLE), &c) { return false }
+    c.m.dispatched = ((1 as u32) << lanes) - 1
+    c.m.grf[8] = NUMBERS
+    var q: u32 = 0
+    while q < 4 {
+        c.m.grf[(10 + q) as usize] = (10 + q * 2) | (20 << 16)
+        q = q + 1
+    }
+    if !cases.run(&c) { return false }
+    var fine: bool = true
+    var l: u32 = 0
+    while l < lanes {
+        let sample: u32 = (NUMBERS >> (l / 4 * 4)) & 15
+        let y: f32 = 20.0f + (((l / 2) & 1) as f32) + sixteenth(places.down(sample))
+        fine = cases.expect("number", l, cases.bits(sample as f32), c.m.color[l as usize]) && fine
+        fine = cases.expect("bit", l, cases.bits(((1 as u32) << sample) as f32), c.m.color[(lanes + l) as usize]) && fine
+        fine = cases.expect("place", l, cases.bits(sixteenth(places.across(sample))), c.m.color[(lanes * 2 + l) as usize]) && fine
+        fine = cases.expect("y", l, cases.bits(y), c.m.color[(lanes * 3 + l) as usize]) && fine
+        l = l + 1
+    }
+    return fine
+}
+
+// ---- interpolation
+
+// Two inputs, the second one anywhere inside of the triangle or at the sample. The weights of the first kind are (1, 0), those of the second (0, 1).
+fn interpolation(which: u32, lanes: u32, runs: u32, wanted: u32) -> bool {
+    var modes: [u8; 128] = [interface.PERSPECTIVE; 128]
+    var p: prog.Prog = prog.prog_new()
+    prog.stout(&p, 0, prog.ldin(&p, op.T_F, 4))
+    prog.stout(&p, 1, prog.ldin_at(&p, 12, op.NONE, op.NONE))
+    var o: gen.Options = options(which, lanes, runs)
+    o.modes = (&modes[0]) as u64
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, o, &c) { return false }
+    c.m.dispatched = ((1 as u32) << lanes) - 1
+    var k: u32 = 0
+    while k < lanes * 4 {
+        c.m.grf[(16 + k) as usize] = 0
+        if (k / 8) % 2 == k / (lanes * 2) { c.m.grf[(16 + k) as usize] = ONE }
+        k = k + 1
+    }
+    let planes: u32 = c.shader.payload
+    var a: u32 = 0
+    while a < 2 {
+        let at: usize = (planes * 8 + a * 16) as usize
+        c.m.grf[at] = cases.bits(1.0f)
+        c.m.grf[at + 1] = cases.bits(2.0f)
+        c.m.grf[at + 3] = cases.bits(4.0f)
+        a = a + 1
+    }
+    if !cases.run(&c) { return false }
+    var second: f32 = 6.0f
+    if runs == gen.AT_SAMPLE { second = 5.0f } // all of them at the sample
+    return cases.expect("weights", 0, wanted, c.shader.weights) && cases.expect("first input", lanes - 1, cases.bits(5.0f), c.m.color[(lanes - 1) as usize]) &&
+        cases.expect("second input", lanes - 1, cases.bits(second), c.m.color[(lanes * 2 - 1) as usize])
+}
+
+// ---- textures
+
+fn as_float(bits: u32) -> f32 {
+    var b: u32 = bits
+    return *((&b) as u64 as *mut f32)
+}
+
+// red: u + 10 v + 100 layer + 1000 sample, but only with the right word about the places
+fn a_texture(ctx: u64, imm: u32, args: u64, out: u64) -> u64 {
+    var l: usize = 0
+    while l < 8 {
+        var red: u32 = STORED
+        if prog.tex_mode(imm) == prog.TEX_SAMPLE {
+            let u: f32 = as_float(rt.ld32(args, l))
+            let v: f32 = as_float(rt.ld32(args, 8 + l))
+            let layer: f32 = as_float(rt.ld32(args, 16 + l))
+            red = cases.bits(u + 10.0f * v + 100.0f * layer + 1000.0f * as_float(rt.ld32(args, 24 + l)))
+            if imm >> 20 != STORED { red = 0 }
+        }
+        rt.st32(out, l, red)
+        l = l + 1
+    }
+    return 0
+}
+
+fn read(which: u32, lanes: u32, has_layers: bool) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    var t: prog.Texture = prog.texture_new(0, 0, prog.TEX_PLACES)
+    t.at[0] = prog.fconst(&p, 5.0f)
+    t.at[1] = prog.fconst(&p, 7.0f)
+    var want: f32 = 2075.0f
+    if has_layers {
+        t.at[2] = prog.fconst(&p, LAYER as f32)
+        want = want + 100.0f * (LAYER as f32)
+    }
+    t.reference = prog.texture(&p, &t)
+    t.mode = prog.TEX_SAMPLE
+    t.lod = prog.fconst(&p, 2.0f)
+    prog.stout(&p, 0, prog.texture(&p, &t))
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, options(which, lanes, gen.PER_PIXEL), &c) { return false }
+    c.env.tex = a_texture as u64
+    c.m.env_high = &c.env
+    c.m.dispatched = ((1 as u32) << lanes) - 1
+    return cases.run(&c) && cases.expect("sample", lanes - 1, cases.bits(want), c.m.color[(lanes - 1) as usize])
+}
+
+fn all(g: u32, lanes: u32) -> i32 {
+    var rc: i32 = cases.verdict("number, bit and place of the sample", g, lanes, its_own(g, lanes)) |
+        cases.verdict("interpolation in the middle and inside", g, lanes, interpolation(g, lanes, gen.PER_PIXEL, gen.MIDDLE | gen.CENTROID)) |
+        cases.verdict("interpolation in the middle and at the sample", g, lanes, interpolation(g, lanes, gen.PER_SAMPLE, gen.MIDDLE | gen.SAMPLE)) |
+        cases.verdict("one sample of a texture", g, lanes, read(g, lanes, false))
+    // sixteen lanes and a layer are more than a message holds
+    if lanes == 8 { rc = rc | cases.verdict("one sample of a texture with layers", g, lanes, read(g, lanes, true)) }
+    return rc
+}
+
+fn main(start: u64) -> i32 {
+    return all(enc.GEN9, 8) | all(enc.GEN9, 16) | all(enc.GEN12, 8) | all(enc.GEN12, 16)
+}

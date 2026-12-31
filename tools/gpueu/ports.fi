@@ -3,6 +3,7 @@
 
 import std.rt
 import gpu.ir.eval
+import gpu.ir.prog
 import gpu.eu.inst
 import gpu.eu.gen
 import gpu.eu.enc
@@ -98,6 +99,9 @@ fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
 // what the row of values means
 struct Layout { reference: bool, level: bool, gather: bool }
 
+const LOAD_SAMPLE: u32 = 28
+const LOAD_PLACES: u32 = 29
+
 fn layout_of(m: *mut Machine, message: u32) -> Layout {
     if message == 0 || message == 24 { return Layout { reference: false, level: false, gather: false } }
     if message == 1 || message == 2 { return Layout { reference: false, level: true, gather: false } }
@@ -123,30 +127,64 @@ fn sampler_entry(m: *mut Machine, x: *mut inst.Inst) -> u32 {
     return entry + ((*m).grf[((*x).a.nr * 8 + 3) as usize] - ((*m).grf[3] & 0xFFFFFFE0)) / 16
 }
 
-fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
+// Reads of single samples have whole numbers: sample, two words about its place, then the texel; or the texel alone.
+// The callback gets floats as from the instructions, and the first of the two words where the offsets of other reads are.
+fn load_sample(m: *mut Machine, x: *mut inst.Inst, half: u32, args: *mut [u32; 32]) -> u32 {
+    let of_sample: bool = ((*x).desc >> 12) & 31 == LOAD_SAMPLE
+    let count: u32 = (*x).a_len / (*m).wide
+    let first: u32 = of_sample as u32 * 3
+    var l: u32 = 0
+    while l < 8 {
+        var k: u32 = 0
+        while k < 3 && first + k < count {
+            (*args)[(k * 8 + l) as usize] = as_float(word(m, (*x).a, first + k, half * 8 + l))
+            k = k + 1
+        }
+        if of_sample { (*args)[(24 + l) as usize] = as_float(word(m, (*x).a, 0, half * 8 + l)) }
+        l = l + 1
+    }
+    if !of_sample { return prog.TEX_PLACES << 16 }
+    if word(m, (*x).a, 2, half * 8) != 0 { (*m).fault = E_MESSAGE }
+    return prog.TEX_SAMPLE << 16 | (word(m, (*x).a, 1, half * 8) << 20)
+}
+
+fn as_float(number: u32) -> u32 {
+    var x: f32 = (number as% i32) as f32
+    return rt.ld32((&x) as u64, 0)
+}
+
+// what a filtered read has in its registers
+fn filtered(m: *mut Machine, x: *mut inst.Inst, half: u32, args: *mut [u32; 32]) -> u32 {
     var layout: Layout = layout_of(m, ((*x).desc >> 12) & 31)
     var values: inst.Reg = (*x).a
     if (*x).header { values.nr = values.nr + 1 }
     let count: u32 = ((*x).a_len - (*x).header as u32) / (*m).wide
     let level: u32 = layout.reference as u32
     let first: u32 = level + layout.level as u32
-    var args: [u32; 32] = [0 as u32; 32]
-    var out: [u32; 32] = [0 as u32; 32]
     var l: u32 = 0
     while l < 8 {
         var k: u32 = 0
         while k < 3 && first + k < count {
-            args[(k * 8 + l) as usize] = word(m, values, first + k, half * 8 + l)
+            (*args)[(k * 8 + l) as usize] = word(m, values, first + k, half * 8 + l)
             k = k + 1
         }
-        if layout.level { args[(24 + l) as usize] = word(m, values, level, half * 8 + l) }
+        if layout.level { (*args)[(24 + l) as usize] = word(m, values, level, half * 8 + l) }
         l = l + 1
     }
+    return details(m, x, &layout)
+}
+
+fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
+    var args: [u32; 32] = [0 as u32; 32]
+    var out: [u32; 32] = [0 as u32; 32]
+    let message: u32 = ((*x).desc >> 12) & 31
+    var how: u32 = 0
+    if message == LOAD_SAMPLE || message == LOAD_PLACES { how = load_sample(m, x, half, &args) } else { how = filtered(m, x, half, &args) }
     let e: *mut eval.Env = env_of(m, half * 8)
     let image: u32 = (*(*m).shader).surface[((*x).desc & 255) as usize]
     let sampler: u32 = (*(*m).shader).sampler[sampler_entry(m, x) as usize]
     let f: fn(u64, u32, u64, u64) -> u64 = (*e).tex as fn(u64, u32, u64, u64) -> u64
-    f((*e).tex_ctx, (image & 255) | sampler << 8 | details(m, x, &layout), (&args[0]) as u64, (&out[0]) as u64)
+    f((*e).tex_ctx, (image & 255) | sampler << 8 | how, (&args[0]) as u64, (&out[0]) as u64)
     // as many components as the message has room for
     let wanted: u32 = (*x).dst_len / (*m).wide * 8
     var k: u32 = 0

@@ -48,16 +48,7 @@ fn place(q: *mut Reader) -> [u32; 4] {
     if (*q).t.dim == DIM_CUBE { at[3] = prog.fconst(p, 0.0f) } // tells a cube from other pictures with three coordinates
     let layer: usize = picture.layer_at((*q).t.dim) as usize
     if (*q).t.arrayed { at[layer] = component(q, (*q).r.coordinate, n) }
-    if (*q).t.many { at[layer] = with_sample(q, at[layer]) }
     return at
-}
-
-// the samples of a pixel lie in layers behind each other
-fn with_sample(q: *mut Reader, layer: u32) -> u32 {
-    let p: *mut prog.Prog = (*(*q).f).p
-    let sample: u32 = component(q, images.operand((*(*q).f).m, &(*q).r, images.SAMPLE, 0), 0)
-    if layer == op.NONE { return sample }
-    return prog.tri(p, op.OP_FMAD, layer, prog.fconst(p, images.SAMPLES as f32), sample)
 }
 
 fn is_constant(q: *mut Reader, id: u32, n: u32) -> bool {
@@ -105,6 +96,11 @@ fn level(q: *mut Reader, x: *mut prog.Texture) {
         (*x).mode = prog.TEX_LOD
         (*x).lod = picture.level_for((*q).f, &(*q).t, x, images.operand(m, &(*q).r, images.GRAD, 0), images.operand(m, &(*q).r, images.GRAD, 1))
     }
+    if (*q).t.many {
+        (*x).mode = prog.TEX_SAMPLE
+        (*x).lod = component(q, images.operand(m, &(*q).r, images.SAMPLE, 0), 0)
+        return
+    }
     if images.is_whole((*q).o) {
         (*x).mode = prog.TEX_FETCH
         if (*q).o == images.READ && (*q).t.dim != DIM_SUBPASS {
@@ -114,6 +110,14 @@ fn level(q: *mut Reader, x: *mut prog.Texture) {
         }
         if (*x).lod == op.NONE { (*x).lod = prog.fconst((*(*q).f).p, 0.0f) }
     }
+}
+
+// see prog.TEX_PLACES
+fn places(q: *mut Reader, read: prog.Texture) -> u32 {
+    var x: prog.Texture = read
+    x.mode = prog.TEX_PLACES
+    x.lod = op.NONE
+    return prog.texture((*(*q).f).p, &x)
 }
 
 fn describe(q: *mut Reader) -> prog.Texture {
@@ -127,6 +131,7 @@ fn describe(q: *mut Reader) -> prog.Texture {
         x.lod = op.NONE
         if (*q).r.extra != 0 && !images.is_dref((*q).o) { x.mode = prog.TEX_GATHER + (parse.const_word((*f).m, (*q).r.extra) & 3) }
     }
+    if (*q).t.many { x.reference = places(q, x) }
     let one: u32 = (*q).r.mask & (images.CONST_OFFSET | images.OFFSET)
     if one != 0 { shift(q, &x, images.operand((*f).m, &(*q).r, one, 0), 0) }
     return x

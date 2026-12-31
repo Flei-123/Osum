@@ -41,6 +41,10 @@ const SLOT_BYTES: u32 = 16
 const VS_FLAGS: u32 = 0x405 // on, eight lanes, statistics
 const EIGHT_PIXELS: u32 = 1
 const SIXTEEN_PIXELS: u32 = 2
+const WEIGHTS_SHIFT: u32 = 11
+const DEPTH_AT_SAMPLE: u32 = 3 << 17 // FragCoord.z and w
+const EVERY_SAMPLE: u32 = 1 << 6
+const ALPHA_COVERS: u32 = 1 << 31 // in the blend state and its summary
 const VECTOR_MASK: u32 = 1 << 30 // whole quads run, for derivatives
 const SWIZZLES: usize = 16 // inputs that may come from any place
 const ALL_ZERO: u32 = 0xF << 12
@@ -150,8 +154,8 @@ fn varyings(s: *mut stream.Stream, r: *mut types.Draw) {
 fn windower(s: *mut stream.Stream, p: *mut program.Program, counted: bool) {
     var x: u32 = 1 << 6
     if counted { x = x | (1 << 31) }
-    if (*p).shader.perspective { x = x | (1 << 11) }
-    if (*p).shader.linear { x = x | (1 << 14) }
+    x = x | ((*p).shader.weights << WEIGHTS_SHIFT)
+    if (*p).shader.runs == gen.AT_SAMPLE { x = x | DEPTH_AT_SAMPLE }
     put(s, WM, 1, x)
 }
 
@@ -163,11 +167,18 @@ fn extra(s: *mut stream.Stream, p: *mut program.Program) {
     if (*p).shader.reads_depth { x = x | (1 << 24) }
     if (*p).shader.writes_depth { x = x | (1 << 26) }
     if (*p).shader.discards { x = x | (1 << 28) }
+    if (*p).shader.runs >= gen.PER_SAMPLE { x = x | EVERY_SAMPLE }
     put(s, PS_EXTRA, 1, x)
 }
 
+// The hardware takes only one size when the shader runs for every sample. A single one always comes first, whatever its size is.
+fn only_shader(r: *mut types.Draw) -> *mut program.Program {
+    if (*(*r).pixel).shader.runs >= gen.PER_SAMPLE && (*r).pixel_wide as u64 != 0 { return (*r).pixel_wide }
+    return (*r).pixel
+}
+
 fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
-    let p: *mut program.Program = (*r).pixel
+    let p: *mut program.Program = only_shader(r)
     windower(s, p, (*r).counted)
     let c: u64 = stream.command(s, PS)
     rt.st32(c, 1, (*p).offset)
@@ -175,7 +186,8 @@ fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
     var sizes: u32 = EIGHT_PIXELS
     var payloads: u32 = (*p).shader.payload << 16
     // with both the hardware takes sixteen pixels wherever a triangle is large enough
-    if (*r).pixel_wide as u64 != 0 {
+    if p != (*r).pixel { sizes = SIXTEEN_PIXELS }
+    else if (*r).pixel_wide as u64 != 0 {
         sizes = EIGHT_PIXELS | SIXTEEN_PIXELS
         payloads = payloads | (*(*r).pixel_wide).shader.payload
         rt.st32(c, 10, (*(*r).pixel_wide).offset)
@@ -276,6 +288,7 @@ fn color(s: *mut stream.Stream, r: *mut types.Draw) {
     let t: stream.State = stream.state(s, 4 + types.TARGETS as u32 * 8, 64)
     var writes: bool = false
     var apart: u32 = 0
+    var covers: u32 = 0
     var k: usize = 0
     while k < types.TARGETS {
         let x: *mut types.Target = &(*r).target[k]
@@ -286,9 +299,10 @@ fn color(s: *mut stream.Stream, r: *mut types.Draw) {
         rt.st32(t.map, 2 + k * 2, COLOR_CLAMP | logic_bits(r, x))
         k = k + 1
     }
-    rt.st32(t.map, 0, apart)
+    if (*r).alpha_covers { covers = ALPHA_COVERS }
+    rt.st32(t.map, 0, apart | covers)
     put(s, BLEND_STATE, 1, t.offset | 1)
-    put(s, PS_BLEND, 1, summary(&(*r).target[0], writes))
+    put(s, PS_BLEND, 1, summary(&(*r).target[0], writes) | covers)
     let c: stream.State = stream.state(s, 64, 64)
     rt.mem_copy(c.map + 8, (&(*r).blend_constant[0]) as u64, 16)
     put(s, COLOR_CALC_STATE, 1, c.offset | 1)

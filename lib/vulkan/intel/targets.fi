@@ -8,11 +8,9 @@ import vulkan.vkimage
 import vulkan.vkview
 import vulkan.intel.sides
 
-export { target, texture, is_supported, make_readable }
+export { target, texture, slice, woven, is_supported, make_readable, make_plain }
 
-// Images with several samples per pixel only come from OpenGL, which has to offer them; the GPU path would draw to the first sample alone.
 fn is_supported(v: *mut vkview.View) -> bool {
-    if vkimage.samples((*v).image) != 1 { return false }
     var f: format.Format = format.of((*v).format)
     return format.is_picture(&f)
 }
@@ -21,9 +19,10 @@ fn is_supported(v: *mut vkview.View) -> bool {
 fn image(v: *mut vkview.View, writes: bool) -> surface.Image {
     let h: u64 = (*v).image
     var l: tile.Layout = vkimage.layout_of(h)
-    var s: sheet.Sheet = vkimage.sheet_of(h)
+    var s: sheet.Sheet = vkimage.gpu_sheet_of(h)
     var i: surface.Image = surface.of_sheet(vkimage.memory_for_gpu(h, writes), &s, &l, (*v).format)
     i.level = (*v).level
+    i.channels = surface.channels((*v).format, (*v).order)
     i.side = sides.current(vkimage.side_of(h), (*v).format)
     return i
 }
@@ -36,10 +35,39 @@ fn make_readable(v: *mut vkview.View, as_target: bool) {
     if !sides.fits(x, (*v).format, as_target) { sides.resolve(x) }
 }
 
-// One level of one slice. The slices of a volume lie like layers, so they are drawn to as such.
+// the same for slice() and woven(), which show the samples where they are without notes
+fn make_plain(v: *mut vkview.View) { if vkimage.samples((*v).image) != 1 { sides.resolve(vkimage.side_of((*v).image)) } else { make_readable(v, true) } }
+
+// The view counts every sample as a slice, the hardware wants layers of pixels.
+fn count_pixels(i: *mut surface.Image, v: *mut vkview.View) {
+    let h: u64 = (*v).image
+    (*i).samples = vkimage.samples(h)
+    (*i).woven = vkimage.is_woven(h)
+    (*i).width = vkimage.width(h) as u32
+    (*i).height = vkimage.height(h) as u32
+    (*i).slice = (*v).slice / (*i).samples
+    (*i).slices = 1
+}
+
+// One level of one layer with all of its samples. The slices of a volume lie like layers, so they are drawn to as such.
 fn target(v: *mut vkview.View, layer: u32, writes: bool) -> surface.Image {
     var i: surface.Image = image(v, writes)
-    i.slice = (*v).slice + layer
+    count_pixels(&i, v)
+    i.slice = i.slice + layer
+    return i
+}
+
+// the woven picture the first slice is a part of, see gpu/pixel/weave.fi
+fn woven(v: *mut vkview.View) -> surface.Image {
+    var i: surface.Image = image(v, false)
+    i.slice = (*v).slice / vkimage.samples((*v).image)
+    return i
+}
+
+// the first slice alone: one sample of every pixel. Not for woven images
+fn slice(v: *mut vkview.View, writes: bool) -> surface.Image {
+    var i: surface.Image = image(v, writes)
+    i.slice = (*v).slice
     return i
 }
 
@@ -48,8 +76,7 @@ fn texture(v: *mut vkview.View) -> surface.Image {
     i.kind = (*v).kind // the same numbers
     i.depth = (*v).slices
     i.levels = (*v).levels
-    i.slice = (*v).slice
-    i.slices = (*v).slices
-    i.channels = surface.channels((*v).format, (*v).order)
+    count_pixels(&i, v)
+    i.slices = (*v).slices / i.samples
     return i
 }

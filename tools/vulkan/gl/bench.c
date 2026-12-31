@@ -83,22 +83,29 @@ static uint32_t *noise(int side)
     return p;
 }
 
-static void screen(void)
+static void renderbuffer(GLenum place, GLenum format, int samples)
 {
-    GLuint f, color, depth;
+    GLuint r;
+    glGenRenderbuffers(1, &r);
+    glBindRenderbuffer(GL_RENDERBUFFER, r);
+    if (samples) glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, format, W, H);
+    else glRenderbufferStorage(GL_RENDERBUFFER, format, W, H);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, place, GL_RENDERBUFFER, r);
+}
+
+/* color and depth; stays bound. samples: per pixel, 0 = no smoothing */
+static GLuint target(int samples)
+{
+    GLuint f;
     glGenFramebuffers(1, &f);
     glBindFramebuffer(GL_FRAMEBUFFER, f);
-    glGenRenderbuffers(1, &color);
-    glBindRenderbuffer(GL_RENDERBUFFER, color);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, W, H);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
-    glGenRenderbuffers(1, &depth);
-    glBindRenderbuffer(GL_RENDERBUFFER, depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+    renderbuffer(GL_COLOR_ATTACHMENT0, GL_RGBA8, samples);
+    renderbuffer(GL_DEPTH_ATTACHMENT, GL_DEPTH_COMPONENT24, samples);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) die("framebuffer");
-    glViewport(0, 0, W, H);
+    return f;
 }
+
+static GLuint screen; /* what a scene leaves its picture in */
 
 #include "scenes.h"
 #include "pictures.h"
@@ -180,7 +187,8 @@ int main(int argc, char **argv)
     load_calls();
     open_context();
     printf("GL renderer %s | %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
-    screen();
+    screen = target(0);
+    glViewport(0, 0, W, H);
     for (size_t i = 0; i < sizeof SCENES / sizeof SCENES[0]; i++)
         if (prefix) draw_picture(&SCENES[i], prefix);
         else if (!SCENES[i].only_picture && (argc < 2 || !strcmp(argv[1], SCENES[i].name))) measure(&SCENES[i]);

@@ -15,7 +15,7 @@ import vulkan.vkview
 import vulkan.intel.engine
 import vulkan.intel.targets
 
-export { rows, image, memory }
+export { rows, image, mix, memory }
 
 const WIDEST: u32 = 8192 // pixels of a row, for memory without rows of its own
 const MOST_ROWS: u32 = 8192
@@ -35,6 +35,8 @@ fn can_take(h: u64) -> bool {
     return engine.present() && vkimage.has_memory(h) && l.mode != tile.W && format.pixels_across(vkimage.format_of(h)) == 1
 }
 
+fn can_fill(h: u64) -> bool { return can_take(h) && !vkimage.is_woven(h) }
+
 fn is_inside(h: u64, p: *mut vkimage.Part) -> bool {
     var s: sheet.Sheet = vkimage.sheet_of(h)
     if (*p).level >= s.levels || (*p).slice >= s.slices || (*p).w == 0 || (*p).h == 0 { return false }
@@ -50,8 +52,31 @@ fn view(h: u64, p: *mut vkimage.Part, number: u32) -> vkview.View {
     v.levels = 1
     v.slice = (*p).slice
     v.slices = 1
-    targets.make_readable(&v, true)
     return v
+}
+
+fn plain_view(h: u64, p: *mut vkimage.Part, number: u32) -> vkview.View {
+    var v: vkview.View = view(h, p, number)
+    targets.make_plain(&v)
+    return v
+}
+
+// from the slice of the view; the target stays open
+fn work_from(v: *mut vkview.View, p: *mut vkimage.Part, to: surface.Image) -> copy.Work {
+    var w: copy.Work = copy.Work { how: copy.PLAIN, sample: 0, from: surface.none(), x: (*p).x, y: (*p).y, to: to, to_width: (*p).w, to_height: (*p).h, area: area(0, 0, (*p).w, (*p).h) }
+    if vkimage.is_woven((*v).image) {
+        w.how = copy.UNWEAVE
+        w.sample = (*p).slice % vkimage.samples((*v).image)
+        w.from = targets.woven(v)
+    } else { w.from = targets.slice(v, false) }
+    return w
+}
+
+fn aim(w: *mut copy.Work, v: *mut vkview.View, p: *mut vkimage.Part) {
+    (*w).to = targets.slice(v, true)
+    (*w).to_width = vkview.width(v)
+    (*w).to_height = vkview.height(v)
+    (*w).area = area((*p).x, (*p).y, (*p).w, (*p).h)
 }
 
 fn area(x: u32, y: u32, w: u32, h: u32) -> types.Area { return types.Area { x0: x as i64, y0: y as i64, x1: x as i64 + w as i64 - 1, y1: y as i64 + h as i64 - 1 } }
@@ -73,36 +98,42 @@ fn rows_as_image(at: u64, w: u32, h: u32, pitch: u32, number: u32) -> surface.Im
 
 // pixels from memory into the image, or the other way round; pitch: bytes from one row to the next
 fn rows(h: u64, p: *mut vkimage.Part, at: u64, pitch: u64, store: bool) -> bool {
-    if !can_take(h) || !is_inside(h, p) || !fits(at, pitch, vkimage.bytes_per_unit(h), (*p).w, (*p).h) { return false }
+    if !can_take(h) || (store && !can_fill(h)) || !is_inside(h, p) || !fits(at, pitch, vkimage.bytes_per_unit(h), (*p).w, (*p).h) { return false }
     let own: u32 = vkimage.format_of(h)
     let number: u32 = number_for(own, own)
-    var v: vkview.View = view(h, p, number)
+    var v: vkview.View = plain_view(h, p, number)
     let plain: surface.Image = rows_as_image(at, (*p).w, (*p).h, pitch as u32, number)
-    var w: copy.Work = copy.Work { from: plain, x: 0, y: 0, to: plain, to_width: (*p).w, to_height: (*p).h, area: area(0, 0, (*p).w, (*p).h) }
     if store {
-        w.to = targets.target(&v, 0, true)
-        w.to_width = vkview.width(&v)
-        w.to_height = vkview.height(&v)
-        w.area = area((*p).x, (*p).y, (*p).w, (*p).h)
-    } else {
-        w.from = targets.texture(&v)
-        w.x = (*p).x
-        w.y = (*p).y
-        engine.note_write()
+        var w: copy.Work = copy.Work { how: copy.PLAIN, sample: 0, from: plain, x: 0, y: 0, to: plain, to_width: 0, to_height: 0, area: area(0, 0, 0, 0) }
+        aim(&w, &v, p)
+        return run(&w)
     }
+    var w: copy.Work = work_from(&v, p, plain)
+    engine.note_write()
     return run(&w)
 }
 
 // both parts have the same size, and the pixels as many bytes
 fn image(src: u64, from: *mut vkimage.Part, dst: u64, to: *mut vkimage.Part) -> bool {
-    if !can_take(src) || !can_take(dst) || !is_inside(src, from) || !is_inside(dst, to) { return false }
+    if !can_take(src) || !can_fill(dst) || !is_inside(src, from) || !is_inside(dst, to) { return false }
     let number: u32 = number_for(vkimage.format_of(src), vkimage.format_of(dst))
-    var a: vkview.View = view(src, from, number)
-    var b: vkview.View = view(dst, to, number)
-    var w: copy.Work = copy.Work {
-        from: targets.texture(&a), x: (*from).x, y: (*from).y, to: targets.target(&b, 0, true), to_width: vkview.width(&b),
-        to_height: vkview.height(&b), area: area((*to).x, (*to).y, (*to).w, (*to).h),
-    }
+    var a: vkview.View = plain_view(src, from, number)
+    var b: vkview.View = plain_view(dst, to, number)
+    var w: copy.Work = work_from(&a, from, surface.none())
+    aim(&w, &b, to)
+    return run(&w)
+}
+
+// The average of all samples of a color. from: its first sample, both parts have the same size
+fn mix(src: u64, src_format: u32, from: *mut vkimage.Part, dst: u64, dst_format: u32, to: *mut vkimage.Part) -> bool {
+    if !can_fill(src) || !can_fill(dst) || !is_inside(src, from) || !is_inside(dst, to) { return false }
+    var a: vkview.View = view(src, from, src_format)
+    var b: vkview.View = plain_view(dst, to, dst_format)
+    a.slices = vkimage.samples(src)
+    targets.make_readable(&a, true)
+    var w: copy.Work = copy.Work { how: copy.MIX, sample: 0, from: targets.texture(&a), x: (*from).x, y: (*from).y, to: surface.none(), to_width: 0, to_height: 0, area: area(0, 0, 0, 0) }
+    if w.from.side.at != 0 { w.how = copy.MIX_NOTED }
+    aim(&w, &b, to)
     return run(&w)
 }
 
@@ -110,7 +141,7 @@ fn block(dst: u64, src: u64, w: u32, h: u32) -> bool {
     let pitch: u32 = w * WORD as u32
     let number: u32 = format.whole_numbers(WORD as u32)
     var k: copy.Work = copy.Work {
-        from: rows_as_image(src, w, h, pitch, number), x: 0, y: 0, to: rows_as_image(dst, w, h, pitch, number), to_width: w, to_height: h, area: area(0, 0, w, h),
+        how: copy.PLAIN, sample: 0, from: rows_as_image(src, w, h, pitch, number), x: 0, y: 0, to: rows_as_image(dst, w, h, pitch, number), to_width: w, to_height: h, area: area(0, 0, w, h),
     }
     return run(&k)
 }

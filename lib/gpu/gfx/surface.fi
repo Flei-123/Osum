@@ -33,8 +33,10 @@ const ALL_FACES: u32 = 0x3F
 const PACKED_SHIFT: u32 = 8 // levels from this one on would share a tile; behind the last one: none do
 const MAX_BUFFER: u64 = 1 << 31
 
-const COMPRESSED: u32 = 5 // AUX_CCS_E
 const PITCH_UNIT: u32 = 128 // of the notes
+
+const FOUR_SAMPLES: u32 = 2 << 3 // each one in a slice of its own, or
+const WOVEN: u32 = 1 << 6 // see gpu/pixel/weave.fi
 
 const TARGET: u32 = 1
 const SAMPLED: u32 = 0
@@ -54,6 +56,8 @@ struct Image {
     all_levels: u32, // of the image
     slice: u32, // the same for layers, faces of cubes or slices of a volume
     slices: u32,
+    samples: u32, // per pixel, 1 or 4; width, height and slices then count whole pixels
+    woven: bool, // where the samples are: false = each in a slice of its own
     slice_rows: u32, // from one slice to the next
     align_x: u32, // of the levels: 4, 8 or 16 pixels
     align_y: u32,
@@ -65,14 +69,15 @@ struct Image {
 fn flat(at: u64, width: u32, height: u32, pitch: u32, tiles: u32, format: u32) -> Image {
     return Image {
         at: at, width: width, height: height, pitch: pitch, tiles: tiles, format: format, shared: false, kind: TYPE_2D, depth: 1, level: 0, levels: 1, all_levels: 1,
-        slice: 0, slices: 1, slice_rows: height, align_x: 4, align_y: 4, channels: CHANNELS_RGBA, side: side.none(),
+        slice: 0, slices: 1, samples: 1, woven: false, slice_rows: height, align_x: 4, align_y: 4, channels: CHANNELS_RGBA, side: side.none(),
     }
 }
 
 fn none() -> Image { return flat(0, 0, 0, 0, tile.LINEAR, RGBA8_UNORM) }
 
-// Two images with the same mark are the same level of the same slice. Addresses have 48 bits, and images start at a multiple of 16.
-fn mark(i: *mut Image) -> u64 { return (*i).at | ((*i).level as u64) | (((*i).slice as u64) << 48) }
+// Two images with the same mark are the same level of the same slice, seen the same way. Addresses have 48 bits, slices 11, and images start
+// at a multiple of 16.
+fn mark(i: *mut Image) -> u64 { return (*i).at | ((*i).level as u64) | (((*i).slice as u64) << 48) | ((((*i).samples != 1) as u64) << 63) }
 
 // An image that lies as a sheet. Without neighbours the distances do not count, and the smallest ones are always allowed.
 fn of_sheet(at: u64, s: *mut sheet.Sheet, l: *mut tile.Layout, format_number: u32) -> Image {
@@ -121,7 +126,7 @@ fn elements(s: *mut stream.Stream, hardware: u32, at: u64, count: u64, stride: u
 
 // raw bytes; reads behind the end give zero, writes there are dropped
 fn buffer(s: *mut stream.Stream, at: u64, bytes: u64) -> u32 {
-    if bytes == 0 { return empty(s, 1, 1) }
+    if bytes == 0 { return empty(s, 1, 1, 1) }
     var n: u64 = bytes
     if n > MAX_BUFFER { n = MAX_BUFFER }
     return elements(s, FORMAT_RAW, at, (n + 3) & ~(3 as u64), 1)
@@ -129,7 +134,7 @@ fn buffer(s: *mut stream.Stream, at: u64, bytes: u64) -> u32 {
 
 // the same as a row of pixels
 fn texels(s: *mut stream.Stream, hardware: u32, at: u64, count: u32, stride: u32) -> u32 {
-    if count == 0 { return empty(s, 1, 1) }
+    if count == 0 { return empty(s, 1, 1, 1) }
     return elements(s, hardware, at, count as u64, stride)
 }
 
@@ -147,7 +152,7 @@ fn thickness(i: *mut Image) -> u32 {
 
 fn notes(r: *mut stream.State, x: *mut side.Side) {
     if (*x).at == 0 { return }
-    rt.st32((*r).map, 6, ((*x).rows / 4 << 16) | (((*x).pitch / PITCH_UNIT - 1) << 3) | COMPRESSED)
+    rt.st32((*r).map, 6, ((*x).rows / 4 << 16) | (((*x).pitch / PITCH_UNIT - 1) << 3) | (*x).mode)
     base.address((*r).map, 10, (*x).at)
     rt.mem_copy((*r).map + 48, (&(*x).value[0]) as u64, 16)
 }
@@ -176,6 +181,8 @@ fn image(s: *mut stream.Stream, i: *mut Image, use: u32) -> u32 {
     rt.st32(r.map, 1, first | (*i).slice_rows / 4)
     rt.st32(r.map, 2, ((*i).width - 1) | (((*i).height - 1) << 16))
     rt.st32(r.map, 3, ((*i).pitch - 1) | ((deep - 1) << 21))
+    if (*i).samples != 1 { place = place | FOUR_SAMPLES }
+    if (*i).woven { place = place | WOVEN }
     rt.st32(r.map, 4, place)
     rt.st32(r.map, 5, ((*i).all_levels << PACKED_SHIFT) | levels)
     if use == SAMPLED { rt.st32(r.map, 7, (*i).channels) }
@@ -185,9 +192,10 @@ fn image(s: *mut stream.Stream, i: *mut Image, use: u32) -> u32 {
 }
 
 // reads give zero, writes are dropped; as a target it still limits the area that is drawn
-fn empty(s: *mut stream.Stream, width: u32, height: u32) -> u32 {
+fn empty(s: *mut stream.Stream, width: u32, height: u32, samples: u32) -> u32 {
     let r: stream.State = begin(s, TYPE_NULL, FORMAT_R32_UINT)
     rt.st32(r.map, 0, rt.ld32(r.map, 0) | (tile.Y << 12)) // a linear null target hangs older chips
     rt.st32(r.map, 2, (width - 1) | ((height - 1) << 16))
+    if samples != 1 { rt.st32(r.map, 4, FOUR_SAMPLES) }
     return r.offset
 }

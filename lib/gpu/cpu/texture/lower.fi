@@ -6,6 +6,7 @@ import gpu.ir.op
 import gpu.ir.prog
 import gpu.pixel.codec
 import gpu.cpu.state
+import gpu.pixel.places
 import gpu.cpu.texture.texel
 import gpu.cpu.texture.read
 import gpu.cpu.texture.write
@@ -70,14 +71,39 @@ fn unit_for(u: *mut Units, imm: u32) -> state.Unit {
     return state.unit_new()
 }
 
+// The CPU stores every sample at its own place and never asks.
+fn no_places(p: *mut prog.Prog, i: u32, map: u64) {
+    let zero: u32 = prog.fconst(p, 0.0f)
+    var k: usize = 0
+    while k < 4 {
+        rt.st32(map, (i as usize) + k, zero)
+        k = k + 1
+    }
+}
+
+// the samples of a pixel lie in layers behind each other
+fn find_sample(p: *mut prog.Prog, c: *mut texel.Call) {
+    var layer: u32 = (*c).lod
+    if (*c).at[2] != op.NONE { layer = prog.tri(p, op.OP_FMAD, (*c).at[2], prog.fconst(p, places.MANY as f32), layer) }
+    (*c).at[2] = layer
+    (*c).lod = prog.fconst(p, 0.0f)
+    (*c).reference = op.NONE
+    (*c).mode = prog.TEX_FETCH
+}
+
 fn read_of(p: *mut prog.Prog, src: *mut prog.Prog, i: u32, u: *mut Units, map: u64) {
     let imm: u32 = prog.ins_imm(src, i)
+    if prog.tex_mode(imm) == prog.TEX_PLACES {
+        no_places(p, i, map)
+        return
+    }
     var t: state.Unit = unit_for(u, imm)
     var c: texel.Call = texel.Call {
         image: imm & 255, unit: (*u).first + find(u, imm) as u32, mode: prog.tex_mode(imm), offset: [prog.tex_offset(imm, 0), prog.tex_offset(imm, 1), prog.tex_offset(imm, 2)],
         at: [mapped(src, i, 0, map), mapped(src, i, 1, map), mapped(src, i, 2, map), mapped(src, i + 1, 1, map)], lod: mapped(src, i, 3, map),
         reference: mapped(src, i + 1, 0, map),
     }
+    if c.mode == prog.TEX_SAMPLE { find_sample(p, &c) }
     let r: codec.Color = read.read(p, &t, &c)
     var k: usize = 0
     while k < 4 {

@@ -8,6 +8,8 @@
  *   2 surface: 1 chip, 2.. image, 15 levels, 16 slices, 17 target?, 18..21 channels, 22 MOCS, 23 red and blue swapped? -> RENDER_SURFACE_STATE
  *   3 depth:   1 chip, 2.. depth image, 15.. stencil image, 28 has depth, 29 has stencil, 30 MOCS -> both commands
  *   4 notes:   1 chip, 2.. image, 15 depth?, 16 MOCS, 17..20 value of the last clear -> pitch and size of the notes, then the words of 2 or 3
+ *   5 samples: four per pixel. 1 chip, 2.. image, 15 target?, 16 MOCS, 17 has notes, 18 red and blue swapped? -> pitch and size of the notes, then the words of 2;
+ *              or 2.. depth image, 15.. stencil image, 28 has notes, 29 31 size of the woven picture (0 = a color), 30 MOCS -> ... words of 3
  * Image: format, kind, width, height, slices, levels, rows per slice, alignment x and y, pitch, tile mode, first level, first slice
  */
 #include <stdbool.h>
@@ -16,7 +18,7 @@
 #include "intel/dev/intel_device_info.h"
 #include "intel/isl/isl.h"
 
-enum { WORDS = 64, OUT = 32, STATE_WORDS = 16, MOST_REPORTS = 12, KINDS = 5 };
+enum { WORDS = 64, OUT = 32, STATE_WORDS = 16, MOST_REPORTS = 12, KINDS = 6 };
 static const uint64_t COLOR_AT = 0x1234560000, STENCIL_AT = 0x2345670000, NOTES_AT = 0x3456780000;
 static struct isl_device devices[2];
 static int checked[KINDS], wrong[KINDS];
@@ -49,7 +51,7 @@ static bool is_allowed(const struct isl_surf *s, uint32_t distance)
 }
 
 /* the distances are ours, everything else is what isl derives from the image */
-static struct isl_surf surf(const struct isl_device *dev, const uint32_t *w, isl_surf_usage_flags_t usage)
+static struct isl_surf many_surf(const struct isl_device *dev, const uint32_t *w, isl_surf_usage_flags_t usage, uint32_t samples)
 {
     struct isl_surf s;
     bool volume = w[1] == 2;
@@ -57,7 +59,7 @@ static struct isl_surf surf(const struct isl_device *dev, const uint32_t *w, isl
         usage |= ISL_SURF_USAGE_CUBE_BIT;
     const struct isl_surf_init_info info = {
         .dim = volume ? ISL_SURF_DIM_3D : ISL_SURF_DIM_2D, .format = w[0], .width = w[2], .height = w[3], .depth = volume ? w[4] : 1,
-        .array_len = volume ? 1 : w[4], .levels = w[5], .samples = 1, .usage = usage, .tiling_flags = 1u << tiling(w[10]),
+        .array_len = volume ? 1 : w[4], .levels = w[5], .samples = samples, .usage = usage, .tiling_flags = 1u << tiling(w[10]),
     };
     if (!isl_surf_init_s(dev, &s, &info))
         printf("isl refuses format %u %ux%u\n", w[0], w[2], w[3]);
@@ -69,6 +71,8 @@ static struct isl_surf surf(const struct isl_device *dev, const uint32_t *w, isl
     s.row_pitch_B = w[9];
     return s;
 }
+
+static struct isl_surf surf(const struct isl_device *dev, const uint32_t *w, isl_surf_usage_flags_t usage) { return many_surf(dev, w, usage, 1); }
 
 static bool differ(const uint32_t *w, const uint32_t *want, int n)
 {
@@ -223,10 +227,59 @@ static bool notes(const uint32_t *w)
     return differ(w, want, 2 + STATE_WORDS);
 }
 
+static bool many_colors(const struct isl_device *dev, const uint32_t *w)
+{
+    isl_surf_usage_flags_t usage = w[15] ? ISL_SURF_USAGE_RENDER_TARGET_BIT : ISL_SURF_USAGE_TEXTURE_BIT;
+    struct isl_surf s = many_surf(dev, w + 2, usage, 4), aux = { 0 };
+    struct isl_view view = { .usage = usage, .format = w[2], .levels = 1, .base_array_layer = w[14], .array_len = 1, .swizzle = ISL_SWIZZLE_IDENTITY };
+    if (!w[15])
+        view.swizzle = (struct isl_swizzle){ .r = channel(0, w[18]), .g = channel(1, w[18]), .b = channel(2, w[18]), .a = channel(3, w[18]) };
+    struct isl_surf_fill_state_info info = { .surf = &s, .view = &view, .address = COLOR_AT, .mocs = w[16] };
+    if (w[17]) {
+        if (!isl_surf_get_mcs_surf(dev, &s, &aux))
+            return printf("isl has no notes for the samples of format %u\n", w[2]), true;
+        info.aux_surf = &aux;
+        info.aux_usage = ISL_AUX_USAGE_MCS;
+        info.aux_address = NOTES_AT;
+        info.clear_color = (union isl_color_value){ .f32 = { 0, 1, 0, 1 } };
+    }
+    uint32_t want[64] = { aux.row_pitch_B, aux.size_B };
+    isl_surf_fill_state_s(dev, want + 2, &info);
+    return differ(w, want, 2 + STATE_WORDS);
+}
+
+static bool many_depths(const struct isl_device *dev, const uint32_t *w)
+{
+    struct isl_surf d = many_surf(dev, w + 2, ISL_SURF_USAGE_DEPTH_BIT, 4), e = many_surf(dev, w + 15, ISL_SURF_USAGE_STENCIL_BIT, 4), aux = { 0 };
+    if (d.phys_level0_sa.w != w[29] || d.phys_level0_sa.h != w[31])
+        return printf("%u x %u woven is %u x %u, isl says %u x %u\n", w[4], w[5], w[29], w[31], d.phys_level0_sa.w, d.phys_level0_sa.h), true;
+    struct isl_view view = { .usage = ISL_SURF_USAGE_DEPTH_BIT | ISL_SURF_USAGE_STENCIL_BIT, .format = w[2], .levels = 1, .base_array_layer = w[14],
+                             .array_len = 1, .swizzle = ISL_SWIZZLE_IDENTITY };
+    struct isl_depth_stencil_hiz_emit_info info = { .view = &view, .mocs = w[30], .depth_surf = &d, .depth_address = COLOR_AT, .stencil_surf = &e,
+                                                    .stencil_address = STENCIL_AT };
+    if (w[28]) {
+        if (!isl_surf_get_hiz_surf(dev, &d, &aux))
+            return printf("isl has no notes for this depth\n"), true;
+        info.hiz_surf = &aux;
+        info.hiz_usage = ISL_AUX_USAGE_HIZ;
+        info.hiz_address = NOTES_AT;
+        info.depth_clear_value = 0.25f;
+    }
+    uint32_t want[64] = { aux.row_pitch_B, aux.size_B };
+    isl_emit_depth_stencil_hiz_s(dev, want + 2, &info);
+    return differ(w, want, 2 + (dev->info->ver == 12 ? 16 : 21));
+}
+
+/* one layer with four samples per pixel */
+static bool samples(const uint32_t *w)
+{
+    return w[29] ? many_depths(device(w[1]), w) : many_colors(device(w[1]), w);
+}
+
 int main(int argc, char **argv)
 {
-    static bool (*const check[KINDS])(const uint32_t *) = { format, place, surface, depth, notes };
-    static const char *const names[KINDS] = { "formats", "places of levels and slices", "surface states", "depth and stencil buffers", "images with notes" };
+    static bool (*const check[KINDS])(const uint32_t *) = { format, place, surface, depth, notes, samples };
+    static const char *const names[KINDS] = { "formats", "places of levels and slices", "surface states", "depth and stencil buffers", "images with notes", "images with four samples per pixel" };
     uint32_t w[WORDS];
     FILE *f = argc > 1 ? fopen(argv[1], "rb") : NULL;
     if (!f)

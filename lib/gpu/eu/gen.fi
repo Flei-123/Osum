@@ -17,7 +17,7 @@ export {
     Gen, Scope, Shader, shader_new, VERTEX, PIXEL, COMPUTE, KEEP, NO_SLOT, T0, T1, RESULT, MESSAGE, POOL, POOL_REGS, POOL_WORDS, FLAG, LIVE,
     src, reg_src, dst, home, arg, reg_arg, is_const, ty_of, one, two, three, value_type, condition, surface_of, sampler_of, refuse, reads_input, array_reg, is_unused,
     E_REGISTERS, E_UNSUPPORTED, E_SURFACES, E_MEMORY, MAX_SURFACES, TEXTURE, TARGET, Options, results, once,
-    eight, BLOCKS, BLOCK_BYTES, PUSHES, Push, aim, SLOTS,
+    eight, BLOCKS, BLOCK_BYTES, PUSHES, Push, aim, SLOTS, PER_PIXEL, PER_SAMPLE, AT_SAMPLE, MIDDLE, CENTROID, SAMPLE, WITHOUT_PERSPECTIVE,
 }
 
 const VERTEX: u32 = 1
@@ -54,6 +54,17 @@ const BLOCK_BYTES: u32 = 32
 const PUSHES: usize = 3
 const TARGET: u32 = 0x20000 // marks color targets, always the first entries of a pixel shader
 
+// Options.runs: how often a pixel shader runs
+const PER_PIXEL: u32 = 0 // once for all samples
+const PER_SAMPLE: u32 = 1 // once for each, inputs as in the middle of the pixel
+const AT_SAMPLE: u32 = 2 // ... inputs and FragCoord at the sample
+
+// Shader.weights: places the inputs are interpolated at, bits as the hardware numbers them; the same without perspective further up
+const MIDDLE: u32 = 1
+const CENTROID: u32 = 2 // a covered place near the middle
+const SAMPLE: u32 = 4
+const WITHOUT_PERSPECTIVE: u32 = 3 // shift
+
 struct Options {
     gen: u32, // enc.GEN9 or enc.GEN12
     stage: u32,
@@ -61,6 +72,7 @@ struct Options {
     local: [u32; 3], // compute: size of a workgroup
     lanes: u32, // 8, or 16 for pixel shaders
     pushes: bool, // the driver sets up Shader.push
+    runs: u32, // pixel shaders only
 }
 
 // a piece of a buffer the hardware puts into registers before the thread starts; at: from the start of the buffer, a multiple of BLOCK_BYTES
@@ -87,8 +99,8 @@ struct Shader {
     output: [u32; 32],
     noutputs: usize,
     flat: u32, // bit per input
-    perspective: bool, // which interpolation weights the pixel shader wants
-    linear: bool,
+    weights: u32, // the pixel shader wants for its interpolation, see MIDDLE
+    runs: u32, // see Options
     reads_depth: bool,
     reads_w: bool,
     writes_depth: bool,
@@ -103,7 +115,7 @@ fn shader_new() -> Shader {
     return Shader {
         code: 0, bytes: 0, fault: 0, surface: [0 as u32; 64], nsurfaces: 0, sampler: [0 as u32; 32], nsamplers: 0, payload: 0,
         push: [Push { slot: 0, at: 0, blocks: 0 }; 3], npushes: 0, pushed: 0,
-        input: [0 as u32; 32], ninputs: 0, draw_ids: false, output: [0 as u32; 32], noutputs: 0, flat: 0, perspective: false, linear: false,
+        input: [0 as u32; 32], ninputs: 0, draw_ids: false, output: [0 as u32; 32], noutputs: 0, flat: 0, weights: 0, runs: PER_PIXEL,
         reads_depth: false, reads_w: false, writes_depth: false, two_colors: false, discards: false, writes_memory: false, sized: false, point_coord: false,
     }
 }
@@ -137,8 +149,7 @@ struct Gen {
     behind_exit: u32,
     halts: bool,
     // pixel shaders: registers of the interpolation weights and of the unpacked pixel position
-    weights: u32,
-    weights_linear: u32,
+    weights: u32, // the first ones, see sample.weights_at
     depth_reg: u32,
     w_reg: u32,
     position: u32,
@@ -148,7 +159,7 @@ struct Gen {
     result: [u32; SLOTS],
 }
 
-// Targets have one sample, in the middle of the pixel: an input at the sample is the plain one.
+// OP_LDINAT without a place is an input at the sample, or somewhere inside of the triangle when the shader runs once for all of them.
 fn reads_input(p: *mut prog.Prog, i: u32) -> bool {
     let code: u32 = prog.ins_op(p, i)
     return code == op.OP_LDIN || (code == op.OP_LDINAT && prog.ins_arg(p, i, 0) == op.NONE)

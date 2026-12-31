@@ -2,7 +2,8 @@
 // lib/gpu/eu/texture.fi -- texture reads through the sampler of the hardware.
 //
 // A message is a row of values with one register per eight lanes: [header] [reference] [level or bias] u v [r] [layer of a cube], and for
-// reads of whole texels u v [level] [r]. What stands at the end may be left out and counts as zero.
+// reads of whole texels u v [level] [r]; with several samples per pixel: sample, two words about their places, u v [r]. What stands at
+// the end may be left out and counts as zero.
 
 import gpu.ir.op
 import gpu.ir.prog
@@ -27,6 +28,8 @@ const MSG_GATHER_COMPARE: u32 = 16
 const MSG_SAMPLE_ZERO: u32 = 24
 const MSG_COMPARE_ZERO: u32 = 25
 const MSG_LOAD_ZERO: u32 = 26
+const MSG_LOAD_SAMPLE: u32 = 28
+const MSG_LOAD_PLACES: u32 = 29
 const EIGHT_LANES: u32 = 0x20000 // twice that is sixteen
 const LONGEST: u32 = 11 // registers of a message
 const COMPONENT_SHIFT: u32 = 16 // in word 2 of the header
@@ -69,13 +72,21 @@ fn read_of(g: *mut gen.Gen, i: u32) -> Read {
 
 fn is_gather(r: *mut Read) -> bool { return (*r).mode >= prog.TEX_GATHER && (*r).mode < prog.TEX_GATHER + 4 }
 
+// a texel as it is stored, 0 = something else
+fn load_of(r: *mut Read) -> u32 {
+    if (*r).mode == prog.TEX_FETCH && (*r).level == op.NONE { return MSG_LOAD_ZERO }
+    if (*r).mode == prog.TEX_FETCH { return MSG_LOAD }
+    if (*r).mode == prog.TEX_SAMPLE { return MSG_LOAD_SAMPLE }
+    if (*r).mode == prog.TEX_PLACES { return MSG_LOAD_PLACES }
+    return 0
+}
+
 fn message_of(g: *mut gen.Gen, r: *mut Read) -> u32 {
+    if load_of(r) != 0 { return load_of(r) }
     let compares: bool = (*r).reference != op.NONE
     if is_gather(r) && compares { return MSG_GATHER_COMPARE }
     if is_gather(r) { return MSG_GATHER }
     if (*r).mode == prog.TEX_QUERY { return MSG_QUERY }
-    if (*r).mode == prog.TEX_FETCH && (*r).level == op.NONE { return MSG_LOAD_ZERO }
-    if (*r).mode == prog.TEX_FETCH { return MSG_LOAD }
     // only pixels have neighbours to compare with
     let first: bool = (*r).mode == prog.TEX_LOD && (*r).level == op.NONE || (*r).mode == prog.TEX_IMPLICIT && (*g).stage != gen.PIXEL
     if first && compares { return MSG_COMPARE_ZERO }
@@ -126,10 +137,16 @@ fn header(g: *mut gen.Gen, q: *mut Request, r: *mut Read) {
 
 // whole texels: the header is not used, because offsets there do not count for the test whether the texel is inside
 fn load(g: *mut gen.Gen, q: *mut Request, r: *mut Read) {
+    let of_sample: bool = (*r).mode == prog.TEX_SAMPLE
+    if of_sample {
+        push(g, q, (*r).level, inst.D)
+        push(g, q, (*r).reference, inst.F) // bits, not a number
+        push(g, q, op.NONE, inst.D) // only for more than eight samples
+    }
     var k: u32 = 0
     while k < 3 {
         // without a level the third value follows at once
-        if k == 2 && (*r).level != op.NONE { push(g, q, (*r).level, inst.D) }
+        if k == 2 && !of_sample && (*r).level != op.NONE { push(g, q, (*r).level, inst.D) }
         if k < 2 || (*r).at[2] != op.NONE {
             push(g, q, (*r).at[k as usize], inst.D)
             let offset: u32 = ((*r).offsets >> (8 - 4 * k)) & 15
@@ -159,7 +176,7 @@ fn cube(g: *mut gen.Gen, q: *mut Request, r: *mut Read) {
 
 fn request(g: *mut gen.Gen, r: *mut Read, sampler: u32, components: u32) -> Request {
     var q: Request = Request { sampler: sampler, message: message_of(g, r), components: components, first: 0, registers: 0 }
-    if (*r).mode == prog.TEX_FETCH {
+    if load_of(r) != 0 {
         load(g, &q, r)
         return q
     }

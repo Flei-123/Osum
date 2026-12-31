@@ -51,18 +51,23 @@ fn group(c: *mut clear.Clear, views: *mut [vkview.View; 10], places: u32, layer:
     return engine.clear_images(c)
 }
 
-// an image that is cleared as a whole does not need its pixels touched
+// An image that is cleared as a whole does not need its pixels touched. false = they still have to be cleared. When its notes cannot hold the
+// value, one with several samples starts with zero nevertheless: only that way it is compressed from then on.
 fn fast(v: *mut vkview.View, area: *mut types.Area, value: *mut [u32; 4]) -> bool {
     let x: *mut sides.Side = vkimage.side_of((*v).image)
-    if (*area).x0 != 0 || (*area).y0 != 0 || !sides.can_clear(x, (*v).format, value) { return false }
+    if (*area).x0 != 0 || (*area).y0 != 0 || !sides.can_clear(x, (*v).format) { return false }
     if (*area).x1 + 1 != vkview.width(v) as i64 || (*area).y1 + 1 != vkview.height(v) as i64 { return false }
     var i: surface.Image = targets.target(v, 0, true)
+    let holds: bool = sides.can_hold((*v).format, value)
+    if !holds && i.samples == 1 { return false }
+    var first: [u32; 4] = *value
+    if !holds { first = [0; 4] }
     var l: tile.Layout = vkimage.layout_of((*v).image)
-    return sides.clear(x, &i, i.at + tile.bytes_of(&l), value)
+    return sides.clear(x, &i, i.at + tile.bytes_of(&l), &first) && holds
 }
 
-// false = the CPU has to do it, all of it
-fn clear(views: *mut [vkview.View; 10], places: u32, w: u32, h: u32, r: *mut raster.Rect, layer: u32, values: *mut [[u32; 4]; 10]) -> bool {
+// samples: per pixel. false = the CPU has to do it, all of it
+fn clear(views: *mut [vkview.View; 10], places: u32, w: u32, h: u32, samples: u32, r: *mut raster.Rect, layer: u32, values: *mut [[u32; 4]; 10]) -> bool {
     if !engine.present() || !all_supported(views, places) { return false }
     var area: types.Area = types.Area { x0: (*r).x0, y0: (*r).y0, x1: (*r).x1, y1: (*r).y1 }
     var rest: u32 = places
@@ -74,7 +79,7 @@ fn clear(views: *mut [vkview.View; 10], places: u32, w: u32, h: u32, r: *mut ras
     while rest != 0 {
         let color: u32 = rest & COLORS
         let now: u32 = (color & (~color +% 1)) | (rest & ~COLORS)
-        var c: clear.Clear = clear.clear_new(w, h, area)
+        var c: clear.Clear = clear.clear_new(w, h, samples, area)
         if !group(&c, views, now, layer, values) { return false }
         rest = rest & ~now
     }

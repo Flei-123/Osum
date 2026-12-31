@@ -1,13 +1,13 @@
 /* tools/vulkan/gl/calls.h -- finds libEGL and every OpenGL function of bench.c at run time, so nothing is linked against a driver.
  * The macros put a pointer where the headers have a function. */
 #define GL_CALLS(X) \
-    X(glAttachShader) X(glBindBuffer) X(glBindFramebuffer) X(glBindRenderbuffer) X(glBindTexture) X(glBlendFunc) \
+    X(glAttachShader) X(glBindBuffer) X(glBindFramebuffer) X(glBindRenderbuffer) X(glBindTexture) X(glBlendFunc) X(glBlitFramebuffer) \
     X(glBufferData) X(glCheckFramebufferStatus) X(glClear) X(glClearColor) X(glClientWaitSync) X(glCompileShader) \
     X(glCreateProgram) X(glCreateShader) X(glDeleteSync) X(glDisable) X(glDisableVertexAttribArray) X(glDrawArrays) \
     X(glDrawArraysInstanced) X(glEnable) X(glEnableVertexAttribArray) X(glFenceSync) X(glFinish) X(glFlush) \
     X(glFramebufferRenderbuffer) X(glGenBuffers) X(glGenFramebuffers) X(glGenRenderbuffers) X(glGenTextures) \
     X(glGetError) X(glGetProgramiv) X(glGetShaderiv) X(glGetString) X(glGetUniformLocation) X(glLinkProgram) \
-    X(glReadPixels) X(glRenderbufferStorage) X(glShaderSource) X(glTexImage2D) X(glTexParameteri) X(glTexSubImage2D) \
+    X(glReadPixels) X(glRenderbufferStorage) X(glRenderbufferStorageMultisample) X(glShaderSource) X(glTexImage2D) X(glTexParameteri) X(glTexSubImage2D) \
     X(glUniform4f) X(glUseProgram) X(glVertexAttribDivisor) X(glVertexAttribPointer) X(glViewport)
 #define EGL_CALLS(X) \
     X(eglBindAPI) X(eglCreateContext) X(eglInitialize) X(eglMakeCurrent) X(eglGetProcAddress)
@@ -38,6 +38,7 @@ static void load_calls(void)
 #define glBindRenderbuffer p_glBindRenderbuffer
 #define glBindTexture p_glBindTexture
 #define glBlendFunc p_glBlendFunc
+#define glBlitFramebuffer p_glBlitFramebuffer
 #define glBufferData p_glBufferData
 #define glCheckFramebufferStatus p_glCheckFramebufferStatus
 #define glClear p_glClear
@@ -69,6 +70,7 @@ static void load_calls(void)
 #define glLinkProgram p_glLinkProgram
 #define glReadPixels p_glReadPixels
 #define glRenderbufferStorage p_glRenderbufferStorage
+#define glRenderbufferStorageMultisample p_glRenderbufferStorageMultisample
 #define glShaderSource p_glShaderSource
 #define glTexImage2D p_glTexImage2D
 #define glTexParameteri p_glTexParameteri

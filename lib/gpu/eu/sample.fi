@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/sample.fi -- pixel shaders and the samples of a pixel: where inputs are interpolated, and what a shader that runs once for
+// each sample (gen.PER_SAMPLE, gen.AT_SAMPLE) learns about its own.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.gen
+import gpu.eu.slots
+import spirv.ir.interface
+
+export { is_input, input, place, weights_of, weights_at }
+
+const NUMBERS: u32 = 0 // byte offset in g1: four bits per quad
+const QUAD_SHIFTS: u32 = 0x44440000 // 0 for the first four lanes, 4 for the others
+// sixteenths from the corner of the pixel, four bits per sample; the same places as in gpu.pixel.places and gfx.draw.start
+const ACROSS: u32 = 0xA2E6
+const DOWN: u32 = 0xEA62
+const SIXTEENTH: f32 = 0.0625f
+
+fn is_input(slot: u32) -> bool { return slot == slots.SAMPLE_BIT || slot == slots.SAMPLE_ID || slot == slots.SAMPLE_PLACE || slot == slots.SAMPLE_PLACE + 1 }
+
+// ---- interpolation
+
+// the bit of Shader.weights for input i
+fn weights_of(g: *mut gen.Gen, i: u32, mode: u8) -> u32 {
+    var place: u32 = gen.MIDDLE
+    if (*g).o.runs == gen.AT_SAMPLE { place = gen.SAMPLE }
+    else if prog.ins_op((*g).p, i) == op.OP_LDINAT {
+        if (*g).o.runs == gen.PER_PIXEL { place = gen.CENTROID }
+        if (*g).o.runs == gen.PER_SAMPLE { place = gen.SAMPLE }
+    }
+    if mode == interface.LINEAR { return place << gen.WITHOUT_PERSPECTIVE }
+    return place
+}
+
+// First register of these weights: the hardware puts all that are wanted behind one another, in the order of their bits.
+fn weights_at(g: *mut gen.Gen, bit: u32) -> u32 {
+    var before: u32 = (*(*g).out).weights & (bit - 1)
+    var at: u32 = (*g).weights
+    while before != 0 {
+        before = before & (before - 1)
+        at = at + 2 * (*g).wide
+    }
+    return at
+}
+
+// ---- the sample at hand
+
+// its number into t, for eight lanes from 8 * k on
+fn number(g: *mut gen.Gen, t: inst.Reg, k: u32) {
+    let words: inst.Reg = inst.grf(gen.T1 + k, inst.UW)
+    gen.eight(gen.two(g, inst.SHR, words, inst.scalar(1, NUMBERS, inst.UW), inst.imm(inst.V, QUAD_SHIFTS)), k)
+    if k != 0 { gen.eight(gen.two(g, inst.SHR, words, words, inst.imm(inst.UW, 8)), k) }
+    gen.eight(gen.two(g, inst.AND, inst.part(t, k), words, inst.imm(inst.UW, 15)), k)
+}
+
+fn numbers(g: *mut gen.Gen, t: inst.Reg) {
+    var k: u32 = 0
+    while k < (*g).wide {
+        number(g, t, k)
+        k = k + 1
+    }
+}
+
+// How far the sample is from the corner of the pixel, as a float; axis 0 = across, 1 = down.
+fn place(g: *mut gen.Gen, d: inst.Reg, axis: u32) {
+    if (*g).o.runs == gen.PER_PIXEL { // only sensible for targets with one sample, in the middle
+        gen.one(g, inst.MOV, d, inst.imm_f(0.5f))
+        return
+    }
+    let t: inst.Reg = inst.grf(gen.T0, inst.UD)
+    let table: inst.Reg = inst.grf(gen.T1, inst.UD)
+    var places: u32 = ACROSS
+    if axis == 1 { places = DOWN }
+    numbers(g, t)
+    gen.two(g, inst.SHL, t, t, inst.imm(inst.UD, 2))
+    gen.one(g, inst.MOV, table, inst.imm(inst.UD, places))
+    gen.two(g, inst.SHR, t, table, t)
+    gen.two(g, inst.AND, t, t, inst.imm(inst.UD, 15))
+    gen.one(g, inst.MOV, d, t)
+    gen.two(g, inst.MUL, d, d, inst.imm_f(SIXTEENTH))
+}
+
+fn input(g: *mut gen.Gen, i: u32, slot: u32) {
+    if slot >= slots.SAMPLE_PLACE {
+        place(g, gen.dst(g, i, inst.F), slot - slots.SAMPLE_PLACE)
+        return
+    }
+    let d: inst.Reg = gen.dst(g, i, inst.UD)
+    if (*g).o.runs == gen.PER_PIXEL { // only sensible for targets with one sample, in the middle
+        gen.one(g, inst.MOV, d, inst.imm(inst.UD, (slot == slots.SAMPLE_BIT) as u32))
+        return
+    }
+    let t: inst.Reg = inst.grf(gen.T0, inst.UD)
+    numbers(g, t)
+    if slot == slots.SAMPLE_ID { gen.one(g, inst.MOV, d, t) }
+    else {
+        let one: inst.Reg = inst.grf(gen.T1, inst.UD)
+        gen.one(g, inst.MOV, one, inst.imm(inst.UD, 1))
+        gen.two(g, inst.SHL, d, one, t)
+    }
+}

@@ -3,17 +3,19 @@
 //
 //   pixels alone count  --clear of the whole image-->  notes count  --resolve-->  pixels alone count
 //
-// While the notes count, everybody who does not know them needs a resolve first: the CPU, shaders that read depth, and views in another
-// format. So images that nobody clears as a whole never have any, and whatever the memory held before does no harm.
+// While the notes count, everybody who does not know them needs a resolve first: the CPU, shaders that read depth, views in another format,
+// and copies of single samples. So images that nobody clears as a whole never have any, and whatever the memory held before does no harm.
 import std.rt
+import gpu.gfx.draw.copy
 import gpu.gfx.draw.fast
 import gpu.gfx.draw.pen
+import gpu.gfx.draw.types
 import gpu.gfx.side
 import gpu.gfx.surface
 import gpu.pixel.format
 import vulkan.intel.engine
 
-export { Side, side_new, side_free, bytes_of, current, fits, can_clear, clear, resolve }
+export { Side, side_new, side_free, bytes_of, current, fits, can_clear, can_hold, clear, resolve }
 
 const ONE: u32 = 0x3F800000 // 1.0
 const LEAST_PIXELS: u32 = 256 * 64 // smaller ones are cleared before the passes have waited for each other
@@ -27,17 +29,18 @@ struct Side {
     image: surface.Image, // as of the last clear, with the notes
 }
 
-fn kind_of(f: u32) -> side.Kind {
+fn kind_of(f: u32, samples: u32) -> side.Kind {
     if f == format.D32_SFLOAT { return side.depths() }
+    if samples != 1 && !format.is_depth(f) { return side.samples() }
     if f == format.RGBA8_UNORM || f == format.BGRA8_UNORM { return side.colors(4) }
     if f == format.RGBA16_SFLOAT { return side.colors(8) }
-    return side.Kind { across: 0, down: 0, step: 0 }
+    return side.Kind { across: 0, down: 0, step: 0, mode: 0 }
 }
 
 // 0 = such an image gets no notes
-fn side_new(f: u32, width: u32, height: u32) -> u64 {
-    let k: side.Kind = kind_of(f)
-    if k.across == 0 || width * height < LEAST_PIXELS || engine.fast_passes() as u64 == 0 { return 0 }
+fn side_new(f: u32, width: u32, height: u32, samples: u32) -> u64 {
+    let k: side.Kind = kind_of(f, samples)
+    if k.across == 0 || width * height * samples < LEAST_PIXELS || engine.fast_passes() as u64 == 0 { return 0 }
     let at: u64 = rt.heap_alloc(size_of[Side]())
     if at == 0 { return 0 }
     unsafe { *(at as *mut Side) = Side { format: f, kind: k, width: width, height: height, counts: false, image: surface.none() } }
@@ -61,12 +64,24 @@ fn current(x: *mut Side, f: u32) -> side.Side {
 
 fn fits(x: *mut Side, f: u32, as_target: bool) -> bool { return !counts(x) || (f == (*x).format && (as_target || f != format.D32_SFLOAT)) }
 
-fn can_clear(x: *mut Side, f: u32, value: *mut [u32; 4]) -> bool {
-    if x as u64 == 0 || f != (*x).format { return false }
-    return f != format.RGBA16_SFLOAT || (is_half((*value)[0]) && is_half((*value)[1]) && is_half((*value)[2]) && is_half((*value)[3]))
+fn can_clear(x: *mut Side, f: u32) -> bool {
+    return x as u64 != 0 && f == (*x).format
 }
 
-// Blocks without pixels get the value itself, so it must be one that a pixel can hold: is a float also one of 16 bits?
+// Blocks without pixels get the value itself, so it must be one that a pixel can hold.
+fn can_hold(f: u32, value: *mut [u32; 4]) -> bool {
+    if f == format.D32_SFLOAT || f == format.RGBA8_UNORM || f == format.BGRA8_UNORM { return true }
+    var k: usize = 0
+    while k < 4 {
+        let bits: u32 = (*value)[k]
+        let simple: bool = bits == 0 || (bits == ONE && !format.is_integer(f)) // every format has these
+        if !simple && !(f == format.RGBA16_SFLOAT && is_half(bits)) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+// is a float also one of 16 bits?
 fn is_half(bits: u32) -> bool {
     let exponent: u32 = (bits >> 23) & 0xFF
     return bits << 1 == 0 || (bits & 0x1FFF == 0 && exponent >= 113 && exponent <= 142)
@@ -105,5 +120,20 @@ fn resolve(x: *mut Side) {
     (*x).counts = false
     let p: *mut pen.Pen = engine.pen_of()
     if p as u64 == 0 { return }
-    if (*x).format == format.D32_SFLOAT { fast.resolve_depth(p, &(*x).image) } else { fast.resolve_color(p, engine.fast_passes(), &(*x).image) }
+    if (*x).format == format.D32_SFLOAT { fast.resolve_depth(p, &(*x).image) }
+    else if (*x).image.samples != 1 { spread(p, &(*x).image) }
+    else { fast.resolve_color(p, engine.fast_passes(), &(*x).image) }
+}
+
+// Every sample goes to its own slice. The shader reads a pixel as a whole before it writes it, so the image may be source and target.
+fn spread(p: *mut pen.Pen, i: *mut surface.Image) {
+    var to: surface.Image = *i
+    to.side = side.none()
+    to.slice = (*i).slice * (*i).samples
+    to.samples = 1
+    var w: copy.Work = copy.Work {
+        how: copy.SPREAD, sample: 0, from: *i, x: 0, y: 0, to: to, to_width: (*i).width, to_height: (*i).height,
+        area: types.Area { x0: 0, y0: 0, x1: (*i).width as i64 - 1, y1: (*i).height as i64 - 1 },
+    }
+    copy.copy(p, engine.copy_shaders(), &w)
 }

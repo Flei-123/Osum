@@ -10,6 +10,7 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 | `gen.fi` | state of the code generator, `Shader`, helpers |
 | `lower.fi` | rewrites only this hardware needs |
 | `arith.fi` `flow.fi` `memory.fi` `texture.fi` | instructions by topic |
+| `sample.fi` | which sample a pixel shader works on, its place, inputs at that place, single samples of a texture |
 | `vertex.fi` `pixel.fi` `compute.fi` | how a thread starts and ends per stage |
 | `uniform.fi` | values that all lanes share: flat inputs and buffer words at constant addresses, pushed by the hardware or read once per thread |
 | `fill.fi` | the one shader with a message for clears: the same color for sixteen pixels |
@@ -26,7 +27,7 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
   (`gpu.ir.opt.ahead`); when that takes too many registers, `compile()` tries again without.
 - No spilling: a program that needs more registers is refused (`E_REGISTERS`). The caller then does without the sixteen
   lanes, or draws on the CPU.
-- One color target so far.
+- A pixel shader runs once per pixel or once per sample (`gen.PER_PIXEL`, `gen.PER_SAMPLE`). Per sample there is only one width.
 - The cores treat denormals as zero in arithmetic, round `FMAD` once and only approximate sin, cos, exp2, log2, sqrt and division.
   The evaluator can do the same (`Env.gpu_floats`).
 

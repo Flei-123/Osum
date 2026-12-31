@@ -2,9 +2,10 @@
 // lib/gpu/gfx/draw/fast.fi -- passes over a whole image that work on the notes beside its pixels (gfx/side.fi).
 //
 //   clear     the notes say "holds the value of the clear" for every block, no pixel is written
-//   resolve   the pixels get what the notes say about them; for everybody who does not know the notes
+//   resolve   the pixels get what the notes say about them; for everybody who does not know the notes. For colors with several samples
+//             that takes a shader, see copy.SPREAD
 //
-// The image must be one level and one slice of Gen9 with Image.side set. All passes wait for the draws before them and hold back those behind.
+// The image must be one level and one layer of Gen9 with Image.side set. All passes wait for the draws before them and hold back those behind.
 
 import std.rt
 import gpu.ir.op
@@ -19,6 +20,7 @@ import gpu.gfx.surface
 import gpu.gfx.draw.pen
 import gpu.gfx.draw.shade
 import gpu.gfx.draw.start
+import gpu.gfx.draw.samples
 import gpu.gfx.draw.tests
 import gpu.gfx.draw.types
 import gpu.i915.pool
@@ -30,11 +32,15 @@ struct Shaders { ready: bool, corners: program.Program, fill: program.Program }
 // The rectangle counts blocks of the notes, not pixels: so many bytes of a row, and rows. Its size must be even.
 const BLOCK_BYTES: u32 = 256
 const BLOCK_ROWS: u32 = 32
+// the same with several samples per pixel, here in pixels
+const SAMPLES_ACROSS: u32 = 8
+const SAMPLES_DOWN: u32 = 2
 
 const VIEWPORT_DEPTH: u32 = 0x78230000
 const CLEAR_DEPTH: u32 = (1 << 30) | (1 << 25) // the whole image
 const RESOLVE_DEPTH: u32 = 1 << 28
 const ALL_SAMPLES: u32 = 0xFFFF
+const SAMPLES_SHIFT: u32 = 13
 
 // ---- color
 
@@ -73,7 +79,15 @@ fn over_all(p: *mut pen.Pen, shaders: *mut Shaders, i: *mut surface.Image, pass:
     let s: *mut stream.Stream = (*p).s
     pen.barrier(p)
     var f: types.Fetch = types.fetch_new()
-    var d: types.Draw = types.draw_new(&f, blocks((*i).pitch, BLOCK_BYTES), blocks((*i).height, BLOCK_ROWS))
+    var across: u32 = blocks((*i).pitch, BLOCK_BYTES)
+    var down: u32 = blocks((*i).height, BLOCK_ROWS)
+    if (*i).samples != 1 {
+        across = blocks((*i).width, SAMPLES_ACROSS)
+        down = blocks((*i).height, SAMPLES_DOWN)
+    }
+    var d: types.Draw = types.draw_new(&f, across, down)
+    d.samples = (*i).samples
+    d.sample_mask = samples.ALL
     let table: stream.State = stream.table(s, 1)
     rt.st32(table.map, 0, surface.image(s, i, surface.TARGET))
     d.vertex = &(*shaders).corners
@@ -106,8 +120,9 @@ fn depth_pass(p: *mut pen.Pen, i: *mut surface.Image, what: u32) {
     shade.no_pixels(s) // one that is still set may start all the same and then hangs the GPU
     var stencil: surface.Image = surface.none()
     tests.bind(s, &(*p).bound, i, &stencil)
+    samples.bind(s, &(*p).sampled, (*i).samples, samples.ALL)
     let c: u64 = stream.command(s, start.WM_HZ_OP)
-    rt.st32(c, 1, what)
+    rt.st32(c, 1, what | (samples.count_bits((*i).samples) << SAMPLES_SHIFT))
     rt.st32(c, 3, (*i).width | ((*i).height << 16))
     rt.st32(c, 4, ALL_SAMPLES)
     let place: stream.State = stream.state(s, 8, 8)

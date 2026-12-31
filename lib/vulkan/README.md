@@ -68,7 +68,8 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
   `engine.note_write()`, and `engine.see_writes()` waits for it.
 - A descriptor of a buffer holds the address, looked up when it is written (`vkdesc.put`). Descriptors, records and objects are read by several
   threads for every draw: a look that also writes something shared costs more than the look.
-- Four samples per pixel only exist without a GPU: `intel/` draws to one, and says so in `vksamples.counts()`.
+- Four samples per pixel: in memory of the CPU every sample is a layer of its own (`layer * 4 + sample`). Colors lie the same way on the GPU,
+  depth and stencil do not (`vkimage.is_woven()`, `gpu_sheet_of()`). Alpha to coverage with more than one color target is drawn by the CPU.
 - The table of a pipeline layout (`vklayout.fi`) decides about slots. Nothing else may compute one from a binding number.
 
 Tests: `tools/vulkan/run.sh` (gate `vulkan`), `tools/vulkan/cts.sh` (gate `vulkancts`: cases of the Khronos test suite), `tools/vkguest` in the guest, `tools/mesa/gputri` on a device. Speed: `tools/vulkan/bench.sh [rounds] [threads]` on

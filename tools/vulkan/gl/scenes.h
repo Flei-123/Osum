@@ -125,8 +125,29 @@ static void trail_frame(int n)
     quad(-1 + (float)n * 0.2f, -0.5f, 0.1f, 1);
 }
 
+/* the mesh and the layers with four samples per pixel, mixed into the screen at the end */
+static GLuint smooth;
+static void smooth_target(void)
+{
+    if (!smooth) smooth = target(4);
+    glBindFramebuffer(GL_FRAMEBUFFER, screen);
+}
+static void smoothly(void (*frame)(int), int n)
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, smooth);
+    frame(n);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, screen);
+    glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, screen);
+}
+static void smesh_make(void) { mesh_make(); smooth_target(); }
+static void smesh_frame(int n) { smoothly(mesh_frame, n); }
+static void slayers_make(void) { layers_make(); smooth_target(); }
+static void slayers_frame(int n) { smoothly(layers_frame, n); }
+
 static const Scene SCENES[] = {
     { "layers", layers_make, layers_frame, 0 }, { "many", many_make, many_frame, 0 }, { "glyphs", glyphs_make, glyphs_frame, 0 },
     { "mesh", mesh_make, mesh_frame, 0 }, { "blur", blur_make, blur_frame, 0 }, { "upload", upload_make, upload_frame, 0 },
+    { "smesh", smesh_make, smesh_frame, 0 }, { "slayers", slayers_make, slayers_frame, 0 },
     { "trail", trail_make, trail_frame, 1 },
 };

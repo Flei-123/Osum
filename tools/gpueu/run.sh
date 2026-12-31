@@ -9,10 +9,11 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpueu/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in random stages uniforms tiles device triangles precision; do
+for t in random stages samples uniforms tiles device triangles precision; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -A4 '^error' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/stages" || rc=1
+"$T/samples" || rc=1
 "$T/uniforms" || rc=1
 "$T/tiles" || rc=1
 "$T/random" "${RANDOM_PROGRAMS:-3000}" 1 60 | tail -12 || rc=1
@@ -46,7 +47,12 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant stages overlap memory.fi 's/if v.nr == at.nr {/if false {/' &
     mutant stages facing pixel.fi 's/^const FRONT_G12: u32 = 4/const FRONT_G12: u32 = 0/' &
     mutant stages quads pixel.fi 's/0x11001010/0x11010010/' &
-    mutant stages linear pixel.fi 's/weights = (\*g).weights_linear/weights = (*g).weights/' &
+    mutant stages linear sample.fi 's/return place << gen.WITHOUT_PERSPECTIVE/return place/' &
+    mutant samples quadshift sample.fi 's/^const QUAD_SHIFTS: u32 = 0x44440000/const QUAD_SHIFTS: u32 = 0/' &
+    mutant samples sampleplace sample.fi 's/^const ACROSS: u32 = 0xA2E6/const ACROSS: u32 = 0xA26E/' &
+    mutant samples centroid sample.fi 's/place = gen.CENTROID/place = gen.MIDDLE/' &
+    mutant samples sampleword texture.fi 's/push(g, q, (\*r).reference, inst.F)/push(g, q, op.NONE, inst.F)/' &
+    wait
     mutant stages group compute.fi 's/\[4, 24, 28\]/[4, 20, 24]/' &
     mutant stages entry vertex.fi 's/send_pair(g, 2 + (n as u32)/send_pair(g, 1 + (n as u32)/' &
     wait

@@ -7,7 +7,9 @@ import std.rt
 import std.io
 import gpu.i915.device
 import gpu.pixel.format
+import gpu.pixel.places
 import gpu.pixel.sheet
+import gpu.pixel.weave
 import gpu.gfx.stream
 import gpu.gfx.side
 import gpu.gfx.surface
@@ -21,6 +23,7 @@ const PLACE: u32 = 1
 const SURFACE: u32 = 2
 const DEPTH: u32 = 3
 const NOTES: u32 = 4
+const SAMPLES: u32 = 5
 const OUT: usize = 32
 const COLOR_AT: u64 = 0x1234560000
 const STENCIL_AT: u64 = 0x2345670000
@@ -257,6 +260,90 @@ fn notes(out: *mut rt.Buf, s: *mut stream.Stream, r: *mut Random) {
     save(out, &w)
 }
 
+// ---- four samples per pixel
+
+const IN_ORDER: u32 = 0x3210 // red, green, blue and alpha, see surface.channels
+
+// as large as the picture is without samples, and as many layers
+fn count_pixels(c: *mut Case, w: u32, h: u32, layers: u32, layer: u32) {
+    (*c).s.slices = layers
+    (*c).i.width = w
+    (*c).i.height = h
+    (*c).i.samples = places.MANY
+    (*c).i.slice = layer
+    if layers == 1 { (*c).i.align_x = 4 } // the hardware ignores it then, and isl writes the smallest one
+}
+
+struct Many { width: u32, height: u32, layers: u32, layer: u32, noted: bool }
+
+fn many_new(r: *mut Random, gen12: bool) -> Many {
+    var m: Many = Many { width: 1 + below(r, LARGEST), height: 1 + below(r, LARGEST), layers: 1, layer: 0, noted: !gen12 && below(r, 2) == 0 }
+    if m.noted { return m }
+    m.layers = 1 + below(r, 5)
+    m.layer = below(r, m.layers)
+    return m
+}
+
+fn many_colors(out: *mut rt.Buf, s: *mut stream.Stream, r: *mut Random, gen12: bool) {
+    let m: Many = many_new(r, gen12)
+    let number: u32 = a_format(r, COLOR)
+    var x: sheet.Sheet = sheet.sheet_new(number, m.width, m.height, 1, m.layers * places.MANY, false, gen12)
+    var l: tile.Layout = tile.layout(tile.Y, sheet.row_bytes(&x), sheet.rows(&x))
+    var c: Case = Case { s: x, i: surface.of_sheet(COLOR_AT, &x, &l, number), volume: false }
+    count_pixels(&c, m.width, m.height, m.layers, m.layer)
+    var kind: side.Kind = side.samples()
+    if m.noted { c.i.side = side.beside(&kind, m.width, m.height, NOTES_AT, [0, 0x3F800000, 0, 0x3F800000]) }
+    var w: [u32; 64] = [0 as u32; 64]
+    w[0] = SAMPLES
+    w[1] = (*(*s).d).chip.id
+    describe(&w, 2, &c)
+    w[15] = below(r, 2)
+    w[16] = (*(*s).d).chip.cached
+    w[17] = m.noted as u32
+    w[18] = format.of(number).swapped as u32
+    c.i.channels = surface.channels(number, IN_ORDER)
+    w[OUT] = c.i.side.pitch
+    if m.noted { w[OUT + 1] = side.bytes_of(&kind, m.width, m.height) as u32 }
+    let at: u32 = surface.image(s, &c.i, w[15])
+    rt.mem_copy((&w[OUT + 2]) as u64, (*s).buffer[(*s).block].map + at as u64, STATE_WORDS * 4)
+    save(out, &w)
+}
+
+fn woven(m: *mut Many, number: u32, at: u64, tiles: u32, gen12: bool) -> Case {
+    var x: sheet.Sheet = sheet.sheet_new(number, weave.side((*m).width), weave.side((*m).height), 1, (*m).layers, false, gen12)
+    var l: tile.Layout = tile.layout(tiles, sheet.row_bytes(&x), sheet.rows(&x))
+    var c: Case = Case { s: x, i: surface.of_sheet(at, &x, &l, number), volume: false }
+    count_pixels(&c, (*m).width, (*m).height, (*m).layers, (*m).layer)
+    c.i.woven = true
+    return c
+}
+
+fn many_depths(out: *mut rt.Buf, s: *mut stream.Stream, r: *mut Random, gen12: bool) {
+    var m: Many = many_new(r, gen12)
+    var number: u32 = format.D32_SFLOAT
+    if !m.noted && below(r, 3) == 0 { number = format.D16_UNORM }
+    var d: Case = woven(&m, number, COLOR_AT, tile.Y, gen12)
+    var e: Case = woven(&m, format.S8_UINT, STENCIL_AT, tile.stencil_mode((*(*s).d).chip.gen), gen12)
+    var kind: side.Kind = side.depths()
+    if m.noted { d.i.side = side.beside(&kind, m.width, m.height, NOTES_AT, [0x3E800000, 0, 0, 0]) }
+    var w: [u32; 64] = [0 as u32; 64]
+    w[0] = SAMPLES
+    w[1] = (*(*s).d).chip.id
+    describe(&w, 2, &d)
+    describe(&w, 15, &e)
+    w[28] = m.noted as u32
+    w[29] = d.s.width
+    w[30] = (*(*s).d).chip.cached
+    w[31] = d.s.height
+    w[OUT] = d.i.side.pitch
+    if m.noted { w[OUT + 1] = side.bytes_of(&kind, m.width, m.height) as u32 }
+    let from: u64 = (*s).buffer[(*s).commands].map + (*s).words as u64 * 4
+    var now: tests.Bound = tests.none_bound()
+    tests.bind(s, &now, &d.i, &e.i)
+    rt.mem_copy((&w[OUT + 2]) as u64, from, NOTED_DEPTH_WORDS * 4)
+    save(out, &w)
+}
+
 fn for_chip(out: *mut rt.Buf, id: u32) -> bool {
     var d: device.Device = device.offline(id)
     var s: stream.Stream = stream.stream_new(&d)
@@ -265,6 +352,8 @@ fn for_chip(out: *mut rt.Buf, id: u32) -> bool {
     while n < IMAGES && stream.rewind(&s) {
         surfaces(out, &s, &r, d.chip.gen == 12)
         depths(out, &s, &r, d.chip.gen == 12)
+        many_colors(out, &s, &r, d.chip.gen == 12)
+        many_depths(out, &s, &r, d.chip.gen == 12)
         if d.chip.gen == 9 { notes(out, &s, &r) } // Gen12 gets none yet
         n = n + 1
     }

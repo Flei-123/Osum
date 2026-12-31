@@ -49,4 +49,4 @@ awk '/^driver/ { who = $2 }
      /^GL sum/ { print "sum", $3, who, $4 | "sort -u" }
      END { for (k in best) print k, best[k] | "sort -u" }' "$D/log"
 grep '^GL same\|^GL different' "$D/log"
-[ "$(grep -c '^GL same' "$D/log")" = 7 ] || { echo "the pictures are not those of Mesa"; exit 1; }
+[ "$(grep -c '^GL same' "$D/log")" = 9 ] || { echo "the pictures are not those of Mesa"; exit 1; }
