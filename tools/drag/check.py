@@ -70,4 +70,5 @@ def main():
     print('check: %d of %d frames without a title bar' % (bad, len(rows) - 1))
     sys.exit(1 if bad else 0)
 
-main()
+if __name__ == "__main__":
+    main()

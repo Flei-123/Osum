@@ -35,5 +35,11 @@ for c in ${CASES:-2-new 2-old 1-new 1-old}; do
     if [ -n "${KEEP:-}" ]; then mkdir -p "$KEEP/$c"; cp "$TMPD/$c"/d-*.ppm "$KEEP/$c/" 2>/dev/null; cp "$TMPD/$c.chk" "$KEEP/$c.chk"; fi
     rm -rf "$TMPD/$c"
 done
+if [ -z "${CASES:-}" ]; then
+    echo "== trail (nothing stays beside a dropped window) =="
+    bash tools/drag/trail.sh > "$TMPD/trail.log" 2>&1; rc=$?
+    sed 's/^/        /' "$TMPD/trail.log"
+    [ $rc = 0 ] && ok "trail: the screen around the window is clean after every drop" || bad "trail: pixels left behind or not measurable (rc=$rc)"
+fi
 echo "DRAG: $pass passed, $fail failed"
 [ "$fail" = 0 ]
