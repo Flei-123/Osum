@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/blending.fi -- how new colors go together with those that are there, for each place colors are drawn to.
+import gles.context
+import gles.gl
+import gles.object
+
+export {
+    plain, turn, blend_func, blend_func_separate, blend_equation, blend_equation_separate, blend_color, color_mask,
+    enablei, disablei, is_enabledi, blend_funci, blend_func_separatei, blend_equationi, blend_equation_separatei, color_maski,
+}
+
+const ALL: u32 = 15
+
+fn plain() -> context.Mixing {
+    return context.Mixing { is_on: false, src: gl.ONE, dst: gl.ZERO, op: gl.FUNC_ADD, src_alpha: gl.ONE, dst_alpha: gl.ZERO, op_alpha: gl.FUNC_ADD, mask: ALL }
+}
+
+fn is_same(a: *mut context.Mixing, b: *mut context.Mixing) -> bool {
+    let factors: bool = (*a).src == (*b).src && (*a).dst == (*b).dst && (*a).src_alpha == (*b).src_alpha && (*a).dst_alpha == (*b).dst_alpha
+    return factors && (*a).is_on == (*b).is_on && (*a).op == (*b).op && (*a).op_alpha == (*b).op_alpha && (*a).mask == (*b).mask
+}
+
+// ---- which places a call is about
+
+struct Places { first: usize, end: usize }
+
+fn all() -> Places { return Places { first: 0, end: object.COLORS } }
+
+// one place; first = end after a failed call
+fn one(c: *mut context.Context, place: u32) -> Places {
+    if (place as usize) < object.COLORS { return Places { first: place as usize, end: place as usize + 1 } }
+    context.fail(c, gl.INVALID_VALUE)
+    return Places { first: 0, end: 0 }
+}
+
+fn put(c: *mut context.Context, k: usize, new: *mut context.Mixing) {
+    if is_same(&(*c).mixing[k], new) { return }
+    (*c).mixing[k] = *new
+    context.touch(c, context.LOOK)
+}
+
+// ---- switches
+
+fn turn(c: *mut context.Context, on: bool) { turn_at(c, all(), on) }
+
+fn turn_at(c: *mut context.Context, at: Places, on: bool) {
+    var k: usize = at.first
+    while k < at.end {
+        var m: context.Mixing = (*c).mixing[k]
+        m.is_on = on
+        put(c, k, &m)
+        k = k + 1
+    }
+}
+
+// blending is the only switch that places have of their own
+fn is_switch(c: *mut context.Context, what: u32) -> bool {
+    if what == gl.BLEND { return true }
+    context.fail(c, gl.INVALID_ENUM)
+    return false
+}
+
+fn enablei(c: *mut context.Context, what: u32, place: u32) { if is_switch(c, what) { turn_at(c, one(c, place), true) } }
+fn disablei(c: *mut context.Context, what: u32, place: u32) { if is_switch(c, what) { turn_at(c, one(c, place), false) } }
+
+fn is_enabledi(c: *mut context.Context, what: u32, place: u32) -> bool {
+    if !is_switch(c, what) { return false }
+    let at: Places = one(c, place)
+    return at.first != at.end && (*c).mixing[at.first].is_on
+}
+
+// ---- factors
+
+fn is_factor(x: u32) -> bool { return x <= gl.ONE || (x >= gl.SRC_COLOR && x <= gl.SRC_ALPHA_SATURATE) || (x >= gl.CONSTANT_COLOR && x <= gl.ONE_MINUS_CONSTANT_ALPHA) }
+
+fn set_factors(c: *mut context.Context, at: Places, src: u32, dst: u32, src_alpha: u32, dst_alpha: u32) {
+    if !is_factor(src) || !is_factor(dst) || !is_factor(src_alpha) || !is_factor(dst_alpha) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    var k: usize = at.first
+    while k < at.end {
+        var m: context.Mixing = (*c).mixing[k]
+        m.src = src
+        m.dst = dst
+        m.src_alpha = src_alpha
+        m.dst_alpha = dst_alpha
+        put(c, k, &m)
+        k = k + 1
+    }
+}
+
+fn blend_func_separate(c: *mut context.Context, src: u32, dst: u32, src_alpha: u32, dst_alpha: u32) { set_factors(c, all(), src, dst, src_alpha, dst_alpha) }
+fn blend_func(c: *mut context.Context, src: u32, dst: u32) { set_factors(c, all(), src, dst, src, dst) }
+fn blend_func_separatei(c: *mut context.Context, place: u32, src: u32, dst: u32, src_alpha: u32, dst_alpha: u32) { set_factors(c, one(c, place), src, dst, src_alpha, dst_alpha) }
+fn blend_funci(c: *mut context.Context, place: u32, src: u32, dst: u32) { set_factors(c, one(c, place), src, dst, src, dst) }
+
+fn blend_color(c: *mut context.Context, r: f32, g: f32, b: f32, a: f32) {
+    (*c).blend_constant = [r, g, b, a]
+    context.touch(c, context.LOOK)
+}
+
+// ---- equations
+
+fn is_equation(x: u32) -> bool { return x == gl.FUNC_ADD || x == gl.FUNC_SUBTRACT || x == gl.FUNC_REVERSE_SUBTRACT || x == gl.MIN || x == gl.MAX }
+
+fn set_equations(c: *mut context.Context, at: Places, op: u32, op_alpha: u32) {
+    if !is_equation(op) || !is_equation(op_alpha) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    var k: usize = at.first
+    while k < at.end {
+        var m: context.Mixing = (*c).mixing[k]
+        m.op = op
+        m.op_alpha = op_alpha
+        put(c, k, &m)
+        k = k + 1
+    }
+}
+
+fn blend_equation_separate(c: *mut context.Context, op: u32, op_alpha: u32) { set_equations(c, all(), op, op_alpha) }
+fn blend_equation(c: *mut context.Context, op: u32) { set_equations(c, all(), op, op) }
+fn blend_equation_separatei(c: *mut context.Context, place: u32, op: u32, op_alpha: u32) { set_equations(c, one(c, place), op, op_alpha) }
+fn blend_equationi(c: *mut context.Context, place: u32, op: u32) { set_equations(c, one(c, place), op, op) }
+
+// ---- which components are written
+
+fn set_mask(c: *mut context.Context, at: Places, r: bool, g: bool, b: bool, a: bool) {
+    var k: usize = at.first
+    while k < at.end {
+        var m: context.Mixing = (*c).mixing[k]
+        m.mask = r as u32 | (g as u32 << 1) | (b as u32 << 2) | (a as u32 << 3)
+        put(c, k, &m)
+        k = k + 1
+    }
+}
+
+fn color_mask(c: *mut context.Context, r: bool, g: bool, b: bool, a: bool) { set_mask(c, all(), r, g, b, a) }
+fn color_maski(c: *mut context.Context, place: u32, r: bool, g: bool, b: bool, a: bool) { set_mask(c, one(c, place), r, g, b, a) }

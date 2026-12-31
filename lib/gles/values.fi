@@ -6,6 +6,7 @@ import gles.bindings
 import gles.context
 import gles.formats
 import gles.gl
+import gles.journal
 import gles.limitlist
 import gles.limits
 import gles.object
@@ -15,7 +16,7 @@ import gles.strings
 import gles.target
 import gles.targets
 
-export { Values, of, BITS, WHOLE, REAL, PART, TRUTH }
+export { Values, of, blending, BITS, WHOLE, REAL, PART, TRUTH }
 
 // kinds of values, which decide how a question for another type is answered
 const WHOLE: u32 = 0
@@ -24,18 +25,18 @@ const PART: u32 = 2 // 0..1, all bits as an integer
 const TRUTH: u32 = 3
 const BITS: u32 = 4 // no number at all: an integer gets them as they are
 
-struct Values { kind: u32, n: usize, whole: [i64; 4], real: [f32; 4] } // n = 0: there is no such name
+struct Values { kind: u32, n: usize, whole: [i64; 4], real: [f32; 8] } // n = 0: there is no such name
 
-fn nothing() -> Values { return Values { kind: WHOLE, n: 0, whole: [0; 4], real: [0.0f; 4] } }
+fn nothing() -> Values { return Values { kind: WHOLE, n: 0, whole: [0; 4], real: [0.0f; 8] } }
 
-fn whole(x: i64) -> Values { return Values { kind: WHOLE, n: 1, whole: [x, 0, 0, 0], real: [0.0f; 4] } }
+fn whole(x: i64) -> Values { return Values { kind: WHOLE, n: 1, whole: [x, 0, 0, 0], real: [0.0f; 8] } }
 fn number(x: u32) -> Values { return whole(x as i64) }
-fn truth(x: bool) -> Values { return Values { kind: TRUTH, n: 1, whole: [x as i64, 0, 0, 0], real: [0.0f; 4] } }
-fn reals(kind: u32, n: usize, x: [f32; 4]) -> Values { return Values { kind: kind, n: n, whole: [0; 4], real: x } }
-fn rect(x: [i32; 4]) -> Values { return Values { kind: WHOLE, n: 4, whole: [x[0] as i64, x[1] as i64, x[2] as i64, x[3] as i64], real: [0.0f; 4] } }
-fn both(a: i64, b: i64) -> Values { return Values { kind: WHOLE, n: 2, whole: [a, b, 0, 0], real: [0.0f; 4] } }
+fn truth(x: bool) -> Values { return Values { kind: TRUTH, n: 1, whole: [x as i64, 0, 0, 0], real: [0.0f; 8] } }
+fn reals(kind: u32, n: usize, x: [f32; 4]) -> Values { return Values { kind: kind, n: n, whole: [0; 4], real: [x[0], x[1], x[2], x[3], 0.0f, 0.0f, 0.0f, 0.0f] } }
+fn rect(x: [i32; 4]) -> Values { return Values { kind: WHOLE, n: 4, whole: [x[0] as i64, x[1] as i64, x[2] as i64, x[3] as i64], real: [0.0f; 8] } }
+fn both(a: i64, b: i64) -> Values { return Values { kind: WHOLE, n: 2, whole: [a, b, 0, 0], real: [0.0f; 8] } }
 
-fn mask(x: u32) -> Values { return Values { kind: BITS, n: 1, whole: [x as i64, 0, 0, 0], real: [0.0f; 4] } }
+fn mask(x: u32) -> Values { return Values { kind: BITS, n: 1, whole: [x as i64, 0, 0, 0], real: [0.0f; 8] } }
 
 fn name_of(b: *mut object.Buffer) -> Values {
     if b as u64 == 0 { return number(0) }
@@ -134,18 +135,20 @@ fn fixed(c: *mut context.Context, what: u32) -> Values {
         gl.STENCIL_CLEAR_VALUE => { return whole((*c).clear_stencil as i64) }
         gl.DEPTH_FUNC => { return number((*c).depth_compare) }
         gl.DEPTH_WRITEMASK => { return truth((*c).writes_depth) }
-        gl.COLOR_WRITEMASK => {
-            let m: u32 = (*c).color_mask
-            return Values { kind: TRUTH, n: 4, whole: [(m & 1) as i64, ((m >> 1) & 1) as i64, ((m >> 2) & 1) as i64, ((m >> 3) & 1) as i64], real: [0.0f; 4] }
-        }
         gl.GENERATE_MIPMAP_HINT => { return number((*c).hint_mipmap) }
         gl.FRAGMENT_SHADER_DERIVATIVE_HINT => { return number((*c).hint_derivative) }
-        _ => { return blending(c, what) }
+        gl.PRIMITIVE_BOUNDING_BOX => { return Values { kind: REAL, n: 8, whole: [0; 4], real: (*c).box } }
+        gl.BLEND_COLOR => { return reals(PART, 4, (*c).blend_constant) }
+        _ => {}
     }
+    let known: Values = blending(c, what, 0)
+    if known.n != 0 { return known }
+    return stencil(c, what)
 }
 
-fn blending(c: *mut context.Context, what: u32) -> Values {
-    let m: *mut context.Mixing = &(*c).mixing
+// place: of the colors drawn to
+fn blending(c: *mut context.Context, what: u32, place: usize) -> Values {
+    let m: *mut context.Mixing = &(*c).mixing[place]
     match what {
         gl.BLEND_SRC_RGB => { return number((*m).src) }
         gl.BLEND_DST_RGB => { return number((*m).dst) }
@@ -153,8 +156,8 @@ fn blending(c: *mut context.Context, what: u32) -> Values {
         gl.BLEND_DST_ALPHA => { return number((*m).dst_alpha) }
         gl.BLEND_EQUATION_RGB => { return number((*m).op) }
         gl.BLEND_EQUATION_ALPHA => { return number((*m).op_alpha) }
-        gl.BLEND_COLOR => { return reals(PART, 4, (*m).constant) }
-        _ => { return stencil(c, what) }
+        gl.COLOR_WRITEMASK => { return Values { kind: TRUTH, n: 4, whole: [((*m).mask & 1) as i64, (((*m).mask >> 1) & 1) as i64, (((*m).mask >> 2) & 1) as i64, (((*m).mask >> 3) & 1) as i64], real: [0.0f; 8] } }
+        _ => { return nothing() }
     }
 }
 
@@ -301,6 +304,16 @@ fn framebuffer(c: *mut context.Context, what: u32) -> Values {
         gl.IMPLEMENTATION_COLOR_READ_FORMAT => { return read_pair(c, false) }
         gl.IMPLEMENTATION_COLOR_READ_TYPE => { return read_pair(c, true) }
         gl.NUM_EXTENSIONS => { return number(strings.count()) }
+        gl.RESET_NOTIFICATION_STRATEGY => { return number((*c).reset_strategy) }
+        gl.CONTEXT_ROBUST_ACCESS_EXT => { return truth((*c).flags & gl.CONTEXT_FLAG_ROBUST_ACCESS_BIT != 0) }
+        gl.CONTEXT_FLAGS => { return number((*c).flags) }
+        gl.DEBUG_LOGGED_MESSAGES => { return number(journal.waiting(&(*c).journal)) }
+        gl.DEBUG_NEXT_LOGGED_MESSAGE_LENGTH => {
+            let m: *mut journal.Message = journal.oldest(&(*c).journal)
+            if m as u64 == 0 { return number(0) }
+            return number((*m).length + 1)
+        }
+        gl.DEBUG_GROUP_STACK_DEPTH => { return number(journal.depth(&(*c).journal)) }
         gl.NUM_COMPRESSED_TEXTURE_FORMATS => { return number(formats.LAST_BLOCK - formats.FIRST_BLOCK + 1) }
         _ => { return nothing() }
     }

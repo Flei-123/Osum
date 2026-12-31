@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/debug.fi -- the calls of GL_KHR_debug about messages; journal.fi keeps them. For names of objects see label.fi.
+import std.rt
+import gles.context
+import gles.gl
+import gles.journal
+import gles.names
+
+export { debug_message_control, debug_message_insert, debug_message_callback, get_debug_message_log, push_debug_group, pop_debug_group, get_pointerv }
+
+fn is_source(x: u32) -> bool { return x >= gl.DEBUG_SOURCE_API && x <= gl.DEBUG_SOURCE_OTHER }
+fn is_own_source(x: u32) -> bool { return x == gl.DEBUG_SOURCE_APPLICATION || x == gl.DEBUG_SOURCE_THIRD_PARTY }
+fn is_kind(x: u32) -> bool { return (x >= gl.DEBUG_TYPE_ERROR && x <= gl.DEBUG_TYPE_OTHER) || (x >= gl.DEBUG_TYPE_MARKER && x <= gl.DEBUG_TYPE_POP_GROUP) }
+fn is_severity(x: u32) -> bool { return (x >= gl.DEBUG_SEVERITY_HIGH && x <= gl.DEBUG_SEVERITY_LOW) || x == gl.DEBUG_SEVERITY_NOTIFICATION }
+
+fn debug_message_control(c: *mut context.Context, source: u32, kind: u32, severity: u32, count: i32, ids: u64, on: bool) {
+    let any: u32 = gl.DONT_CARE
+    if (source != any && !is_source(source)) || (kind != any && !is_kind(kind)) || (severity != any && !is_severity(severity)) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if count < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if count != 0 && (severity != any || source == any || kind == any) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var r: journal.Rule = journal.Rule { source: source, kind: kind, severity: severity, id: 0, has_id: count != 0, is_on: on }
+    if count == 0 { journal.rule_add(&(*c).journal, r) }
+    var i: usize = 0
+    while i < count as usize {
+        r.id = rt.ld32(ids, i)
+        journal.rule_add(&(*c).journal, r)
+        i = i + 1
+    }
+}
+
+// Bytes of a text; a length below zero = up to its zero. The longest with their zero behind them do not count as too long.
+fn measure(c: *mut context.Context, length: i32, text: u64) -> u32 {
+    var n: u32 = length as% u32
+    if length < 0 { n = names.length(text) }
+    if n >= journal.LONGEST_MESSAGE { context.fail(c, gl.INVALID_VALUE) }
+    return n
+}
+
+fn debug_message_insert(c: *mut context.Context, source: u32, kind: u32, id: u32, severity: u32, length: i32, text: u64) {
+    if !is_own_source(source) || !is_kind(kind) || !is_severity(severity) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let n: u32 = measure(c, length, text)
+    if n >= journal.LONGEST_MESSAGE { return }
+    var m: journal.Message = journal.Message { source: source, kind: kind, id: id, severity: severity, length: n }
+    journal.note(&(*c).journal, &m, text)
+}
+
+fn debug_message_callback(c: *mut context.Context, call: u64, user: u64) {
+    (*c).journal.call = call
+    (*c).journal.user = user
+}
+
+fn put(list: u64, i: usize, x: u32) { if list != 0 { rt.st32(list, i, x) } }
+
+// how many came
+fn get_debug_message_log(c: *mut context.Context, count: u32, room: i32, sources: u64, kinds: u64, ids: u64, severities: u64, lengths: u64, texts: u64) -> u32 {
+    if room < 0 && texts != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return 0
+    }
+    let j: *mut journal.Journal = &(*c).journal
+    var used: usize = 0
+    var i: usize = 0
+    while i < count as usize && journal.oldest(j) as u64 != 0 {
+        let m: *mut journal.Message = journal.oldest(j)
+        let bytes: usize = (*m).length as usize + 1
+        if texts != 0 && used + bytes > room as usize { return i as u32 }
+        if texts != 0 { rt.mem_copy(texts + used as u64, rt.buf_ptr(&(*j).texts), bytes) }
+        put(sources, i, (*m).source)
+        put(kinds, i, (*m).kind)
+        put(ids, i, (*m).id)
+        put(severities, i, (*m).severity)
+        put(lengths, i, bytes as u32)
+        journal.drop_oldest(j)
+        used = used + bytes
+        i = i + 1
+    }
+    return i as u32
+}
+
+fn push_debug_group(c: *mut context.Context, source: u32, id: u32, length: i32, text: u64) {
+    if !is_own_source(source) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let n: u32 = measure(c, length, text)
+    if n < journal.LONGEST_MESSAGE && !journal.open_group(&(*c).journal, source, id, text, n) { context.fail(c, gl.STACK_OVERFLOW) }
+}
+
+fn pop_debug_group(c: *mut context.Context) { if !journal.close_group(&(*c).journal) { context.fail(c, gl.STACK_UNDERFLOW) } }
+
+fn get_pointerv(c: *mut context.Context, what: u32, out: u64) {
+    match what {
+        gl.DEBUG_CALLBACK_FUNCTION => { rt.st64(out, 0, (*c).journal.call) }
+        gl.DEBUG_CALLBACK_USER_PARAM => { rt.st64(out, 0, (*c).journal.user) }
+        _ => { context.fail(c, gl.INVALID_ENUM) }
+    }
+}

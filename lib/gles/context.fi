@@ -7,6 +7,7 @@ import vulkan.vkrender
 import vulkan.vkstate
 import vulkan.intel.repeats
 import gles.gl
+import gles.journal
 import gles.object
 import gles.stream
 import gles.table
@@ -40,7 +41,7 @@ struct Test { compare: u32, reference: i32, mask: u32, fail: u32, depth_fail: u3
 
 struct Stencil { is_on: bool, front: Test, back: Test }
 
-struct Mixing { is_on: bool, src: u32, dst: u32, op: u32, src_alpha: u32, dst_alpha: u32, op_alpha: u32, constant: [f32; 4] }
+struct Mixing { is_on: bool, src: u32, dst: u32, op: u32, src_alpha: u32, dst_alpha: u32, op_alpha: u32, mask: u32 } // mask: bits r g b a that are written
 
 struct Raster {
     culls: bool,
@@ -71,6 +72,10 @@ struct Context {
     is_current: bool, // in some thread
     is_dropped: bool, // eglDestroyContext while it was current
     failure: u32, // for glGetError
+    flags: u32, // GL_CONTEXT_FLAG_*, as the application asked for
+    journal: journal.Journal,
+    reset_strategy: u32, // see robust.fi
+    has_lost: bool, // the application knows of a lost GPU
     holds_turn: bool, // see enter()
     dirty: u32,
     state: *mut vkrender.State,
@@ -89,8 +94,8 @@ struct Context {
     scissor: [i32; 4],
     cuts: bool,
     raster: Raster,
-    mixing: Mixing,
-    color_mask: u32, // bits r g b a
+    mixing: [Mixing; 8], // one for each place colors are drawn to
+    blend_constant: [f32; 4],
     tests_depth: bool,
     depth_compare: u32,
     writes_depth: bool,
@@ -98,6 +103,7 @@ struct Context {
     clear_color: [f32; 4],
     clear_depth: f32,
     clear_stencil: i32,
+    box: [f32; 8], // glPrimitiveBoundingBox: smallest and largest corner, a hint nobody here needs
     // bound objects
     buffer: [*mut object.Buffer; 12], // see targets.fi
     span: [object.Span; 216], // SPANS for uniform blocks, then for storage, then for counters
@@ -136,7 +142,10 @@ struct Context {
 // ---- memory: all zeros, 0 = there is none
 
 fn context_new() -> *mut Context { return object.zeroed(size_of[Context]()) as *mut Context }
-fn context_free(c: *mut Context) { rt.heap_free(c as u64, size_of[Context]()) }
+fn context_free(c: *mut Context) {
+    journal.free(&(*c).journal)
+    rt.heap_free(c as u64, size_of[Context]())
+}
 
 fn share_new() -> *mut Share {
     let s: *mut Share = object.zeroed(size_of[Share]()) as *mut Share
@@ -250,7 +259,10 @@ fn give_turn(by_context: bool) {
 
 // ---- for the calls
 
-fn fail(c: *mut Context, code: u32) { if (*c).failure == gl.NO_ERROR { (*c).failure = code } }
+fn fail(c: *mut Context, code: u32) {
+    if (*c).failure == gl.NO_ERROR { (*c).failure = code }
+    if (*c).journal.is_on { journal.note_error(&(*c).journal, code) }
+}
 
 fn touch(c: *mut Context, what: u32) {
     (*c).dirty = (*c).dirty | what

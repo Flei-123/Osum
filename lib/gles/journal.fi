@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/journal.fi -- messages for developers (GL_KHR_debug): which ones are wanted, groups of them, and where they go.
+import std.rt
+import std.vec
+import gles.gl
+
+export { Journal, Message, Rule, note, note_error, open_group, close_group, depth, rule_add, oldest, drop_oldest, waiting, free, LONGEST_MESSAGE, MOST_MESSAGES, MOST_GROUPS }
+
+const LONGEST_MESSAGE: u32 = 4096 // bytes with the zero behind it
+const MOST_MESSAGES: u32 = 256 // that wait to be fetched
+const MOST_GROUPS: u32 = 64 // with the one that is always there
+
+// GL_DONT_CARE in the first three = all of them
+struct Rule { source: u32, kind: u32, severity: u32, id: u32, has_id: bool, is_on: bool }
+
+struct Group { source: u32, id: u32, text: u32, length: u32, rules: usize } // rules: how many there were before it was opened
+
+struct Message { source: u32, kind: u32, id: u32, severity: u32, length: u32 }
+
+struct Journal {
+    is_on: bool,
+    is_direct: bool, // GL_DEBUG_OUTPUT_SYNCHRONOUS, which everything here is anyway
+    call: u64, // of the application, C: (source, kind, id, severity, length, text, user)
+    user: u64,
+    rules: Vec[Rule], // the last one that fits decides
+    groups: Vec[Group],
+    group_texts: rt.Buf,
+    messages: Vec[Message], // the oldest one first
+    texts: rt.Buf, // of the messages, each with a zero behind it
+}
+
+fn free(j: *mut Journal) {
+    vec_free[Rule](&(*j).rules)
+    vec_free[Group](&(*j).groups)
+    vec_free[Message](&(*j).messages)
+    rt.buf_free(&(*j).group_texts)
+    rt.buf_free(&(*j).texts)
+}
+
+// ---- which messages are wanted
+
+fn covers(wide: u32, x: u32) -> bool { return wide == gl.DONT_CARE || wide == x }
+
+fn fits(r: *mut Rule, m: *mut Message) -> bool {
+    return covers((*r).source, (*m).source) && covers((*r).kind, (*m).kind) && covers((*r).severity, (*m).severity) && (!(*r).has_id || (*r).id == (*m).id)
+}
+
+fn is_wanted(j: *mut Journal, m: *mut Message) -> bool {
+    var i: usize = (*j).rules.len()
+    while i > 0 {
+        i = i - 1
+        let r: *mut Rule = vec_elem_ptr[Rule](&(*j).rules, i)
+        if fits(r, m) { return (*r).is_on }
+    }
+    return (*m).severity != gl.DEBUG_SEVERITY_LOW
+}
+
+fn is_inside(small: *mut Rule, large: *mut Rule) -> bool {
+    return covers((*large).source, (*small).source) && covers((*large).kind, (*small).kind) && covers((*large).severity, (*small).severity) && (!(*large).has_id || ((*small).has_id && (*large).id == (*small).id))
+}
+
+// Rules of the same group that the new one makes useless go away, so an application that says the same again and again needs no memory.
+fn rule_add(j: *mut Journal, new: Rule) {
+    var r: Rule = new
+    var kept: usize = 0
+    if (*j).groups.len() != 0 { kept = (*vec_elem_ptr[Group](&(*j).groups, (*j).groups.len() - 1)).rules }
+    var i: usize = kept
+    while i < (*j).rules.len() {
+        let old: *mut Rule = vec_elem_ptr[Rule](&(*j).rules, i)
+        if !is_inside(old, &r) {
+            (*j).rules.set(kept, *old)
+            kept = kept + 1
+        }
+        i = i + 1
+    }
+    vec_shorten[Rule](&(*j).rules, kept)
+    (*j).rules.push(r)
+}
+
+// ---- messages
+
+// without the zero behind it
+fn note(j: *mut Journal, m: *mut Message, text: u64) {
+    if !(*j).is_on || !is_wanted(j, m) { return }
+    if (*j).call != 0 {
+        var line: rt.Buf = rt.buf_new()
+        rt.buf_push_bytes(&line, text, (*m).length as usize)
+        rt.buf_push(&line, 0 as u8)
+        let call: fn(u32, u32, u32, u32, u32, u64, u64) = ((&(*j).call) as u64) as fn(u32, u32, u32, u32, u32, u64, u64)
+        call((*m).source, (*m).kind, (*m).id, (*m).severity, (*m).length, rt.buf_ptr(&line), (*j).user)
+        rt.buf_free(&line)
+        return
+    }
+    if (*j).messages.len() >= MOST_MESSAGES as usize { return }
+    (*j).messages.push(*m)
+    rt.buf_push_bytes(&(*j).texts, text, (*m).length as usize)
+    rt.buf_push(&(*j).texts, 0 as u8)
+}
+
+fn text_for(code: u32) -> str {
+    match code {
+        gl.INVALID_ENUM => { return "GL_INVALID_ENUM" }
+        gl.INVALID_VALUE => { return "GL_INVALID_VALUE" }
+        gl.INVALID_OPERATION => { return "GL_INVALID_OPERATION" }
+        gl.INVALID_FRAMEBUFFER_OPERATION => { return "GL_INVALID_FRAMEBUFFER_OPERATION" }
+        gl.STACK_OVERFLOW => { return "GL_STACK_OVERFLOW" }
+        gl.STACK_UNDERFLOW => { return "GL_STACK_UNDERFLOW" }
+        _ => { return "GL_OUT_OF_MEMORY" }
+    }
+}
+
+// for each call that fails; code: as glGetError says it
+fn note_error(j: *mut Journal, code: u32) {
+    let text: str = text_for(code)
+    var m: Message = Message { source: gl.DEBUG_SOURCE_API, kind: gl.DEBUG_TYPE_ERROR, id: code, severity: gl.DEBUG_SEVERITY_HIGH, length: text.n as u32 }
+    note(j, &m, text.p as u64)
+}
+
+fn waiting(j: *mut Journal) -> u32 { return (*j).messages.len() as u32 }
+
+// 0 = none waits. Its text is the first one in `texts`.
+fn oldest(j: *mut Journal) -> *mut Message {
+    if (*j).messages.len() == 0 { return 0 as *mut Message }
+    return vec_elem_ptr[Message](&(*j).messages, 0)
+}
+
+fn drop_oldest(j: *mut Journal) {
+    let length: usize = (*oldest(j)).length as usize + 1
+    var rest: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&rest, rt.buf_ptr(&(*j).texts) + length as u64, rt.buf_len(&(*j).texts) - length)
+    rt.buf_free(&(*j).texts)
+    (*j).texts = rest
+    var i: usize = 1
+    while i < (*j).messages.len() {
+        (*j).messages.set(i - 1, *vec_elem_ptr[Message](&(*j).messages, i))
+        i = i + 1
+    }
+    vec_shorten[Message](&(*j).messages, (*j).messages.len() - 1)
+}
+
+// ---- groups
+
+fn depth(j: *mut Journal) -> u32 { return (*j).groups.len() as u32 + 1 }
+
+// false = there are too many
+fn open_group(j: *mut Journal, source: u32, id: u32, text: u64, length: u32) -> bool {
+    if depth(j) >= MOST_GROUPS { return false }
+    var m: Message = Message { source: source, kind: gl.DEBUG_TYPE_PUSH_GROUP, id: id, severity: gl.DEBUG_SEVERITY_NOTIFICATION, length: length }
+    note(j, &m, text)
+    (*j).groups.push(Group { source: source, id: id, text: rt.buf_len(&(*j).group_texts) as u32, length: length, rules: (*j).rules.len() })
+    rt.buf_push_bytes(&(*j).group_texts, text, length as usize)
+    return true
+}
+
+// Its rules end with it. false = none is open
+fn close_group(j: *mut Journal) -> bool {
+    if (*j).groups.len() == 0 { return false }
+    let g: Group = *vec_elem_ptr[Group](&(*j).groups, (*j).groups.len() - 1)
+    vec_shorten[Group](&(*j).groups, (*j).groups.len() - 1)
+    vec_shorten[Rule](&(*j).rules, g.rules)
+    var m: Message = Message { source: g.source, kind: gl.DEBUG_TYPE_POP_GROUP, id: g.id, severity: gl.DEBUG_SEVERITY_NOTIFICATION, length: g.length }
+    note(j, &m, rt.buf_ptr(&(*j).group_texts) + g.text as u64)
+    var rest: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&rest, rt.buf_ptr(&(*j).group_texts), g.text as usize)
+    rt.buf_free(&(*j).group_texts)
+    (*j).group_texts = rest
+    return true
+}

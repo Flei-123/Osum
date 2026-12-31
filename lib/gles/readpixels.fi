@@ -17,7 +17,7 @@ import gles.transfer
 import gles.unpack
 import gles.targets
 
-export { read_pixels, natural_layout, natural_kind }
+export { read_pixels, readn_pixels, natural_layout, natural_kind }
 
 // ---- which pairs of layout and type
 
@@ -58,9 +58,12 @@ fn is_known(layout: u32, kind: u32) -> bool { return client.is_layout(layout) &&
 
 // ---- where they go
 
+const ENDLESS: u64 = 0xFFFFFFFFFFFFFFFF
+
 struct Goal { at: u64, row: u64, bytes: u32, form: u32 } // at = 0: the call has failed; form: see client.format_of
 
-fn goal_of(c: *mut context.Context, w: u32, h: u32, layout: u32, kind: u32, to: u64) -> Goal {
+// room: bytes the application allows from `to` on
+fn goal_of(c: *mut context.Context, w: u32, h: u32, layout: u32, kind: u32, room: u64, to: u64) -> Goal {
     let p: *mut context.Pixels = &(*c).pack
     let form: u32 = client.format_of(layout, kind)
     let bytes: u32 = convert.bytes_of(form)
@@ -68,8 +71,14 @@ fn goal_of(c: *mut context.Context, w: u32, h: u32, layout: u32, kind: u32, to: 
     let skipped: u64 = (*p).skip_pixels as u64 * bytes as u64 + (*p).skip_rows as u64 * row
     var g: Goal = Goal { at: to + skipped, row: row, bytes: bytes, form: form }
     let b: *mut object.Buffer = (*c).buffer[targets.PACK]
+    let used: u64 = skipped + (h as u64 - 1) * row + w as u64 * bytes as u64
+    if used > room {
+        context.fail(c, gl.INVALID_OPERATION)
+        g.at = 0
+        return g
+    }
     if b as u64 == 0 { return g }
-    let end: u64 = g.at + (h as u64 - 1) * row + w as u64 * bytes as u64
+    let end: u64 = to + used
     if (*b).is_mapped || end > (*b).bytes || to % client.step(kind) as u64 != 0 {
         context.fail(c, gl.INVALID_OPERATION)
         g.at = 0
@@ -125,7 +134,7 @@ fn carry_out(c: *mut context.Context, from: *mut attach.Image, x: i32, y: i32, w
     rt.heap_free(memory, bytes)
 }
 
-fn read_pixels(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, to: u64) {
+fn read(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, room: u64, to: u64) {
     if w < 0 || h < 0 {
         context.fail(c, gl.INVALID_VALUE)
         return
@@ -139,8 +148,18 @@ fn read_pixels(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: 
     let is_fit: bool = is_allowed(formats.at(from.format), layout, kind)
     if !is_fit { context.fail(c, gl.INVALID_OPERATION) }
     if is_fit && w != 0 && h != 0 {
-        var g: Goal = goal_of(c, w as u32, h as u32, layout, kind, to)
+        var g: Goal = goal_of(c, w as u32, h as u32, layout, kind, room, to)
         if g.at != 0 { carry_out(c, &from, x, y, w, h, layout, kind, &g) }
     }
     single.done(&from)
+}
+
+fn read_pixels(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, to: u64) { read(c, x, y, w, h, layout, kind, ENDLESS, to) }
+
+fn readn_pixels(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, room: i32, to: u64) {
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    read(c, x, y, w, h, layout, kind, room as u64, to)
 }

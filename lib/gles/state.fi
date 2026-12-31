@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gles/state.fi -- the switches and numbers of the fixed parts: tests, blending, faces, viewport. fixed.fi tells them to the renderer.
+// lib/gles/state.fi -- the switches and numbers of the fixed parts: tests, faces, viewport. fixed.fi tells them to the renderer.
 import std.rt
+import gles.blending
 import gles.context
 import gles.gl
 
 export {
-    plain, limited, switch, enable, disable, is_enabled, blend_func, blend_func_separate, blend_equation, blend_equation_separate, blend_color, color_mask, depth_func, depth_mask, depth_rangef,
+    plain, limited, switch, enable, disable, is_enabled, depth_func, depth_mask, depth_rangef,
     stencil_func, stencil_func_separate, stencil_mask, stencil_mask_separate, stencil_op, stencil_op_separate, cull_face, front_face, polygon_offset, line_width, sample_coverage,
-    viewport, scissor, clear_color, clear_depthf, clear_stencil, pixel_storei, hint,
+    viewport, scissor, clear_color, clear_depthf, clear_stencil, pixel_storei, hint, primitive_bounding_box,
 }
 
 // ---- how everything is at the start
@@ -26,24 +27,24 @@ fn plain_raster() -> context.Raster {
 fn plain(c: *mut context.Context) {
     (*c).range = [0.0f, 1.0f]
     (*c).raster = plain_raster()
-    (*c).mixing = context.Mixing { is_on: false, src: gl.ONE, dst: gl.ZERO, op: gl.FUNC_ADD, src_alpha: gl.ONE, dst_alpha: gl.ZERO, op_alpha: gl.FUNC_ADD, constant: [0.0f; 4] }
-    (*c).color_mask = 15
+    (*c).mixing = [blending.plain(); 8]
     (*c).depth_compare = gl.LESS
     (*c).writes_depth = true
     (*c).stencil = context.Stencil { is_on: false, front: plain_test(), back: plain_test() }
     (*c).clear_depth = 1.0f
     (*c).pack = plain_pixels()
     (*c).unpack = plain_pixels()
+    (*c).box = [-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f]
     (*c).hint_mipmap = gl.DONT_CARE
     (*c).hint_derivative = gl.DONT_CARE
 }
 
 // ---- switches
 
-// 0 = there is no such switch
+// 0 = there is no such switch. Blending: of the first place, which answers for all
 fn switch(c: *mut context.Context, what: u32) -> *mut bool {
     match what {
-        gl.BLEND => { return &(*c).mixing.is_on }
+        gl.BLEND => { return &(*c).mixing[0].is_on }
         gl.CULL_FACE => { return &(*c).raster.culls }
         gl.DEPTH_TEST => { return &(*c).tests_depth }
         gl.DITHER => { return &(*c).raster.dithers }
@@ -52,6 +53,8 @@ fn switch(c: *mut context.Context, what: u32) -> *mut bool {
         gl.SAMPLE_COVERAGE => { return &(*c).raster.covers }
         gl.SCISSOR_TEST => { return &(*c).cuts }
         gl.STENCIL_TEST => { return &(*c).stencil.is_on }
+        gl.DEBUG_OUTPUT => { return &(*c).journal.is_on }
+        gl.DEBUG_OUTPUT_SYNCHRONOUS => { return &(*c).journal.is_direct }
         _ => {}
     }
     if (*c).version >= 3 && what == gl.PRIMITIVE_RESTART_FIXED_INDEX { return &(*c).raster.restarts }
@@ -61,6 +64,10 @@ fn switch(c: *mut context.Context, what: u32) -> *mut bool {
 }
 
 fn turn(c: *mut context.Context, what: u32, on: bool) {
+    if what == gl.BLEND {
+        blending.turn(c, on)
+        return
+    }
     let at: *mut bool = switch(c, what)
     if at as u64 == 0 {
         context.fail(c, gl.INVALID_ENUM)
@@ -86,43 +93,6 @@ fn set(c: *mut context.Context, at: *mut u32, x: u32) {
     *at = x
     context.touch(c, context.LOOK)
 }
-
-// ---- blending
-
-fn is_factor(x: u32) -> bool { return x <= gl.ONE || (x >= gl.SRC_COLOR && x <= gl.SRC_ALPHA_SATURATE) || (x >= gl.CONSTANT_COLOR && x <= gl.ONE_MINUS_CONSTANT_ALPHA) }
-
-fn is_equation(c: *mut context.Context, x: u32) -> bool { return x == gl.FUNC_ADD || x == gl.FUNC_SUBTRACT || x == gl.FUNC_REVERSE_SUBTRACT || x == gl.MIN || x == gl.MAX }
-
-fn blend_func_separate(c: *mut context.Context, src: u32, dst: u32, src_alpha: u32, dst_alpha: u32) {
-    if !is_factor(src) || !is_factor(dst) || !is_factor(src_alpha) || !is_factor(dst_alpha) {
-        context.fail(c, gl.INVALID_ENUM)
-        return
-    }
-    set(c, &(*c).mixing.src, src)
-    set(c, &(*c).mixing.dst, dst)
-    set(c, &(*c).mixing.src_alpha, src_alpha)
-    set(c, &(*c).mixing.dst_alpha, dst_alpha)
-}
-
-fn blend_func(c: *mut context.Context, src: u32, dst: u32) { blend_func_separate(c, src, dst, src, dst) }
-
-fn blend_equation_separate(c: *mut context.Context, op: u32, op_alpha: u32) {
-    if !is_equation(c, op) || !is_equation(c, op_alpha) {
-        context.fail(c, gl.INVALID_ENUM)
-        return
-    }
-    set(c, &(*c).mixing.op, op)
-    set(c, &(*c).mixing.op_alpha, op_alpha)
-}
-
-fn blend_equation(c: *mut context.Context, op: u32) { blend_equation_separate(c, op, op) }
-
-fn blend_color(c: *mut context.Context, r: f32, g: f32, b: f32, a: f32) {
-    (*c).mixing.constant = [r, g, b, a]
-    context.touch(c, context.LOOK)
-}
-
-fn color_mask(c: *mut context.Context, r: bool, g: bool, b: bool, a: bool) { set(c, &(*c).color_mask, r as u32 | (g as u32 << 1) | (b as u32 << 2) | (a as u32 << 3)) }
 
 // ---- depth
 
@@ -266,6 +236,8 @@ fn scissor(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32) { set_rect(c
 fn clear_color(c: *mut context.Context, r: f32, g: f32, b: f32, a: f32) { (*c).clear_color = [r, g, b, a] }
 fn clear_depthf(c: *mut context.Context, x: f32) { (*c).clear_depth = limited(x) }
 fn clear_stencil(c: *mut context.Context, x: i32) { (*c).clear_stencil = x }
+
+fn primitive_bounding_box(c: *mut context.Context, x0: f32, y0: f32, z0: f32, w0: f32, x1: f32, y1: f32, z1: f32, w1: f32) { (*c).box = [x0, y0, z0, w0, x1, y1, z1, w1] }
 
 // ---- pixels of the application
 

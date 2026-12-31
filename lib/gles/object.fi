@@ -48,6 +48,7 @@ struct Buffer {
     map_offset: u64,
     map_bytes: u64,
     map_access: u32,
+    label: rt.Buf,
 }
 
 // An image of the driver. Several levels, layers or faces of a texture lie in one.
@@ -111,14 +112,15 @@ struct Texture {
     is_regular: bool, // samples lie at the same places in every pixel, as the application asked for
     sees_stencil: bool, // of a picture with depth and stencil
     texels: Texels, // of a GL_TEXTURE_BUFFER, which has no levels
+    label: rt.Buf,
 }
 
 // see imageunit.fi; view: handle for shaders, made for `picture`
 struct ImageUnit { texture: *mut Texture, level: u32, is_layered: bool, layer: u32, access: u32, format: u32, view: u64, picture: *mut Picture, row: RowView }
 
-struct Sampler { refs: u32, name: u32, look: Look }
+struct Sampler { refs: u32, name: u32, look: Look, label: rt.Buf }
 
-struct Renderbuffer { refs: u32, name: u32, picture: *mut Picture, at: u32, slice: u32, format: u32, w: u32, h: u32, samples: u32 } // at, slice: as in Level
+struct Renderbuffer { refs: u32, name: u32, picture: *mut Picture, at: u32, slice: u32, format: u32, w: u32, h: u32, samples: u32, label: rt.Buf } // at, slice: as in Level
 
 struct Attachment {
     kind: u32, // GL_NONE, GL_TEXTURE, GL_RENDERBUFFER or GL_FRAMEBUFFER_DEFAULT
@@ -144,6 +146,7 @@ struct Framebuffer {
     renew: u64, // fn(u64) that brings the next pictures of a window for a context, 0 = they are there
     is_drawn: bool, // since then
     rows: i32, // 0 = the lowest row is stored first; else how many there are, and the highest one comes first
+    label: rt.Buf,
 }
 
 struct Array {
@@ -161,12 +164,12 @@ struct Array {
 // at: offset in the buffer, or address in the memory of the application
 struct Source { buffer: *mut Buffer, at: u64, stride: u32, divisor: u32 }
 
-struct VertexArray { name: u32, array: [Array; 16], source: [Source; 16], indices: *mut Buffer }
+struct VertexArray { name: u32, array: [Array; 16], source: [Source; 16], indices: *mut Buffer, label: rt.Buf }
 
 // a compiled shader; programs keep the one they were linked with
 struct Code { refs: u32, unit: unit.Unit }
 
-struct Shader { refs: u32, name: u32, kind: u32, stage: usize, text: rt.Buf, code: *mut Code, is_compiled: bool, log: rt.Buf, is_deleted: bool } // kind: GL_VERTEX_SHADER, ...
+struct Shader { refs: u32, name: u32, kind: u32, stage: usize, text: rt.Buf, code: *mut Code, is_compiled: bool, log: rt.Buf, is_deleted: bool, label: rt.Buf } // kind: GL_VERTEX_SHADER, ...
 
 // one shader of a program and the uniforms outside of blocks it reads: in std140 rows, copied for each draw
 struct Stage {
@@ -244,16 +247,17 @@ struct Program {
     outputs: u32, // colors the pixels write, one bit each
     capture: Vec[Input],
     active_mode: u32, // of the captured outputs
+    label: rt.Buf,
 }
 
 // Stages out of several programs. A driver wants them in one piece, so those that were drawn with are kept.
-struct Pipeline { name: u32, program: [*mut Program; 3], active: *mut Program, is_valid: bool, joined: Vec[Joined], log: rt.Buf }
+struct Pipeline { name: u32, program: [*mut Program; 3], active: *mut Program, is_valid: bool, joined: Vec[Joined], log: rt.Buf, label: rt.Buf }
 
 struct Joined { vertex: u64, pixel: u64, pipe: u64 } // Program.number, 0 = none
 
 struct Span { buffer: *mut Buffer, offset: u64, bytes: u64 } // bytes: 0 = the whole buffer
 
-struct Query { name: u32, kind: u32, pool: u64, runs: bool } // kind: 0 = never begun
+struct Query { name: u32, kind: u32, pool: u64, runs: bool, label: rt.Buf } // kind: 0 = never begun
 
 struct Feedback {
     name: u32,
@@ -263,6 +267,7 @@ struct Feedback {
     is_paused: bool,
     program: *mut Program, // it was begun with
     kept: vkcapture.Feedback, // while it is paused
+    label: rt.Buf,
 }
 
 fn look_new(min: u32, mag: u32, wrap: u32, compare: u32) -> Look {
@@ -285,18 +290,24 @@ fn query_new() -> *mut Query { return zeroed(size_of[Query]()) as *mut Query }
 fn feedback_new() -> *mut Feedback { return zeroed(size_of[Feedback]()) as *mut Feedback }
 fn program_new() -> *mut Program { return zeroed(size_of[Program]()) as *mut Program }
 
-fn buffer_free(x: *mut Buffer) { rt.heap_free(x as u64, size_of[Buffer]()) }
+// label: what the application calls the object, see label.fi
+fn release(label: *mut rt.Buf, at: u64, bytes: usize) {
+    rt.buf_free(label)
+    rt.heap_free(at, bytes)
+}
+
+fn buffer_free(x: *mut Buffer) { release(&(*x).label, x as u64, size_of[Buffer]()) }
 fn picture_free(x: *mut Picture) { rt.heap_free(x as u64, size_of[Picture]()) }
-fn texture_free(x: *mut Texture) { rt.heap_free(x as u64, size_of[Texture]()) }
-fn sampler_free(x: *mut Sampler) { rt.heap_free(x as u64, size_of[Sampler]()) }
-fn renderbuffer_free(x: *mut Renderbuffer) { rt.heap_free(x as u64, size_of[Renderbuffer]()) }
-fn framebuffer_free(x: *mut Framebuffer) { rt.heap_free(x as u64, size_of[Framebuffer]()) }
-fn vertex_array_free(x: *mut VertexArray) { rt.heap_free(x as u64, size_of[VertexArray]()) }
-fn shader_free(x: *mut Shader) { rt.heap_free(x as u64, size_of[Shader]()) }
-fn query_free(x: *mut Query) { rt.heap_free(x as u64, size_of[Query]()) }
-fn feedback_free(x: *mut Feedback) { rt.heap_free(x as u64, size_of[Feedback]()) }
+fn texture_free(x: *mut Texture) { release(&(*x).label, x as u64, size_of[Texture]()) }
+fn sampler_free(x: *mut Sampler) { release(&(*x).label, x as u64, size_of[Sampler]()) }
+fn renderbuffer_free(x: *mut Renderbuffer) { release(&(*x).label, x as u64, size_of[Renderbuffer]()) }
+fn framebuffer_free(x: *mut Framebuffer) { release(&(*x).label, x as u64, size_of[Framebuffer]()) }
+fn vertex_array_free(x: *mut VertexArray) { release(&(*x).label, x as u64, size_of[VertexArray]()) }
+fn shader_free(x: *mut Shader) { release(&(*x).label, x as u64, size_of[Shader]()) }
+fn query_free(x: *mut Query) { release(&(*x).label, x as u64, size_of[Query]()) }
+fn feedback_free(x: *mut Feedback) { release(&(*x).label, x as u64, size_of[Feedback]()) }
 fn pipeline_new() -> *mut Pipeline { return zeroed(size_of[Pipeline]()) as *mut Pipeline }
-fn pipeline_free(x: *mut Pipeline) { rt.heap_free(x as u64, size_of[Pipeline]()) }
+fn pipeline_free(x: *mut Pipeline) { release(&(*x).label, x as u64, size_of[Pipeline]()) }
 fn code_new() -> *mut Code { return zeroed(size_of[Code]()) as *mut Code }
 
 fn code_let_go(x: *mut Code) {
@@ -306,4 +317,4 @@ fn code_let_go(x: *mut Code) {
     unit.unit_free(&(*x).unit)
     rt.heap_free(x as u64, size_of[Code]())
 }
-fn program_free(x: *mut Program) { rt.heap_free(x as u64, size_of[Program]()) }
+fn program_free(x: *mut Program) { release(&(*x).label, x as u64, size_of[Program]()) }

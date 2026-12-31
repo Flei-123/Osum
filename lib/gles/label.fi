@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/label.fi -- names for people that applications give to their objects (GL_KHR_debug).
+import std.rt
+import gles.context
+import gles.gl
+import gles.names
+import gles.object
+import gles.program
+import gles.shader
+import gles.sync
+import gles.table
+
+export { object_label, get_object_label, object_ptr_label, get_object_ptr_label, LONGEST }
+
+const LONGEST: u32 = 256 // bytes with the zero behind it
+
+// ---- where an object keeps it; 0 = there is no such object
+
+fn of_shared(c: *mut context.Context, kind: u32, name: u32) -> *mut rt.Buf {
+    let none: *mut rt.Buf = 0 as *mut rt.Buf
+    let s: *mut context.Share = (*c).share
+    match kind {
+        gl.BUFFER => {
+            let x: *mut object.Buffer = table.get(&(*s).buffers, name) as *mut object.Buffer
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.TEXTURE => {
+            let x: *mut object.Texture = table.get(&(*s).textures, name) as *mut object.Texture
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.SAMPLER => {
+            let x: *mut object.Sampler = table.get(&(*s).samplers, name) as *mut object.Sampler
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.RENDERBUFFER => {
+            let x: *mut object.Renderbuffer = table.get(&(*s).renderbuffers, name) as *mut object.Renderbuffer
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.SHADER => { if shader.is_shader(c, name) { return &(*shader.find(c, name)).label } }
+        gl.PROGRAM => { if program.is_program(c, name) { return &(*program.find(c, name)).label } }
+        _ => {}
+    }
+    return none
+}
+
+fn of_own(c: *mut context.Context, kind: u32, name: u32) -> *mut rt.Buf {
+    let none: *mut rt.Buf = 0 as *mut rt.Buf
+    match kind {
+        gl.VERTEX_ARRAY => {
+            let x: *mut object.VertexArray = table.get(&(*c).vertex_arrays, name) as *mut object.VertexArray
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.QUERY => {
+            let x: *mut object.Query = table.get(&(*c).queries, name) as *mut object.Query
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.PROGRAM_PIPELINE => {
+            let x: *mut object.Pipeline = table.get(&(*c).pipelines, name) as *mut object.Pipeline
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.TRANSFORM_FEEDBACK => {
+            let x: *mut object.Feedback = table.get(&(*c).feedbacks, name) as *mut object.Feedback
+            if x as u64 != 0 { return &(*x).label }
+        }
+        gl.FRAMEBUFFER => {
+            let x: *mut object.Framebuffer = table.get(&(*c).framebuffers, name) as *mut object.Framebuffer
+            if x as u64 != 0 { return &(*x).label }
+        }
+        _ => {}
+    }
+    return none
+}
+
+fn is_shared(kind: u32) -> bool { return kind == gl.BUFFER || kind == gl.TEXTURE || kind == gl.SAMPLER || kind == gl.RENDERBUFFER || kind == gl.SHADER || kind == gl.PROGRAM }
+fn is_own(kind: u32) -> bool { return kind == gl.VERTEX_ARRAY || kind == gl.QUERY || kind == gl.PROGRAM_PIPELINE || kind == gl.TRANSFORM_FEEDBACK || kind == gl.FRAMEBUFFER }
+
+// 0 = the call has failed
+fn find(c: *mut context.Context, kind: u32, name: u32) -> *mut rt.Buf {
+    var at: *mut rt.Buf = 0 as *mut rt.Buf
+    if is_shared(kind) { at = of_shared(c, kind, name) }
+    else if is_own(kind) { at = of_own(c, kind, name) }
+    else {
+        context.fail(c, gl.INVALID_ENUM)
+        return at
+    }
+    if at as u64 == 0 { context.fail(c, gl.INVALID_VALUE) }
+    return at
+}
+
+fn find_sync(c: *mut context.Context, name: u64) -> *mut rt.Buf {
+    if sync.is_sync(c, name) { return sync.label_of(name) }
+    context.fail(c, gl.INVALID_VALUE)
+    return 0 as *mut rt.Buf
+}
+
+// ---- in and out
+
+// length: below zero = up to the zero of the text; text = 0: none from now on
+fn set(c: *mut context.Context, at: *mut rt.Buf, length: i32, text: u64) {
+    if at as u64 == 0 { return }
+    var n: u32 = 0
+    if text != 0 {
+        n = length as% u32
+        if length < 0 { n = names.length(text) }
+    }
+    if n >= LONGEST {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    rt.buf_clear(at)
+    rt.buf_push_bytes(at, text, n as usize)
+}
+
+fn get(c: *mut context.Context, at: *mut rt.Buf, room: i32, written: u64, out: u64) {
+    if at as u64 == 0 { return }
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let n: u32 = rt.buf_len(at) as u32
+    if out != 0 {
+        names.copy_out(rt.buf_ptr(at), n, room, written, out)
+        return
+    }
+    if written != 0 { rt.st32(written, 0, n) }
+}
+
+fn object_label(c: *mut context.Context, kind: u32, name: u32, length: i32, text: u64) { set(c, find(c, kind, name), length, text) }
+fn get_object_label(c: *mut context.Context, kind: u32, name: u32, room: i32, written: u64, out: u64) { get(c, find(c, kind, name), room, written, out) }
+fn object_ptr_label(c: *mut context.Context, name: u64, length: i32, text: u64) { set(c, find_sync(c, name), length, text) }
+fn get_object_ptr_label(c: *mut context.Context, name: u64, room: i32, written: u64, out: u64) { get(c, find_sync(c, name), room, written, out) }

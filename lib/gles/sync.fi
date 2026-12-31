@@ -11,9 +11,9 @@ import gles.gpu
 import gles.names
 import gles.target
 
-export { flush, finish, fence_sync, is_sync, delete_sync, client_wait_sync, wait_sync, get_synciv }
+export { flush, finish, fence_sync, is_sync, label_of, delete_sync, client_wait_sync, wait_sync, get_synciv }
 
-struct Fence { job: u64 }
+struct Fence { job: u64, label: rt.Buf }
 
 const FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
 const LONGEST: u64 = 0x7FFFFFFFFFFFFFFF
@@ -48,7 +48,7 @@ fn fence_sync(c: *mut context.Context, condition: u32, flags: u32) -> u64 {
     }
     target.carry_out_clears(c)
     vkscene.finish()
-    (*(at as *mut Fence)).job = gpu.now()
+    *(at as *mut Fence) = Fence { job: gpu.now(), label: rt.buf_new() }
     let free: usize = seat(c, 0)
     let list: *mut Vec[u64] = &(*(*c).share).syncs
     if free < (*list).len() { (*list).set(free, at) } else { (*list).push(at) }
@@ -65,6 +65,9 @@ fn seat(c: *mut context.Context, sync: u64) -> usize {
 
 fn is_sync(c: *mut context.Context, sync: u64) -> bool { return sync != 0 && seat(c, sync) < (*(*c).share).syncs.len() }
 
+// of a fence that is there, see label.fi
+fn label_of(sync: u64) -> *mut rt.Buf { return &(*(sync as *mut Fence)).label }
+
 // false = the call has failed
 fn check(c: *mut context.Context, sync: u64) -> bool {
     if is_sync(c, sync) { return true }
@@ -75,6 +78,7 @@ fn check(c: *mut context.Context, sync: u64) -> bool {
 fn delete_sync(c: *mut context.Context, sync: u64) {
     if sync == 0 || !check(c, sync) { return }
     (*(*c).share).syncs.set(seat(c, sync), 0)
+    rt.buf_free(label_of(sync))
     rt.heap_free(sync, size_of[Fence]())
 }
 
