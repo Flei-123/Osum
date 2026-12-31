@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/glsl/run.sh -- gate glsl: lib/glsl turns shaders of OpenGL ES 2 and 3 into SPIR-V that spirv-val and Nunatak's own way to the
-#   GPU take, and refuses each shader in refused/. Then mutants of the translator, each of which must turn the test red.
+#   GPU take, and refuses each shader in refused/. In exact_* `invariant` must arrive. Then mutants of the translator, each of which must turn the test red.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
@@ -19,6 +19,9 @@ judge() { # <program> <folder>: every shader by itself
         if ! timeout 20 "$1" "$2/$s" > "$2/log" 2>&1; then echo "FAIL  $s: $(head -1 "$2/log")"; bad=1; continue; fi
         if command -v spirv-val >/dev/null 2>&1 && ! spirv-val --target-env vulkan1.0 "$2/$s.spv" > "$2/log" 2>&1; then
             echo "FAIL  $s: $(head -1 "$2/log")"; bad=1; continue
+        fi
+        if [ "$(timeout 20 "$1" "$2/$s" | grep -c '^exact')" != "$(case $s in exact_*) echo 1;; *) echo 0;; esac)" ]; then
+            echo "FAIL  $s: invariant is lost or added"; bad=1; continue
         fi
         echo "OK    $s"
     done
@@ -47,6 +50,7 @@ mutant() { # <name> <file below lib/glsl> <sed expression>
 {
     mutant colors assemble.fi 's/is_used(u, "gl_FragColor") \&\& /false \&\& /' &
     mutant order declare.fi 's/if rank <= last {/if false {/' &
+    mutant invariant refer.fi 's/unit.INVARIANT != 0/unit.INVARIANT == 99/' &
     mutant depth assemble.fi 's/spv.MODE_ORIGINUPPERLEFT/spv.MODE_DEPTHREPLACING/' &
     wait
 } > "$T/mutants"
