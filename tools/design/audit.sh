@@ -180,7 +180,7 @@ if [ "${fps:-off}" = on ] || [ "${mon:-off}" = on ]; then
     ARGS+=("/etc/mouse.conf=$OUT/mouse.conf@0644")
 fi
 # `autologin=tester`: a signed-in session (glogin without a password, everything runs as uid 1000);
-# the caller adds glogin to progs= and passes extra="anmeldung"
+# the caller adds glogin to progs= and passes the kernel word for sign-in in extra=
 if [ -n "${autologin:-}" ]; then
     printf '%s\n' "$autologin" > "$OUT/autologin"
     printf '%s:x:0:0:99999:7:::\n' "$autologin" > "$OUT/shadow"
