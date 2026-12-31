@@ -53,4 +53,5 @@ python3 tools/fsrobust/ordered_check.py "$LIVE" "${SYNCED:-0}" > "$DIR/o-c-$NR.t
 RC=$?
 echo "run=$NR words=${WORDS:-lazy} ms=$MS started=$started synced=${SYNCED:-0} fsck=${FSCK:-?} check=$RC"
 [ "$RC" = 0 ] || sed 's/^/    /' "$DIR/o-c-$NR.txt"
+[ "${FSCK:-?}" = 0 ] || tr -d '\000' < "$S2" | tail -12 | sed 's/^/    /'
 [ "$RC" != 0 ] || rm -f "$LIVE"

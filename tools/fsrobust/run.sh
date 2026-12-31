@@ -153,7 +153,9 @@ num "ordered: runs done" "$o_l" eq "$LAEUFE"
 num "ordered: writer reached its loop" "$(grep -c '^run=.*started=1' "$TMPD/ordered.log")" eq "$LAEUFE"
 num "ordered: runs that reported an fsync before the kill" \
     "$(grep -c '^run=.*synced=[1-9]' "$TMPD/ordered.log")" ge 1
-num "ordered: fsck errors after replay" "$(grep -c '^run=.*fsck=[1-9?]' "$TMPD/ordered.log")" eq 0
+grep '^run=.*fsck=[1-9?]' "$TMPD/ordered.log" | sed 's/^/        /'
+num "ordered: fsck errors after replay" "$(grep -c '^run=.*fsck=[1-9]' "$TMPD/ordered.log")" eq 0
+num "ordered: second boots without an fsck answer" "$(grep -c '^run=.*fsck=?' "$TMPD/ordered.log")" eq 0
 num "ordered: broken data promises" "$(grep -c '^run=.*check=[1-9]' "$TMPD/ordered.log")" eq 0
 
 echo
