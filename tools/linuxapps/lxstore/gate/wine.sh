@@ -32,8 +32,9 @@ ok "Wine package and signed feed"
 
 echo "== 3. guest =="
 TESTS=$WD/root/usr/share/wine
-# The kernel command line starts a window manager, so Wine gets real windows.
-gate_boot tools/linuxapps/lxstore/gate/wine-guest.sh "exe msi" "wm wmdauer wmshell" \
+# No window manager: with one, the store's confirmation is a dialog that `act confirm` cannot answer. Windows are
+# covered by ../../wine-gate.sh and tools/wayland/fit.sh.
+gate_boot tools/linuxapps/lxstore/gate/wine-guest.sh "" "" \
     /users/tester/hello.exe="$TESTS/hello.exe" /users/tester/hello.msi="$TESTS/hello.msi" \
     /t/wait.sh=tools/linuxapps/lxstore/gate/wine-wait.sh
 

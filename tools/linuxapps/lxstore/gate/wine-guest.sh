@@ -20,16 +20,12 @@ echo ==EXE==
 lxapp wine start /users/tester/hello.exe
 echo start-rc=$?
 busybox sh /t/wait.sh line hello-from-mingw
-echo ==SHOT-exe==
-sleep 3
 cat /var/log/lx-wine.log
 lxapp wine stop
 echo ==MSI==
 lxapp wine start /users/tester/hello.msi
 echo start-rc=$?
 busybox sh /t/wait.sh installed
-echo ==SHOT-msi==
-sleep 3
 cat /var/log/lx-wine.log
 lxapp wine stop
 echo ==RUN==
