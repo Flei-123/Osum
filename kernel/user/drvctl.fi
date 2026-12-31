@@ -8,6 +8,9 @@ import libc.io
 import libc.errno
 import drvpkg
 import drvinstall
+import drvdirs
+import drvcand
+import drvask
 import drvmatch
 import drvopk
 
@@ -308,7 +311,7 @@ fn cmd_install(src: u64) -> u64 {
     }
     drvpkg.field_nth((&k_name[0 as usize]) as u64, 0, (&pkg_name[0 as usize]) as u64, 40)
     let manual: bool = drvpkg.is_manual()
-    let rc: u64 = drvinstall.install_dir(src, (&root[0 as usize]) as u64)
+    let rc: u64 = drvinstall.install_dir(src, (&root[0 as usize]) as u64, true)
     if rc == drvinstall.INSTALL_BAD_NAME {
         return fail((&e_name[0 as usize]) as u64, 0)
     }
@@ -347,8 +350,10 @@ fn cmd_remove(name: u64) -> u64 {
     if !ulib.is_dir(dir) {
         return fail((&e_none[0 as usize]) as u64, name)
     }
-    drvinstall.clear_dir(dir)
+    drvdirs.clear_dir(dir)
     ulib.sys(ulib.SYS_RMDIR, dir, 0, 0)
+    var root: [u8; 13] = "/lib/drivers\0"
+    drvcand.withdraw((&root[0 as usize]) as u64, name)
     tools.ob_str((&s_done[0 as usize]) as u64)
     tools.ob_str(name)
     tools.ob_nl()
@@ -466,10 +471,30 @@ fn cmd_load(name: u64) -> u64 {
     return 1
 }
 
-// Second try for a package that hung the machine; " released" = unlocked, binds with the next boot.
+// The display update waiting for an answer is good: keep it (same as "yes" in the dialog of `drvctl ask`).
+fn cmd_keep(name: u64) -> u64 {
+    var verb: [u8; 6] = "keep \0"
+    var root: [u8; 13] = "/lib/drivers\0"
+    if named_call((&verb[0 as usize]) as u64, name) != 0 || !reply_ok() {
+        return 1
+    }
+    let _verdict: u64 = drvcand.settle((&root[0 as usize]) as u64, name)
+    return 0
+}
+
+// Second try for a package that hung the machine or an update that was rejected; " released" = unlocked, binds with
+// the next boot.
 fn cmd_retry(name: u64) -> u64 {
     var verb: [u8; 7] = "retry \0"
+    var root: [u8; 13] = "/lib/drivers\0"
+    var s_again: [u8; 42] = "update offered again (tried after reboot)\0"
     var w_released: [u8; 10] = " released\0"
+    if drvpkg.valid_name(name) && drvcand.reoffer((&root[0 as usize]) as u64, name) {
+        tools.ob_str((&s_again[0 as usize]) as u64)
+        tools.ob_nl()
+        tools.ob_flush()
+        return 0
+    }
     if named_call((&verb[0 as usize]) as u64, name) != 0 {
         return 1
     }
@@ -555,7 +580,7 @@ fn cmd_aux(a: u64, b: u64) -> u64 {
 }
 
 fn u_start(args: u64) -> u64 {
-    var s_use: [u8; 180] = "usage: drvctl list | match <kind> <id> | bind <kind> <id> | install <dir> | remove <n> | ban <n> | unload <n> | load <n> | reload <n> | retry <n> | slots | aux <cmd> <arg> | tiers\0"
+    var s_use: [u8; 197] = "usage: drvctl list | match <kind> <id> | bind <kind> <id> | install <dir> | remove <n> | ban <n> | unload <n> | load <n> | reload <n> | retry <n> | keep <n> | ask | slots | aux <cmd> <arg> | tiers\0"
     var w_list: [u8; 5] = "list\0"
     var w_match: [u8; 6] = "match\0"
     var w_install: [u8; 8] = "install\0"
@@ -565,6 +590,8 @@ fn u_start(args: u64) -> u64 {
     var w_load: [u8; 5] = "load\0"
     var w_reload: [u8; 7] = "reload\0"
     var w_retry: [u8; 6] = "retry\0"
+    var w_keep: [u8; 5] = "keep\0"
+    var w_ask: [u8; 4] = "ask\0"
     var w_slots: [u8; 6] = "slots\0"
     var w_aux: [u8; 4] = "aux\0"
     var w_tiers: [u8; 6] = "tiers\0"
@@ -598,6 +625,12 @@ fn u_start(args: u64) -> u64 {
         }
         if ulib.streq(cmd, (&w_retry[0 as usize]) as u64) && argc >= 3 {
             return cmd_retry(ulib.arg_at(args, 2))
+        }
+        if ulib.streq(cmd, (&w_keep[0 as usize]) as u64) && argc >= 3 {
+            return cmd_keep(ulib.arg_at(args, 2))
+        }
+        if ulib.streq(cmd, (&w_ask[0 as usize]) as u64) {
+            return drvask.run()
         }
         if ulib.streq(cmd, (&w_bind[0 as usize]) as u64) && argc >= 4 {
             return cmd_bind(ulib.arg_at(args, 2), ulib.arg_at(args, 3))

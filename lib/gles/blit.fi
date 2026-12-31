@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/blit.fi -- glBlitFramebuffer.
+import std.math
+import gpu.cpu.raster
+import vulkan.vkattach
+import vulkan.vkblit
+import vulkan.vkimage
+import vulkan.vkresolve
+import vulkan.vkscene
+import vulkan.vkview
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.quad
+import gles.target
+import gles.transfer
+
+export { blit_framebuffer }
+
+// from and to: corners as the application gave them; cut: pixels of the target that may change
+struct Work { from: [i32; 4], to: [i32; 4], cut: quad.Rect, linear: bool }
+
+// ---- rectangles
+
+fn low(a: i32, b: i32) -> i32 { if a < b { return a } return b }
+fn high(a: i32, b: i32) -> i32 { if a > b { return a } return b }
+
+fn size(a: i32, b: i32) -> i32 { return high(a, b) - low(a, b) }
+
+fn common(a: quad.Rect, b: quad.Rect) -> quad.Rect {
+    let x: i32 = high(a.x, b.x)
+    let y: i32 = high(a.y, b.y)
+    return quad.Rect { x: x, y: y, w: high(low(a.x + a.w, b.x + b.w) - x, 0), h: high(low(a.y + a.h, b.y + b.h) - y, 0) }
+}
+
+struct Span { first: i32, n: i32 }
+
+// pixels of the target along one axis whose source lies inside of 0..limit
+fn inside(from0: i32, from1: i32, to0: i32, to1: i32, limit: u32) -> Span {
+    let scale: f64 = (to1 - to0) as f64 / (from1 - from0) as f64
+    let a: f64 = to0 as f64 - from0 as f64 * scale
+    let b: f64 = a + limit as f64 * scale
+    let first: i32 = math.ceil(math.fmin(a, b) - 0.5) as i32
+    let end: i32 = math.ceil(math.fmax(a, b) - 0.5) as i32
+    let lowest: i32 = high(first, low(to0, to1))
+    return Span { first: lowest, n: high(low(end, high(to0, to1)) - lowest, 0) }
+}
+
+fn cut_of(c: *mut context.Context, w: *mut Work, from: *mut attach.Image, to: *mut attach.Image) -> quad.Rect {
+    let x: Span = inside((*w).from[0], (*w).from[2], (*w).to[0], (*w).to[2], (*from).w)
+    let y: Span = inside((*w).from[1], (*w).from[3], (*w).to[1], (*w).to[3], (*from).h)
+    var r: quad.Rect = common(quad.Rect { x: x.first, y: y.first, w: x.n, h: y.n }, quad.Rect { x: 0, y: 0, w: (*to).w as i32, h: (*to).h as i32 })
+    if (*c).cuts { r = common(r, quad.Rect { x: (*c).scissor[0], y: (*c).scissor[1], w: (*c).scissor[2], h: (*c).scissor[3] }) }
+    return r
+}
+
+// target from left to right and from bottom to top, the source turned around instead
+fn straighten(w: *mut Work) {
+    var i: usize = 0
+    while i < 2 {
+        if (*w).to[i] > (*w).to[i + 2] {
+            let a: i32 = (*w).to[i]
+            (*w).to[i] = (*w).to[i + 2]
+            (*w).to[i + 2] = a
+            let b: i32 = (*w).from[i]
+            (*w).from[i] = (*w).from[i + 2]
+            (*w).from[i + 2] = b
+        }
+        i = i + 1
+    }
+}
+
+fn is_shift(w: *mut Work) -> bool { return (*w).from[2] - (*w).from[0] == (*w).to[2] - (*w).to[0] && (*w).from[3] - (*w).from[1] == (*w).to[3] - (*w).to[1] }
+
+// ---- one image into another one
+
+fn copy(w: *mut Work, a: *mut attach.Image, b: *mut attach.Image, aspect: u32) {
+    let r: quad.Rect = (*w).cut
+    let x: u32 = (r.x + (*w).from[0] - (*w).to[0]) as u32
+    let y: u32 = (r.y + (*w).from[1] - (*w).to[1]) as u32
+    var from: picture.Place = picture.Place { level: (*a).level, slice: (*a).slice, x: x, y: y, w: r.w as u32, h: r.h as u32 }
+    var to: picture.Place = picture.Place { level: (*b).level, slice: (*b).slice, x: r.x as u32, y: r.y as u32, w: r.w as u32, h: r.h as u32 }
+    picture.copy((*a).picture, &from, (*b).picture, &to, aspect)
+}
+
+fn end_of(x: *mut attach.Image) -> transfer.End { return transfer.End { picture: (*x).picture, level: (*x).level, slice: (*x).slice, w: (*x).w, h: (*x).h } }
+
+fn scale(c: *mut context.Context, w: *mut Work, a: *mut attach.Image, b: *mut attach.Image, aspect: u32) {
+    let f: [i32; 4] = (*w).from
+    let t: [i32; 4] = (*w).to
+    var m: transfer.Move = transfer.Move {
+        from: end_of(a), order: formats.swizzle(formats.at((*a).format)), source: [f[0] as f32, f[1] as f32, (f[2] - f[0]) as f32, (f[3] - f[1]) as f32], to: end_of(b),
+        rect: quad.Rect { x: t[0], y: t[1], w: t[2] - t[0], h: t[3] - t[1] }, cut: (*w).cut, aspect: aspect, linear: (*w).linear,
+    }
+    if !transfer.run(c, &m) { context.fail(c, gl.OUT_OF_MEMORY) }
+}
+
+// Shaders cannot write a stencil, so the CPU does it.
+fn scale_stencil(w: *mut Work, a: *mut attach.Image, b: *mut attach.Image) {
+    let src: u64 = vkimage.plane((*(*a).picture).image, vkimage.STENCIL)
+    let dst: u64 = vkimage.plane((*(*b).picture).image, vkimage.STENCIL)
+    let f: [i32; 4] = (*w).from
+    let t: [i32; 4] = (*w).to
+    var x: vkblit.Blit = vkblit.Blit {
+        src: src, dst: dst, src_x: vkblit.Range { from: f[0], to: f[2] }, src_y: vkblit.Range { from: f[1], to: f[3] }, src_z: vkblit.Range { from: (*a).slice as i32, to: (*a).slice as i32 + 1 },
+        dst_x: vkblit.Range { from: t[0], to: t[2] }, dst_y: vkblit.Range { from: t[1], to: t[3] }, dst_z: vkblit.Range { from: (*b).slice as i32, to: (*b).slice as i32 + 1 },
+        src_level: (*a).level, dst_level: (*b).level, linear: false, src_format: vkimage.format_of(src), dst_format: vkimage.format_of(dst), samples: 1,
+    }
+    vkscene.finish()
+    vkblit.run(&x)
+}
+
+fn mix(w: *mut Work, a: *mut object.Attachment, b: *mut object.Attachment, aspect: u32) {
+    var from: vkview.View = vkview.aspect_of(attach.view_of(a), aspect)
+    var to: vkview.View = vkview.aspect_of(attach.view_of(b), aspect)
+    let r: quad.Rect = (*w).cut
+    var area: raster.Rect = raster.Rect { x0: r.x as i64, y0: r.y as i64, x1: (r.x + r.w) as i64 - 1, y1: (r.y + r.h) as i64 - 1 }
+    vkscene.finish()
+    vkresolve.mix(&from, &to, 0, &area)
+}
+
+fn is_same_format(a: *mut attach.Image, b: *mut attach.Image) -> bool { return (*(*a).picture).stored == (*(*b).picture).stored && (*formats.at((*a).format)).base == (*formats.at((*b).format)).base }
+
+fn one(c: *mut context.Context, w: *mut Work, from: *mut object.Attachment, to: *mut object.Attachment, aspect: u32) {
+    var a: attach.Image = attach.image_of(from)
+    var b: attach.Image = attach.image_of(to)
+    (*w).cut = cut_of(c, w, &a, &b)
+    if (*w).cut.w == 0 || (*w).cut.h == 0 { return }
+    if a.samples > 1 {
+        mix(w, from, to, aspect)
+        return
+    }
+    if is_shift(w) && is_same_format(&a, &b) {
+        copy(w, &a, &b, aspect)
+        return
+    }
+    if aspect == vkimage.STENCIL { scale_stencil(w, &a, &b) } else { scale(c, w, &a, &b, aspect) }
+}
+
+// ---- the call
+
+fn place_read(f: *mut object.Framebuffer) -> usize {
+    if (*f).read >= gl.COLOR_ATTACHMENT0 { return ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
+    return 0
+}
+
+fn is_there(f: *mut object.Framebuffer, place: usize) -> bool { return (*f).at[place].kind != gl.NONE }
+
+fn has_color(f: *mut object.Framebuffer) -> bool { return (*f).read != gl.NONE && is_there(f, place_read(f)) }
+
+fn class_at(f: *mut object.Framebuffer, place: usize) -> u32 { return transfer.class_of((*attach.image_of(&(*f).at[place]).picture).stored) }
+
+fn colors_fit(c: *mut context.Context, linear: bool, mixes: bool) -> bool {
+    let from: *mut object.Framebuffer = (*c).reading
+    if !has_color(from) { return true }
+    let class: u32 = class_at(from, place_read(from))
+    if linear && class != transfer.FLOATS { return false }
+    let a: attach.Image = attach.image_of(&(*from).at[place_read(from)])
+    var k: usize = 0
+    while k < object.COLORS {
+        if (*(*c).drawing).draw[k] != gl.NONE && is_there((*c).drawing, k) {
+            let b: attach.Image = attach.image_of(&(*(*c).drawing).at[k])
+            if class_at((*c).drawing, k) != class || (mixes && a.format != b.format) { return false }
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn formats_fit(c: *mut context.Context, place: usize) -> bool {
+    if !is_there((*c).reading, place) || !is_there((*c).drawing, place) { return true }
+    return attach.image_of(&(*(*c).reading).at[place]).format == attach.image_of(&(*(*c).drawing).at[place]).format
+}
+
+fn error_of(c: *mut context.Context, w: *mut Work, what: u32, filter: u32) -> u32 {
+    if what & ~(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT) != 0 { return gl.INVALID_VALUE }
+    if filter != gl.NEAREST && filter != gl.LINEAR { return gl.INVALID_ENUM }
+    if what & (gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT) != 0 && filter != gl.NEAREST { return gl.INVALID_OPERATION }
+    if target.status(c, (*c).reading) != gl.FRAMEBUFFER_COMPLETE || target.status(c, (*c).drawing) != gl.FRAMEBUFFER_COMPLETE { return gl.INVALID_FRAMEBUFFER_OPERATION }
+    let mixes: bool = target.samples_of((*c).reading) > 1
+    if target.samples_of((*c).drawing) > 1 { return gl.INVALID_OPERATION }
+    if mixes && ((*w).from[0] != (*w).to[0] || (*w).from[1] != (*w).to[1] || (*w).from[2] != (*w).to[2] || (*w).from[3] != (*w).to[3]) { return gl.INVALID_OPERATION }
+    if what & gl.COLOR_BUFFER_BIT != 0 && !colors_fit(c, filter == gl.LINEAR, mixes) { return gl.INVALID_OPERATION }
+    if what & gl.DEPTH_BUFFER_BIT != 0 && !formats_fit(c, object.PLACE_DEPTH) { return gl.INVALID_OPERATION }
+    if what & gl.STENCIL_BUFFER_BIT != 0 && !formats_fit(c, object.PLACE_STENCIL) { return gl.INVALID_OPERATION }
+    return gl.NO_ERROR
+}
+
+fn colors(c: *mut context.Context, w: *mut Work) {
+    let from: *mut object.Framebuffer = (*c).reading
+    if !has_color(from) { return }
+    var k: usize = 0
+    while k < object.COLORS {
+        if (*(*c).drawing).draw[k] != gl.NONE && is_there((*c).drawing, k) { one(c, w, &(*from).at[place_read(from)], &(*(*c).drawing).at[k], vkimage.COLOR) }
+        k = k + 1
+    }
+}
+
+fn deep(c: *mut context.Context, w: *mut Work, place: usize, aspect: u32) { if is_there((*c).reading, place) && is_there((*c).drawing, place) { one(c, w, &(*(*c).reading).at[place], &(*(*c).drawing).at[place], aspect) } }
+
+fn blit_framebuffer(c: *mut context.Context, ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, what: u32, filter: u32) {
+    var w: Work = Work { from: [ax, ay, bx, by], to: [cx, cy, dx, dy], cut: quad.Rect { x: 0, y: 0, w: 0, h: 0 }, linear: filter == gl.LINEAR }
+    let wrong: u32 = error_of(c, &w, what, filter)
+    if wrong != gl.NO_ERROR {
+        context.fail(c, wrong)
+        return
+    }
+    if size(ax, bx) == 0 || size(ay, by) == 0 || size(cx, dx) == 0 || size(cy, dy) == 0 { return }
+    target.leave(c)
+    straighten(&w)
+    if what & gl.COLOR_BUFFER_BIT != 0 { colors(c, &w) }
+    w.linear = false
+    if what & gl.DEPTH_BUFFER_BIT != 0 { deep(c, &w, object.PLACE_DEPTH, vkimage.DEPTH) }
+    if what & gl.STENCIL_BUFFER_BIT != 0 { deep(c, &w, object.PLACE_STENCIL, vkimage.STENCIL) }
+}

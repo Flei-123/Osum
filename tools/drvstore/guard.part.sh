@@ -149,7 +149,7 @@ has "$D/l2.klar" "load auxdemo released" "loose: retry releases it"
 # counter-proof: a kernel that records nothing loops forever
 mkdir -p "$D/mut" && cp -a tools lib kernel assets boot editions firn.toolchain "$D/mut/" 2>/dev/null
 ln -s "$PWD/vendor" "$D/mut/vendor"
-sed -i 's/if record_attempt(state, name) \&\& commit(state) {/if true {/' "$D/mut/kernel/bus/drvguard.fi"
+sed -i 's/if record_attempt(state, name) \&\& drvmark.commit(state) {/if true {/' "$D/mut/kernel/bus/drvguard.fi"
 if ! grep -q 'if true {' "$D/mut/kernel/bus/drvguard.fi"; then
     bad "counter-proof guard: mutation pattern gone from drvguard.fi, update the counter-proof"
 elif ! FIRNLIB="$D/mut/lib" "$D/mut/tools/build-kernel.sh" "$D/k-mut.img" --stufe 0 > "$D/k-mut.txt" 2>&1; then

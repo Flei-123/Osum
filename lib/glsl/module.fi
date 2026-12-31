@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/module.fi -- a SPIR-V module while it grows: one list of words per part, because the parts must stand in a fixed order and
+// a shader mentions them in any order.
+import std.map
+import std.vec
+import spirv.spv
+
+export {
+    Module, module_new, module_free, fresh, start, finish, one, two, three, four, value, value2, value3, extended, branch, label, end_block, new_type, scalar_key, known, keep, variable, variable_at, decorate, decorate_value,
+    GLSL_ID, VOID_ID, NO_LABEL, take_code, put_code, code_length, chain_key, arg, args, with_args, plain_args,
+}
+
+const GLSL_ID: u32 = 1
+const VOID_ID: u32 = 2
+const FIRST_ID: u32 = 3
+const NO_LABEL: u32 = 0
+
+struct Module {
+    next: u32,
+    decorations: Vec[u32],
+    globals: Vec[u32], // types, constants and variables outside of functions
+    functions: Vec[u32], // finished ones
+    // of the function at hand
+    locals: Vec[u32],
+    code: Vec[u32],
+    dead: bool, // the block has ended: what comes until the next label can never run and is left out
+    muted: bool, // a whole statement that can never run: its labels are left out as well
+    unused: Vec[u32],
+    args: Vec[u32], // a stack of operands on their way into an instruction
+    seen: Map[u64, u32], // types and constants that are there already
+}
+
+fn module_new() -> Module {
+    return Module {
+        next: FIRST_ID, decorations: Vec[u32].new(), globals: Vec[u32].new(), functions: Vec[u32].new(), locals: Vec[u32].new(), code: Vec[u32].new(), dead: false, muted: false, unused: Vec[u32].new(), args: Vec[u32].new(),
+        seen: Map[u64, u32].new(),
+    }
+}
+
+fn module_free(m: *mut Module) {
+    vec_free[u32](&(*m).decorations)
+    vec_free[u32](&(*m).globals)
+    vec_free[u32](&(*m).functions)
+    vec_free[u32](&(*m).locals)
+    vec_free[u32](&(*m).code)
+    vec_free[u32](&(*m).unused)
+    vec_free[u32](&(*m).args)
+    map_free[u64, u32](&(*m).seen)
+}
+
+fn fresh(m: *mut Module) -> u32 {
+    (*m).next = (*m).next + 1
+    return (*m).next - 1
+}
+
+// ---- instructions of any length
+
+fn start(list: *mut Vec[u32], op: u32) -> usize {
+    (*list).push(op)
+    return (*list).len() - 1
+}
+
+fn finish(list: *mut Vec[u32], at: usize) { (*list)[at] = (*list)[at] | (((*list).len() - at) as u32) << 16 }
+
+// where instructions of the function at hand go
+fn target(m: *mut Module) -> *mut Vec[u32] {
+    if !(*m).dead { return &(*m).code }
+    vec_clear[u32](&(*m).unused)
+    return &(*m).unused
+}
+
+fn one(m: *mut Module, op: u32, a: u32) {
+    let t: *mut Vec[u32] = target(m)
+    let at: usize = start(t, op)
+    (*t).push(a)
+    finish(t, at)
+}
+
+fn two(m: *mut Module, op: u32, a: u32, b: u32) {
+    let t: *mut Vec[u32] = target(m)
+    let at: usize = start(t, op)
+    (*t).push(a)
+    (*t).push(b)
+    finish(t, at)
+}
+
+fn three(m: *mut Module, op: u32, a: u32, b: u32, c: u32) {
+    let t: *mut Vec[u32] = target(m)
+    let at: usize = start(t, op)
+    (*t).push(a)
+    (*t).push(b)
+    (*t).push(c)
+    finish(t, at)
+}
+
+fn four(m: *mut Module, op: u32, a: u32, b: u32, c: u32, d: u32) {
+    let t: *mut Vec[u32] = target(m)
+    let at: usize = start(t, op)
+    (*t).push(a)
+    (*t).push(b)
+    (*t).push(c)
+    (*t).push(d)
+    finish(t, at)
+}
+
+// instructions with a result; ty: id of its type
+fn value(m: *mut Module, op: u32, ty: u32, a: u32) -> u32 {
+    let r: u32 = fresh(m)
+    three(m, op, ty, r, a)
+    return r
+}
+
+fn value2(m: *mut Module, op: u32, ty: u32, a: u32, b: u32) -> u32 {
+    let r: u32 = fresh(m)
+    four(m, op, ty, r, a, b)
+    return r
+}
+
+fn value3(m: *mut Module, op: u32, ty: u32, a: u32, b: u32, c: u32) -> u32 {
+    let from: usize = args(m)
+    arg(m, a)
+    arg(m, b)
+    arg(m, c)
+    return with_args(m, op, ty, from)
+}
+
+// Any number of operands: from = args(), then arg() for each one. In between others may do the same.
+fn args(m: *mut Module) -> usize { return (*m).args.len() }
+
+fn arg(m: *mut Module, x: u32) { (*m).args.push(x) }
+
+fn take_args(m: *mut Module, t: *mut Vec[u32], from: usize) {
+    var i: usize = from
+    while i < (*m).args.len() {
+        (*t).push((*m).args[i])
+        i = i + 1
+    }
+    vec_shorten[u32](&(*m).args, from)
+}
+
+fn with_args(m: *mut Module, op: u32, ty: u32, from: usize) -> u32 {
+    let r: u32 = fresh(m)
+    let t: *mut Vec[u32] = target(m)
+    let at: usize = start(t, op)
+    (*t).push(ty)
+    (*t).push(r)
+    take_args(m, t, from)
+    finish(t, at)
+    return r
+}
+
+// the same without a result
+fn plain_args(m: *mut Module, op: u32, from: usize) {
+    let t: *mut Vec[u32] = target(m)
+    let at: usize = start(t, op)
+    take_args(m, t, from)
+    finish(t, at)
+}
+
+// n: how many of the arguments count
+fn extended(m: *mut Module, inst: u32, ty: u32, n: usize, args: *mut [u32; 3]) -> u32 {
+    let r: u32 = fresh(m)
+    let t: *mut Vec[u32] = target(m)
+    let at: usize = start(t, spv.OP_EXTINST)
+    (*t).push(ty)
+    (*t).push(r)
+    (*t).push(GLSL_ID)
+    (*t).push(inst)
+    var i: usize = 0
+    while i < n {
+        (*t).push((*args)[i])
+        i = i + 1
+    }
+    finish(t, at)
+    return r
+}
+
+// ---- blocks
+
+fn end_block(m: *mut Module) { (*m).dead = true }
+
+fn branch(m: *mut Module, to: u32) {
+    one(m, spv.OP_BRANCH, to)
+    end_block(m)
+}
+
+fn label(m: *mut Module, id: u32) {
+    if (*m).muted { return }
+    if !(*m).dead { branch(m, id) }
+    (*m).dead = false
+    one(m, spv.OP_LABEL, id)
+}
+
+// ---- moving code
+
+fn code_length(m: *mut Module) -> usize { return (*m).code.len() }
+
+// cuts off everything from `from` on
+fn take_code(m: *mut Module, from: usize) -> Vec[u32] {
+    var part: Vec[u32] = Vec[u32].new()
+    var i: usize = from
+    while i < (*m).code.len() {
+        part.push((*m).code[i])
+        i = i + 1
+    }
+    vec_shorten[u32](&(*m).code, from)
+    return part
+}
+
+fn put_code(m: *mut Module, part: *mut Vec[u32]) {
+    if (*m).dead { return }
+    var i: usize = 0
+    while i < (*part).len() {
+        (*m).code.push((*part)[i])
+        i = i + 1
+    }
+}
+
+// ---- types and constants, each of them once
+
+fn scalar_key(kind: u32, x: u32) -> u64 { return (kind as u64) << 32 | x as u64 }
+
+fn known(m: *mut Module, key: u64) -> u32 { return (*m).seen.get_or(key, 0) }
+
+fn keep(m: *mut Module, key: u64, id: u32) { (*m).seen.set(key, id) }
+
+// A list of words becomes a key step by step: the number of the list so far with the next word. The upper half never meets the one of scalar_key().
+fn chain_key(m: *mut Module, so_far: u32, word: u32) -> u32 {
+    let key: u64 = 1 << 63 | (so_far as u64) << 32 | word as u64
+    let there: u32 = known(m, key)
+    if there != 0 { return there }
+    let next: u32 = (*m).seen.len() as u32 + 1
+    keep(m, key, next)
+    return next
+}
+
+// a type or constant with up to three words behind its id; ty = 0: a type
+fn new_type(m: *mut Module, op: u32, ty: u32, n: usize, words: *mut [u32; 3]) -> u32 {
+    let id: u32 = fresh(m)
+    let at: usize = start(&(*m).globals, op)
+    if ty != 0 { (*m).globals.push(ty) }
+    (*m).globals.push(id)
+    var i: usize = 0
+    while i < n {
+        (*m).globals.push((*words)[i])
+        i = i + 1
+    }
+    finish(&(*m).globals, at)
+    return id
+}
+
+// pointer: id of the type of the pointer to it
+fn variable(m: *mut Module, pointer: u32, class: u32) -> u32 {
+    let id: u32 = fresh(m)
+    variable_at(m, id, pointer, class)
+    return id
+}
+
+fn variable_at(m: *mut Module, id: u32, pointer: u32, class: u32) {
+    var list: *mut Vec[u32] = &(*m).globals
+    if class == spv.SC_FUNCTION { list = &(*m).locals }
+    let at: usize = start(list, spv.OP_VARIABLE)
+    (*list).push(pointer)
+    (*list).push(id)
+    (*list).push(class)
+    finish(list, at)
+}
+
+fn decorate(m: *mut Module, id: u32, what: u32) {
+    let at: usize = start(&(*m).decorations, spv.OP_DECORATE)
+    (*m).decorations.push(id)
+    (*m).decorations.push(what)
+    finish(&(*m).decorations, at)
+}
+
+fn decorate_value(m: *mut Module, id: u32, what: u32, x: u32) {
+    let at: usize = start(&(*m).decorations, spv.OP_DECORATE)
+    (*m).decorations.push(id)
+    (*m).decorations.push(what)
+    (*m).decorations.push(x)
+    finish(&(*m).decorations, at)
+}

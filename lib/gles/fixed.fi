@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/fixed.fi -- the state of OpenGL as the fixed state of the renderer, whose numbers are those of Vulkan.
+import std.rt
+import gpu.cpu.setup
+import gpu.cpu.state
+import vulkan.vkcpudraw
+import vulkan.vkpipe
+import vulkan.vkrender
+import vulkan.vkstate
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+import gles.target
+
+export { settle, topology_of }
+
+const POINTS: u32 = 0 // VkPrimitiveTopology
+const LINE_STRIP: u32 = 2
+
+// A unit has to be visible in every depth format; a step of the renderer can vanish when the depth is rounded. Mesa doubles it for the same reason.
+const UNIT: f32 = 2.0f
+
+const F_ZERO: u32 = 0 // VkBlendFactor
+const F_ONE: u32 = 1
+const F_DST_ALPHA: u32 = 8
+const F_ONE_MINUS_DST_ALPHA: u32 = 9
+const F_SATURATE: u32 = 14
+
+// GL_LINE_LOOP becomes a strip with one more index, see draw.fi
+fn topology_of(mode: u32) -> u32 {
+    if mode < gl.LINE_LOOP { return mode }
+    if mode == gl.LINE_LOOP { return LINE_STRIP }
+    return mode - 1
+}
+
+// ---- blending
+
+fn factor(x: u32) -> u32 {
+    match x {
+        gl.ZERO => { return F_ZERO }
+        gl.ONE => { return F_ONE }
+        gl.SRC_COLOR => { return 2 }
+        gl.ONE_MINUS_SRC_COLOR => { return 3 }
+        gl.DST_COLOR => { return 4 }
+        gl.ONE_MINUS_DST_COLOR => { return 5 }
+        gl.SRC_ALPHA => { return 6 }
+        gl.ONE_MINUS_SRC_ALPHA => { return 7 }
+        gl.DST_ALPHA => { return F_DST_ALPHA }
+        gl.ONE_MINUS_DST_ALPHA => { return F_ONE_MINUS_DST_ALPHA }
+        gl.CONSTANT_COLOR => { return 10 }
+        gl.ONE_MINUS_CONSTANT_COLOR => { return 11 }
+        gl.CONSTANT_ALPHA => { return 12 }
+        gl.ONE_MINUS_CONSTANT_ALPHA => { return 13 }
+        _ => { return F_SATURATE }
+    }
+}
+
+// The picture may keep an alpha that the format of the application does not have; reading it gives 1.
+fn factor_for(x: u32, has_alpha: bool) -> u32 {
+    let f: u32 = factor(x)
+    if has_alpha { return f }
+    if f == F_DST_ALPHA { return F_ONE }
+    if f == F_ONE_MINUS_DST_ALPHA || f == F_SATURATE { return F_ZERO }
+    return f
+}
+
+fn equation(x: u32) -> u32 {
+    match x {
+        gl.FUNC_SUBTRACT => { return 1 }
+        gl.FUNC_REVERSE_SUBTRACT => { return 2 }
+        gl.MIN => { return 3 }
+        gl.MAX => { return 4 }
+        _ => { return 0 }
+    }
+}
+
+fn blend_of(m: *mut context.Mixing, r: *mut formats.Row) -> state.Blend {
+    let has_alpha: bool = (*r).bits[3] != 0
+    let is_copy: bool = (*m).src == gl.ONE && (*m).dst == gl.ZERO && (*m).src_alpha == gl.ONE && (*m).dst_alpha == gl.ZERO && (*m).op == gl.FUNC_ADD && (*m).op_alpha == gl.FUNC_ADD
+    return state.Blend {
+        on: (*m).is_on && !formats.is_integer(r) && !is_copy, src: factor_for((*m).src, has_alpha), dst: factor_for((*m).dst, has_alpha), op: equation((*m).op),
+        src_alpha: factor_for((*m).src_alpha, has_alpha), dst_alpha: factor_for((*m).dst_alpha, has_alpha), op_alpha: equation((*m).op_alpha),
+    }
+}
+
+fn outputs(c: *mut context.Context, p: *mut state.Pixel) {
+    let f: *mut object.Framebuffer = (*c).drawing
+    var i: usize = 0
+    while i < object.COLORS {
+        (*p).output[i].format = state.NO_FORMAT
+        (*p).output[i].write_mask = 0
+        let x: attach.Image = attach.image_of(&(*f).at[i])
+        if x.format != formats.NONE {
+            let r: *mut formats.Row = formats.at(x.format)
+            (*p).output[i].format = (*r).stored
+            (*p).output[i].blend = blend_of(&(*c).mixing, r)
+            if (*f).draw[i] != gl.NONE { (*p).output[i].write_mask = (*c).color_mask }
+        }
+        i = i + 1
+    }
+}
+
+// ---- depth and stencil
+
+fn operation(x: u32) -> u32 {
+    match x {
+        gl.KEEP => { return 0 }
+        gl.ZERO => { return 1 }
+        gl.REPLACE => { return 2 }
+        gl.INCR => { return 3 }
+        gl.DECR => { return 4 }
+        gl.INVERT => { return 5 }
+        gl.INCR_WRAP => { return 6 }
+        _ => { return 7 }
+    }
+}
+
+const STENCIL_MOST: i32 = 255
+
+fn face_of(t: *mut context.Test) -> state.Face {
+    var reference: i32 = (*t).reference
+    if reference < 0 { reference = 0 }
+    if reference > STENCIL_MOST { reference = STENCIL_MOST }
+    return state.Face {
+        compare: (*t).compare - gl.NEVER, fail: operation((*t).fail), pass: operation((*t).pass), depth_fail: operation((*t).depth_fail), compare_mask: (*t).mask & 255,
+        write_mask: (*t).write_mask & 255, reference: reference as u32,
+    }
+}
+
+fn tests(c: *mut context.Context, p: *mut state.Pixel) {
+    let deep: attach.Image = attach.image_of(&(*(*c).drawing).at[object.PLACE_DEPTH])
+    let marks: attach.Image = attach.image_of(&(*(*c).drawing).at[object.PLACE_STENCIL])
+    (*p).depth = (*c).tests_depth && deep.format != formats.NONE
+    (*p).depth_format = state.NO_FORMAT
+    if deep.format != formats.NONE { (*p).depth_format = (*formats.at(deep.format)).stored }
+    (*p).depth_compare = (*c).depth_compare - gl.NEVER
+    (*p).depth_write = (*c).writes_depth
+    (*p).stencil = (*c).stencil.is_on && marks.format != formats.NONE
+    (*p).front = face_of(&(*c).stencil.front)
+    (*p).back = face_of(&(*c).stencil.back)
+}
+
+// ---- rasterizer
+
+fn cull_of(r: *mut context.Raster) -> setup.Cull {
+    let front: bool = (*r).culls && (*r).cull != gl.BACK
+    let back: bool = (*r).culls && (*r).cull != gl.FRONT
+    return setup.Cull { front: front, back: back, clockwise: (*r).front == gl.CCW, only_front: false } // the rows of OpenGL count upwards
+}
+
+fn mask_of(r: *mut context.Raster, samples: u32) -> u32 {
+    if !(*r).covers || samples < 2 { return 0xFFFFFFFF }
+    let n: u32 = ((*r).coverage * samples as f32 + 0.5f) as u32
+    let mask: u32 = ((1 as u32) << n) - 1
+    if (*r).inverts { return ~mask }
+    return mask
+}
+
+fn rectangles(c: *mut context.Context, s: *mut vkrender.State) {
+    let v: [i32; 4] = (*c).viewport
+    (*s).viewport = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, (*c).range[0], (*c).range[1]]
+    (*s).has_viewport = true
+    (*s).scissor = (*c).scissor
+    (*s).has_scissor = (*c).cuts
+}
+
+// gl_DepthRange of the shaders: near, far and their distance
+fn show_depth_range(c: *mut context.Context) {
+    let p: *mut object.Program = (*c).program
+    let now: [f32; 3] = [(*c).range[0], (*c).range[1], (*c).range[1] - (*c).range[0]]
+    var stage: usize = 0
+    while p as u64 != 0 && (*p).is_linked && stage < object.STAGES {
+        if (*p).depth_range[stage] != object.NOWHERE {
+            rt.mem_copy((*p).shadow[stage] + (*p).depth_range[stage] as u64, (&now[0]) as u64, 12)
+            (*p).is_dirty[stage] = true
+        }
+        stage = stage + 1
+    }
+}
+
+// The numbers are of the context, the strides stay as inputs.gather() found them.
+fn settle(c: *mut context.Context) {
+    (*c).dirty = (*c).dirty & ~context.LOOK
+    let f: *mut vkstate.Fixed = &(*c).fixed
+    outputs(c, &(*f).pixel)
+    tests(c, &(*f).pixel)
+    let r: *mut context.Raster = &(*c).raster
+    let samples: u32 = target.samples_of((*c).drawing)
+    (*f).pixel.blend_constant = (*c).mixing.constant
+    (*f).pixel.alpha_covers = (*r).alpha_covers && samples > 1
+    (*f).samples = samples
+    (*f).sample_mask = mask_of(r, samples)
+    (*f).restart = (*r).restarts
+    (*f).last_provokes = true
+    (*f).cull = cull_of(r)
+    (*f).discard = (*r).discards
+    (*f).bias.on = (*r).is_biased
+    (*f).bias.constant = (*r).units * UNIT
+    (*f).pixel.depth_clamp = (*r).is_biased
+    (*f).bias.slope = (*r).slope
+    rectangles(c, (*c).state)
+    show_depth_range(c)
+    (*(*c).state).settled = false
+    vkcpudraw.forget(&(*(*c).state).last)
+}

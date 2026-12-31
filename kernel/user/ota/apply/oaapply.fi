@@ -16,6 +16,7 @@ import ota.apply.oafiles
 import ota.apply.oakernel
 import ota.apply.oaloader
 import ota.apply.oaoverlay
+import ota.apply.oapackages
 import ota.apply.oarepair
 
 const BRIDGE_GRACE_S: u64 = 240
@@ -37,6 +38,8 @@ static mut K_START: [u8; 7] = "start=\0"
 static mut W_JA: [u8; 3] = "ja\0"
 
 static mut S_DIENST: [u8; 24] = "ota: service, interval \0"
+static mut P_DRVCTL: [u8; 12] = "/bin/drvctl\0"
+static mut A_ASK: [u8; 4] = "ask\0"
 
 static mut S_DAUS: [u8; 29] = "ota: automatic search is OFF\0"
 
@@ -71,11 +74,19 @@ fn trial_wait(extra: u64, gesund: u64, timeout: u64) -> u64 {
     return WAIT_UNHEALTHY
 }
 
+// Settles the last trial starts and asks the person about a new display driver while it runs (`drvctl ask`).
+fn ask_about_drivers() {
+    var argv: [u64; 2] = [(&P_DRVCTL[0 as usize]) as u64, (&A_ASK[0 as usize]) as u64]
+    let _pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_DRVCTL[0 as usize]) as u64, (&argv[0 as usize]) as u64, 2)
+}
+
 fn cmd_boot(extra: u64) -> u64 {
     otajoin.join_all()
     otacmd.conf_load()
     oakernel.su_forget_last_boot()
     oakernel.su_finish(true)
+    // After su_finish: a lost update has taken its driver candidates with it.
+    ask_about_drivers()
     if otacmd.in_erprobung() {
         let gesund: u64 = otacmd.conf_num((&otabase.K_HEALTHY[0 as usize]) as u64, 60)
         var timeout: u64 = otacmd.conf_num((&otabase.K_TIMEOUT[0 as usize]) as u64, 120)
@@ -243,6 +254,10 @@ fn su_apply_live() -> u64 {
         if !oaoverlay.su_ovl_stage() {
             return 1
         }
+        if !oapackages.fetch() {
+            oaoverlay.su_ovl_clean_new()
+            return 1
+        }
         otacmd.sagn((&S_SU_OVLN[0 as usize]) as u64, otabase.su_nfiles)
         if !oaoverlay.su_ovl_swap() {
             oaoverlay.su_ovl_restore()
@@ -251,6 +266,8 @@ fn su_apply_live() -> u64 {
         otajoin.join_all()
         oaoverlay.su_ovl_restart_shell()
         oaoverlay.su_ovl_drop()
+        // A package that is refused here keeps the old one; the repair run of the next check retries.
+        let _staged: bool = oapackages.install(true)
     }
     otacmd.num9_write((&otabase.P_SU_VER[0 as usize]) as u64, otabase.su_count)
     oafiles.su_osversion_refresh(otabase.su_count, (&otabase.SU_COMMIT[0 as usize]) as u64)
@@ -307,6 +324,11 @@ fn sys_apply_steps(restart: bool) -> u64 {
             oaesp.su_esp_close()
             return 1
         }
+        if !oapackages.fetch() {
+            oaoverlay.su_ovl_clean_new()
+            oaesp.su_esp_close()
+            return 1
+        }
         otacmd.sagn((&S_SU_OVLN[0 as usize]) as u64, otabase.su_nfiles)
     }
     // the kernel goes straight onto the ESP as slot B (hash + length checked)
@@ -355,6 +377,9 @@ fn sys_apply_steps(restart: bool) -> u64 {
         oaesp.su_esp_close()
         return 1
     }
+    // Last, when nothing can abort the apply any more: the new drivers get their own trial under the new kernel.
+    // They are built for it, so the running kernel does not judge them.
+    let _staged: bool = oapackages.install(false)
     oaesp.su_esp_close()
     otacmd.su_stand_write((&W_SU_STAGEDW[0 as usize]) as u64)
     ulib.say((&S_SU_STAGED[0 as usize]) as u64)

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/condition.fi -- the numbers behind #if and #elif.
+import std.vec
+import glsl.log
+import glsl.scan
+import glsl.words
+
+export { value }
+
+// skipped: behind a decided && or ||, where a name nobody defined is no error
+struct Reader { list: *mut Vec[scan.Token], at: usize, log: *mut log.Log, skipped: u32 }
+
+fn kind(r: *mut Reader) -> u32 { return (*(*r).list)[(*r).at].kind }
+fn line(r: *mut Reader) -> u32 { return (*(*r).list)[(*r).at].line }
+
+fn wrong(r: *mut Reader) -> i32 {
+    log.fail((*r).log, line(r), "wrong condition behind #if")
+    return 0
+}
+
+fn unary(r: *mut Reader) -> i32 {
+    let k: u32 = kind(r)
+    if k == words.END { return wrong(r) }
+    let v: u32 = (*(*r).list)[(*r).at].value
+    (*r).at = (*r).at + 1
+    if k == words.INT || k == words.UINT { return v as% i32 }
+    if k == b'-' { return 0 -% unary(r) }
+    if k == b'+' { return unary(r) }
+    if k == b'~' { return ~unary(r) }
+    if k == b'!' { return (unary(r) == 0) as i32 }
+    if k == b'(' {
+        let x: i32 = binary(r, 1)
+        if kind(r) != b')' { return wrong(r) }
+        (*r).at = (*r).at + 1
+        return x
+    }
+    if k == words.NAME && (*r).skipped != 0 { return 0 }
+    (*r).at = (*r).at - 1
+    return wrong(r)
+}
+
+fn strength(k: u32) -> u32 {
+    if k == words.OR { return 1 }
+    if k == words.AND { return 2 }
+    if k == b'|' { return 3 }
+    if k == b'^' { return 4 }
+    if k == b'&' { return 5 }
+    if k == words.EQ || k == words.NE { return 6 }
+    if k == b'<' || k == b'>' || k == words.LE || k == words.GE { return 7 }
+    if k == words.SHL || k == words.SHR { return 8 }
+    if k == b'+' || k == b'-' { return 9 }
+    if k == b'*' || k == b'/' || k == b'%' { return 10 }
+    return 0
+}
+
+fn divide(r: *mut Reader, k: u32, a: i32, b: i32) -> i32 {
+    if b == 0 {
+        if (*r).skipped == 0 { return wrong(r) }
+        return 0
+    }
+    if b == -1 && k == b'/' { return 0 -% a }
+    if b == -1 { return 0 }
+    if k == b'/' { return a / b }
+    return a % b
+}
+
+fn apply(r: *mut Reader, k: u32, a: i32, b: i32) -> i32 {
+    if k == words.OR { return (a != 0 || b != 0) as i32 }
+    if k == words.AND { return (a != 0 && b != 0) as i32 }
+    if k == b'|' { return a | b }
+    if k == b'^' { return a ^ b }
+    if k == b'&' { return a & b }
+    if k == words.EQ { return (a == b) as i32 }
+    if k == words.NE { return (a != b) as i32 }
+    if k == b'<' { return (a < b) as i32 }
+    if k == b'>' { return (a > b) as i32 }
+    if k == words.LE { return (a <= b) as i32 }
+    if k == words.GE { return (a >= b) as i32 }
+    if k == words.SHL { return a << (b & 31) }
+    if k == words.SHR { return a >> (b & 31) }
+    if k == b'+' { return a +% b }
+    if k == b'-' { return a -% b }
+    if k == b'*' { return a *% b }
+    return divide(r, k, a, b)
+}
+
+fn binary(r: *mut Reader, least: u32) -> i32 {
+    var a: i32 = unary(r)
+    while !(*(*r).log).failed {
+        let k: u32 = kind(r)
+        let s: u32 = strength(k)
+        if s == 0 || s < least { return a }
+        (*r).at = (*r).at + 1
+        let decided: u32 = ((k == words.OR && a != 0) || (k == words.AND && a == 0)) as u32
+        (*r).skipped = (*r).skipped + decided
+        let b: i32 = binary(r, s + 1)
+        (*r).skipped = (*r).skipped - decided
+        a = apply(r, k, a, b)
+    }
+    return a
+}
+
+// list: ends with END; every macro is replaced and every "defined" is a number
+fn value(list: *mut Vec[scan.Token], l: *mut log.Log) -> bool {
+    var r: Reader = Reader { list: list, at: 0, log: l, skipped: 0 }
+    let x: i32 = binary(&r, 1)
+    if kind(&r) != words.END { wrong(&r) }
+    return x != 0
+}

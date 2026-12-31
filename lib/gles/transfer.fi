@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/transfer.fi -- pixels from one image into another one with scaling or in another format, drawn by the GPU.
+import gpu.cpu.state
+import gpu.pixel.format
+import vulkan.vkattach
+import vulkan.vkimage
+import vulkan.vkstate
+import gles.context
+import gles.formats
+import gles.gpu
+import gles.object
+import gles.picture
+import gles.quad
+
+export { End, Move, run, class_of, COLOR, DEPTH, SIGNED, UNSIGNED, FLOATS }
+
+const COLOR: u32 = 1 // VkImageAspectFlagBits
+const DEPTH: u32 = 2
+
+// classes of colors that cannot be turned into each other
+const FLOATS: u32 = 0
+const SIGNED: u32 = 1
+const UNSIGNED: u32 = 2
+
+fn class_of(stored: u32) -> u32 {
+    if !format.is_integer(stored) { return FLOATS }
+    if format.of(stored).kind == format.SINT { return SIGNED }
+    return UNSIGNED
+}
+
+// one slice of one level; w and h: its size
+struct End { picture: *mut object.Picture, level: u32, slice: u32, w: u32, h: u32 }
+
+// source: corner and size in texels, a negative size turns the picture around; order: see formats.swizzle, of the source
+struct Move { from: End, order: [u32; 4], source: [f32; 4], to: End, rect: quad.Rect, cut: quad.Rect, aspect: u32, linear: bool }
+
+fn view_of(e: *mut End, order: *mut [u32; 4], aspect: u32) -> u64 { return picture.view_new((*e).picture, picture.KIND_2D, aspect, order, (*e).level, 1, (*e).slice, 1) }
+
+fn program_for(m: *mut Move) -> usize {
+    if (*m).aspect == DEPTH { return quad.COPY_DEPTH }
+    if (*m).linear { return quad.MIX }
+    let class: u32 = class_of((*(*m).from.picture).stored)
+    if class == SIGNED { return quad.COPY_INT }
+    if class == UNSIGNED { return quad.COPY_UINT }
+    return quad.COPY
+}
+
+fn fixed_for(m: *mut Move) -> vkstate.Fixed {
+    var f: vkstate.Fixed = vkstate.fixed_new()
+    f.samples = 1
+    if (*m).aspect == DEPTH {
+        f.pixel.depth = true
+        f.pixel.depth_write = true
+        f.pixel.depth_compare = state.COMPARE_ALWAYS
+        f.pixel.output[0].write_mask = 0
+        return f
+    }
+    f.pixel.output[0].format = (*(*m).to.picture).stored
+    return f
+}
+
+fn place_for(aspect: u32) -> usize {
+    if aspect == DEPTH { return object.PLACE_DEPTH }
+    return 0
+}
+
+// false = no memory
+fn run(c: *mut context.Context, m: *mut Move) -> bool {
+    var same: [u32; 4] = [0; 4]
+    let source: u64 = view_of(&(*m).from, &(*m).order, (*m).aspect)
+    let to: u64 = view_of(&(*m).to, &same, (*m).aspect)
+    var q: quad.Quad = quad.Quad { program: program_for(m), from: (*m).source, value: [0; 4], view: source, look: quad.plain_look((*m).linear), to: (*m).rect, cut: (*m).cut }
+    if (*m).linear {
+        let w: f32 = (*m).from.w as f32
+        let h: f32 = (*m).from.h as f32
+        q.from = [q.from[0] / w, q.from[1] / h, q.from[2] / w, q.from[3] / h]
+    }
+    var f: vkstate.Fixed = fixed_for(m)
+    var done: bool = source != 0 && to != 0
+    if done {
+        quad.begin(c, place_for((*m).aspect), to, (*m).to.w, (*m).to.h)
+        done = quad.draw(c, &q, &f)
+        quad.end(c)
+    }
+    gpu.bury_view(source, gpu.now())
+    gpu.bury_view(to, gpu.now())
+    return done
+}

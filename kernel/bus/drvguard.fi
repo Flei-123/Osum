@@ -8,15 +8,15 @@ profile kernel
 //   suspect/<name>   one start ended before that; it binds once more, a second such start in a row locks it.
 //                    Power cuts look the same as crashes, and a lock can take away the only network adapter.
 //   locked/<name>    never bound automatically again until `drvctl retry <name>`
-// Markers are empty files moved by rename: atomic, no data block needed (still works on a full disk) and the
-// whole file name budget stays with the package name. A bind also has a deadline (diag/bindwatch): the marker alone
-// cannot end one that never returns. A screen left dead by a failed takeover counts as a hang (bus/drvrescue).
+// The records are bus/drvmark files. A bind also has a deadline (diag/bindwatch): the record alone cannot end one
+// that never returns. A screen left dead by a failed takeover counts as a hang (bus/drvrescue). A replaced package
+// gets one start to prove itself instead (bus/drvtrial).
 
 import lib.kstate
 import lib.kstate.ksproc
-import fs.fs
-import fs.syncall
 import bus.bus
+import bus.drvmark
+import bus.drvtrial
 import sched.sched
 import sched.taskconst
 import diag.bindwatch
@@ -25,16 +25,8 @@ import serial
 
 export { judge, locked, arm, passed, condemn, release, confirm, announce, say_locked, task_body }
 
-const M_BINDING: u64 = 0
-const M_UNPROVEN: u64 = 1
-const M_LOCKED: u64 = 2
-const M_SUSPECT: u64 = 3
 const SETTLE_TICKS: u64 = 3000
 const POLL_TICKS: u64 = 100
-const NAME_CAP: u64 = 24
-const PATH_CAP: u64 = 64
-const ENT_BYTES: u64 = 264
-const ENT_NAME: u64 = 8
 const MSG_CAP: u64 = 120
 const NOTE_PRIO: u64 = 1
 
@@ -44,199 +36,75 @@ static mut blind: u64 = 0
 static mut last_passed: u64 = 0
 static mut settling: u64 = 0
 static mut klog_src: [u8; 9] = "drvguard\0"
-static mut p_var: [u8; 5] = "/var\0"
-static mut p_lib: [u8; 9] = "/var/lib\0"
-static mut p_root: [u8; 18] = "/var/lib/drvguard\0"
-static mut p_binding: [u8; 26] = "/var/lib/drvguard/binding\0"
-static mut p_unproven: [u8; 27] = "/var/lib/drvguard/unproven\0"
-static mut p_locked: [u8; 25] = "/var/lib/drvguard/locked\0"
-static mut p_suspect: [u8; 26] = "/var/lib/drvguard/suspect\0"
-
-fn dir_of(kind: u64) -> u64 {
-    if kind == M_BINDING {
-        return (&p_binding[0]) as u64
-    }
-    if kind == M_UNPROVEN {
-        return (&p_unproven[0]) as u64
-    }
-    if kind == M_SUSPECT {
-        return (&p_suspect[0]) as u64
-    }
-    return (&p_locked[0]) as u64
-}
-
-fn put(out: u64, at: u64, s: u64, cap: u64) -> u64 {
-    var n: u64 = at
-    var i: u64 = 0
-    while kstate.get8(s + i) != 0 && n + 1 < cap {
-        kstate.set8(out + n, kstate.get8(s + i) as u8)
-        n = n + 1
-        i = i + 1
-    }
-    kstate.set8(out + n, 0 as u8)
-    return n
-}
-
-fn marker(kind: u64, name: u64, out: u64) {
-    var sep: [u8; 2] = "/\0"
-    var n: u64 = put(out, 0, dir_of(kind), PATH_CAP)
-    n = put(out, n, (&sep[0]) as u64, PATH_CAP)
-    let _end: u64 = put(out, n, name, PATH_CAP)
-}
-
-fn has_marker(state: u64, kind: u64, name: u64) -> bool {
-    var path: [u8; 64] = [0 as u8; 64]
-    marker(kind, name, (&path[0]) as u64)
-    return fs.path(state, (&path[0]) as u64) != 0
-}
-
-fn move_marker(state: u64, from: u64, to: u64, name: u64) -> bool {
-    var a: [u8; 64] = [0 as u8; 64]
-    var b: [u8; 64] = [0 as u8; 64]
-    marker(from, name, (&a[0]) as u64)
-    marker(to, name, (&b[0]) as u64)
-    return fs.rename_path(state, (&a[0]) as u64, (&b[0]) as u64) == 0
-}
-
-fn drop_marker(state: u64, kind: u64, name: u64) -> bool {
-    var path: [u8; 64] = [0 as u8; 64]
-    marker(kind, name, (&path[0]) as u64)
-    return fs.unlink_path(state, (&path[0]) as u64)
-}
-
-// Copies the name of the nth marker of one kind into out (NAME_CAP bytes).
-fn entry(state: u64, kind: u64, nth: u64, out: u64) -> bool {
-    let dir: u64 = fs.path(state, dir_of(kind))
-    if dir == 0 {
-        return false
-    }
-    var ent: [u8; 264] = [0 as u8; 264]
-    var seen: u64 = 0
-    var i: u64 = 0
-    while fs.entry_at(state, dir, i, (&ent[0]) as u64, ENT_BYTES) != 0 {
-        if ent[ENT_NAME as usize] != 46 as u8 {
-            if seen == nth {
-                let _n: u64 = put(out, 0, (&ent[ENT_NAME as usize]) as u64, NAME_CAP)
-                return true
-            }
-            seen = seen + 1
-        }
-        i = i + 1
-    }
-    return false
-}
-
-fn move_all(state: u64, from: u64, to: u64) {
-    var name: [u8; 24] = [0 as u8; 24]
-    while entry(state, from, 0, (&name[0]) as u64) {
-        if !move_marker(state, from, to, (&name[0]) as u64) {
-            return
-        }
-    }
-}
-
-fn drop_all(state: u64, kind: u64) -> bool {
-    var name: [u8; 24] = [0 as u8; 24]
-    var dropped: bool = false
-    while entry(state, kind, 0, (&name[0]) as u64) {
-        if !drop_marker(state, kind, (&name[0]) as u64) {
-            return dropped
-        }
-        dropped = true
-    }
-    return dropped
-}
-
-fn commit(state: u64) -> bool {
-    return syncall.sync_all(state)
-}
-
-fn leftover(state: u64, kind: u64) -> bool {
-    var name: [u8; 24] = [0 as u8; 24]
-    return entry(state, kind, 0, (&name[0]) as u64)
-}
 
 // The last start died after these binds had returned: a first time is only a strike, a second one locks.
 fn judge_unproven(state: u64) {
     var name: [u8; 24] = [0 as u8; 24]
     let p: u64 = (&name[0]) as u64
-    while entry(state, M_UNPROVEN, 0, p) {
-        let second: bool = has_marker(state, M_SUSPECT, p)
-        var verdict: u64 = M_SUSPECT
+    while drvmark.entry(state, drvmark.UNPROVEN, 0, p) {
+        let second: bool = drvmark.has(state, drvmark.SUSPECT, p)
+        var verdict: u64 = drvmark.SUSPECT
         if second {
-            verdict = M_LOCKED
+            verdict = drvmark.LOCKED
         }
-        if !move_marker(state, M_UNPROVEN, verdict, p) {
+        if !drvmark.move(state, drvmark.UNPROVEN, verdict, p) {
             return
         }
         if second {
-            let _spent: bool = drop_marker(state, M_SUSPECT, p)
+            let _spent: bool = drvmark.drop(state, drvmark.SUSPECT, p)
         } else {
             say_suspect(state, p)
         }
     }
 }
 
-// Once per boot, before the first bind: whatever the last boot left behind tells who to blame.
-fn judge(state: u64) {
-    judged = 1
-    if !leftover(state, M_BINDING) && !leftover(state, M_UNPROVEN) {
-        return
-    }
-    make_dirs(state)
-    if leftover(state, M_BINDING) {
+// Records a dead start left behind: blame whoever was inside a bind, else everyone who had not proven itself.
+fn judge_leftovers(state: u64) {
+    if drvmark.leftover(state, drvmark.BINDING) {
         // The machine died inside a bind: that one is the culprit, the ones that had returned are not.
-        move_all(state, M_BINDING, M_LOCKED)
-        let _cleared: bool = drop_all(state, M_UNPROVEN)
-        let _innocent: bool = drop_all(state, M_SUSPECT)
+        drvmark.move_all(state, drvmark.BINDING, drvmark.LOCKED)
+        let _cleared: bool = drvmark.drop_all(state, drvmark.UNPROVEN)
+        let _innocent: bool = drvmark.drop_all(state, drvmark.SUSPECT)
     } else {
         judge_unproven(state)
     }
-    if leftover(state, M_BINDING) || leftover(state, M_UNPROVEN) || !commit(state) {
+    if drvmark.leftover(state, drvmark.BINDING) || drvmark.leftover(state, drvmark.UNPROVEN) || !drvmark.commit(state) {
         blind = 1
         var m_blind: [u8; 46] = "cannot file the lock, no driver package binds\0"
         klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_blind[0]) as u64)
     }
 }
 
-fn locked(state: u64, name: u64) -> bool {
-    return has_marker(state, M_LOCKED, name)
+// Once per boot, before the first bind: whatever the last boot left behind tells who to blame.
+fn judge(state: u64) {
+    judged = 1
+    let died_in_bind: bool = drvmark.leftover(state, drvmark.BINDING)
+    if died_in_bind || drvmark.leftover(state, drvmark.UNPROVEN) {
+        judge_leftovers(state)
+    }
+    drvtrial.judge(state, died_in_bind)
 }
 
-fn make_dirs(state: u64) {
-    var dirs: [u64; 7] = [(&p_var[0]) as u64, (&p_lib[0]) as u64, (&p_root[0]) as u64,
-        dir_of(M_BINDING), dir_of(M_UNPROVEN), dir_of(M_SUSPECT), dir_of(M_LOCKED)]
-    var i: u64 = 0
-    while i < 7 {
-        if fs.path(state, dirs[i as usize]) == 0 {
-            let _made: u64 = fs.create_path(state, dirs[i as usize], fs.T_DIR)
-        }
-        i = i + 1
-    }
+fn locked(state: u64, name: u64) -> bool {
+    return drvmark.has(state, drvmark.LOCKED, name)
 }
 
 fn record_attempt(state: u64, name: u64) -> bool {
-    make_dirs(state)
-    if has_marker(state, M_BINDING, name) {
-        return true
-    }
     // A second device of the same package: the earlier attempt's record goes back to "in flight".
-    if has_marker(state, M_UNPROVEN, name) {
-        return move_marker(state, M_UNPROVEN, M_BINDING, name)
+    if !drvmark.has(state, drvmark.BINDING, name) && drvmark.has(state, drvmark.UNPROVEN, name) {
+        return drvmark.move(state, drvmark.UNPROVEN, drvmark.BINDING, name)
     }
-    var path: [u8; 64] = [0 as u8; 64]
-    marker(M_BINDING, name, (&path[0]) as u64)
-    return fs.create_path(state, (&path[0]) as u64, fs.T_FILE) != 0
+    return drvmark.set(state, drvmark.BINDING, name)
 }
 
 // False = the attempt is not durably recorded, so no driver code may run: an unrecorded hang would loop forever.
 fn arm(state: u64, name: u64) -> bool {
     if blind == 0 {
-        if record_attempt(state, name) && commit(state) {
+        if record_attempt(state, name) && drvmark.commit(state) {
             bindwatch.begin(state)
             return true
         }
-        let _undo: bool = drop_marker(state, M_BINDING, name)
+        let _undo: bool = drvmark.drop(state, drvmark.BINDING, name)
     }
     say_name(state, name, false)
     return false
@@ -257,7 +125,7 @@ fn watch(state: u64) {
 }
 
 fn passed(state: u64, name: u64) {
-    if !move_marker(state, M_BINDING, M_UNPROVEN, name) || !commit(state) {
+    if !drvmark.move(state, drvmark.BINDING, drvmark.UNPROVEN, name) || !drvmark.commit(state) {
         var m_stale: [u8; 31] = "cannot update attempt record\0\0\0"
         klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_stale[0]) as u64)
     }
@@ -267,8 +135,9 @@ fn passed(state: u64, name: u64) {
 
 // Locks a package at once: its bind returned, but left the machine unusable.
 fn condemn(state: u64, name: u64) {
-    let moved: bool = move_marker(state, M_UNPROVEN, M_LOCKED, name) || move_marker(state, M_BINDING, M_LOCKED, name)
-    if !moved || !commit(state) {
+    let moved: bool = drvmark.move(state, drvmark.UNPROVEN, drvmark.LOCKED, name)
+        || drvmark.move(state, drvmark.BINDING, drvmark.LOCKED, name)
+    if !moved || !drvmark.commit(state) {
         var m_fail: [u8; 17] = "cannot file lock\0"
         klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&m_fail[0]) as u64)
     }
@@ -281,9 +150,10 @@ fn confirm(state: u64) {
     if judged == 0 {
         return
     }
-    let proven: bool = drop_all(state, M_UNPROVEN)
-    let cleared: bool = drop_all(state, M_SUSPECT)
-    if (proven || cleared) && !commit(state) {
+    drvtrial.confirm(state)
+    let proven: bool = drvmark.drop_all(state, drvmark.UNPROVEN)
+    let cleared: bool = drvmark.drop_all(state, drvmark.SUSPECT)
+    if (proven || cleared) && !drvmark.commit(state) {
         var m_keep: [u8; 30] = "confirmation not on disk\0\0\0\0\0\0"
         klog.say(state, klog.L_WARN, (&klog_src[0]) as u64, (&m_keep[0]) as u64)
     }
@@ -302,14 +172,14 @@ fn release(state: u64, name: u64) -> bool {
     if !locked(state, name) {
         return false
     }
-    return drop_marker(state, M_LOCKED, name) && commit(state)
+    return drvmark.drop(state, drvmark.LOCKED, name) && drvmark.commit(state)
 }
 
 fn say_suspect(state: u64, name: u64) {
     var head: [u8; 47] = "last start ended early, one more try allowed: \0"
     var msg: [u8; 120] = [0 as u8; 120]
-    let n: u64 = put((&msg[0]) as u64, 0, (&head[0]) as u64, MSG_CAP)
-    let _end: u64 = put((&msg[0]) as u64, n, name, MSG_CAP)
+    let n: u64 = drvmark.put((&msg[0]) as u64, 0, (&head[0]) as u64, MSG_CAP)
+    let _end: u64 = drvmark.put((&msg[0]) as u64, n, name, MSG_CAP)
     klog.say(state, klog.L_WARN, (&klog_src[0]) as u64, (&msg[0]) as u64)
 }
 
@@ -321,8 +191,8 @@ fn say_name(state: u64, name: u64, is_lock: bool) {
         head = (&m_lock[0]) as u64
     }
     var msg: [u8; 120] = [0 as u8; 120]
-    let n: u64 = put((&msg[0]) as u64, 0, head, MSG_CAP)
-    let _end: u64 = put((&msg[0]) as u64, n, name, MSG_CAP)
+    let n: u64 = drvmark.put((&msg[0]) as u64, 0, head, MSG_CAP)
+    let _end: u64 = drvmark.put((&msg[0]) as u64, n, name, MSG_CAP)
     klog.say(state, klog.L_ERROR, (&klog_src[0]) as u64, (&msg[0]) as u64)
     serial.puts((&klog_src[0]) as u64)
     serial.put(58 as u8)
@@ -341,11 +211,11 @@ fn announce(state: u64) {
     var head: [u8; 8] = "Driver \0"
     var tail: [u8; 27] = " switched off after a hang\0"
     var i: u64 = 0
-    while entry(state, M_LOCKED, i, (&name[0]) as u64) {
+    while drvmark.entry(state, drvmark.LOCKED, i, (&name[0]) as u64) {
         var note: [u8; 120] = [0 as u8; 120]
-        var n: u64 = put((&note[0]) as u64, 0, (&head[0]) as u64, MSG_CAP)
-        n = put((&note[0]) as u64, n, (&name[0]) as u64, MSG_CAP)
-        n = put((&note[0]) as u64, n, (&tail[0]) as u64, MSG_CAP)
+        var n: u64 = drvmark.put((&note[0]) as u64, 0, (&head[0]) as u64, MSG_CAP)
+        n = drvmark.put((&note[0]) as u64, n, (&name[0]) as u64, MSG_CAP)
+        n = drvmark.put((&note[0]) as u64, n, (&tail[0]) as u64, MSG_CAP)
         let _card: u64 = bus.noti_post(state, 0, NOTE_PRIO, n, (&note[0]) as u64)
         i = i + 1
     }

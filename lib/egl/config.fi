@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/config.fi -- kinds of surfaces an application can choose from. A config is its number, counted from 1.
+import std.rt
+import egl.number as khr
+import gles.gl
+
+export { NOTHING, Config, at, get, choose, COUNT }
+
+struct Config { color: u32, depth: u32, samples: u32 } // names of OpenGL formats, 0 = none
+
+const COLORS: usize = 4
+const DEPTHS: usize = 3
+const COUNT: usize = 24 // with one and with four samples each
+const DONT_CARE: i32 = -1
+const LARGEST: i32 = 16384
+
+fn at(config: u32) -> Config {
+    let i: usize = (config - 1) as usize
+    let colors: [u32; 4] = [gl.RGBA8, gl.RGB8, gl.RGB565, gl.RGB10_A2]
+    let depths: [u32; 3] = [0, gl.DEPTH24_STENCIL8, gl.DEPTH_COMPONENT16]
+    var samples: u32 = 0
+    if i >= COLORS * DEPTHS { samples = 4 }
+    return Config { color: colors[i / DEPTHS % COLORS], depth: depths[i % DEPTHS], samples: samples }
+}
+
+fn color_bits(color: u32) -> [i32; 4] {
+    if color == gl.RGBA8 { return [8, 8, 8, 8] }
+    if color == gl.RGB8 { return [8, 8, 8, 0] }
+    if color == gl.RGB565 { return [5, 6, 5, 0] }
+    return [10, 10, 10, 2]
+}
+
+fn depth_bits(c: *mut Config) -> i32 {
+    if (*c).depth == gl.DEPTH24_STENCIL8 { return 24 }
+    if (*c).depth == gl.DEPTH_COMPONENT16 { return 16 }
+    return 0
+}
+
+const NOTHING: i32 = 0x7FFFFFFF // there is no such attribute
+
+fn get(config: u32, what: i32) -> i32 {
+    var c: Config = at(config)
+    let bits: [i32; 4] = color_bits(c.color)
+    match what as u32 {
+        khr.RED_SIZE => { return bits[0] }
+        khr.GREEN_SIZE => { return bits[1] }
+        khr.BLUE_SIZE => { return bits[2] }
+        khr.ALPHA_SIZE => { return bits[3] }
+        khr.BUFFER_SIZE => { return bits[0] + bits[1] + bits[2] + bits[3] }
+        khr.DEPTH_SIZE => { return depth_bits(&c) }
+        khr.STENCIL_SIZE => { if c.depth == gl.DEPTH24_STENCIL8 { return 8 } return 0 }
+        khr.SAMPLES => { return c.samples as i32 }
+        khr.SAMPLE_BUFFERS => { return (c.samples != 0) as i32 }
+        khr.CONFIG_ID => { return config as i32 }
+        khr.CONFIG_CAVEAT => { return khr.NONE as i32 }
+        khr.COLOR_BUFFER_TYPE => { return khr.RGB_BUFFER as i32 }
+        khr.SURFACE_TYPE => { return khr.PBUFFER_BIT as i32 }
+        khr.RENDERABLE_TYPE => { return (khr.OPENGL_ES2_BIT | khr.OPENGL_ES3_BIT) as i32 }
+        khr.CONFORMANT => { return (khr.OPENGL_ES2_BIT | khr.OPENGL_ES3_BIT) as i32 }
+        khr.NATIVE_VISUAL_TYPE => { return khr.NONE as i32 }
+        khr.TRANSPARENT_TYPE => { return khr.NONE as i32 }
+        khr.MAX_PBUFFER_WIDTH => { return LARGEST }
+        khr.MAX_PBUFFER_HEIGHT => { return LARGEST }
+        khr.MAX_PBUFFER_PIXELS => { return LARGEST * LARGEST }
+        khr.MIN_SWAP_INTERVAL => { return 0 }
+        khr.MAX_SWAP_INTERVAL => { return 1 }
+        _ => { return plain(what) }
+    }
+}
+
+// attributes that are the same for all
+fn plain(what: i32) -> i32 {
+    let zeros: [u32; 11] = [
+        khr.LUMINANCE_SIZE, khr.ALPHA_MASK_SIZE, khr.BIND_TO_TEXTURE_RGB, khr.BIND_TO_TEXTURE_RGBA, khr.LEVEL, khr.NATIVE_RENDERABLE, khr.NATIVE_VISUAL_ID, khr.TRANSPARENT_RED_VALUE,
+        khr.TRANSPARENT_GREEN_VALUE, khr.TRANSPARENT_BLUE_VALUE, khr.MATCH_NATIVE_PIXMAP,
+    ]
+    var i: usize = 0
+    while i < 11 {
+        if zeros[i] == what as u32 { return 0 }
+        i = i + 1
+    }
+    return NOTHING
+}
+
+// ---- choosing
+
+fn is_mask(what: u32) -> bool { return what == khr.SURFACE_TYPE || what == khr.RENDERABLE_TYPE || what == khr.CONFORMANT }
+
+fn is_least(what: u32) -> bool {
+    return what == khr.BUFFER_SIZE || (what >= khr.ALPHA_SIZE && what <= khr.RED_SIZE) || what == khr.DEPTH_SIZE || what == khr.STENCIL_SIZE || what == khr.SAMPLES || what == khr.SAMPLE_BUFFERS || what == khr.LUMINANCE_SIZE || what == khr.ALPHA_MASK_SIZE
+}
+
+fn fits(have: i32, what: u32, want: i32) -> bool {
+    if want == DONT_CARE { return true }
+    if is_mask(what) { return have & want == want }
+    if is_least(what) { return have >= want }
+    return have == want
+}
+
+// ignored where they say nothing about these configs
+fn is_ignored(what: u32) -> bool { return what == khr.MATCH_NATIVE_PIXMAP || what == khr.MAX_PBUFFER_WIDTH || what == khr.MAX_PBUFFER_HEIGHT || what == khr.MAX_PBUFFER_PIXELS }
+
+struct Wish { config: u32, is_known: bool }
+
+fn is_chosen(config: u32, wishes: u64, is_known: *mut bool) -> bool {
+    var i: usize = 0
+    var chosen: bool = true
+    while wishes != 0 && rt.ld32(wishes, i) != khr.NONE {
+        let what: u32 = rt.ld32(wishes, i)
+        let have: i32 = get(config, what as i32)
+        if have == NOTHING { *is_known = false }
+        if !is_ignored(what) && !fits(have, what, rt.ld32(wishes, i + 1) as% i32) { chosen = false }
+        i = i + 2
+    }
+    return chosen
+}
+
+// value of the first wish for `what`, 0 = none
+fn wish_of(wishes: u64, what: u32) -> i32 {
+    var i: usize = 0
+    while wishes != 0 && rt.ld32(wishes, i) != khr.NONE {
+        if rt.ld32(wishes, i) == what { return rt.ld32(wishes, i + 1) as% i32 }
+        i = i + 2
+    }
+    return 0
+}
+
+// The order EGL asks for: more bits of the colors that were wished for first, then small buffers, few samples, little depth.
+fn rank(config: u32, wishes: u64) -> i64 {
+    let colors: [u32; 4] = [khr.RED_SIZE, khr.GREEN_SIZE, khr.BLUE_SIZE, khr.ALPHA_SIZE]
+    var bits: i64 = 0
+    var i: usize = 0
+    while i < 4 {
+        if wish_of(wishes, colors[i]) > 0 { bits = bits + get(config, colors[i] as i32) as i64 }
+        i = i + 1
+    }
+    let size: i64 = get(config, khr.BUFFER_SIZE as i32) as i64
+    let samples: i64 = get(config, khr.SAMPLES as i32) as i64
+    let depth: i64 = get(config, khr.DEPTH_SIZE as i32) as i64
+    let stencil: i64 = get(config, khr.STENCIL_SIZE as i32) as i64
+    return ((((64 - bits) * 64 + size) * 16 + samples) * 64 + depth) * 16 + stencil
+}
+
+// Writes up to `room` configs and returns how many there are; -1 = an attribute nobody knows.
+fn choose(wishes: u64, out: u64, room: i32) -> i32 {
+    var list: [u32; 24] = [0; 24]
+    var n: usize = 0
+    var is_known: bool = true
+    var config: u32 = 1
+    while config <= COUNT as u32 {
+        if is_chosen(config, wishes, &is_known) {
+            var k: usize = n
+            while k > 0 && rank(list[k - 1], wishes) > rank(config, wishes) {
+                list[k] = list[k - 1]
+                k = k - 1
+            }
+            list[k] = config
+            n = n + 1
+        }
+        config = config + 1
+    }
+    if !is_known { return -1 }
+    if out == 0 { return n as i32 }
+    var i: usize = 0
+    while i < n && (i as i32) < room {
+        rt.st64(out, i, list[i] as u64)
+        i = i + 1
+    }
+    return i as i32
+}

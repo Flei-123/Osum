@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/value.fi -- what an expression stands for: a number the translator knows, a result, or a place in memory.
+import std.vec
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import spirv.spv
+
+export { Val, Place, nothing, result, known_value, load, store, access, pick, index, member, is_place, pool_at, extract, compose, temporary, deeper, constant_index, as_place, of_uint }
+
+const STEPS: usize = 16
+
+struct Place {
+    symbol: u32, // which variable, 0 = none that has a name
+    base: u32, // pointer to the variable
+    class: u32,
+    form: u32, // of shape.fi
+    n: usize,
+    chain: [u32; 16], // ids of the steps from the variable to here
+    picks: u32, // components of a vector, 0 = everything
+    pick: u32, // which ones, four bits each
+    whole: u32, // type in front of the pick
+    leaf: u32, // samplers: which one of the variable's
+    element: u32, // and which element of its array
+    computed: u32, // id of a number to be added to that, 0 = none
+}
+
+struct Val {
+    ty: u32,
+    id: u32, // 0 = not loaded
+    known: u32, // place in the pool + 1
+    fixed: bool, // a constant expression, even if its value is not known here
+    place: Place,
+}
+
+fn no_place() -> Place {
+    return Place { symbol: 0, base: 0, class: 0, form: shape.PLAIN, n: 0, chain: [0; 16], picks: 0, pick: 0, whole: 0, leaf: 0, element: 0, computed: 0 }
+}
+
+fn nothing() -> Val { return Val { ty: types.VOID, id: 0, known: 0, fixed: false, place: no_place() } }
+
+fn result(ty: u32, id: u32) -> Val {
+    var v: Val = nothing()
+    v.ty = ty
+    v.id = id
+    return v
+}
+
+fn known_value(ty: u32, at: usize) -> Val {
+    var v: Val = nothing()
+    v.ty = ty
+    v.known = at as u32 + 1
+    v.fixed = true
+    return v
+}
+
+fn as_place(ty: u32, symbol: u32, base: u32, class: u32) -> Val {
+    var v: Val = nothing()
+    v.ty = ty
+    v.place.symbol = symbol
+    v.place.base = base
+    v.place.class = class
+    return v
+}
+
+fn of_uint(u: *mut unit.Unit, ty: u32, x: u32) -> Val {
+    (*u).pool.push(x)
+    return known_value(ty, (*u).pool.len() - 1)
+}
+
+fn is_place(v: *mut Val) -> bool { return (*v).place.base != 0 || (*v).place.symbol != 0 }
+
+fn pool_at(u: *mut unit.Unit, v: *mut Val, i: u32) -> u32 { return (*u).pool[((*v).known - 1 + i) as usize] }
+
+// ---- composites
+
+fn extract(u: *mut unit.Unit, id: u32, ty: u32, k: u32) -> u32 { return module.value2(&(*u).m, spv.OP_COMPOSITEEXTRACT, shape.type_id(u, ty, shape.PLAIN), id, k) }
+
+// from: of module.args(), behind it the parts
+fn compose(u: *mut unit.Unit, ty: u32, from: usize) -> u32 { return module.with_args(&(*u).m, spv.OP_COMPOSITECONSTRUCT, shape.type_id(u, ty, shape.PLAIN), from) }
+
+// ---- places
+
+// a variable of the function at hand that has no name
+fn temporary(u: *mut unit.Unit, ty: u32) -> u32 { return module.variable(&(*u).m, shape.pointer(u, ty, spv.SC_FUNCTION, shape.PLAIN), spv.SC_FUNCTION) }
+
+fn deeper(u: *mut unit.Unit, p: *mut Place, id: u32) {
+    if (*p).n == STEPS {
+        unit.fail(u, "too many levels of arrays and structures")
+        return
+    }
+    (*p).chain[(*p).n] = id
+    (*p).n = (*p).n + 1
+}
+
+// pointer to the place; ty: its type
+fn access(u: *mut unit.Unit, p: *mut Place, ty: u32) -> u32 {
+    if (*p).n == 0 { return (*p).base }
+    let pointer: u32 = shape.pointer(u, ty, (*p).class, (*p).form)
+    let from: usize = module.args(&(*u).m)
+    module.arg(&(*u).m, (*p).base)
+    var i: usize = 0
+    while i < (*p).n {
+        module.arg(&(*u).m, (*p).chain[i])
+        i = i + 1
+    }
+    return module.with_args(&(*u).m, spv.OP_ACCESSCHAIN, pointer, from)
+}
+
+fn load_whole(u: *mut unit.Unit, p: *mut Place, ty: u32) -> u32 {
+    let pointer: u32 = access(u, p, ty)
+    let stored: u32 = shape.stored(ty, (*p).form)
+    let id: u32 = module.value(&(*u).m, spv.OP_LOAD, shape.type_id(u, stored, shape.PLAIN), pointer)
+    if stored == ty { return id }
+    return module.value2(&(*u).m, spv.OP_INOTEQUAL, shape.type_id(u, ty, shape.PLAIN), id, shape.splat_constant(u, stored, shape.uint_constant(u, 0)))
+}
+
+// Arrays and structures in a block are of another type than those in variables, so they come over part by part.
+fn load_parts(u: *mut unit.Unit, p: *mut Place, ty: u32) -> u32 {
+    let from: usize = module.args(&(*u).m)
+    var n: u32 = 0
+    if types.is_array(ty) { n = types.length(&(*u).types, ty) } else { n = types.struct_of(&(*u).types, ty).count }
+    var i: u32 = 0
+    while i < n {
+        var v: Val = nothing()
+        v.ty = ty
+        v.place = *p
+        if types.is_array(ty) { v = constant_index(u, &v, i) } else { v = member(u, &v, i) }
+        module.arg(&(*u).m, load_place(u, &v.place, v.ty))
+        i = i + 1
+    }
+    return compose(u, ty, from)
+}
+
+fn load_picked(u: *mut unit.Unit, p: *mut Place, ty: u32) -> u32 {
+    var q: Place = *p
+    q.picks = 0
+    if (*p).picks == 1 && (*p).form == shape.PLAIN {
+        deeper(u, &q, shape.int_constant(u, (*p).pick as i32))
+        return load_whole(u, &q, ty)
+    }
+    return shuffle(u, load_whole(u, &q, (*p).whole), ty, (*p).picks, (*p).pick)
+}
+
+fn load_place(u: *mut unit.Unit, p: *mut Place, ty: u32) -> u32 {
+    if (*p).picks != 0 { return load_picked(u, p, ty) }
+    if (*p).form != shape.PLAIN && !types.is_plain(ty) { return load_parts(u, p, ty) }
+    return load_whole(u, p, ty)
+}
+
+fn load(u: *mut unit.Unit, v: *mut Val) -> u32 {
+    if (*v).id != 0 || unit.failed(u) { return (*v).id }
+    if (*v).known != 0 { (*v).id = shape.constant(u, (*v).ty, ((*v).known - 1) as usize) }
+    else if types.has_opaque(&(*u).types, (*v).ty) { unit.fail(u, "a sampler has no value") }
+    else if (*v).place.base == 0 { unit.fail(u, "a value is missing") }
+    else { (*v).id = load_place(u, &(*v).place, (*v).ty) }
+    return (*v).id
+}
+
+fn store(u: *mut unit.Unit, p: *mut Place, ty: u32, id: u32) {
+    unit.effect(u)
+    if (*p).picks == 0 {
+        module.two(&(*u).m, spv.OP_STORE, access(u, p, ty), id)
+        return
+    }
+    let one: u32 = types.component(ty)
+    var i: u32 = 0
+    while i < (*p).picks {
+        var q: Place = *p
+        q.picks = 0
+        deeper(u, &q, shape.int_constant(u, (((*p).pick >> (4 * i)) & 15) as i32))
+        var part: u32 = id
+        if (*p).picks != 1 { part = extract(u, id, one, i) }
+        module.two(&(*u).m, spv.OP_STORE, access(u, &q, one), part)
+        i = i + 1
+    }
+}
+
+// ---- parts of a value
+
+fn shuffle(u: *mut unit.Unit, id: u32, ty: u32, picks: u32, which: u32) -> u32 {
+    if picks == 1 { return extract(u, id, ty, which) }
+    let from: usize = module.args(&(*u).m)
+    module.arg(&(*u).m, id)
+    module.arg(&(*u).m, id)
+    var i: u32 = 0
+    while i < picks {
+        module.arg(&(*u).m, (which >> (4 * i)) & 15)
+        i = i + 1
+    }
+    return module.with_args(&(*u).m, spv.OP_VECTORSHUFFLE, shape.type_id(u, ty, shape.PLAIN), from)
+}
+
+// components of a vector; which: four bits each
+fn pick(u: *mut unit.Unit, v: *mut Val, picks: u32, which: u32) -> Val {
+    let ty: u32 = types.vector(types.base((*v).ty), picks)
+    if (*v).known != 0 {
+        let at: usize = (*u).pool.len()
+        var i: u32 = 0
+        while i < picks {
+            (*u).pool.push(pool_at(u, v, (which >> (4 * i)) & 15))
+            i = i + 1
+        }
+        return known_value(ty, at)
+    }
+    var r: Val = *v
+    r.ty = ty
+    if (*v).place.base == 0 {
+        r.id = shuffle(u, load(u, v), ty, picks, which)
+        return r
+    }
+    r.id = 0
+    r.place.picks = picks
+    r.place.pick = which
+    if (*v).place.picks == 0 { r.place.whole = (*v).ty } else { r.place.pick = pick_again((*v).place.pick, picks, which) }
+    return r
+}
+
+fn pick_again(first: u32, picks: u32, second: u32) -> u32 {
+    var r: u32 = 0
+    var i: u32 = 0
+    while i < picks {
+        r = r | ((first >> (4 * ((second >> (4 * i)) & 15))) & 15) << (4 * i)
+        i = i + 1
+    }
+    return r
+}
+
+fn member(u: *mut unit.Unit, v: *mut Val, k: u32) -> Val {
+    let t: *mut types.Types = &(*u).types
+    let m: types.Member = types.member_at(t, (*v).ty, k)
+    var r: Val = *v
+    r.ty = m.ty
+    r.id = 0
+    if (*v).known != 0 {
+        r.known = (*v).known + members_before(t, (*v).ty, k)
+        return r
+    }
+    if !is_place(v) {
+        r.id = extract(u, load(u, v), m.ty, k)
+        return r
+    }
+    if types.has_opaque(t, m.ty) { r.place.leaf = (*v).place.leaf + opaques_before(t, (*v).ty, k) }
+    if types.has_plain(t, m.ty) {
+        deeper(u, &r.place, shape.int_constant(u, shape.member_index(u, (*v).ty, k, (*v).place.form) as i32))
+        if m.row_major && r.place.form == shape.BY_COLUMNS { r.place.form = shape.BY_ROWS }
+    }
+    return r
+}
+
+fn members_before(t: *mut types.Types, ty: u32, k: u32) -> u32 {
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < k {
+        n = n + types.scalars(t, types.member_at(t, ty, i).ty)
+        i = i + 1
+    }
+    return n
+}
+
+fn opaques_before(t: *mut types.Types, ty: u32, k: u32) -> u32 {
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < k {
+        n = n + types.opaques(t, types.member_at(t, ty, i).ty)
+        i = i + 1
+    }
+    return n
+}
+
+// ---- elements
+
+fn constant_index(u: *mut unit.Unit, v: *mut Val, k: u32) -> Val {
+    let t: *mut types.Types = &(*u).types
+    if types.is_vector((*v).ty) { return pick(u, v, 1, k) }
+    var r: Val = *v
+    r.ty = types.step_into(t, (*v).ty)
+    r.id = 0
+    if (*v).known != 0 { r.known = (*v).known + k * types.scalars(t, r.ty) }
+    else if !is_place(v) { r.id = extract(u, load(u, v), r.ty, k) }
+    else {
+        if types.has_opaque(t, r.ty) && r.place.computed != 0 { computed_sampler(u, &r, types.length(t, (*v).ty), shape.int_constant(u, k as i32)) }
+        else if types.has_opaque(t, r.ty) { r.place.element = r.place.element * types.length(t, (*v).ty) + k }
+        if types.has_plain(t, r.ty) { deeper(u, &r.place, shape.int_constant(u, k as i32)) }
+    }
+    return r
+}
+
+const K_TABLE: u32 = 120
+
+// A constant that is indexed at run time must lie somewhere: a variable that is filled before main() runs.
+fn table_of(u: *mut unit.Unit, id: u32, ty: u32) -> u32 {
+    let key: u64 = module.scalar_key(K_TABLE, id)
+    let there: u32 = module.known(&(*u).m, key)
+    if there != 0 { return there }
+    let table: u32 = module.variable(&(*u).m, shape.pointer(u, ty, spv.SC_PRIVATE, shape.PLAIN), spv.SC_PRIVATE)
+    module.keep(&(*u).m, key, table)
+    let at: usize = module.start(&(*u).initial, spv.OP_STORE)
+    (*u).initial.push(table)
+    (*u).initial.push(id)
+    module.finish(&(*u).initial, at)
+    return table
+}
+
+// gives a value a place to be indexed in
+fn settle(u: *mut unit.Unit, v: *mut Val) -> Val {
+    let id: u32 = load(u, v)
+    if (*v).known != 0 { return as_place((*v).ty, 0, table_of(u, id, (*v).ty), spv.SC_PRIVATE) }
+    let t: u32 = temporary(u, (*v).ty)
+    module.two(&(*u).m, spv.OP_STORE, t, id)
+    return as_place((*v).ty, 0, t, spv.SC_FUNCTION)
+}
+
+// v.zyx[i]: the picks become a table that says where component i lies
+fn index_picked(u: *mut unit.Unit, v: *mut Val, i: u32) -> Val {
+    let at: usize = (*u).pool.len()
+    var k: u32 = 0
+    while k < (*v).place.picks {
+        (*u).pool.push(((*v).place.pick >> (4 * k)) & 15)
+        k = k + 1
+    }
+    var map: Val = known_value(types.vector(types.INTS, (*v).place.picks), at)
+    map = settle(u, &map)
+    deeper(u, &map.place, i)
+    var r: Val = *v
+    r.place.picks = 0
+    deeper(u, &r.place, load_whole(u, &map.place, types.INT))
+    r.ty = types.component((*v).ty)
+    return r
+}
+
+fn computed_index(u: *mut unit.Unit, v: *mut Val, i: u32) -> Val {
+    let t: *mut types.Types = &(*u).types
+    unit.effect(u) // outside of its condition the index may lie anywhere
+    var r: Val = *v
+    if !is_place(v) { r = settle(u, v) }
+    r.id = 0
+    if r.place.picks != 0 { return index_picked(u, &r, i) }
+    r.ty = types.step_into(t, (*v).ty)
+    if types.has_opaque(t, r.ty) { computed_sampler(u, &r, types.length(t, (*v).ty), i) }
+    if types.has_plain(t, r.ty) { deeper(u, &r.place, i) }
+    return r
+}
+
+// n: length of the array that is indexed
+fn computed_sampler(u: *mut unit.Unit, r: *mut Val, n: u32, i: u32) {
+    let int: u32 = shape.type_id(u, types.INT, shape.PLAIN)
+    (*u).sampler_arrays = true
+    (*r).place.element = (*r).place.element * n
+    var sum: u32 = i
+    if (*r).place.computed != 0 {
+        let row: u32 = module.value2(&(*u).m, spv.OP_IMUL, int, (*r).place.computed, shape.int_constant(u, n as i32))
+        sum = module.value2(&(*u).m, spv.OP_IADD, int, row, i)
+    }
+    (*r).place.computed = sum
+}
+
+fn count(u: *mut unit.Unit, ty: u32) -> u32 {
+    if types.is_array(ty) { return types.length(&(*u).types, ty) }
+    if types.is_matrix(ty) { return types.columns(ty) }
+    if types.is_vector(ty) { return types.rows(ty) }
+    return 0
+}
+
+fn index(u: *mut unit.Unit, v: *mut Val, i: *mut Val) -> Val {
+    if count(u, (*v).ty) == 0 { unit.fail(u, "only arrays, matrices and vectors have elements") }
+    else if !types.is_scalar((*i).ty) || !types.is_whole((*i).ty) { unit.fail(u, "an index is a whole number") }
+    else if (*i).known != 0 {
+        let k: u32 = pool_at(u, i, 0)
+        if k < count(u, (*v).ty) { return constant_index(u, v, k) }
+        unit.fail(u, "the index is outside")
+    }
+    if unit.failed(u) { return nothing() }
+    var at: u32 = load(u, i)
+    if types.base((*i).ty) == types.UINTS { at = module.value(&(*u).m, spv.OP_BITCAST, shape.type_id(u, types.INT, shape.PLAIN), at) }
+    return computed_index(u, v, at)
+}

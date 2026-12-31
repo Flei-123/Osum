@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/mipmap.fi -- glGenerateMipmap: every level is the one before with half the size, mixed by the texture filter.
+import vulkan.vkstate
+import gles.context
+import gles.formats
+import gles.gl
+import gles.gpu
+import gles.object
+import gles.picture
+import gles.quad
+import gles.target
+import gles.teximage
+import gles.texture
+import gles.transfer
+
+export { generate_mipmap }
+
+fn may_mix(t: *mut object.Texture, first: *mut object.Level) -> bool {
+    if (*first).picture as u64 == 0 || !formats.is_color(formats.at((*first).format)) || formats.is_integer(formats.at((*first).format)) { return false }
+    let r: *mut formats.Row = formats.at((*first).format)
+    return (*r).filters && ((*r).draws || (*r).name == (*r).base) && ((*t).kind != gl.TEXTURE_CUBE_MAP || (*first).w == (*first).h)
+}
+
+// all faces of a cube are alike
+fn faces_match(t: *mut object.Texture, base: u32) -> bool {
+    if (*t).kind != gl.TEXTURE_CUBE_MAP { return true }
+    let first: *mut object.Level = object.level_of(t, 0, base)
+    var face: u32 = 1
+    while face < object.FACES as u32 {
+        let x: *mut object.Level = object.level_of(t, face, base)
+        if (*x).picture as u64 == 0 || (*x).w != (*first).w || (*x).h != (*first).h || (*x).format != (*first).format { return false }
+        face = face + 1
+    }
+    return true
+}
+
+fn volume_step(c: *mut context.Context, a: *mut object.Level, b: *mut object.Level) -> bool {
+    var order: [u32; 4] = [0; 4]
+    let source: u64 = picture.view_new((*a).picture, picture.KIND_3D, transfer.COLOR, &order, (*a).at, 1, 0, 1)
+    var f: vkstate.Fixed = vkstate.fixed_new()
+    f.pixel.output[0].format = (*(*b).picture).stored
+    let all: quad.Rect = quad.Rect { x: 0, y: 0, w: (*b).w as i32, h: (*b).h as i32 }
+    var done: bool = source != 0
+    var z: u32 = 0
+    while z < (*b).d && done {
+        let to: u64 = picture.view_new((*b).picture, picture.KIND_2D, transfer.COLOR, &order, (*b).at, 1, z, 1)
+        var middle: f32 = (z as f32 + 0.5f) / (*b).d as f32
+        var q: quad.Quad = quad.Quad { program: quad.MIX_VOLUME, from: [0.0f, 0.0f, 1.0f, 1.0f], value: [*((&middle) as u64 as *mut u32), 0, 0, 0], view: source, look: quad.plain_look(true), to: all, cut: all }
+        quad.begin(c, 0, to, (*b).w, (*b).h)
+        done = quad.draw(c, &q, &f)
+        quad.end(c)
+        gpu.bury_view(to, gpu.now())
+        z = z + 1
+    }
+    gpu.bury_view(source, gpu.now())
+    return done
+}
+
+fn flat_step(c: *mut context.Context, a: *mut object.Level, b: *mut object.Level, slice: u32) -> bool {
+    var m: transfer.Move = transfer.Move {
+        from: transfer.End { picture: (*a).picture, level: (*a).at, slice: slice, w: (*a).w, h: (*a).h }, order: [0; 4], source: [0.0f, 0.0f, (*a).w as f32, (*a).h as f32],
+        to: transfer.End { picture: (*b).picture, level: (*b).at, slice: slice, w: (*b).w, h: (*b).h }, rect: quad.Rect { x: 0, y: 0, w: (*b).w as i32, h: (*b).h as i32 },
+        cut: quad.Rect { x: 0, y: 0, w: (*b).w as i32, h: (*b).h as i32 }, aspect: transfer.COLOR, linear: true,
+    }
+    return transfer.run(c, &m)
+}
+
+fn step(c: *mut context.Context, t: *mut object.Texture, level: u32) -> bool {
+    if texture.is_volume(t) { return volume_step(c, object.level_of(t, 0, level - 1), object.level_of(t, 0, level)) }
+    let n: u32 = texture.slices_of(t, (*object.level_of(t, 0, level)).d)
+    var i: u32 = 0
+    while i < n {
+        var face: u32 = 0
+        if (*t).kind == gl.TEXTURE_CUBE_MAP { face = i }
+        if !flat_step(c, object.level_of(t, face, level - 1), object.level_of(t, face, level), i) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// all levels behind the first exist afterwards; returns the last one
+fn make_levels(c: *mut context.Context, t: *mut object.Texture, base: u32) -> u32 {
+    let first: object.Level = *object.level_of(t, 0, base)
+    var deep: u32 = 1
+    if texture.is_volume(t) { deep = first.d }
+    var last: u32 = base + texture.chain(first.w, first.h, deep) - 1
+    if last > (*t).max { last = (*t).max }
+    if (*t).fixed_levels != 0 && last >= (*t).fixed_levels { last = (*t).fixed_levels - 1 }
+    var level: u32 = base + 1
+    while level <= last && (*t).fixed_levels == 0 {
+        var d: u32 = first.d
+        if texture.is_volume(t) { d = texture.size_at(d, level - base) }
+        var face: u32 = 0
+        while face < texture.faces_of(t) {
+            if !teximage.define(c, t, face, level, first.format, texture.size_at(first.w, level - base), texture.size_at(first.h, level - base), d) { return base }
+            face = face + 1
+        }
+        level = level + 1
+    }
+    return last
+}
+
+fn generate_mipmap(c: *mut context.Context, what: u32) {
+    if texture.index_of(what) == context.KINDS {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let t: *mut object.Texture = texture.bound(c, what)
+    let base: u32 = (*t).base
+    if base >= object.LEVELS as u32 || !may_mix(t, object.level_of(t, 0, base)) || !faces_match(t, base) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    target.leave(c)
+    let last: u32 = make_levels(c, t, base)
+    texture.settle(t) // brings the levels into one picture
+    var level: u32 = base + 1
+    while level <= last {
+        if !step(c, t, level) {
+            context.fail(c, gl.OUT_OF_MEMORY)
+            return
+        }
+        level = level + 1
+    }
+}

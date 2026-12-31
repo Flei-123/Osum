@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/query.fi -- query objects: did a draw reach any pixel, how many primitives went into buffers.
+import std.rt
+import vulkan.vkcpudraw
+import vulkan.vkquery
+import vulkan.vkscene
+import vulkan.intel.engine
+import gles.context
+import gles.gl
+import gles.object
+import gles.table
+
+export { let_go, gen_queries, delete_queries, is_query, begin_query, end_query, get_queryiv, get_query_objectuiv }
+
+const RUNNING: usize = 2 // kinds that can run side by side
+const OCCLUSION: u32 = 0 // VkQueryType
+const CAPTURED: u32 = 1000028004
+const BEGIN: u64 = 1 // see vulkan/vkquery.fi
+const END: u64 = 2
+const IN_64_BITS: u32 = 1 // VkQueryResultFlagBits
+const WAIT: u32 = 2
+
+fn let_go(q: *mut object.Query) {
+    if (*q).pool != 0 {
+        vkscene.finish()
+        engine.finish()
+        vkquery.vkDestroyQueryPool(0, (*q).pool, 0)
+    }
+    object.query_free(q)
+}
+
+fn gen_queries(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st32(names, i, table.fresh(&(*c).queries))
+        i = i + 1
+    }
+}
+
+fn is_query(c: *mut context.Context, name: u32) -> bool { return table.get(&(*c).queries, name) != 0 }
+
+// place of a kind in Context.query, RUNNING = there is no such kind
+fn seat_of(kind: u32) -> usize {
+    if kind == gl.ANY_SAMPLES_PASSED || kind == gl.ANY_SAMPLES_PASSED_CONSERVATIVE { return 0 }
+    if kind == gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN { return 1 }
+    return RUNNING
+}
+
+fn command(c: *mut context.Context, q: *mut object.Query, what: u64) {
+    var rec: [u64; 5] = [0, (*q).pool, 0, 1, what]
+    vkcpudraw.forget(&(*(*c).state).last)
+    vkquery.exec_query((&rec[0]) as u64, &(*(*c).state).running)
+    (*(*c).state).settled = false
+    (*c).may_repeat = false
+}
+
+fn pool_new(kind: u32) -> u64 {
+    var info: [u32; 10] = [0; 10]
+    info[5] = OCCLUSION
+    if kind == gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN { info[5] = CAPTURED }
+    info[6] = 1
+    var pool: u64 = 0
+    vkquery.vkCreateQueryPool(0, (&info[0]) as u64, 0, (&pool) as u64)
+    return pool
+}
+
+// the object of a name; 0 = no memory
+fn made(c: *mut context.Context, name: u32) -> *mut object.Query {
+    let known: *mut object.Query = table.get(&(*c).queries, name) as *mut object.Query
+    if known as u64 != 0 { return known }
+    let q: *mut object.Query = object.query_new()
+    if q as u64 == 0 { return q }
+    (*q).name = name
+    table.put(&(*c).queries, name, q as u64)
+    return q
+}
+
+fn begin_query(c: *mut context.Context, kind: u32, name: u32) {
+    let k: usize = seat_of(kind)
+    if k == RUNNING {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if name == 0 || (*c).query[k] as u64 != 0 || !table.is_taken(&(*c).queries, name) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let q: *mut object.Query = made(c, name)
+    if q as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    if (*q).runs || ((*q).kind != 0 && (*q).kind != kind) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if (*q).pool == 0 { (*q).pool = pool_new(kind) }
+    if (*q).pool == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    (*q).kind = kind
+    (*q).runs = true
+    (*c).query[k] = q
+    engine.finish() // the counters of an earlier run may still be on their way
+    command(c, q, BEGIN)
+}
+
+fn stop(c: *mut context.Context, k: usize) {
+    let q: *mut object.Query = (*c).query[k]
+    command(c, q, END)
+    (*q).runs = false
+    (*c).query[k] = 0 as *mut object.Query
+}
+
+fn end_query(c: *mut context.Context, kind: u32) {
+    let k: usize = seat_of(kind)
+    if k == RUNNING {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let q: *mut object.Query = (*c).query[k]
+    if q as u64 == 0 || (*q).kind != kind {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    stop(c, k)
+}
+
+fn delete_queries(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let name: u32 = rt.ld32(names, i)
+        let q: *mut object.Query = table.get(&(*c).queries, name) as *mut object.Query
+        if q as u64 != 0 {
+            if (*q).runs { stop(c, seat_of((*q).kind)) }
+            let_go(q)
+        }
+        if name != 0 { table.remove(&(*c).queries, name) }
+        i = i + 1
+    }
+}
+
+fn get_queryiv(c: *mut context.Context, kind: u32, what: u32, out: u64) {
+    let k: usize = seat_of(kind)
+    if k == RUNNING || what != gl.CURRENT_QUERY {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let q: *mut object.Query = (*c).query[k]
+    rt.st32(out, 0, 0)
+    if q as u64 != 0 && (*q).kind == kind { rt.st32(out, 0, (*q).name) }
+}
+
+fn get_query_objectuiv(c: *mut context.Context, name: u32, what: u32, out: u64) {
+    let q: *mut object.Query = table.get(&(*c).queries, name) as *mut object.Query
+    if q as u64 == 0 || (*q).runs {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if what != gl.QUERY_RESULT && what != gl.QUERY_RESULT_AVAILABLE {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    vkscene.finish()
+    engine.complete()
+    var flags: u32 = IN_64_BITS
+    if what == gl.QUERY_RESULT { flags = flags | WAIT }
+    var x: [u64; 2] = [0, 0]
+    let there: bool = vkquery.vkGetQueryPoolResults(0, (*q).pool, 0, 1, 16, (&x[0]) as u64, 16, flags) == 0
+    if what == gl.QUERY_RESULT_AVAILABLE {
+        rt.st32(out, 0, there as u32)
+        return
+    }
+    if (*q).kind != gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN { x[0] = (x[0] != 0) as u64 }
+    rt.st32(out, 0, x[0] as u32)
+}

@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/logic.fi -- operands that may not be evaluated: && || ?:
+//
+// Their code is cut out after it was written. If it is short and cannot be noticed, it goes back in and both sides are computed, which is
+// faster than a branch; otherwise it goes into a block of its own.
+import std.vec
+import glsl.expr
+import glsl.module
+import glsl.operate
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import glsl.words
+import spirv.spv
+
+export { lazy, conditional, split, Fork, middle, close }
+
+const SHORT: usize = 160 // words
+
+// ---- blocks
+
+struct Fork { no: u32, merge: u32 }
+
+// what comes next only runs if the condition holds
+fn split(u: *mut unit.Unit, condition: u32) -> Fork {
+    let m: *mut module.Module = &(*u).m
+    let yes: u32 = module.fresh(m)
+    let f: Fork = Fork { no: module.fresh(m), merge: module.fresh(m) }
+    unit.effect(u)
+    module.two(m, spv.OP_SELECTIONMERGE, f.merge, 0)
+    module.three(m, spv.OP_BRANCHCONDITIONAL, condition, yes, f.no)
+    module.end_block(m)
+    module.label(m, yes)
+    return f
+}
+
+// and from here on if it does not
+fn middle(u: *mut unit.Unit, f: *mut Fork) {
+    if !(*u).m.dead { module.branch(&(*u).m, (*f).merge) }
+    module.label(&(*u).m, (*f).no)
+}
+
+fn close(u: *mut unit.Unit, f: *mut Fork) { module.label(&(*u).m, (*f).merge) }
+
+fn put(u: *mut unit.Unit, part: *mut Vec[u32]) { module.put_code(&(*u).m, part) }
+
+// ---- && and ||
+
+fn is_true(u: *mut unit.Unit, v: *mut value.Val) -> bool { return value.pool_at(u, v, 0) != 0 }
+
+fn branch(u: *mut unit.Unit, op: u32, a: u32, b: u32, part: *mut Vec[u32]) -> value.Val {
+    let t: u32 = value.temporary(u, types.BOOL)
+    module.two(&(*u).m, spv.OP_STORE, t, a)
+    var f: Fork = split(u, a)
+    if op == words.OR { middle(u, &f) }
+    put(u, part)
+    module.two(&(*u).m, spv.OP_STORE, t, b)
+    if op == words.AND { middle(u, &f) }
+    close(u, &f)
+    return value.result(types.BOOL, module.value(&(*u).m, spv.OP_LOAD, shape.type_id(u, types.BOOL, shape.PLAIN), t))
+}
+
+fn combine(u: *mut unit.Unit, op: u32, a: *mut value.Val, b: *mut value.Val, part: *mut Vec[u32], quiet: bool) -> value.Val {
+    if (*a).known != 0 {
+        // the left side decides alone, or not at all
+        if is_true(u, a) == (op == words.OR) { return *a }
+        put(u, part)
+        return *b
+    }
+    if !quiet || (*part).len() > SHORT { return branch(u, op, (*a).id, (*b).id, part) }
+    put(u, part)
+    return operate.join(u, op, a, b)
+}
+
+// the operator has been read, the left side is there
+fn lazy(u: *mut unit.Unit, op: u32, a: *mut value.Val, level: u32) -> value.Val {
+    if (*a).ty == types.BOOL { value.load(u, a) }
+    let from: usize = module.code_length(&(*u).m)
+    let effects: u32 = (*u).effects
+    var b: value.Val = expr.binary(u, level)
+    if !unit.failed(u) && ((*a).ty != types.BOOL || b.ty != types.BOOL) { unit.fail(u, "&& and || join truth values") }
+    value.load(u, &b)
+    if unit.failed(u) { return value.nothing() }
+    var part: Vec[u32] = module.take_code(&(*u).m, from)
+    var r: value.Val = combine(u, op, a, &b, &part, effects == (*u).effects)
+    r.fixed = (*a).fixed && b.fixed
+    vec_free[u32](&part)
+    return r
+}
+
+// ---- ?:
+
+// one side: its value and the code that makes it
+struct Side { v: value.Val, part: Vec[u32] }
+
+fn side(u: *mut unit.Unit, is_second: bool) -> Side {
+    let from: usize = module.code_length(&(*u).m)
+    var v: value.Val = value.nothing()
+    if is_second { v = expr.assignment(u) } else { v = expr.expression(u) }
+    if v.ty != types.VOID { value.load(u, &v) }
+    return Side { v: v, part: module.take_code(&(*u).m, from) }
+}
+
+fn select(u: *mut unit.Unit, condition: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    var yes: value.Val = value.result(types.BOOL, condition)
+    let ty: u32 = (*a).ty
+    let each: u32 = operate.spread(u, &yes, types.vector(types.BOOLS, types.rows(ty)))
+    return value.result(ty, module.value3(&(*u).m, spv.OP_SELECT, shape.type_id(u, ty, shape.PLAIN), each, (*a).id, (*b).id))
+}
+
+fn fork(u: *mut unit.Unit, condition: u32, a: *mut Side, b: *mut Side) -> value.Val {
+    let ty: u32 = (*a).v.ty
+    var t: u32 = 0
+    if ty != types.VOID { t = value.temporary(u, ty) }
+    var f: Fork = split(u, condition)
+    put(u, &(*a).part)
+    if t != 0 { module.two(&(*u).m, spv.OP_STORE, t, (*a).v.id) }
+    middle(u, &f)
+    put(u, &(*b).part)
+    if t != 0 { module.two(&(*u).m, spv.OP_STORE, t, (*b).v.id) }
+    close(u, &f)
+    if t == 0 { return value.nothing() }
+    return value.result(ty, module.value(&(*u).m, spv.OP_LOAD, shape.type_id(u, ty, shape.PLAIN), t))
+}
+
+fn choose(u: *mut unit.Unit, c: *mut value.Val, a: *mut Side, b: *mut Side, quiet: bool) -> value.Val {
+    let ty: u32 = (*a).v.ty
+    if (*c).ty != types.BOOL || ty != (*b).v.ty || ((*u).version < 300 && types.has_array(&(*u).types, ty)) {
+        unit.fail(u, "?: needs a truth value and two values of one type")
+        return value.nothing()
+    }
+    if (*c).known != 0 {
+        var s: *mut Side = b
+        if is_true(u, c) { s = a }
+        put(u, &(*s).part)
+        if (*s).v.known != 0 { return (*s).v }
+        return value.result(ty, (*s).v.id)
+    }
+    if !quiet || (*a).part.len() + (*b).part.len() > SHORT || types.columns(ty) != 1 { return fork(u, (*c).id, a, b) }
+    put(u, &(*a).part)
+    put(u, &(*b).part)
+    return select(u, (*c).id, &(*a).v, &(*b).v)
+}
+
+// the ? has been read
+fn conditional(u: *mut unit.Unit, c: *mut value.Val) -> value.Val {
+    if (*c).ty == types.BOOL { value.load(u, c) }
+    let effects: u32 = (*u).effects
+    var a: Side = side(u, false)
+    unit.expect(u, b':', "':' is missing")
+    var b: Side = side(u, true)
+    var r: value.Val = value.nothing()
+    if !unit.failed(u) { r = choose(u, c, &a, &b, effects == (*u).effects) }
+    if r.known == 0 { r.fixed = (*c).fixed && a.v.fixed && b.v.fixed }
+    vec_free[u32](&a.part)
+    vec_free[u32](&b.part)
+    return r
+}

@@ -4,6 +4,11 @@ import re
 import sys
 
 
+# The glass menu over the wallpaper rounds differently by one level after a partial repaint; nobody sees that,
+# and typed text differs by far more.
+ROUNDING = 2
+
+
 def blocks(path):
     dumps, cur = [], []
     for l in open(path, errors="replace"):
@@ -76,7 +81,7 @@ def diff(a, b, x0, y0, x1, y1):
     n = 0
     for y in range(y0, min(y1, ia.size[1])):
         for x in range(x0, min(x1, ia.size[0])):
-            if pa[x, y] != pb[x, y]:
+            if max(abs(u - v) for u, v in zip(pa[x, y], pb[x, y])) > ROUNDING:
                 n += 1
     print("changed=%d" % n)
     return 0

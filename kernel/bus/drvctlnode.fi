@@ -3,6 +3,7 @@ profile kernel
 
 import lib.kstate
 import bus.drvstore
+import bus.drvtrial
 import ldr.auxslot
 import ldr.modidx
 import serial
@@ -12,9 +13,16 @@ export { command, status }
 const NAME_MAX: u64 = 23
 const NO_NUM: u64 = 0xFFFFFFFFFFFFFFFF
 const RES_MAX: u64 = 95
+const VERB_UNLOAD: u64 = 0
+const VERB_LOAD: u64 = 1
+const VERB_VERIFY: u64 = 2
+const VERB_RETRY: u64 = 3
+const VERB_KEEP: u64 = 4
+const VERB_ADOPTED: u64 = 5
 
 static mut result: [u8; 96] = [0 as u8; 96]
 static mut result_len: u64 = 0
+static mut verb_end: u64 = 0
 
 fn put_c(c: u64) {
     if result_len < RES_MAX {
@@ -275,34 +283,68 @@ fn report_verify(name: u64, code: u64) {
     serial.nl()
 }
 
-fn named_command(state: u64, buf: u64, len: u64) -> bool {
+// Which verb the line starts with; verb_end is where its argument begins.
+fn verb_of(buf: u64, len: u64) -> u64 {
     var c_unload: [u8; 8] = "unload \0"
     var c_load: [u8; 6] = "load \0"
     var c_verify: [u8; 8] = "verify \0"
     var c_retry: [u8; 7] = "retry \0"
+    var c_keep: [u8; 6] = "keep \0"
+    var c_adopted: [u8; 9] = "adopted \0"
+    var verbs: [u64; 6] = [(&c_unload[0]) as u64, (&c_load[0]) as u64, (&c_verify[0]) as u64,
+        (&c_retry[0]) as u64, (&c_keep[0]) as u64, (&c_adopted[0]) as u64]
+    var v: u64 = 0
+    while v < 6 {
+        let at: u64 = verb_len(buf, len, verbs[v as usize])
+        if at != NO_NUM {
+            verb_end = at
+            return v
+        }
+        v = v + 1
+    }
+    return NO_NUM
+}
+
+// Answers of the two update verbs (bus/drvtrial).
+fn report_done(verb: u64, name: u64, done: bool) {
+    var s_ok: [u8; 5] = " ok\n\0"
+    var s_no: [u8; 10] = " refused\n\0"
+    result_len = 0
+    put_s(verb)
+    put_s(name)
+    if done {
+        put_s((&s_ok[0]) as u64)
+    } else {
+        put_s((&s_no[0]) as u64)
+    }
+}
+
+fn run_verb(state: u64, verb: u64, name: u64) {
+    var s_keep: [u8; 6] = "keep \0"
+    var s_adopted: [u8; 9] = "adopted \0"
+    if verb == VERB_UNLOAD {
+        report(name, drvstore.unload_pkg(state, name))
+    } else if verb == VERB_LOAD {
+        report_load(name, drvstore.load_pkg(state, name))
+    } else if verb == VERB_VERIFY {
+        report_verify(name, drvstore.verify_staged(state, name))
+    } else if verb == VERB_RETRY {
+        report_load(name, drvstore.retry_pkg(state, name))
+    } else if verb == VERB_KEEP {
+        report_done((&s_keep[0]) as u64, name, drvtrial.keep(state, name))
+    } else {
+        report_done((&s_adopted[0]) as u64, name, drvstore.adopted(name))
+    }
+}
+
+fn named_command(state: u64, buf: u64, len: u64) -> bool {
     var name: [u8; 24] = [0 as u8; 24]
-    var is_load: bool = false
-    var is_verify: bool = false
-    var is_retry: bool = false
-    var i: u64 = verb_len(buf, len, (&c_unload[0]) as u64)
-    if i == NO_NUM {
-        i = verb_len(buf, len, (&c_load[0]) as u64)
-        is_load = true
-    }
-    if i == NO_NUM {
-        i = verb_len(buf, len, (&c_verify[0]) as u64)
-        is_verify = true
-        is_load = false
-    }
-    if i == NO_NUM {
-        i = verb_len(buf, len, (&c_retry[0]) as u64)
-        is_retry = true
-        is_verify = false
-    }
-    if i == NO_NUM {
+    let verb: u64 = verb_of(buf, len)
+    if verb == NO_NUM {
         fail_text()
         return false
     }
+    var i: u64 = verb_end
     var n: u64 = 0
     while i < len && name_char(kstate.get8(buf + i)) && n < NAME_MAX {
         name[n as usize] = kstate.get8(buf + i) as u8
@@ -318,18 +360,6 @@ fn named_command(state: u64, buf: u64, len: u64) -> bool {
         return false
     }
     name[n as usize] = 0 as u8
-    if is_verify {
-        report_verify((&name[0]) as u64, drvstore.verify_staged(state, (&name[0]) as u64))
-        return true
-    }
-    if is_retry {
-        report_load((&name[0]) as u64, drvstore.retry_pkg(state, (&name[0]) as u64))
-        return true
-    }
-    if is_load {
-        report_load((&name[0]) as u64, drvstore.load_pkg(state, (&name[0]) as u64))
-    } else {
-        report((&name[0]) as u64, drvstore.unload_pkg(state, (&name[0]) as u64))
-    }
+    run_verb(state, verb, (&name[0]) as u64)
     return true
 }

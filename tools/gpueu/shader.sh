@@ -10,4 +10,4 @@ FIRNLIB="$PWD/lib" "$FIRNC" --profile=app tools/gpueu/shader.fi -o "$T/shader" >
 python3 -I -c 'import sys,struct
 sys.stdout.buffer.write(b"".join(struct.pack("<4I",*(int(w,16) for w in l.split())) for l in sys.stdin))' < "$T/hex" > "$T/code.bin"
 name=skl; [ "$1" = 12 ] && name=tgl
-tools/gpuref/run.sh "$T" brw_disasm --gen="$name" --input-path=/work/code.bin
+tools/gpuref/inside.sh "$T" brw_disasm --gen="$name" --input-path=/work/code.bin

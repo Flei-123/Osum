@@ -3,7 +3,7 @@
 # tools/gpuref/build.sh [dir] -- builds the yardstick for the own Intel driver: Mesa's Vulkan driver for Intel (anv) with its simulated
 #   GPU (drm-shim), batch decoder, EU assembler and disassembler, in a Debian root that stays in <dir>. Nothing of it is shipped.
 #   Debian and not Alpine like the shipped Mesa: the simulated GPU replaces functions of glibc.
-#   Run through heavy, about 15 minutes. Afterwards tools/gpuref/run.sh starts programs in that root.
+#   Run through heavy, about 15 minutes. Afterwards tools/gpuref/inside.sh starts programs in that root.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 DIR=${1:-${GPUREF:-/root/jarvis/data/gpuref}}

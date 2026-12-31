@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/indices.fi -- index lists of a draw: where they lie, which vertices they name, and the closed lines the renderer does not have.
+import std.rt
+import gles.buffer
+import gles.context
+import gles.gl
+import gles.object
+import gles.stream
+
+export { List, Range, bytes_of, place, range, close_list, close_run }
+
+const UINT16: u64 = 0 // VkIndexType
+const UINT32: u64 = 1
+const UINT8: u64 = 1000265000
+const END: u32 = 0xFFFFFFFF
+
+// at: for the CPU; buffer = 0: there is no memory, or the call has failed
+struct List { buffer: u64, offset: u64, kind: u64, first: u64, count: u64, at: u64 }
+
+fn nothing() -> List { return List { buffer: 0, offset: 0, kind: 0, first: 0, count: 0, at: 0 } }
+
+// bytes of an index, 0 = no such type
+fn bytes_of(kind: u32) -> u64 {
+    if kind == gl.UNSIGNED_BYTE { return 1 }
+    if kind == gl.UNSIGNED_SHORT { return 2 }
+    if kind == gl.UNSIGNED_INT { return 4 }
+    return 0
+}
+
+fn vulkan_kind(kind: u32) -> u64 {
+    if kind == gl.UNSIGNED_BYTE { return UINT8 }
+    if kind == gl.UNSIGNED_SHORT { return UINT16 }
+    return UINT32
+}
+
+fn streamed(c: *mut context.Context, count: u64, kind: u32, from: u64) -> List {
+    let each: u64 = bytes_of(kind)
+    let p: stream.Place = stream.take(&(*c).stream, count * each, 4)
+    if p.at == 0 { return nothing() }
+    rt.mem_copy(p.at, from, (count * each) as usize)
+    return List { buffer: p.buffer, offset: p.offset, kind: vulkan_kind(kind), first: 0, count: count, at: p.at }
+}
+
+// at: address, or offset in the bound buffer
+fn place(c: *mut context.Context, count: u64, kind: u32, at: u64) -> List {
+    let b: *mut object.Buffer = (*(*c).vertex_array).indices
+    if b as u64 == 0 { return streamed(c, count, kind, at) }
+    let each: u64 = bytes_of(kind)
+    if (*b).store.buffer == 0 || at >= (*b).bytes { return nothing() }
+    let there: u64 = ((*b).bytes - at) / each
+    if at % each != 0 {
+        buffer.ready_to_read(b)
+        if there < count { return nothing() }
+        return streamed(c, count, kind, (*b).store.at + at)
+    }
+    return List { buffer: (*b).store.buffer, offset: 0, kind: vulkan_kind(kind), first: at / each, count: count, at: (*b).store.at + at }
+}
+
+fn index(l: *mut List, i: u64) -> u32 {
+    if (*l).kind == UINT8 {
+        let x: u32 = rt.ld8((*l).at, i as usize) as u32
+        if x == 255 { return END }
+        return x
+    }
+    if (*l).kind == UINT16 {
+        let x: u32 = rt.ld8((*l).at, (i * 2) as usize) as u32 | ((rt.ld8((*l).at, (i * 2 + 1) as usize) as u32) << 8)
+        if x == 0xFFFF { return END }
+        return x
+    }
+    return rt.ld32((*l).at, i as usize)
+}
+
+// without the end marks the largest index of a type is an index
+fn plain(l: *mut List, x: u32) -> u32 {
+    if x != END { return x }
+    if (*l).kind == UINT8 { return 255 }
+    if (*l).kind == UINT16 { return 0xFFFF }
+    return x
+}
+
+struct Range { first: u64, last: u64 }
+
+// the CPU may read the list afterwards
+fn prepare(c: *mut context.Context) { if (*(*c).vertex_array).indices as u64 != 0 { buffer.ready_to_read((*(*c).vertex_array).indices) } }
+
+fn range(c: *mut context.Context, l: *mut List) -> Range {
+    prepare(c)
+    var low: u32 = END
+    var high: u32 = 0
+    var i: u64 = 0
+    while i < (*l).count {
+        var x: u32 = index(l, i)
+        i = i + 1
+        if x == END && (*c).raster.restarts { continue }
+        x = plain(l, x)
+        if x < low { low = x }
+        if x > high { high = x }
+    }
+    if low > high { low = high }
+    return Range { first: low as u64, last: high as u64 }
+}
+
+// ---- GL_LINE_LOOP as a strip that comes back to its first vertex
+
+fn close_run(c: *mut context.Context, first: u64, count: u64) -> List {
+    let p: stream.Place = stream.take(&(*c).stream, (count + 1) * 4, 4)
+    if p.at == 0 { return nothing() }
+    var i: u64 = 0
+    while i < count {
+        rt.st32(p.at, i as usize, (first + i) as u32)
+        i = i + 1
+    }
+    rt.st32(p.at, count as usize, first as u32)
+    return List { buffer: p.buffer, offset: p.offset, kind: UINT32, first: 0, count: count + 1, at: p.at }
+}
+
+fn close_list(c: *mut context.Context, l: *mut List) -> List {
+    prepare(c)
+    let p: stream.Place = stream.take(&(*c).stream, ((*l).count * 2 + 1) * 4, 4) // every second index may end a loop
+    if p.at == 0 { return nothing() }
+    var n: usize = 0
+    var start: usize = 0
+    var i: u64 = 0
+    while i <= (*l).count {
+        var ends: bool = i == (*l).count
+        var x: u32 = END
+        if !ends {
+            x = index(l, i)
+            if x == END && (*c).raster.restarts { ends = true } else { x = plain(l, x) }
+        }
+        if ends && n > start {
+            rt.st32(p.at, n, rt.ld32(p.at, start))
+            n = n + 1
+        }
+        if i != (*l).count {
+            rt.st32(p.at, n, x)
+            n = n + 1
+        }
+        if ends { start = n }
+        i = i + 1
+    }
+    return List { buffer: p.buffer, offset: p.offset, kind: UINT32, first: 0, count: n as u64, at: p.at }
+}

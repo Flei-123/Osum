@@ -26,9 +26,23 @@ def _entry(dest, package, path):
     return dest, package, _read(path)
 
 
+def _values(manifest, key):
+    return [line[len(key) + 1:] for line in manifest.decode("ascii").splitlines()
+            if line.startswith(key + "=")]
+
+
 def _firmware_names(manifest):
-    return [line[3:].split(":")[0] for line in manifest.decode("ascii").splitlines()
-            if line.startswith("fw=")]
+    return [value.split(":")[0] for value in _values(manifest, "fw")]
+
+
+def _members(manifest):
+    """The files the device installer takes over (kernel/user/drvinstall.fi)."""
+    return ["driver.inf", "driver.inf.sig"] + _values(manifest, "module") + _values(manifest, "requires")
+
+
+def line_kind(dest):
+    """A package member gets a trial start on the device (`driverpkg`); shared firmware is a plain file."""
+    return "driverpkg" if dest.startswith("/lib/drivers/") else "driver"
 
 
 def collect(root):
@@ -41,11 +55,12 @@ def collect(root):
             continue
         if not NAME_OK.fullmatch(name):
             raise SystemExit("driver package name not allowed: %r" % name)
-        members = sorted(os.listdir(package))
+        inf = _read(manifest)
+        members = sorted(set(_members(inf)))
         for member in members:
             entries.append(_entry("/lib/drivers/%s/%s" % (name, member), name,
                                   os.path.join(package, member)))
-        for fw in _firmware_names(_read(manifest)):
+        for fw in _firmware_names(inf):
             shared = os.path.join(root, "firmware", fw)
             if fw not in members and os.path.isfile(shared):
                 entries.append(_entry("/lib/firmware/%s" % fw, name, shared))

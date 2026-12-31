@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// An installed driver package is never overwritten by a new version: the new one waits in <root>/.next-<name> until
+// the kernel has tried it (kernel/bus/drvtrial.fi). The kernel files the verdict under /var/lib/drvguard; `settle`
+// turns it into files: kept -> it replaces the package (old one stays .prev-<name>), rejected -> set aside as
+// .bad-<name> so the update is not fetched again and `drvctl retry` can offer it once more.
+
+import ulib
+import libc.text
+import libc.io
+import libc.errno
+import drvpkg
+import drvdirs
+
+export { offer, settle, settle_all, any_waiting, withdraw, withdraw_untried, reoffer, tell, SETTLED_NONE, SETTLED_KEPT, SETTLED_REJECTED }
+
+const SETTLED_NONE: u64 = 0
+const SETTLED_KEPT: u64 = 1
+const SETTLED_REJECTED: u64 = 2
+
+// ".next-" plus name must fit the kernel's 24 byte directory record.
+const NAME_MAX: u64 = 17
+const MAX_PENDING: u64 = 16
+const NAME_BYTES: u64 = 24
+const PREFIX_LEN: u64 = 6
+
+static mut PENDING: [u8; 384] = [0 as u8; 384]
+static mut ENTRY: [u8; 1024] = [0 as u8; 1024]
+static mut D_TRIAL: [u8; 24] = "/var/lib/drvguard/trial\0"
+static mut D_KEPT: [u8; 23] = "/var/lib/drvguard/kept\0"
+static mut D_REJECTED: [u8; 27] = "/var/lib/drvguard/rejected\0"
+static mut PRE_NEXT: [u8; 7] = ".next-\0"
+static mut PRE_BAD: [u8; 6] = ".bad-\0"
+static mut V_ADOPTED: [u8; 9] = "adopted \0"
+
+fn marked(dir: u64, name: u64) -> bool {
+    var path: [u8; 64] = [0 as u8; 64]
+    drvpkg.join((&path[0 as usize]) as u64, dir, name)
+    return drvpkg.file_exists((&path[0 as usize]) as u64)
+}
+
+fn unmark(dir: u64, name: u64) {
+    var path: [u8; 64] = [0 as u8; 64]
+    drvpkg.join((&path[0 as usize]) as u64, dir, name)
+    ulib.sys(ulib.SYS_UNLINK, (&path[0 as usize]) as u64, 0, 0)
+}
+
+fn next_dir(out: u64, root: u64, name: u64) {
+    drvdirs.dot_dir(out, root, (&PRE_NEXT[0 as usize]) as u64, name)
+}
+
+fn bad_dir(out: u64, root: u64, name: u64) {
+    drvdirs.dot_dir(out, root, (&PRE_BAD[0 as usize]) as u64, name)
+}
+
+// Sends "<verb><name>" to the kernel's driver control; true when it answers ok.
+fn tell(verb: u64, name: u64) -> bool {
+    var node: [u8; 12] = "/dev/drvctl\0"
+    var w_ok: [u8; 5] = " ok\n\0"
+    var cmd: [u8; 40] = [0 as u8; 40]
+    var reply: [u8; 96] = [0 as u8; 96]
+    ulib.strcpy((&cmd[0 as usize]) as u64, verb)
+    ulib.strcat((&cmd[0 as usize]) as u64, name)
+    let len: u64 = text.length((&cmd[0 as usize]) as u64)
+    cmd[len as usize] = 10 as u8
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&node[0 as usize]) as u64, ulib.O_RDWR, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let sent: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&cmd[0 as usize]) as u64, len + 1)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    let rd: u64 = ulib.sys(ulib.SYS_OPEN, (&node[0 as usize]) as u64, ulib.O_RDWR, 0)
+    if ulib.bad(sent) || ulib.bad(rd) {
+        return false
+    }
+    let got: u64 = ulib.sys(ulib.SYS_READ, rd, (&reply[0 as usize]) as u64, 90)
+    ulib.sys(ulib.SYS_CLOSE, rd, 0, 0)
+    let tail: u64 = text.length((&w_ok[0 as usize]) as u64)
+    return !ulib.bad(got) && got >= tail
+        && ulib.strneq((&reply[0 as usize]) as u64 + got - tail, (&w_ok[0 as usize]) as u64, tail)
+}
+
+fn settle(root: u64, name: u64) -> u64 {
+    var next: [u8; 96] = [0 as u8; 96]
+    var bad: [u8; 96] = [0 as u8; 96]
+    next_dir((&next[0 as usize]) as u64, root, name)
+    if !ulib.is_dir((&next[0 as usize]) as u64) {
+        return SETTLED_NONE
+    }
+    if marked((&D_KEPT[0 as usize]) as u64, name) {
+        if !drvdirs.swap_in(root, name, (&next[0 as usize]) as u64) {
+            return SETTLED_NONE
+        }
+        let _moved: bool = tell((&V_ADOPTED[0 as usize]) as u64, name)
+        unmark((&D_KEPT[0 as usize]) as u64, name)
+        ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+        return SETTLED_KEPT
+    }
+    if marked((&D_REJECTED[0 as usize]) as u64, name) {
+        bad_dir((&bad[0 as usize]) as u64, root, name)
+        drvdirs.discard_dir((&bad[0 as usize]) as u64)
+        ulib.sys(ulib.SYS_RENAME, (&next[0 as usize]) as u64, (&bad[0 as usize]) as u64, 0)
+        ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+        return SETTLED_REJECTED
+    }
+    return SETTLED_NONE
+}
+
+// Takes over the complete, verified directory `incoming` as the next version of an installed package.
+fn offer(root: u64, name: u64, incoming: u64) -> bool {
+    var next: [u8; 96] = [0 as u8; 96]
+    // A candidate that is bound right now cannot be exchanged under the kernel's feet.
+    if text.length(name) > NAME_MAX || marked((&D_TRIAL[0 as usize]) as u64, name) {
+        return false
+    }
+    let _done: u64 = settle(root, name)
+    next_dir((&next[0 as usize]) as u64, root, name)
+    drvdirs.discard_dir((&next[0 as usize]) as u64)
+    unmark((&D_KEPT[0 as usize]) as u64, name)
+    unmark((&D_REJECTED[0 as usize]) as u64, name)
+    return !ulib.bad(ulib.sys(ulib.SYS_RENAME, incoming, (&next[0 as usize]) as u64, 0))
+}
+
+// Forgets a waiting or rejected version (package removed, or the update that brought it was undone).
+fn withdraw(root: u64, name: u64) {
+    var dir: [u8; 96] = [0 as u8; 96]
+    if marked((&D_TRIAL[0 as usize]) as u64, name) {
+        return
+    }
+    next_dir((&dir[0 as usize]) as u64, root, name)
+    drvdirs.discard_dir((&dir[0 as usize]) as u64)
+    bad_dir((&dir[0 as usize]) as u64, root, name)
+    drvdirs.discard_dir((&dir[0 as usize]) as u64)
+    unmark((&D_KEPT[0 as usize]) as u64, name)
+    unmark((&D_REJECTED[0 as usize]) as u64, name)
+}
+
+// A rejected version gets another trial on request.
+fn reoffer(root: u64, name: u64) -> bool {
+    var bad: [u8; 96] = [0 as u8; 96]
+    bad_dir((&bad[0 as usize]) as u64, root, name)
+    return ulib.is_dir((&bad[0 as usize]) as u64) && offer(root, name, (&bad[0 as usize]) as u64)
+}
+
+fn pending_name(i: u64) -> u64 {
+    return (&PENDING[0 as usize]) as u64 + i * NAME_BYTES
+}
+
+// Names with a .next- directory; collected first because settling renames entries of the directory being read.
+fn collect_pending(root: u64) -> u64 {
+    var count: u64 = 0
+    let fd: u64 = io.dir_open(root)
+    if errno.failed(fd) {
+        return 0
+    }
+    var going: bool = true
+    while going {
+        let n: u64 = io.dir_read(fd, (&ENTRY[0 as usize]) as u64, 1024)
+        going = n != 0 && !ulib.bad(n)
+        var at: u64 = 0
+        while going && at < n {
+            let rec: u64 = (&ENTRY[0 as usize]) as u64 + at
+            let entry: u64 = io.dir_name(rec)
+            if count < MAX_PENDING && text.length(entry) > PREFIX_LEN
+                && ulib.strneq(entry, (&PRE_NEXT[0 as usize]) as u64, PREFIX_LEN) {
+                ulib.strcpy(pending_name(count), entry + PREFIX_LEN)
+                count = count + 1
+            }
+            at = at + io.dir_reclen(rec)
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return count
+}
+
+// Settles every waiting version; `report` hears each verdict.
+fn settle_all(root: u64, report: fn(u64, u64)) {
+    let n: u64 = collect_pending(root)
+    var i: u64 = 0
+    while i < n {
+        let verdict: u64 = settle(root, pending_name(i))
+        if verdict != SETTLED_NONE {
+            report(pending_name(i), verdict)
+        }
+        i = i + 1
+    }
+}
+
+fn any_waiting(root: u64) -> bool {
+    return collect_pending(root) != 0
+}
+
+// A lost system update takes the driver versions it brought with it.
+fn withdraw_untried(root: u64) {
+    let n: u64 = collect_pending(root)
+    var i: u64 = 0
+    while i < n {
+        if !marked((&D_KEPT[0 as usize]) as u64, pending_name(i))
+            && !marked((&D_REJECTED[0 as usize]) as u64, pending_name(i)) {
+            withdraw(root, pending_name(i))
+        }
+        i = i + 1
+    }
+}
