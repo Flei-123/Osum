@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The frosted backdrop and the glass plate of compose.comp against the CPU path's own pixel maths
+// (kernel/user/wmd/wmd_blurmath.fi, fui.comp), pixel for pixel; desktop colour, frameless radius and software pointer.
+
+import std.rt
+import cursor
+import fui.comp
+import gpu.vk_mem
+import pipeline
+import frost
+import oracle_rig
+import pixmath
+import pointer
+import wmd.wmd_blurmath
+
+export { scenario }
+
+const R: u64 = 5
+const TINT: u64 = 30
+const GRAIN: u64 = 6
+const RIM: u64 = 20
+const TINT_COLOUR: u64 = 0x2040A0
+const KEY: u64 = 0x202020
+const ALPHA: u64 = 60
+const PIXELS: u64 = 12288 // W x H of the rig
+const VALID: u64 = 0x8000000000000000
+const BLUR_BIT: u64 = 0x400000000
+const PANEL_BIT: u64 = 0x800000000
+const PANEL_X: u64 = 8
+const PANEL_Y: u64 = 40
+const PANEL_W: u64 = 100
+const PANEL_H: u64 = 40
+
+fn pattern(i: u64) -> u64 {
+    return ((i *% 2654435761) >> 7) & 0xFFFFFF
+}
+
+// the panel picture: plate colour (the key), a few other colours, a few pixels with the plate mark
+fn panel_pixel(i: u64) -> u64 {
+    if i % 7 == 0 {
+        return 0x01C08040
+    }
+    if i % 3 == 0 {
+        return 0xFFE0E0E0
+    }
+    return 0xFF000000 | KEY
+}
+
+fn picture(x: *mut vk_mem.X, pixels: u64, plate: bool) -> vk_mem.Buf {
+    var b: vk_mem.Buf = oracle_rig.solid(x, pixels, 0)
+    var i: u64 = 0
+    while b.ok && i < pixels {
+        var colour: u64 = 0xFF000000 | pattern(i)
+        if plate {
+            colour = panel_pixel(i)
+        }
+        vk_mem.w32(b.ptr, (i * 4) as usize, colour)
+        i = i + 1
+    }
+    return b
+}
+
+fn clear_table() {
+    unsafe {
+        var i: usize = 0
+        while i < 432 {
+            oracle_rig.g_table[i] = 0
+            i = i + 1
+        }
+    }
+}
+
+fn theme() {
+    unsafe {
+        oracle_rig.g_table[12] = R | (TINT << 8) | (GRAIN << 16) | (RIM << 24) | VALID
+        oracle_rig.g_table[13] = TINT_COLOUR | (KEY << 24)
+    }
+}
+
+fn lines(src: u64, dst: u64, w: u64, h: u64, clamped: bool) {
+    var i: u64 = 0
+    while i < h {
+        if clamped {
+            comp.blur_line(src + i * w * 4, dst + i * w * 4, 4, w, R)
+        } else {
+            wmd_blurmath.kernel_line(src + i * w * 4, dst + i * w * 4, 4, w, R)
+        }
+        i = i + 1
+    }
+}
+
+fn columns(src: u64, dst: u64, w: u64, h: u64, clamped: bool) {
+    var i: u64 = 0
+    while i < w {
+        if clamped {
+            comp.blur_line(src + i * 4, dst + i * 4, w * 4, h, R)
+        } else {
+            wmd_blurmath.kernel_line(src + i * 4, dst + i * 4, w * 4, h, R)
+        }
+        i = i + 1
+    }
+}
+
+fn rd(a: u64, i: u64) -> u64 {
+    return __mmio_read32((a + i * 4) as *mut u32) as u64
+}
+
+fn wr(a: u64, i: u64, v: u64) {
+    __mmio_write32((a + i * 4) as *mut u32, v as u32)
+}
+
+// Tint, grain and rim of the CPU path for a rectangle of `w` x `h` at screen (x0, y0); the window starts at (wx, y0).
+fn finish(a: u64, b: u64, x0: u64, y0: u64, w: u64, h: u64, left_edge: bool) {
+    var i: u64 = 0
+    while i < w * h {
+        let rx: u64 = i % w
+        let ry: u64 = i / w
+        var v: u64 = wmd_blurmath.noise_mix(rd(a, i) & 0xFFFFFF, TINT_COLOUR, TINT, GRAIN, x0 + rx, y0 + ry)
+        let side: bool = ry > 0 && ((rx == 0 && left_edge) || rx == w - 1)
+        if ry == 0 || side {
+            v = pixmath.rim_mix(v, RIM)
+        }
+        wr(b, i, v)
+        i = i + 1
+    }
+}
+
+// The CPU path's picture of the frosted rectangle, into `b`.
+fn expect(behind: u64, a: u64, b: u64, x0: u64, w: u64, h: u64, left_edge: bool, plated: bool) {
+    var i: u64 = 0
+    while i < w * h {
+        wr(a, i, vk_mem.r32(behind, (((PANEL_Y + i / w) * oracle_rig.W + x0 + i % w) * 4) as usize))
+        i = i + 1
+    }
+    lines(a, b, w, h, false)
+    columns(b, a, w, h, false)
+    lines(a, b, w, h, false)
+    columns(b, a, w, h, false)
+    finish(a, b, x0, PANEL_Y, w, h, left_edge)
+    if plated {
+        lines(b, a, w, h, true)
+        columns(a, b, w, h, true)
+        lines(b, a, w, h, true)
+        i = 0
+        while i < w * h {
+            wr(b, i, wmd_blurmath.glass_tint(rd(a, i), pixmath.bright_of(KEY) < 128))
+            i = i + 1
+        }
+    }
+}
+
+// Differing pixels between the frame and glass_mix(expected backdrop, panel picture) over the panel.
+fn differences(frame: u64, want: u64, x0: u64, w: u64, offset: u64) -> u64 {
+    var wrong: u64 = 0
+    var i: u64 = 0
+    while i < w * PANEL_H {
+        let rx: u64 = i % w
+        let ry: u64 = i / w
+        let plate: u64 = panel_pixel(ry * PANEL_W + rx + offset)
+        let mixed: u64 = wmd_blurmath.glass_mix(rd(want, i), plate, KEY, ALPHA)
+        if (oracle_rig.pixel(frame, x0 + rx, PANEL_Y + ry) & 0xFFFFFF) != mixed {
+            wrong = wrong + 1
+        }
+        i = i + 1
+    }
+    return wrong
+}
+
+// One panel at `px` (negative = cut off at the left, then no plate) over the pattern window.
+fn panel_case(r: *mut oracle_rig.Rig, px: i64, name: str) {
+    clear_table()
+    theme()
+    unsafe {
+        oracle_rig.g_table[2] = 1
+    }
+    oracle_rig.put_row(0, 0, 0, 0, oracle_rig.W, oracle_rig.H, 1, 0)
+    let behind: u64 = rt.heap_alloc(PIXELS as usize * 4)
+    let a: u64 = rt.heap_alloc(PIXELS as usize * 4)
+    let b: u64 = rt.heap_alloc(PIXELS as usize * 4)
+    unsafe {
+        (*r).scene.started = false
+        oracle_rig.check(oracle_rig.take(r), "frame of the backdrop")
+        rt.mem_copy(behind, (*r).out, PIXELS as usize * 4)
+        oracle_rig.g_table[2] = 2
+    }
+    oracle_rig.put_row(1, 1, px as u64, PANEL_Y, PANEL_W, PANEL_H, 2,
+        BLUR_BIT | PANEL_BIT | (ALPHA << 40))
+    var x0: u64 = px as u64
+    var w: u64 = PANEL_W
+    var offset: u64 = 0
+    if px < 0 {
+        x0 = 0
+        offset = (0 - px) as u64
+        w = PANEL_W - offset
+    }
+    expect(behind, a, b, x0, w, PANEL_H, px >= 0, px >= 0)
+    unsafe {
+        oracle_rig.check(oracle_rig.take(r), "frame with a panel")
+        let wrong: u64 = differences((*r).out, b, x0, w, offset)
+        oracle_rig.check(wrong == 0, name)
+    }
+    rt.heap_free(behind, PIXELS as usize * 4)
+    rt.heap_free(a, PIXELS as usize * 4)
+    rt.heap_free(b, PIXELS as usize * 4)
+}
+
+// A change under a glass window repaints all of the window, not only the changed box.
+fn damage_case(r: *mut oracle_rig.Rig) {
+    unsafe {
+        oracle_rig.check(oracle_rig.take(r), "unchanged glass scene")
+        oracle_rig.g_table[400] = 20 | (50 << 16) | (21 << 32) | (51 << 48)
+        oracle_rig.check(oracle_rig.take(r), "one changed pixel under the panel")
+        let d: bool = (*r).scene.damage.x0 == PANEL_X as i64 && (*r).scene.damage.x1 == (PANEL_X + PANEL_W) as i64
+            && (*r).scene.damage.y1 == (PANEL_Y + PANEL_H) as i64
+        oracle_rig.check(d, "a change under glass repaints the whole glass window")
+        oracle_rig.g_table[400] = 0
+    }
+}
+
+// Desktop colour under everything and the radius of a window without frame, both from the table.
+fn desk_case(r: *mut oracle_rig.Rig) {
+    clear_table()
+    unsafe {
+        oracle_rig.g_table[5] = VALID | 0x123456
+        oracle_rig.g_table[2] = 1
+    }
+    oracle_rig.put_row(0, 1, 20, 20, 40, 30, 1, 8 << 52)
+    unsafe {
+        (*r).scene.started = false
+        oracle_rig.check(oracle_rig.take(r), "frame of a frameless window")
+        let out: u64 = (*r).out
+        oracle_rig.check(oracle_rig.pixel(out, 2, 2) == 0xFF123456, "desktop colour of the table")
+        oracle_rig.check(oracle_rig.pixel(out, 20, 20) == 0xFF123456, "frameless window: corner is round")
+        oracle_rig.check(oracle_rig.pixel(out, 40, 35) != 0xFF123456, "frameless window: inside is the picture")
+    }
+}
+
+// The software pointer against the shape and blend order of the kernel.
+fn pointer_case(r: *mut oracle_rig.Rig) {
+    let size: u64 = 24
+    let left: u64 = 70
+    let top: u64 = 10
+    unsafe {
+        oracle_rig.g_table[10] = 1 | (size << 16)
+        oracle_rig.g_table[11] = left | (top << 32)
+        var cells: vk_mem.Buf = vk_mem.buf_make((*r).x, pointer.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+        pipeline.bind_buffers((*r).x, (*r).p, pipeline.POINTER_SET, cells.buf, (*r).target.frame)
+        var shape: pointer.Shape = pointer.blank()
+        shape.cells = cells.ptr
+        pointer.update(&shape, oracle_rig.g_table[10])
+        oracle_rig.check(oracle_rig.take(r), "frame with a software pointer")
+        cursor.build_map(0, size)
+        var wrong: u64 = 0
+        var drawn: u64 = 0
+        var i: u64 = 0
+        while i < size * size {
+            let cover: u64 = cursor.cover(size, i % size, i / size)
+            let edge: u64 = (cover >> 16) & 255
+            let body: u64 = (cover >> 8) & 255
+            var want: u64 = 0x123456
+            if edge == 0 && body == 0 {
+                want = comp.blend(want, 0, (cover & 255) * 90 / 255)
+            }
+            want = comp.blend(comp.blend(want, 0xFFFFFF, body), 0, edge)
+            if (oracle_rig.pixel((*r).out, left + i % size, top + i / size) & 0xFFFFFF) != want {
+                wrong = wrong + 1
+            }
+            if cover != 0 {
+                drawn = drawn + 1
+            }
+            i = i + 1
+        }
+        oracle_rig.check(drawn > 20 && wrong == 0, "software pointer matches the kernel arrow")
+        oracle_rig.g_table[11] = 100 | (top << 32)
+        oracle_rig.check(oracle_rig.take(r), "frame after the pointer moved")
+        oracle_rig.check(oracle_rig.pixel((*r).out, left + 1, top + 2) == 0xFF123456, "the old pointer is gone")
+    }
+}
+
+// `r.scene` must have the frame of the rig as its target.
+fn scenario(r: *mut oracle_rig.Rig) {
+    let _t: u64 = wmd_blurmath.recip_table()
+    unsafe {
+        var back: vk_mem.Buf = picture((*r).x, PIXELS, false)
+        var bar: vk_mem.Buf = picture((*r).x, PANEL_W * PANEL_H, true)
+        var a: vk_mem.Buf = vk_mem.buf_make((*r).x, oracle_rig.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        var b: vk_mem.Buf = vk_mem.buf_make((*r).x, oracle_rig.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        if !back.ok || !bar.ok || !a.ok || !b.ok {
+            oracle_rig.check(false, "glass buffers")
+            return
+        }
+        pipeline.bind_buffers((*r).x, (*r).p, 0, back.buf, (*r).target.frame)
+        pipeline.bind_buffers((*r).x, (*r).p, 1, bar.buf, (*r).target.frame)
+        frost.bind((*r).x, (*r).p, (*r).target.frame, a.buf, b.buf)
+    }
+    panel_case(r, PANEL_X as i64, "glass panel equals the CPU path")
+    damage_case(r)
+    panel_case(r, -12, "a blurred window cut off at the screen edge equals the CPU path")
+    desk_case(r)
+    pointer_case(r)
+}

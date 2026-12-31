@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The blur and glass parameters of the window table (ui/wm/wmblurpub.fi) and which rectangle gets which of the two.
+// The limits are those of the CPU path (kernel/user/wmd/wmd_blurmath.fi). No GPU and no system call here.
+
+import pixmath
+import rect
+import wmd.wmd_blurmath
+
+export { Glass, none, of, same, frosts, plated, dark, corner }
+
+const BLUR_WORD: usize = 12
+const COLOUR_WORD: usize = 13
+const SHADOW_WORD: usize = 8
+const VALID_BIT: u64 = 0x8000000000000000
+const BYTE: u64 = 255
+const RGB: u64 = 0xFFFFFF
+const DARK_BELOW: u64 = 128
+
+struct Glass {
+    valid: bool,
+    radius: u64, // of the box blur
+    tint: u64, // percent
+    grain: u64,
+    rim: u64, // percent
+    tint_colour: u64,
+    key: u64, // the plate colour that shows the backdrop
+    corner: u64,
+}
+
+fn none() -> Glass {
+    return Glass { valid: false, radius: 0, tint: 0, grain: 0, rim: 0, tint_colour: 0, key: 0, corner: 0 }
+}
+
+fn of(table: &[u64; 432]) -> Glass {
+    let w12: u64 = (*table)[BLUR_WORD]
+    let w13: u64 = (*table)[COLOUR_WORD]
+    var round: u64 = ((*table)[SHADOW_WORD] >> 32) & BYTE
+    if round > wmd_blurmath.CORNER_MAX {
+        round = wmd_blurmath.CORNER_MAX
+    }
+    return Glass { valid: (w12 & VALID_BIT) != 0 && (w12 & BYTE) != 0, radius: w12 & BYTE, tint: (w12 >> 8) & BYTE,
+        grain: (w12 >> 16) & BYTE, rim: (w12 >> 24) & BYTE, tint_colour: w13 & RGB, key: (w13 >> 24) & RGB,
+        corner: round }
+}
+
+fn same(a: Glass, b: Glass) -> bool {
+    return a.valid == b.valid && a.radius == b.radius && a.tint == b.tint && a.grain == b.grain && a.rim == b.rim
+        && a.tint_colour == b.tint_colour && a.key == b.key && a.corner == b.corner
+}
+
+// The kernel blurs only rectangles up to its scratch width; `area` is the window on the screen.
+fn frosts(g: Glass, area: rect.Rect) -> bool {
+    return g.valid && !rect.empty(area) && ((area.x1 - area.x0) as u64) <= wmd_blurmath.BLUR_W_MAX
+}
+
+// The panel gets the extra glass passes, but only unclipped and up to the plate the kernel can hold.
+fn plated(window: rect.Rect, area: rect.Rect) -> bool {
+    let w: u64 = (window.x1 - window.x0) as u64
+    let h: u64 = (window.y1 - window.y0) as u64
+    return window.x0 >= 0 && window.y0 >= 0 && rect.same(window, area) && w <= wmd_blurmath.GLASS_W_MAX
+        && w * h <= wmd_blurmath.GLASS_PX_MAX
+}
+
+fn dark(g: Glass) -> bool {
+    return pixmath.bright_of(g.key) < DARK_BELOW
+}
+
+fn corner(g: Glass) -> u64 {
+    return g.corner
+}

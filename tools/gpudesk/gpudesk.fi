@@ -13,7 +13,9 @@ import gpu.vk_mem
 import gpu.vk_dmabuf
 import decor
 import drm_scanout
+import frost
 import pictures
+import pointer
 import pipeline
 import rect
 import render
@@ -36,6 +38,7 @@ struct Desk {
     card: i64,
     pipe: pipeline.Pipeline,
     target: render.Target,
+    pointer: pointer.Shape,
     screen: rect.Rect,
     scene: scene.Scene,
     cache: pictures.Cache,
@@ -72,10 +75,27 @@ fn blank_desk() -> *mut Desk {
         (*d).scene = scene.blank()
         (*d).cache = pictures.blank()
         (*d).decor = decor.blank()
+        (*d).pointer = pointer.blank()
         (*d).frames = 0
         (*d).busy_us = 0
     }
     return d
+}
+
+// The two blur rectangles of frost.fi and the cells of the software pointer.
+fn open_scratch(d: *mut Desk, bytes: u64, frame: u64) -> bool {
+    unsafe {
+        let a: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        let b: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        let cells: vk_mem.Buf = vk_mem.buf_make(&(*d).x, pointer.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+        if !a.ok || !b.ok || !cells.ok {
+            return false
+        }
+        frost.bind(&(*d).x, &(*d).pipe, frame, a.buf, b.buf)
+        pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.POINTER_SET, cells.buf, frame)
+        (*d).pointer.cells = cells.ptr
+    }
+    return true
 }
 
 fn open_screen(d: *mut Desk) -> bool {
@@ -94,8 +114,11 @@ fn open_screen(d: *mut Desk) -> bool {
         if !lit.ok || !frame.ok {
             return fail("cannot import the scan-out or allocate the frame")
         }
-        (*d).target = render.Target { frame: frame.buf, scanout: lit.buf, pitch: sc.pitch }
         (*d).screen = rect.make(0, 0, sc.width as i64, sc.height as i64)
+        (*d).target = render.Target { frame: frame.buf, scanout: lit.buf, pitch: sc.pitch, screen: (*d).screen }
+        if !open_scratch(d, sc.pitch * sc.height, frame.buf) {
+            return fail("no memory for the blur and the pointer")
+        }
         pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.BACKDROP_SET, frame.buf, frame.buf)
     }
     return true
@@ -148,6 +171,7 @@ fn compose(d: *mut Desk) -> bool {
         if !decor.snapshot((*d).page) {
             return fail("cannot read the chrome page")
         }
+        pointer.update(&(*d).pointer, (*d).scene.pointer)
         if !pictures.update(&(*d).x, &(*d).v, (*d).card, &(*d).cache, &(*d).pipe, (*d).target.frame, &(*d).scene) {
             return fail("a window picture cannot be imported")
         }

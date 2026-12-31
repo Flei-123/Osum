@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One dispatch of compose.comp: the push constants, the descriptor set and the barrier after it.
+
+import gpu.vk_mem
+import pipeline
+import rect
+
+export { Pass, over, dispatch, barrier }
+export { MODE_FILL, MODE_OPAQUE, MODE_ALPHA, MODE_SHADOW, MODE_SOLID, MODE_GRAB, MODE_BOX, MODE_CLAMPED, MODE_FROST }
+export { MODE_PLATE, MODE_LAY, MODE_GLASS, MODE_POINTER, COMPUTE_STAGE, SHADER_ACCESS }
+
+// the values of compose.comp
+const MODE_FILL: u64 = 0
+const MODE_OPAQUE: u64 = 1
+const MODE_ALPHA: u64 = 2
+const MODE_SHADOW: u64 = 3
+const MODE_SOLID: u64 = 4
+const MODE_GRAB: u64 = 5
+const MODE_BOX: u64 = 6
+const MODE_CLAMPED: u64 = 7
+const MODE_FROST: u64 = 8
+const MODE_PLATE: u64 = 9
+const MODE_LAY: u64 = 10
+const MODE_GLASS: u64 = 11
+const MODE_POINTER: u64 = 12
+const COMPUTE_STAGE: u64 = 0x800
+const SHADER_ACCESS: u64 = 0x60 // read | write
+const GROUP: i64 = 8
+
+struct Pass {
+    set: usize,
+    area: rect.Rect, // what is run, on the screen
+    body: rect.Rect,
+    shape: rect.Rect,
+    source_pitch: u64,
+    radius: u64,
+    opacity: u64,
+    mode: u64,
+    tint: u64,
+    extra0: u64,
+    extra1: u64,
+    extra2: u64,
+}
+
+fn over(set: usize, area: rect.Rect, shape: rect.Rect, mode: u64) -> Pass {
+    return Pass { set: set, area: area, body: shape, shape: shape, source_pitch: 0, radius: 0, opacity: 255,
+        mode: mode, tint: 0, extra0: 0, extra1: 0, extra2: 0 }
+}
+
+fn barrier(x: *mut vk_mem.X, cmd: u64, from_access: u64, to_stage: u64, to_access: u64) {
+    unsafe {
+        (*x).top = 0
+        let b: u64 = vk_mem.xsa(x, 24)
+        vk_mem.w32(b, 0, 46) // MEMORY_BARRIER
+        vk_mem.w32(b, 16, from_access)
+        vk_mem.w32(b, 20, to_access)
+        vk_mem.cx(x, vk_mem.X_CMD_BARRIER, cmd, COMPUTE_STAGE, to_stage, 0, 1, b, 0, 0, 0, 0)
+    }
+}
+
+fn put_rect(at: u64, off: usize, r: rect.Rect) {
+    unsafe {
+        vk_mem.w32(at, off, (r.x0 as u64) & 0xFFFFFFFF) // negative positions travel as two's complement
+        vk_mem.w32(at, off + 4, (r.y0 as u64) & 0xFFFFFFFF)
+        vk_mem.w32(at, off + 8, (r.x1 as u64) & 0xFFFFFFFF)
+        vk_mem.w32(at, off + 12, (r.y1 as u64) & 0xFFFFFFFF)
+    }
+}
+
+// std430: the uvec4 `extra` starts on a 16 byte boundary.
+fn push(x: *mut vk_mem.X, cmd: u64, layout: u64, q: &Pass, target_pixels: u64) {
+    unsafe {
+        (*x).top = 0
+        let at: u64 = vk_mem.xsa(x, 96)
+        put_rect(at, 0, q.area)
+        put_rect(at, 16, q.body)
+        put_rect(at, 32, q.shape)
+        vk_mem.w32(at, 48, target_pixels)
+        vk_mem.w32(at, 52, q.source_pitch)
+        vk_mem.w32(at, 56, q.radius)
+        vk_mem.w32(at, 60, q.opacity)
+        vk_mem.w32(at, 64, q.mode)
+        vk_mem.w32(at, 68, q.tint)
+        vk_mem.w32(at, 72, 0)
+        vk_mem.w32(at, 76, 0)
+        vk_mem.w32(at, 80, q.extra0)
+        vk_mem.w32(at, 84, q.extra1)
+        vk_mem.w32(at, 88, q.extra2)
+        vk_mem.w32(at, 92, 0)
+        vk_mem.cx(x, vk_mem.X_CMD_PUSH, cmd, layout, 0x20, 0, pipeline.PUSH_BYTES, at, 0, 0, 0, 0)
+    }
+}
+
+// `pitch`: bytes per row of the target of the set.
+fn dispatch(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, q: Pass, pitch: u64) {
+    if rect.empty(q.area) {
+        return
+    }
+    unsafe {
+        (*x).top = 0
+        let sets: u64 = vk_mem.xsa(x, 8)
+        vk_mem.w64(sets, 0, (*p).sets[q.set])
+        vk_mem.cx(x, vk_mem.X_CMD_BIND_DS, cmd, 1, (*p).layout, 0, 1, sets, 0, 0, 0, 0)
+    }
+    unsafe {
+        push(x, cmd, (*p).layout, &q, pitch / 4)
+    }
+    let across: u64 = ((q.area.x1 - q.area.x0 + GROUP - 1) / GROUP) as u64
+    let down: u64 = ((q.area.y1 - q.area.y0 + GROUP - 1) / GROUP) as u64
+    vk_mem.cx(x, vk_mem.X_CMD_DISPATCH, cmd, across, down, 1, 0, 0, 0, 0, 0, 0)
+    barrier(x, cmd, SHADER_ACCESS, COMPUTE_STAGE, SHADER_ACCESS)
+}
