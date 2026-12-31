@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile app
 
+import uikit.uisys
+import fuiapp.host.hbase
 import uikit.uiscale
 import fuiapp.hosthead
 import fuiapp.hostwin
@@ -81,6 +83,13 @@ static mut ev: [u8; 16] = [0 as u8; 16]
 const QUIET_ROUNDS: u64 = 80
 
 const MOTION_SLEEP_MS: u64 = 8
+const BUSY_WAIT_MS: u64 = 25
+// A window event ends the wait; this bounds how late the polled things (keys, edge reveal) react.
+const QUIET_WAIT_MS: u64 = 100
+// Periods of the slower pollers, in 10 ms ticks: by time, because a round has no fixed length.
+const HEADS_TICKS: u64 = 20
+const LIST_TICKS: u64 = 12
+const STATUS_TICKS: u64 = 25
 
 static mut ub_qwhy: u64 = 0
 
@@ -374,15 +383,15 @@ fn u_start(args: u64) -> u64 {
     if once {
         return 0
     }
-    var round: u64 = 0
     var tsum: u64 = thapply.theme_sum()
     var alive: bool = true
 
     var quiet: u64 = 0
 
-    var due8: u64 = 8
-    var due5: u64 = 5
-    var due10: u64 = 10
+    hbase.s_caller_paces = 1
+    var due_heads: u64 = 0
+    var due_list: u64 = 0
+    var due_status: u64 = 0
     var q_mx: u64 = 0
     var q_my: u64 = 0
     while alive {
@@ -423,9 +432,9 @@ fn u_start(args: u64) -> u64 {
             tblayout.layout()
             tbbandpaint.paint(true)
         }
-        round = round + 1
-        if round >= due8 {
-            due8 = round + 8
+        let now: u64 = clockapi.ticks()
+        if now >= due_heads {
+            due_heads = now + HEADS_TICKS
             tbinput.heads_step()
             if tbbase.quit_req != 0 {
                 alive = false
@@ -439,8 +448,8 @@ fn u_start(args: u64) -> u64 {
         if tbinput.dnd_bar_step() {
             fresh = true
         }
-        if round >= due5 {
-            due5 = round + 5
+        if now >= due_list {
+            due_list = now + LIST_TICKS
             if tblayout.list_read() {
                 fresh = true
             }
@@ -455,8 +464,8 @@ fn u_start(args: u64) -> u64 {
                 }
             }
         }
-        if round >= due10 {
-            due10 = round + 10
+        if now >= due_status {
+            due_status = now + STATUS_TICKS
             ub_sb = ub_sb + 1
             if tbsplug.status_build() {
                 ub_sbt = ub_sbt + 1
@@ -584,10 +593,9 @@ fn u_start(args: u64) -> u64 {
         if moving || tbshape.morphing() || tbosd.visible() {
             clockapi.sleep_ms(MOTION_SLEEP_MS)
         } else if quiet > QUIET_ROUNDS {
-            round = round + 1
-            clockapi.sleep_ms(50)
+            uisys.wait_events(QUIET_WAIT_MS)
         } else {
-            clockapi.sleep_ms(25)
+            uisys.wait_events(BUSY_WAIT_MS)
         }
     }
     return 0

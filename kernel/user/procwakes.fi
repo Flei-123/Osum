@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/procwakes.fi -- wakeups per second of the desktop programs: found by their task name as in ps, counted
+// by how often the scheduler put them on a processor (ulib.P_RUNS). Used by kernel/user/animwin.fi (gate tools/idleapps).
+profile app
+
+import ulib
+import lineout
+
+export { start, report }
+
+const PROGRAMS: u64 = 4
+const TASK_SLOTS: u64 = 256
+const NAME_BYTES: u64 = 16
+const NONE: u64 = 0xFFFF
+
+static mut n_taskbar: [u8; 8] = "taskbar\0"
+static mut n_desktop: [u8; 8] = "desktop\0"
+static mut n_starter: [u8; 8] = "starter\0"
+static mut n_icons: [u8; 10] = "deskicons\0"
+static mut s_head: [u8; 16] = "animwin: wakes \0"
+static mut s_rate: [u8; 4] = " s=\0"
+static mut s_missing: [u8; 9] = " missing\0"
+
+static mut slot_of: [u64; 4] = [0xFFFF as u64; 4]
+static mut at_start: [u64; 4] = [0 as u64; 4]
+
+fn name_of(k: u64) -> u64 {
+    if k == 0 {
+        return (&n_taskbar[0 as usize]) as u64
+    }
+    if k == 1 {
+        return (&n_desktop[0 as usize]) as u64
+    }
+    if k == 2 {
+        return (&n_starter[0 as usize]) as u64
+    }
+    return (&n_icons[0 as usize]) as u64
+}
+
+fn byte_at(p: u64) -> u64 {
+    return __mmio_read8(p as *mut u8) as u64
+}
+
+// the 16 name bytes of task slot `i` equal `name`
+fn named(i: u64, name: u64) -> bool {
+    let n0: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_NAME0, 0)
+    let n1: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_NAME1, 0)
+    if ulib.bad(n0) || ulib.bad(n1) {
+        return false
+    }
+    var k: u64 = 0
+    while k < NAME_BYTES {
+        var c: u64 = 0
+        if k < 8 {
+            c = (n0 >> (k * 8)) & 255
+        } else {
+            c = (n1 >> ((k - 8) * 8)) & 255
+        }
+        if c != byte_at(name + k) {
+            return false
+        }
+        if c == 0 {
+            return true
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn slot_named(name: u64) -> u64 {
+    var i: u64 = 0
+    while i < TASK_SLOTS {
+        let st: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_STATE, 0)
+        if !ulib.bad(st) && st != 0 && named(i, name) {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn start() {
+    var k: u64 = 0
+    while k < PROGRAMS {
+        slot_of[k as usize] = slot_named(name_of(k))
+        if slot_of[k as usize] != NONE {
+            at_start[k as usize] = ulib.sys(ulib.SYS_PSTAT, slot_of[k as usize], ulib.P_RUNS, 0)
+        }
+        k = k + 1
+    }
+}
+
+// one line per program: `animwin: wakes <name> s=<wakeups per second>`
+fn report(ms: u64) {
+    var k: u64 = 0
+    while k < PROGRAMS {
+        let _a: u64 = lineout.add_text((&s_head[0 as usize]) as u64)
+        let _b: u64 = lineout.add_text(name_of(k))
+        if slot_of[k as usize] == NONE {
+            let _m: u64 = lineout.add_text((&s_missing[0 as usize]) as u64)
+        } else {
+            let now: u64 = ulib.sys(ulib.SYS_PSTAT, slot_of[k as usize], ulib.P_RUNS, 0)
+            let _r: u64 = lineout.add_text((&s_rate[0 as usize]) as u64)
+            lineout.add_num((now - at_start[k as usize]) * 1000 / ms)
+        }
+        lineout.end_line()
+        k = k + 1
+    }
+}
