@@ -59,6 +59,7 @@ def judge_sample(path, min_checks, frame_us):
         return
     print("  INFO  %s" % st)
     check(st["checks"] >= min_checks, "checks %d >= %d (every row of the screen came round)" % (st["checks"], min_checks))
+    check(st["skipped"] <= st["checks"], "at most half of the slices skipped (%d skipped, %d checked)" % (st["skipped"], st["checks"]))
     check(st["max_us"] <= frame_us, "longest check %d us <= one frame (%d us)" % (st["max_us"], frame_us))
     check(st["bad"] == 0 and st["card_bad"] == 0, "no BAD (bad=%d card_bad=%d)" % (st["bad"], st["card_bad"]))
     check(not PANIC_RE.search(text), "no crash lines")
