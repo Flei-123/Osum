@@ -197,7 +197,7 @@ mutate_draw "sample mask of a pipeline ignored" vulkan/vkpipe.fi 's/if rt.ld64(m
 mutate_draw "samples a shader chose are ignored" gpu/cpu/setup.fi 's/(1 as u32) << (\*v).spots.only/1/'
 mutate_draw "depth of a sample rounded in another way" gpu/cpu/link.fi 's/return plane_from(k, words.T_DEPTH + (\*k).sample, words.T_Z)/return prog.bin((*k).p, op.OP_FMUL, plane_from(k, words.T_DEPTH + (*k).sample, words.T_Z), prog.fconst((*k).p, 1.0000001f))/'
 mutate_draw "alpha covers everything" vulkan/vkpipe.fi 's/alpha_covers = rt.ld32(ms, 10) != 0/alpha_covers = false/'
-mutate_draw "number of a sample ignored" spirv/ir/image.fi 's/prog.fconst(p, images.SAMPLES as f32), sample)/&/;s/let sample: u32 = component.*/let sample: u32 = prog.fconst(p, 0.0f)/'
+mutate_draw "number of a sample ignored" gpu/cpu/texture/lower.fi 's/var layer: u32 = (\*c).lod/var layer: u32 = prog.fconst(p, 0.0f)/'
 mutate_draw "clears are lost" gpu/cpu/scene.fi 's/^        fill.paint(.*$//'
 mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, running) }//'
 wait
