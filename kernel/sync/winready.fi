@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/sync/winready.fi -- "one of your windows has an event", per task slot. The window server posts, WM_WAIT and
+// poll() on a WM_EVENTFD descriptor read. It lives here so that the poll code needs nothing of the window server.
+profile kernel
+
+import lib.kstate.ksproc
+
+export { SLOTS, post, pending, take, watch, watched }
+
+const SLOTS: u64 = ksproc.MAX_TASKS
+
+static mut arrived: [u64; 4096] = [0 as u64; 4096]
+static mut taken: [u64; 4096] = [0 as u64; 4096]
+static mut polled: [u8; 4096] = [0 as u8; 4096]
+
+fn post(owner: u64) {
+    arrived[owner as usize] = arrived[owner as usize] +% 1
+}
+
+// Edge triggered on purpose: true for events that ARRIVED since the last take, not for events still queued. A window
+// whose queue its program never drains would otherwise turn every wait into a busy loop.
+fn pending(owner: u64) -> bool {
+    return owner < SLOTS && arrived[owner as usize] != taken[owner as usize]
+}
+
+fn take(me: u64) -> u64 {
+    if !pending(me) {
+        return 0
+    }
+    taken[me as usize] = arrived[me as usize]
+    return 1
+}
+
+// Set once per slot and never cleared: a later task in the slot costs one needless poll wake, nothing else.
+fn watch(me: u64) {
+    if me < SLOTS {
+        polled[me as usize] = 1 as u8
+    }
+}
+
+fn watched(owner: u64) -> bool {
+    return polled[owner as usize] != 0 as u8
+}
