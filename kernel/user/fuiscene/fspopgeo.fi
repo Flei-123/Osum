@@ -9,7 +9,7 @@ import fuiscene.fsbase
 import fuiscene.fscore
 import fuiscene.fspoprow
 
-export { set_row_image, row_image, PAD_PT, SEPARATOR_PT, HEAD_ICON_PT, TEXT_X_ICON_PT, TEXT_X_BARE_PT, ARROW_PT, set_head, clear_head, head_label, head_word_of, set_compact, row_h, head_h, parse, height_now, has_icons, text_x, card_h, row_top, row_at, fit_w }
+export { content_h, rewind, visible, reveal, scroll_by, first_row, last_row_hidden, set_row_image, row_image, PAD_PT, SEPARATOR_PT, HEAD_ICON_PT, TEXT_X_ICON_PT, TEXT_X_BARE_PT, ARROW_PT, set_head, clear_head, head_label, head_word_of, set_compact, row_h, head_h, parse, height_now, has_icons, text_x, card_h, row_top, row_at, fit_w }
 
 const HEAD_PT: u64 = 48
 const ROW_PT: u64 = 36
@@ -28,6 +28,8 @@ static mut head_text: u64 = 0
 static mut head_word: u64 = 0
 static mut row_compact: u64 = 0
 static mut row_pic: u64 = 0
+// First row shown: a list taller than the window scrolls by whole rows, so no row is ever painted half.
+static mut row_first: u64 = 0
 
 fn set_row_image(word: u64) {
     row_pic = word
@@ -108,10 +110,16 @@ fn text_x() -> u64 {
     return fscore.sp(TEXT_X_BARE_PT)
 }
 
-fn card_h() -> u64 {
-    var total: u64 = fscore.sp(PAD_PT) * 2 + head_h()
-    var k: u64 = 0
-    while k < fsbase.S.s_pop_n {
+// Height of the whole list, scrolled or not.
+fn content_h() -> u64 {
+    return fscore.sp(PAD_PT) * 2 + head_h() + rows_h(0, fsbase.S.s_pop_n)
+}
+
+// Height of rows [from, to) with the separator lines between them.
+fn rows_h(from: u64, to: u64) -> u64 {
+    var total: u64 = 0
+    var k: u64 = from
+    while k < to {
         let _p: u64 = parse(k)
         if fspoprow.is_separator() && k > 0 {
             total = total + fscore.sp(SEPARATOR_PT)
@@ -122,20 +130,65 @@ fn card_h() -> u64 {
     return total
 }
 
+fn card_h() -> u64 {
+    let full: u64 = content_h()
+    if full > fuiapp.height() {
+        return fuiapp.height()
+    }
+    return full
+}
+
 fn row_top(i: u64) -> u64 {
-    var top: u64 = fscore.sp(PAD_PT) + head_h()
-    var k: u64 = 0
-    while k <= i {
-        let _p: u64 = parse(k)
-        if fspoprow.is_separator() && k > 0 {
-            top = top + fscore.sp(SEPARATOR_PT)
-        }
-        if k < i {
-            top = top + height_now()
-        }
-        k = k + 1
+    var top: u64 = fscore.sp(PAD_PT) + head_h() + rows_h(row_first, i)
+    let _p: u64 = parse(i)
+    if fspoprow.is_separator() && i > 0 {
+        top = top + fscore.sp(SEPARATOR_PT)
     }
     return top
+}
+
+fn visible(i: u64) -> bool {
+    if i < row_first {
+        return false
+    }
+    let top: u64 = row_top(i)
+    let _p: u64 = parse(i)
+    return top + height_now() + fscore.sp(PAD_PT) <= card_h()
+}
+
+fn rewind() {
+    row_first = 0
+}
+
+fn first_row() -> u64 {
+    return row_first
+}
+
+fn last_row_hidden() -> bool {
+    return fsbase.S.s_pop_n > 0 && !visible(fsbase.S.s_pop_n - 1)
+}
+
+// Moves the view by `rows` (negative = up), never past either end of the list.
+fn scroll_by(rows: i64) {
+    var left: i64 = rows
+    while left < 0 && row_first > 0 {
+        row_first = row_first - 1
+        left = left + 1
+    }
+    while left > 0 && last_row_hidden() {
+        row_first = row_first + 1
+        left = left - 1
+    }
+}
+
+// Scrolls just far enough that row `i` is shown.
+fn reveal(i: u64) {
+    if i < row_first {
+        row_first = i
+    }
+    while !visible(i) && row_first < i {
+        row_first = row_first + 1
+    }
 }
 
 fn row_at(x: u64, y: u64) -> u64 {
@@ -143,8 +196,8 @@ fn row_at(x: u64, y: u64) -> u64 {
     if x < fsbase.S.s_pop_x + side || x >= fsbase.S.s_pop_x + fsbase.S.s_pop_w - side {
         return fsbase.NO_SLOT
     }
-    var k: u64 = 0
-    while k < fsbase.S.s_pop_n {
+    var k: u64 = row_first
+    while k < fsbase.S.s_pop_n && visible(k) {
         let top: u64 = fsbase.S.s_pop_y + row_top(k)
         let _l: u64 = parse(k)
         if y >= top && y < top + height_now() && !fspoprow.is_heading() {

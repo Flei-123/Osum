@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// A tooltip that does not fit into its program window is shown in its own window: no focus, the pointer passes
+// through it (hostwinp.TRANSIENT_TIP). Tooltips that fit stay in the window (`fsrun.tip_paint`).
+import fuiapp
+import fuiapp.hosthead
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiscene
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fspopout
+import fuiscene.fsrun
+import fuiscene.page.pageshell
+import fuiscene.page.paneink
+import uikit.uiflyout
+import uikit.uiscale
+import uikit.uisys
+import uikit.uitext
+
+export { step }
+
+const NOBODY: u64 = 0xFFFFFFFFFFFFFFFF
+const MAX_W_PT: u64 = 420
+const HEIGHT_PT: u64 = 28
+const PAD_PT: u64 = 10
+
+static mut to_win: u64 = 0xFFFFFFFFFFFFFFFF
+static mut to_handle: u64 = 0
+// The program window whose tooltip is out right now.
+static mut to_owner: u64 = 0xFFFFFFFFFFFFFFFF
+static mut to_text: u64 = 0
+static mut to_w: u64 = 0
+static mut to_wpt: u64 = 100
+
+static mut s_geom: [u8; 10] = "tip: geom\0"
+static mut s_off: [u8; 9] = "tip: off\0"
+
+static mut to_title: [u8; 8] = "tooltip\0"
+
+fn draw(x: u64, y: u64, w: u64, h: u64) {
+    pageshell.paint_window()
+    let px: u64 = fscore.sp(13)
+    let base: u64 = y + (h + uitext.ascent_of(uitext.F_UI, px)) / 2
+    fuiscene.cv_text_rgb(x + uiscale.sp(PAD_PT), base, w - uiscale.sp(PAD_PT), to_text, px, false, paneink.ink())
+}
+
+fn build() {
+    let root: usize = fuiscene.root()
+    fuiscene.set_pad(root, 0)
+    fuiscene.set_gap(root, 0)
+    let _c: usize = fuiscene.canvas(root, 0, to_wpt, HEIGHT_PT, draw)
+}
+
+fn init() -> bool {
+    if to_win != NOBODY {
+        return true
+    }
+    let made: u64 = fuiscene.win_open_popup(uiscale.sp(MAX_W_PT), uiscale.sp(HEIGHT_PT),
+        (&to_title[0 as usize]) as u64, build)
+    if made == fuiscene.BADWIN {
+        return false
+    }
+    to_win = made
+    let back: u64 = fuiscene.win_cur()
+    let _s: bool = fuiscene.win_select(to_win)
+    to_handle = fuiscene.handle()
+    let _v: u64 = hostwin.win_state(to_handle, hostwinp.WS_HIDDEN, 1)
+    pageshell.prepare(to_handle)
+    let _u: bool = fuiscene.win_select(back)
+    return true
+}
+
+fn screen_at(origin_at: u64, inset_at: u64, rel: u64) -> u64 {
+    return hostwin.win_info(fscore.handle(), origin_at) + hostwin.win_info(fscore.handle(), inset_at) + rel
+}
+
+fn hide() {
+    if to_owner == NOBODY {
+        return
+    }
+    to_owner = NOBODY
+    let _v: u64 = hostwin.win_state(to_handle, hostwinp.WS_HIDDEN, 1)
+    fuiscene.say_word((&s_off[0 as usize]) as u64)
+}
+
+// The card at screen position (sx, sy), flipped above the pointer at the bottom edge.
+fn show(sx: u64, sy: u64, w: u64) -> bool {
+    let h: u64 = uiscale.sp(HEIGHT_PT)
+    let back: u64 = fuiscene.win_cur()
+    let _s: bool = fuiscene.win_select(to_win)
+    to_wpt = uiscale.px_to_pt(w)
+    let sized: bool = fuiscene.win_size(w, h)
+    fuiscene.refresh()
+    fuiscene.touch()
+    let _u: bool = fuiscene.win_select(back)
+    if !sized {
+        return false
+    }
+    let _k: u64 = fuiscene.pump_aux(to_win)
+    var top: u64 = sy
+    if sy + h > hosthead.screen_h() && sy > h * 2 {
+        top = sy - h * 2
+    }
+    let x: u64 = uiflyout.clamp_axis(sx, w, 0, hosthead.screen_w())
+    let y: u64 = uiflyout.clamp_axis(top, h, 0, hosthead.screen_h())
+    let _m: u64 = uisys.sys3w(hostwinp.WM_MOVE, to_handle, (x << 16) | y, 0)
+    // refused when this program is neither focused nor under the pointer: then there is no tooltip to show
+    let rc: u64 = hostwin.win_state(to_handle, hostwinp.WS_TRANSIENT, hostwinp.TRANSIENT_TIP)
+    if rc != 0 {
+        return false
+    }
+    let _v: u64 = hostwin.win_state(to_handle, hostwinp.WS_HIDDEN, 0)
+    fuiscene.say_geom((&s_geom[0 as usize]) as u64, x, y, w, h)
+    return true
+}
+
+fn wanted() -> bool {
+    return fsrun.tip_goes_out() && !fspopout.is_open() && hostwin.win_info(fscore.handle(), hostwinp.WI_HIDDEN) == 0
+}
+
+// Runs after every pump of a program window.
+// The server took the tooltip away (pointer or focus left the program): drop the hover state as well.
+fn taken_away() -> bool {
+    return hostwin.win_info(to_handle, hostwinp.WI_HIDDEN) != 0
+}
+
+fn step() {
+    let me: u64 = fsrun.win_cur()
+    if to_owner != NOBODY && to_owner != me {
+        return
+    }
+    if to_owner == me && taken_away() {
+        to_owner = NOBODY
+        fuiscene.say_word((&s_off[0 as usize]) as u64)
+        fsrun.pointer_leave()
+        return
+    }
+    if !wanted() {
+        hide()
+        return
+    }
+    if to_owner == me && to_text == fsrun.tip_text() {
+        return
+    }
+    if !init() {
+        fsrun.tip_keep_inside()
+        fscore.touch()
+        return
+    }
+    var w: u64 = fsrun.tip_w()
+    if w > uiscale.sp(MAX_W_PT) {
+        w = uiscale.sp(MAX_W_PT)
+    }
+    to_text = fsrun.tip_text()
+    let sx: u64 = screen_at(hostwinp.WI_X, hostwinp.WI_INX, fsrun.tip_x())
+    let sy: u64 = screen_at(hostwinp.WI_Y, hostwinp.WI_INY, fsrun.tip_y())
+    if show(sx, sy, w) {
+        to_owner = me
+    }
+}

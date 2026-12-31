@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// A menu or dropdown whose card does not fit into the program window opens in the shared popup window
+// (`uipopmenu`) instead of being squeezed inside. Menus that fit stay in the window (`fspop`).
+import fuiapp
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fspop
+import fuiscene.fspopgeo
+import fuiscene.fsrun
+import fuiscene.uipopmenu
+
+export { open, open_above, step, close, is_open, x, y, w, h }
+
+const NOBODY: u64 = 0xFFFFFFFFFFFFFFFF
+
+// The scene window whose menu is in the popup window right now.
+static mut po_owner: u64 = 0xFFFFFFFFFFFFFFFF
+// Client origin of the owner at open time: a moved window closes its menu.
+static mut po_ox: u64 = 0
+static mut po_oy: u64 = 0
+
+fn owner_info(what: u64) -> u64 {
+    return hostwin.win_info(fscore.handle(), what)
+}
+
+// WI_INX/WI_INY are the insets of the client area inside the window, not screen positions.
+fn client_x() -> u64 {
+    return owner_info(hostwinp.WI_X) + owner_info(hostwinp.WI_INX)
+}
+
+fn client_y() -> u64 {
+    return owner_info(hostwinp.WI_Y) + owner_info(hostwinp.WI_INY)
+}
+
+fn measure(items: u64, n: u64) {
+    fsbase.S.s_pop_items = items
+    fsbase.S.s_pop_n = n
+    fspopgeo.set_compact(false)
+}
+
+// false = the popup window cannot take this menu; it stays in the program window.
+fn usable(n: u64) -> bool {
+    if n == 0 || uipopmenu.is_open() {
+        return false
+    }
+    return fsrun.win_cur() != uipopmenu.window()
+}
+
+fn show(sx: u64, sy: u64, items: u64, n: u64) -> bool {
+    if !uipopmenu.init() {
+        return false
+    }
+    let me: u64 = fsrun.win_cur()
+    po_ox = client_x()
+    po_oy = client_y()
+    if !uipopmenu.open(sx, sy, items, n) {
+        return false
+    }
+    po_owner = me
+    return true
+}
+
+fn open(px: u64, py: u64, given: u64, items: u64, n: u64) -> bool {
+    if !usable(n) {
+        return false
+    }
+    measure(items, n)
+    if px + fspopgeo.fit_w(given) <= fuiapp.width() && py + fspopgeo.content_h() <= fuiapp.height() {
+        return false
+    }
+    return show(client_x() + px, client_y() + py, items, n)
+}
+
+// Right edges aligned with the anchor, `gap` px above its top.
+fn open_above(bx: u64, by: u64, bw: u64, gap: u64, given: u64, items: u64, n: u64) -> bool {
+    if !usable(n) {
+        return false
+    }
+    measure(items, n)
+    let width: u64 = fspopgeo.fit_w(given)
+    let height: u64 = fspopgeo.content_h() + gap
+    if width <= fuiapp.width() && height <= by {
+        return false
+    }
+    // screen coordinates: the card may start left of or above the window, never of the screen
+    let right: u64 = client_x() + bx + bw
+    let top: u64 = client_y() + by
+    var sx: u64 = 0
+    if right > width {
+        sx = right - width
+    }
+    var sy: u64 = 0
+    if top > height {
+        sy = top - height
+    }
+    return show(sx, sy, items, n)
+}
+
+fn is_open() -> bool {
+    return po_owner != NOBODY && po_owner == fsrun.win_cur() && uipopmenu.is_open()
+}
+
+fn close() {
+    if po_owner == NOBODY || po_owner != fsrun.win_cur() {
+        return
+    }
+    po_owner = NOBODY
+    uipopmenu.close()
+}
+
+fn owner_left() -> bool {
+    return owner_info(hostwinp.WI_HIDDEN) != 0 || client_x() != po_ox || client_y() != po_oy
+}
+
+// Runs after every pump of the owner: turns the popup window's answer into the KEY_POPUP the program knows.
+fn step(key: u64) -> u64 {
+    if po_owner == NOBODY || po_owner != fsrun.win_cur() {
+        return key
+    }
+    if owner_left() {
+        close()
+        return key
+    }
+    let row: u64 = uipopmenu.step()
+    if row == uipopmenu.NONE {
+        return key
+    }
+    po_owner = NOBODY
+    if row == uipopmenu.DISMISSED {
+        return key
+    }
+    fsbase.S.s_pop_pick = row + 1
+    return fscore.KEY_POPUP
+}
+
+// Geometry in the owner's coordinates (0 where the card starts left of or above the window).
+fn rel(at: u64, origin: u64) -> u64 {
+    if at > origin {
+        return at - origin
+    }
+    return 0
+}
+
+fn x() -> u64 {
+    return rel(uipopmenu.x(), po_ox)
+}
+
+fn y() -> u64 {
+    return rel(uipopmenu.y(), po_oy)
+}
+
+fn w() -> u64 {
+    return uipopmenu.w()
+}
+
+fn h() -> u64 {
+    return uipopmenu.h()
+}

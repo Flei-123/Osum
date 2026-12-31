@@ -15,6 +15,7 @@ import fuiscene.fscore
 import fuiscene.fsplate
 import fuiscene.fspoprow
 import fuiscene.fspopgeo
+import fuiscene.fspopscroll
 import icons
 
 const ICON_PT: u64 = 16
@@ -42,7 +43,8 @@ fn menu_open(x: u64, y: u64, w: u64, items: u64, n: u64) {
     fsbase.S.s_pop_items = items
     fsbase.S.s_pop_n = n
     fspopgeo.set_compact(false)
-    if fspopgeo.card_h() + fscore.sp(fspopgeo.PAD_PT) * 2 > fuiapp.height() {
+    fspopgeo.rewind()
+    if fspopgeo.content_h() + fscore.sp(fspopgeo.PAD_PT) * 2 > fuiapp.height() {
         fspopgeo.set_compact(true)
     }
     let width: u64 = fspopgeo.fit_w(w)
@@ -236,9 +238,12 @@ fn pop_paint() {
     let tx: u64 = fspopgeo.text_x()
     var k: u64 = 0
     while k < fsbase.S.s_pop_n {
-        draw_row(k, tx)
+        if fspopgeo.visible(k) {
+            draw_row(k, tx)
+        }
         k = k + 1
     }
+    fspopscroll.draw_thumb()
 }
 
 fn move_hot(to: u64) {
@@ -285,8 +290,43 @@ fn step_hot(down: bool) {
     }
     let to: u64 = next_selectable(start, down)
     if to != fsbase.NO_SLOT {
-        kbd_hot = true
-        move_hot(to)
+        key_hot(to)
+    }
+}
+
+fn key_hot(to: u64) {
+    if to == fsbase.NO_SLOT {
+        return
+    }
+    kbd_hot = true
+    fspopgeo.reveal(to)
+    fscore.touch()
+    move_hot(to)
+}
+
+fn lower(c: u64) -> u64 {
+    if c >= 65 && c <= 90 {
+        return c + 32
+    }
+    return c
+}
+
+// Type-ahead: the next entry whose label starts with the typed letter, wrapping around.
+fn type_jump(c: u64) {
+    let n: u64 = fsbase.S.s_pop_n
+    var start: u64 = 0
+    if fsbase.S.s_pop_hot != fsbase.NO_SLOT {
+        start = fsbase.S.s_pop_hot + 1
+    }
+    var tries: u64 = 0
+    while tries < n {
+        let k: u64 = (start + tries) % n
+        let label: u64 = fspopgeo.parse(k)
+        if !fspoprow.is_heading() && lower(__mmio_read8(label as *mut u8) as u64) == lower(c) {
+            key_hot(k)
+            return
+        }
+        tries = tries + 1
     }
 }
 
@@ -309,13 +349,13 @@ fn pop_key(key: u64) -> u64 {
     } else if key == hostkey.KEY_UP {
         step_hot(false)
     } else if key == hostkey.KEY_HOME {
-        kbd_hot = true
-        move_hot(next_selectable(0, true))
+        key_hot(next_selectable(0, true))
     } else if key == hostkey.KEY_END {
-        kbd_hot = true
-        move_hot(next_selectable(fsbase.S.s_pop_n - 1, false))
+        key_hot(next_selectable(fsbase.S.s_pop_n - 1, false))
     } else if key == hostkey.KEY_ENTER {
         return finish(fsbase.S.s_pop_hot)
+    } else if key > 32 && key < 127 {
+        type_jump(key)
     }
     return 0
 }
@@ -336,5 +376,6 @@ fn pop_event(e: *mut fuiapp.Ev) -> u64 {
     if ev.kind == fuiapp.EV_KEY {
         return pop_key(ev.key)
     }
+    fspopscroll.on_event(e)
     return 0
 }
