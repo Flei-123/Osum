@@ -36,6 +36,7 @@ TMPD=${1:-$(mktemp -d)}
 mkdir -p "$TMPD/bin"
 WLB=${WLBUILD:-/root/wl-build}
 PROGS="sh sleep echo cat ls chmod wayd"
+[ -n "${DRAGBAR_ONLY:-}" ] && PROGS="$PROGS taskbar"
 
 echo "== 1. build =="
 . tools/lib/firnenv.sh
@@ -101,14 +102,32 @@ echo ==W-READY==
 sleep 700
 echo ==FERTIG==
 EOS
+# DRAGBAR_ONLY=1 (tools/wayland/dragbar.sh): the task bar, one drag source, and only section input_dragbar.sh
+if [ -n "${DRAGBAR_ONLY:-}" ]; then
+    cat > "$TMPD/g.sh" <<'EOS'
+taskbar &
+wayd /tmp/wayland-0 2000000000 &
+sleep 2
+wlin /tmp/wayland-0 900 B dragsrc dragicon dragtext=hello-from-B &
+sleep 5
+echo ==W-READY==
+sleep 700
+EOS
+    # the harder case: the server of an installed app lacks window.float, so only WS_TRANSIENT lifts its drag picture
+    WAYD_LABEL=${WAYD_LABEL-app:wlgate}
+fi
 # wayd runs as the session user (uid 1000) like on a real system (xfxd); the clients stay root (a native setter is a root program).
 # A root wayd hides permission bugs (files it makes, layers it may set). WAYD_UID=0 runs it as root again.
 WAYD_UID=${WAYD_UID-1000}
-[ "$WAYD_UID" != 0 ] && [ -n "$WAYD_UID" ] && sed -i "s|^wayd /tmp/wayland-0|chmod 777 /tmp\nasuid $WAYD_UID /bin/wayd /tmp/wayland-0|" "$TMPD/g.sh"
+[ "$WAYD_UID" != 0 ] && [ -n "$WAYD_UID" ] && sed -i "s|^wayd /tmp/wayland-0|chmod 777 /tmp\n${WAYD_LABEL:+export ASUID_LABEL=$WAYD_LABEL\n}asuid $WAYD_UID /bin/wayd /tmp/wayland-0|" "$TMPD/g.sh"
 A=(build "$TMPD/disk.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
    "/lib/sans.ttf=assets/osum-sans.ttf" /bin/ /t/ /tmp/ /var/ /var/log/ /etc/ /usr/ /usr/share/ /usr/share/wayd/
    "/usr/share/wayd/keymap-us.xkb=$TMPD/km/keymap-us.xkb" "/usr/share/wayd/keymap-de.xkb=$TMPD/km/keymap-de.xkb"
    "/bin/wlin=$TMPD/wlin" "/bin/idle=$TMPD/idle" "/bin/asuid=$TMPD/asuid" "/t/g.sh=$TMPD/g.sh")
+if [ -n "${DRAGBAR_ONLY:-}" ]; then
+    printf 'on\n' > "$TMPD/uitrace"
+    A+=(/etc/ "/etc/uitrace=$TMPD/uitrace")
+fi
 [ -f assets/osum-icons.ttf ] && A+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && A+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
 # BASE_WAYD=<elf> runs the idle measurement against another wayd (the one before this round: a busy loop) -- with IDLE_ONLY=1
@@ -183,6 +202,14 @@ if [ -n "${IDLE_ONLY:-}" ]; then
     echo "IDLE ONLY: $ID0"
     exit 0
 fi
+# the window geometry as wayd printed it: slot, x, y, inx, iny
+geom() { clean | grep -ao "wayd: window c=$1 x=[0-9]* y=[0-9]* inx=[0-9]* iny=[0-9]* w=[0-9]* h=[0-9]*" | tail -1; }
+gx() { local g; g=$(geom $1); echo $(( $(num "$g" x) + $(num "$g" inx) + $2 )); }
+gy() { local g; g=$(geom $1); echo $(( $(num "$g" y) + $(num "$g" iny) + $2 )); }
+if [ -n "${DRAGBAR_ONLY:-}" ]; then
+    . tools/wayland/input_dragbar.sh
+    exit $?
+fi
 if waitfor "==W-READY==" 400; then
     ok "the three programs are up"
 else
@@ -192,10 +219,6 @@ sleep 3
 for x in A B C; do
     L $x | grep -qa "window up" && ok "wlin[$x] opened its window on wayd" || bad "wlin[$x] has no window"
 done
-# the window geometry as wayd printed it: slot, x, y, inx, iny
-geom() { clean | grep -ao "wayd: window c=$1 x=[0-9]* y=[0-9]* inx=[0-9]* iny=[0-9]* w=[0-9]* h=[0-9]*" | tail -1; }
-gx() { local g; g=$(geom $1); echo $(( $(num "$g" x) + $(num "$g" inx) + $2 )); }
-gy() { local g; g=$(geom $1); echo $(( $(num "$g" y) + $(num "$g" iny) + $2 )); }
 note "slots: C $(geom 0 | cut -c14-)  A $(geom 1 | cut -c14-)  B $(geom 2 | cut -c14-)"
 
 echo "== 2b. idle: wayd sleeps in poll() =="

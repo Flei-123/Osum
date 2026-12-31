@@ -8,6 +8,7 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
   (`kernel/user/wl_dnd.fi`; `wlin` options `dragsrc`, `dragdst`, `dragtext=`), lock screen, layout switch (gate `waylandinput`, start through `/root/jarvis/bin/heavy`).
 - `wlin.c` + `wlpng.h` -- the test client. `wlpng.h` holds the image/png probes (F1 native set, F2 native get, F3 copy through a
   Wayland source); it is a header because other gates compile `wlin.c` alone.
+- `dragbar.sh` -- `input.sh` with `DRAGBAR_ONLY=1` + `input_dragbar.sh`: the drag icon over the task bar, wayd under uid 1000 and an app label (`ASUID_LABEL` of `asuid.c`).
 - `asuid.c` -- launcher that drops to a user id; `input.sh` runs wayd as the session user, uid 1000 (as xfxd does on a device; `WAYD_UID=0` = root) while the clients stay root. `wlicon.h` -- the drag icon of `wlin` (`dragicon`, section 7d).
 - `scale.sh` + `wlscale.c` -- HiDPI: the test client reads `wl_output.scale`, draws a tabbed header at that scale with `set_buffer_scale`; booted at `uiscale=2` and `uiscale=1` (control): output scale + enter, window = buffer 1:1, header height x scale, tab click in logical coordinates, maximize configure in logical size; `BASE_WAYD=<elf>` is the counter-proof with the old wayd (gate `wayscale`).
 - `mixed.sh` + `wlmixed.c`, `mixedpix.py` -- a window put together like Firefox (toplevel at the integer scale, content subsurface at the fractional one,

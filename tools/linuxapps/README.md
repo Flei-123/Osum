@@ -13,3 +13,7 @@ Gates that run Linux apps (Firefox, htop, ffmpeg ...) in the Osum guest under QE
   - Scales: `CSD_KARGS=uiscale=2` (200 %), `CSD_KARGS=edid=$(python3 -I tools/fracscale/edid.py 293 165)` with
     `CSD_SCREEN_W=1920 CSD_SCREEN_H=1080` (150 %).
   - The launcher on the device is `kernel/user/xfxrun.fi` + `assets/xfx/user.js`; `csdcheck.py` also checks that neither forces a system title bar.
+
+`fxmenu.sh <workdir> <outdir>` (not part of `gate.sh`) opens Firefox's app menu and context menu with the task bar
+running and wayd under uid 1000: menu layer, no black border, keys, Escape, click beside, one task bar button.
+`fxmenucheck.py` judges; `guest-fxmenu-boot.sh` / `guest-fxmenu.sh` run in the guest.
