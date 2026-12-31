@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Where data ends and holes begin (SEEK_DATA / SEEK_HOLE). A block number of zero is a hole.
+profile kernel
+
+import fs.fs.fscbase
+import fs.fs.fscgeom
+import fs.fs.fscread
+
+export { next_edge }
+
+// Blocks looked at per call, so that a huge file cannot keep the fs lock for long. Beyond it the rest counts as data,
+// which lseek(2) allows: a file system may report less holes than it has.
+const SCAN_MAX: u64 = 65536
+
+// First offset at or after `off` (which lies inside the file) that is a hole (`hole`) or data. `size` = none found.
+fn next_edge(state: u64, ino: u64, off: u64, size: u64, hole: bool) -> u64 {
+    let first: u64 = off / fscbase.BS
+    let count: u64 = (size - 1) / fscbase.BS + 1
+    let flags: u64 = fscgeom.enter(state)
+    var i: u64 = first
+    var found: u64 = size
+    while i < count && found == size {
+        let beyond: bool = i - first >= SCAN_MAX
+        if beyond && hole {
+            i = count
+        } else {
+            if beyond || (fscread.file_block(state, ino, i, false) == 0) == hole {
+                found = i * fscbase.BS
+            }
+            i = i + 1
+        }
+    }
+    fscgeom.leave(state, flags)
+    if found < off {
+        return off
+    }
+    return found
+}

@@ -24,6 +24,7 @@ import fs.vfs
 import fs.vfsops
 import sys.widebuf
 import sys.sysfd.sysfdbase
+import sys.sysfd.sysfdholes
 import sys.sysfd.sysfdnode
 
 fn shm_extend(state: u64, i: u64, size: u64, end: u64) -> u64 {
@@ -333,6 +334,19 @@ fn do_dup2(state: u64, me: u64, from: u64, to: u64) -> u64 {
     return to
 }
 
+fn end_of(state: u64, of: u64, kind: u64) -> u64 {
+    if kind == file.K_FB {
+        return gfx.fb_bytes(state)
+    }
+    if kind == file.K_SHM {
+        return unixsock.shm_size(state, file.open_ino(state, of))
+    }
+    if kind == file.K_VFILE || kind == file.K_VDIR {
+        return vfs.v_attr(state, file.open_mnt(state, of), file.open_ino(state, of), vfsops.A_SIZE)
+    }
+    return fs.inode_size(state, file.open_ino(state, of))
+}
+
 fn do_lseek(state: u64, me: u64, fd: u64, off: u64, whence: u64) -> u64 {
     let of: u64 = fdscope.use(state, me, fd, handle.R_SEEK)
     if of >= file.MAX_OPEN {
@@ -348,21 +362,15 @@ fn do_lseek(state: u64, me: u64, fd: u64, off: u64, whence: u64) -> u64 {
     if kind == file.K_DRM {
         return drmmap.seek(state, me, file.open_ino(state, of), off, whence)
     }
+    if sysfdholes.handles(whence) {
+        return sysfdholes.seek(state, of, off, whence, end_of(state, of, kind))
+    }
     var base: u64 = 0
     if whence == sysconst.SEEK_CUR {
         base = file.open_off(state, of)
     } else {
         if whence == sysconst.SEEK_END {
-            if kind == file.K_FB {
-                base = gfx.fb_bytes(state)
-            } else if kind == file.K_SHM {
-                base = unixsock.shm_size(state, file.open_ino(state, of))
-            } else if kind == file.K_VFILE || kind == file.K_VDIR {
-                base = vfs.v_attr(state, file.open_mnt(state, of),
-                    file.open_ino(state, of), vfsops.A_SIZE)
-            } else {
-                base = fs.inode_size(state, file.open_ino(state, of))
-            }
+            base = end_of(state, of, kind)
         } else {
             if whence != sysconst.SEEK_SET {
                 return sysuser.neg(errno.E_INVAL)
