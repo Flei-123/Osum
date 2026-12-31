@@ -10,6 +10,7 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 | `gen.fi` | state of the code generator, `Shader`, helpers |
 | `lower.fi` | rewrites only this hardware needs |
 | `arith.fi` `flow.fi` `memory.fi` `texture.fi` | instructions by topic |
+| `storage.fi` `texels.fi` | storage images: messages that know the format, packing texels where the hardware does not |
 | `sample.fi` | which sample a pixel shader works on, its place, inputs at that place, single samples of a texture |
 | `vertex.fi` `pixel.fi` `compute.fi` | how a thread starts and ends per stage |
 | `uniform.fi` | values that all lanes share: flat inputs and buffer words at constant addresses, pushed by the hardware or read once per thread |

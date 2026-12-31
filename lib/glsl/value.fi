@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/glsl/value.fi -- what an expression stands for: a number the translator knows, a result, or a place in memory.
 import std.vec
-import glsl.indexing
 import glsl.module
 import glsl.shape
 import glsl.types
 import glsl.unit
 import spirv.spv
 
-export { Val, Place, nothing, result, known_value, load, store, access, pick, member, is_place, pool_at, extract, compose, temporary, deeper, load_whole, as_place, of_uint, pointer_to }
+export { Val, Place, nothing, result, known_value, load, store, access, pick, member, is_place, pool_at, extract, compose, temporary, deeper, load_whole, as_place, of_uint, pointer_to, is_writable }
 
 const STEPS: usize = 16
 
@@ -138,8 +137,10 @@ fn part_at(u: *mut unit.Unit, p: *mut Place, ty: u32, i: u32) -> Val {
     var v: Val = nothing()
     v.ty = ty
     v.place = *p
-    if types.is_array(ty) { return indexing.constant_index(u, &v, i) }
-    return member(u, &v, i)
+    if !types.is_array(ty) { return member(u, &v, i) }
+    v.ty = types.step_into(&(*u).types, ty)
+    deeper(u, &v.place, shape.int_constant(u, i as i32))
+    return v
 }
 
 // Arrays and structures in a block are of another type than those in variables, so they come over part by part.
@@ -317,4 +318,24 @@ fn opaques_before(t: *mut types.Types, ty: u32, k: u32) -> u32 {
         i = i + 1
     }
     return n
+}
+
+fn is_repeated(p: *mut Place) -> bool {
+    var seen: u32 = 0
+    var i: u32 = 0
+    while i < (*p).picks {
+        let bit: u32 = (1 as u32) << (((*p).pick >> (4 * i)) & 15)
+        if seen & bit != 0 { return true }
+        seen = seen | bit
+        i = i + 1
+    }
+    return false
+}
+
+fn is_writable(u: *mut unit.Unit, v: *mut Val) -> bool {
+    let p: *mut Place = &(*v).place
+    if (*p).base == 0 || (*p).symbol == 0 || is_repeated(p) { return false }
+    if (*unit.symbol(u, (*p).symbol)).flags & unit.READ_ONLY != 0 { return false }
+    if (*p).access & types.READ_ONLY != 0 { return false }
+    return (*p).class == spv.SC_FUNCTION || (*p).class == spv.SC_PRIVATE || (*p).class == spv.SC_OUTPUT || (*p).class == spv.SC_UNIFORM || (*p).class == spv.SC_WORKGROUP
 }

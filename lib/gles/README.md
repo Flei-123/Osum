@@ -1,6 +1,6 @@
-# lib/gles: OpenGL ES 3.0 on Nunatak
+# lib/gles: OpenGL ES 3.1 on Nunatak
 
-OpenGL ES 2.0 and 3.0 directly on the renderer of `lib/vulkan`, without Mesa and without a translation through the Vulkan API: a context
+OpenGL ES 2.0, 3.0 and 3.1 directly on the renderer of `lib/vulkan`, without Mesa and without a translation through the Vulkan API: a context
 holds the renderer's state (`vkrender.State`) itself and draws at once, there are no command buffers. Together with `lib/egl` it is one
 library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 
@@ -14,19 +14,23 @@ library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 | `context.fi` `life.fi` | the state of a context, its birth and end |
 | `object.fi` `table.fi` | objects, names -> objects |
 | `gpu.fi` `stream.fi` | memory a job may still read, memory for what a draw takes along |
-| `buffer.fi` `mapping.fi` `vertexarray.fi` `inputs.fi` `indices.fi` | vertices and indices |
+| `buffer.fi` `mapping.fi` `vertexarray.fi` `vertexbinding.fi` `inputs.fi` `indices.fi` | vertices and indices |
 | `shader.fi` `program.fi` `link.fi` `capture.fi` `pipeline.fi` `reflect.fi` `activeuniform.fi` | shaders (translated by `lib/glsl`) and programs |
-| `uniform.fi` `bindings.fi` | what shaders read |
+| `programpipeline.fi` `stages.fi` `locations.fi` | programs of single stages and pipelines made of them |
+| `resources.fi` `describe.fi` `opaque.fi` | what a program has, as the application asks for it |
+| `uniform.fi` `programuniform.fi` `bindings.fi` `slots.fi` `imageunit.fi` | what shaders read and write; `slots.fi`: which place of the renderer each of them gets |
+| `compute.fi` `indirect.fi` `indirectdraw.fi` | compute shaders, numbers that come from a buffer |
 | `formats.fi` `client.fi` `convert.fi` `unpack.fi` `picture.fi` | formats, pixels in and out |
 | `texture.fi` `teximage.fi` `compressed.fi` `etc2.fi` `texparam.fi` `look.fi` `mipmap.fi` `copytex.fi` | textures |
 | `eglimage.fi` `shared.fi` | pictures that other contexts and other programs see as well |
-| `attach.fi` `framebuffer.fi` `renderbuffer.fi` `target.fi` `attachquery.fi` | what is drawn to |
+| `multisample.fi` | textures with several samples |
+| `attach.fi` `framebuffer.fi` `framebufferparam.fi` `targets.fi` `renderbuffer.fi` `target.fi` `attachquery.fi` | what is drawn to |
 | `state.fi` `fixed.fi` | tests, blending, viewport; their form for the renderer |
 | `draw.fi` | draws |
 | `rows.fi` | windows are stored top row first |
 | `clear.fi` `blit.fi` `single.fi` `readpixels.fi` `transfer.fi` `quad.fi` | clears and copies |
 | `query.fi` `feedback.fi` `sync.fi` | queries, transform feedback, fences |
-| `get.fi` `values.fi` `limits.fi` `strings.fi` `names.fi` | questions |
+| `get.fi` `values.fi` `limits.fi` `limitlist.fi` `budget.fi` `levelquery.fi` `indexed.fi` `strings.fi` `names.fi` | questions |
 
 Rules:
 - A call `glFooBar` is the function `foo_bar(c, ...)` of the file it belongs to. `tools/gles/gencalls.py` finds it by its name.

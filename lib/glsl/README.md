@@ -1,6 +1,6 @@
 # lib/glsl
 
-Translates shaders of OpenGL ES 2.0 and 3.0 (GLSL ES 1.00 and 3.00) into SPIR-V, which then takes the way of every other shader
+Translates shaders of OpenGL ES 2.0 to 3.1 (GLSL ES 1.00, 3.00 and 3.10) into SPIR-V, which then takes the way of every other shader
 (`lib/spirv`, `lib/spirv/ir`, `lib/gpu/ir`). One pass over the text, no syntax tree: every expression writes its instructions at once.
 
     var u: unit.Unit = unit.unit_new(unit.VERTEX)
@@ -16,11 +16,12 @@ Translates shaders of OpenGL ES 2.0 and 3.0 (GLSL ES 1.00 and 3.00) into SPIR-V,
 | `unit.fi` | everything known about the shader at hand; the ports are what other stages and the application connect to |
 | `types.fi` `packing.fi` `shape.fi` | types, their std140 layout, their form in SPIR-V |
 | `module.fi` `assemble.fi` | writer of instructions, the finished module |
-| `declare.fi` `block.fi` `typing.fi` `function.fi` `call.fi` | declarations |
+| `declare.fi` `qualifier.fi` `block.fi` `typing.fi` `function.fi` `call.fi` | declarations |
 | `statement.fi` `loops.fi` | statements |
-| `expr.fi` `value.fi` `refer.fi` `construct.fi` `operate.fi` `logic.fi` | expressions |
+| `expr.fi` `value.fi` `refer.fi` `indexing.fi` `construct.fi` `operate.fi` `logic.fi` | expressions |
+| `image.fi` `imageformat.fi` `atomic.fi` `counter.fi` | images, atomics, atomic counters |
 | `fold.fi` `foldmath.fi` | constant expressions |
-| `library.fi` `builtin.fi` `texture.fi` `predefined.fi` `limits.fi` | functions, variables and limits of the language |
+| `library.fi` `newer.fi` `builtin.fi` `texture.fi` `predefined.fi` `limits.fi` | functions, variables and limits of the language |
 | `rows.fi` | which way the rows of the picture are counted |
 | `link.fi` | the two stages of a program: do they fit, which locations do they get |
 
