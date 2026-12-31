@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/buffers.fi -- what other programs have to know about images: the kinds of pixels that come in, and descriptors that go out.
+import std.rt
+import egl.number as khr
+import egl.status
+import gles.eglimage
+import gles.formats
+import gles.gl
+import gles.shared
+import gpu.i915.uapi
+import wsi.fourcc
+
+export { eglQueryDmaBufFormatsEXT, eglQueryDmaBufModifiersEXT, eglExportDMABUFImageQueryMESA, eglExportDMABUFImageMESA }
+
+// room: 0 = only count
+#[export_c]
+fn eglQueryDmaBufFormatsEXT(screen: u64, room: i32, out: u64, count: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if room < 0 || count == 0 || (room > 0 && out == 0) { return status.fail(khr.BAD_PARAMETER) as u32 }
+    var n: usize = fourcc.COUNT
+    if room > 0 && (room as usize) < n { n = room as usize }
+    var i: usize = 0
+    while room > 0 && i < n {
+        rt.st32(out, i, fourcc.at(i).code)
+        i = i + 1
+    }
+    rt.st32(count, 0, n as u32)
+    return 1
+}
+
+#[export_c]
+fn eglQueryDmaBufModifiersEXT(screen: u64, code: u32, room: i32, out: u64, external_only: u64, count: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if room < 0 || count == 0 || (room > 0 && out == 0) || fourcc.pixels_of(code).code == fourcc.NONE { return status.fail(khr.BAD_PARAMETER) as u32 }
+    var n: u32 = shared.MODIFIERS
+    if room > 0 && (room as u32) < n { n = room as u32 }
+    var i: u32 = 0
+    while room > 0 && i < n {
+        rt.st64(out, i as usize, shared.modifier_at(i))
+        if external_only != 0 { rt.st32(external_only, i as usize, 0) }
+        i = i + 1
+    }
+    rt.st32(count, 0, n)
+    return 1
+}
+
+fn code_of(x: *mut eglimage.Image) -> u32 { return fourcc.code_of((*(*x).picture).stored, (*formats.at((*x).format)).base == gl.RGB && (*(*x).picture).stored != RGB565) }
+
+const RGB565: u32 = 4 // see gpu/pixel/format.fi; it has no bits left for alpha
+
+// The image and where its pixels lie, with a new descriptor. false = the call has failed
+fn look_at(screen: u64, image: u64, plan: *mut shared.Plan) -> bool {
+    if !status.is_display(screen) { return false }
+    let x: *mut eglimage.Image = eglimage.get(image)
+    if x as u64 == 0 {
+        status.fail(khr.BAD_PARAMETER)
+        return false
+    }
+    *plan = shared.plan_of((*x).picture)
+    if (*plan).fd >= 0 && code_of(x) != fourcc.NONE { return true }
+    if (*plan).fd >= 0 { uapi.close((*plan).fd) }
+    status.fail(khr.BAD_MATCH)
+    return false
+}
+
+#[export_c]
+fn eglExportDMABUFImageQueryMESA(screen: u64, image: u64, code: u64, planes: u64, modifiers: u64) -> u32 {
+    var plan: shared.Plan = shared.Plan { fd: -1, modifier: 0, offset: 0, pitch: 0 }
+    if !look_at(screen, image, &plan) { return 0 }
+    uapi.close(plan.fd)
+    if code != 0 { rt.st32(code, 0, code_of(eglimage.get(image))) }
+    if planes != 0 { rt.st32(planes, 0, 1) }
+    if modifiers != 0 { rt.st64(modifiers, 0, plan.modifier) }
+    return 1
+}
+
+#[export_c]
+fn eglExportDMABUFImageMESA(screen: u64, image: u64, fds: u64, pitches: u64, offsets: u64) -> u32 {
+    var plan: shared.Plan = shared.Plan { fd: -1, modifier: 0, offset: 0, pitch: 0 }
+    if !look_at(screen, image, &plan) { return 0 }
+    if fds != 0 { rt.st32(fds, 0, plan.fd as u32) } else { uapi.close(plan.fd) }
+    if pitches != 0 { rt.st32(pitches, 0, plan.pitch as u32) }
+    if offsets != 0 { rt.st32(offsets, 0, plan.offset as u32) }
+    return 1
+}

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/image.fi -- images: pixels that go from one context, or one program, to the next without a copy. See gles/eglimage.fi.
+import egl.drawing
+import egl.lists
+import egl.number as khr
+import egl.status
+import gles.context
+import gles.eglimage
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.shared
+import wsi.fourcc
+
+export { eglCreateImage, eglCreateImageKHR, eglDestroyImage, eglDestroyImageKHR }
+
+const NO_MODIFIER: u64 = 0x00FFFFFFFFFFFFFF
+const NOT_GIVEN: u64 = 0xFFFFFFFFFFFFFFFF
+
+// attributes of a call; is_wide: of 64 bits
+struct List { at: u64, is_wide: bool }
+
+fn wish(l: *mut List, what: u32, plain: u64) -> u64 { return lists.wide_wish((*l).at, (*l).is_wide, what, plain) }
+
+// x.picture may be 0; code: what is wrong then. The image keeps the picture, so whoever made it lets go of it.
+fn give(x: eglimage.Image, code: u32) -> u64 {
+    if x.picture as u64 == 0 { return status.fail(code) }
+    let handle: u64 = eglimage.add(x)
+    if handle == 0 { return status.fail(khr.BAD_ALLOC) }
+    return handle
+}
+
+// ---- from another program
+
+fn plan(l: *mut List) -> shared.Plan {
+    let low: u64 = wish(l, khr.DMA_BUF_PLANE0_MODIFIER_LO_EXT, NO_MODIFIER & 0xFFFFFFFF)
+    let high: u64 = wish(l, khr.DMA_BUF_PLANE0_MODIFIER_HI_EXT, NO_MODIFIER >> 32)
+    return shared.Plan {
+        fd: wish(l, khr.DMA_BUF_PLANE0_FD_EXT, NOT_GIVEN) as% i64, modifier: (high & 0xFFFFFFFF) << 32 | (low & 0xFFFFFFFF),
+        offset: wish(l, khr.DMA_BUF_PLANE0_OFFSET_EXT, NOT_GIVEN), pitch: wish(l, khr.DMA_BUF_PLANE0_PITCH_EXT, NOT_GIVEN),
+    }
+}
+
+fn is_whole(p: *mut shared.Plan, w: u64, h: u64) -> bool { return (*p).fd >= 0 && (*p).offset != NOT_GIVEN && (*p).pitch != NOT_GIVEN && w != 0 && h != 0 && w <= 16384 && h <= 16384 }
+
+// the descriptor stays with the application
+fn from_program(l: *mut List) -> u64 {
+    let w: u64 = wish(l, khr.WIDTH, 0)
+    let h: u64 = wish(l, khr.HEIGHT, 0)
+    var p: shared.Plan = plan(l)
+    if !is_whole(&p, w, h) { return status.fail(khr.BAD_PARAMETER) }
+    let pixels: fourcc.Pixels = fourcc.pixels_of(wish(l, khr.LINUX_DRM_FOURCC_EXT, 0) as u32)
+    if pixels.code == fourcc.NONE || wish(l, khr.DMA_BUF_PLANE1_FD_EXT, NOT_GIVEN) != NOT_GIVEN { return status.fail(khr.BAD_MATCH) }
+    let own: *mut object.Picture = shared.picture_from(&p, pixels.stored, w as u32, h as u32)
+    if own as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
+    let handle: u64 = give(eglimage.Image { picture: own, at: 0, slice: 0, w: w as u32, h: h as u32, format: formats.foreign(pixels.stored, pixels.is_solid) }, khr.BAD_ALLOC)
+    picture.let_go(own)
+    return handle
+}
+
+// ---- from a context
+
+fn from_context(c: *mut context.Context, what: u32, name: u64, l: *mut List) -> u64 {
+    let level: u32 = wish(l, khr.GL_TEXTURE_LEVEL, 0) as u32
+    if name >> 32 != 0 { return status.fail(khr.BAD_PARAMETER) }
+    if what == khr.GL_RENDERBUFFER { return give(eglimage.of_renderbuffer(c, name as u32), khr.BAD_PARAMETER) }
+    if what == khr.GL_TEXTURE_2D { return give(eglimage.of_level(c, name as u32, gl.TEXTURE_2D, 0, level, 0), khr.BAD_PARAMETER) }
+    if what == khr.GL_TEXTURE_3D { return give(eglimage.of_level(c, name as u32, gl.TEXTURE_3D, 0, level, wish(l, khr.GL_TEXTURE_ZOFFSET, 0) as u32), khr.BAD_PARAMETER) }
+    if what >= khr.GL_TEXTURE_CUBE_MAP_POSITIVE_X && what <= khr.GL_TEXTURE_CUBE_MAP_NEGATIVE_Z {
+        return give(eglimage.of_level(c, name as u32, gl.TEXTURE_CUBE_MAP, what - khr.GL_TEXTURE_CUBE_MAP_POSITIVE_X, level, 0), khr.BAD_PARAMETER)
+    }
+    return status.fail(khr.BAD_PARAMETER)
+}
+
+fn create(x: u64, what: u32, name: u64, l: *mut List) -> u64 {
+    if what == khr.LINUX_DMA_BUF_EXT && shared.can_share() {
+        if x != 0 || name != 0 { return status.fail(khr.BAD_PARAMETER) }
+        return from_program(l)
+    }
+    if !drawing.is_context(x) { return status.fail(khr.BAD_CONTEXT) }
+    return from_context(x as *mut context.Context, what, name, l)
+}
+
+fn create_in_turn(screen: u64, x: u64, what: u32, name: u64, list: u64, is_wide: bool) -> u64 {
+    if !status.is_display(screen) { return 0 }
+    var l: List = List { at: list, is_wide: is_wide }
+    let by_context: bool = context.take_turn()
+    let handle: u64 = create(x, what, name, &l)
+    context.give_turn(by_context)
+    return handle
+}
+
+#[export_c]
+fn eglCreateImage(screen: u64, x: u64, what: u32, name: u64, list: u64) -> u64 { return create_in_turn(screen, x, what, name, list, true) }
+#[export_c]
+fn eglCreateImageKHR(screen: u64, x: u64, what: u32, name: u64, list: u64) -> u64 { return create_in_turn(screen, x, what, name, list, false) }
+
+#[export_c]
+fn eglDestroyImage(screen: u64, image: u64) -> u32 {
+    if !status.is_display(screen) { return 0 }
+    if eglimage.get(image) as u64 == 0 { return status.fail(khr.BAD_PARAMETER) as u32 }
+    let by_context: bool = context.take_turn()
+    eglimage.remove(image)
+    context.give_turn(by_context)
+    return 1
+}
+#[export_c]
+fn eglDestroyImageKHR(screen: u64, image: u64) -> u32 { return eglDestroyImage(screen, image) }

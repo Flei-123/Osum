@@ -18,12 +18,13 @@ fn index_of(target: u32) -> usize {
         gl.TEXTURE_CUBE_MAP => { return 1 }
         gl.TEXTURE_3D => { return 2 }
         gl.TEXTURE_2D_ARRAY => { return 3 }
+        gl.TEXTURE_EXTERNAL_OES => { return 4 }
         _ => { return context.KINDS }
     }
 }
 
 fn kind_at(index: usize) -> u32 {
-    let kinds: [u32; 4] = [gl.TEXTURE_2D, gl.TEXTURE_CUBE_MAP, gl.TEXTURE_3D, gl.TEXTURE_2D_ARRAY]
+    let kinds: [u32; 5] = [gl.TEXTURE_2D, gl.TEXTURE_CUBE_MAP, gl.TEXTURE_3D, gl.TEXTURE_2D_ARRAY, gl.TEXTURE_EXTERNAL_OES]
     return kinds[index]
 }
 
@@ -48,12 +49,19 @@ fn bound(c: *mut context.Context, target: u32) -> *mut object.Texture {
 
 // ---- life
 
-fn texture_new(name: u32) -> *mut object.Texture {
+// Pictures of other programs have no smaller levels.
+fn look_for(kind: u32) -> object.Look {
+    if kind == gl.TEXTURE_EXTERNAL_OES { return object.look_new(gl.LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE, gl.LEQUAL) }
+    return object.look_new(gl.NEAREST_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT, gl.LEQUAL)
+}
+
+fn texture_new(name: u32, kind: u32) -> *mut object.Texture {
     let t: *mut object.Texture = object.texture_new()
     if t as u64 == 0 { return t }
     (*t).refs = 1
     (*t).name = name
-    (*t).look = object.look_new(gl.NEAREST_MIPMAP_LINEAR, gl.LINEAR, gl.REPEAT, gl.LEQUAL)
+    (*t).kind = kind
+    (*t).look = look_for(kind)
     (*t).max = 1000
     (*t).swizzle = [gl.RED, gl.GREEN, gl.BLUE, gl.ALPHA]
     (*t).number = 1
@@ -147,7 +155,7 @@ fn home_new(t: *mut object.Texture, number: u32, w: u32, h: u32, d: u32, levels:
 fn move_plane(from: *mut object.Level, to: *mut object.Picture, level: u32, first: u32, aspect: u32) {
     var z: u32 = 0
     while z < (*from).d {
-        var a: picture.Place = picture.Place { level: (*from).at, slice: first + z, x: 0, y: 0, w: (*from).w, h: (*from).h }
+        var a: picture.Place = picture.Place { level: (*from).at, slice: (*from).slice + first + z, x: 0, y: 0, w: (*from).w, h: (*from).h }
         var b: picture.Place = picture.Place { level: level, slice: first + z, x: 0, y: 0, w: (*from).w, h: (*from).h }
         picture.copy((*from).picture, &a, to, &b, aspect)
         z = z + 1
@@ -162,6 +170,7 @@ fn move_level(x: *mut object.Level, to: *mut object.Picture, level: u32, face: u
     picture.let_go((*x).picture)
     (*x).picture = picture.hold(to)
     (*x).at = level
+    (*x).slice = 0
 }
 
 fn gather(t: *mut object.Texture, base: u32, last: u32) -> bool {
@@ -192,7 +201,7 @@ fn is_together(t: *mut object.Texture, base: u32, last: u32) -> bool {
         var face: u32 = 0
         while face < faces_of(t) {
             let x: *mut object.Level = object.level_of(t, face, level)
-            if (*x).picture != (*first).picture || (*x).at != (*first).at + level - base { return false }
+            if (*x).picture != (*first).picture || (*x).slice != (*first).slice || (*x).at != (*first).at + level - base { return false }
             face = face + 1
         }
         level = level + 1
@@ -249,6 +258,11 @@ fn last_of(t: *mut object.Texture, base: u32) -> u32 {
     return last
 }
 
+fn slices_seen(t: *mut object.Texture, first: *mut object.Level) -> u32 {
+    if is_volume(t) { return (*(*first).picture).slices }
+    return slices_of(t, (*first).d)
+}
+
 fn examine(t: *mut object.Texture) {
     (*t).is_complete = false
     (*t).has_chain = false
@@ -267,7 +281,7 @@ fn examine(t: *mut object.Texture) {
     if !(*t).has_chain { last = base }
     if !is_together(t, base, last) && !gather(t, base, last) { return }
     var order: [u32; 4] = swizzle_of(t, (*first).format)
-    (*t).view = picture.view_new((*first).picture, view_kind(t), aspect_seen((*(*first).picture).stored), &order, (*first).at, last - base + 1, 0, (*(*first).picture).slices)
+    (*t).view = picture.view_new((*first).picture, view_kind(t), aspect_seen((*(*first).picture).stored), &order, (*first).at, last - base + 1, (*first).slice, slices_seen(t, first))
     (*t).is_complete = (*t).view != 0
 }
 

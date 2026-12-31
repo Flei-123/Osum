@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gles/shared.fi -- pictures other programs see as well: plain rows in a buffer of their own, handed over as a file descriptor.
+// lib/gles/shared.fi -- pictures other programs see as well: in a buffer of their own, handed over as a file descriptor.
+import gpu.gfx.tile
+import gpu.pixel.format
+import gpu.pixel.sheet
 import vulkan.vkimage
 import vulkan.vkmemory
 import vulkan.vkmodifier
@@ -7,22 +10,73 @@ import vulkan.intel.engine
 import gles.object
 import gles.picture
 
-export { can_share, picture_new, fd_of, pitch_of }
+export { Plan, MODIFIERS, modifier_at, can_share, picture_new, picture_in_tiles, picture_from, plan_of }
+
+// Where the pixels lie in the buffer of a file descriptor. modifier: number Linux gives to an order of pixels; pitch: bytes from row to row
+struct Plan { fd: i64, modifier: u64, offset: u64, pitch: u64 }
+
+const PLAIN_ROWS: u64 = 0
+const TILES: u64 = 0x0100000000000002 // I915_FORMAT_MOD_Y_TILED
+const UNKNOWN: u64 = 0x00FFFFFFFFFFFFFF // whoever does not name an order means rows
+const TILE_ROW: u64 = 128 // bytes
+const MODIFIERS: u32 = 2
+
+// the better one first
+fn modifier_at(i: u32) -> u64 {
+    if i == 0 { return TILES }
+    return PLAIN_ROWS
+}
 
 // Without a GPU there is nothing to hand over.
 fn can_share() -> bool { return engine.present() }
 
-// 0 = no memory
+fn nothing() -> *mut object.Picture { return 0 as *mut object.Picture }
+
+fn made(s: *mut vkimage.Shape) -> *mut object.Picture {
+    let image: u64 = vkimage.create(s)
+    if image == 0 { return nothing() }
+    return picture.adopt(image, vkmemory.memory_shared(vkimage.required_bytes(image)), s)
+}
+
+// in rows, for a desktop; 0 = no memory
 fn picture_new(stored: u32, w: u32, h: u32) -> *mut object.Picture {
     var s: vkimage.Shape = vkimage.shape_flat(w, h, stored)
     s.tiles = false
     s.rows = vkmodifier.padded(w, stored)
-    let image: u64 = vkimage.create(&s)
-    if image == 0 { return 0 as *mut object.Picture }
-    return picture.adopt(image, vkmemory.memory_shared(vkimage.required_bytes(image)), &s)
+    return made(&s)
 }
 
-// a new descriptor, which belongs to the caller; negative = refused
-fn fd_of(p: *mut object.Picture) -> i64 { return vkmemory.memory_fd((*p).memory) }
+// for programs that draw with the GPU; 0 = no memory
+fn picture_in_tiles(stored: u32, w: u32, h: u32) -> *mut object.Picture {
+    var s: vkimage.Shape = vkimage.shape_flat(w, h, stored)
+    s.open = true
+    return made(&s)
+}
 
-fn pitch_of(p: *mut object.Picture) -> u32 { return vkimage.row_bytes((*p).image) as u32 }
+fn fits(p: *mut Plan, is_tiled: bool, bytes: u64, across: u32) -> bool {
+    if bytes == 0 || (*p).pitch % bytes != 0 || (*p).pitch / bytes < across as u64 { return false }
+    return !is_tiled || ((*p).pitch % TILE_ROW == 0 && (*p).offset % tile.PAGE == 0)
+}
+
+// The descriptor stays with the caller. 0 = the GPU cannot read it like that
+fn picture_from(p: *mut Plan, stored: u32, w: u32, h: u32) -> *mut object.Picture {
+    let is_tiled: bool = (*p).modifier == TILES
+    if !is_tiled && (*p).modifier != PLAIN_ROWS && (*p).modifier != UNKNOWN { return nothing() }
+    let bytes: u64 = format.of(stored).bytes as u64
+    if !can_share() || !fits(p, is_tiled, bytes, sheet.units(w, stored)) { return nothing() }
+    var s: vkimage.Shape = vkimage.shape_flat(w, h, stored)
+    s.open = true
+    s.tiles = is_tiled
+    s.rows = vkimage.Rows { across: ((*p).pitch / bytes) as u32, start: (*p).offset }
+    let image: u64 = vkimage.create(&s)
+    if image == 0 { return nothing() }
+    return picture.adopt(image, vkmemory.memory_import((*p).fd, vkimage.required_bytes(image)), &s)
+}
+
+// With a new descriptor, which belongs to the caller. fd < 0: the picture is not alone in its buffer
+fn plan_of(p: *mut object.Picture) -> Plan {
+    var l: tile.Layout = vkimage.layout_of((*p).image)
+    var r: Plan = Plan { fd: vkmemory.memory_fd((*p).memory), modifier: PLAIN_ROWS, offset: vkimage.start((*p).image), pitch: l.pitch as u64 }
+    if l.mode == tile.Y { r.modifier = TILES }
+    return r
+}

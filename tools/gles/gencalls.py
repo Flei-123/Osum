@@ -9,7 +9,8 @@ import pathlib
 import re
 import sys
 
-EXTRA = {"glMapBufferOES": "map_buffer_oes"}  # functions that are only in extensions
+EXTRA = {"glMapBufferOES": "map_buffer_oes", "glEGLImageTargetTexture2DOES": "image_target_texture",
+         "glEGLImageTargetRenderbufferStorageOES": "image_target_renderbuffer"}  # functions that are only in extensions
 DECLARED = re.compile(r"GL_APICALL\s+(.*?)\s*GL_APIENTRY\s+(gl\w+)\s*\((.*?)\);", re.S)
 OURS = re.compile(r"^fn (\w+)\(c: \*mut context\.Context(?:, )?(.*?)\)(?: -> ([\w.*\s]+?))? \{", re.M)
 C_TYPES = {"GLenum": "u32", "GLuint": "u32", "GLbitfield": "u32", "GLint": "i32", "GLsizei": "i32", "GLfloat": "f32", "GLboolean": "bool",

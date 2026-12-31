@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/gles/run.sh -- gate gles: our own OpenGL ES (lib/gles, lib/egl) on the CPU against the functional conformance tests of Khronos.
-#   Every 8th case, EVERY=1 takes all 62000 (10 minutes). A case may only be missing for a reason in not-offered.txt. Needs the root of tools/gpuref/zink.sh.
+#   Every 8th case, EVERY=1 takes all 62000 (10 minutes). A case may only be missing for a reason in not-offered.txt. Then the same cases on
+#   pictures whose highest row comes first, as windows have them, and the programs in tests/. Needs the root of tools/gpuref/zink.sh and weston.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
@@ -29,15 +30,35 @@ generated() { # the numbers and the exported functions come from the headers of 
 generated > "$D/generated.log" 2>&1 && ck "generated files are up to date" ok || { ck "generated files are up to date" no; head -n 5 "$D/generated.log"; }
 mkdir "$D/ours"
 build "$PWD/lib" "$D/ours/libEGL.so.1" & ours=$!
+mutant upside egl/surfaces.fi 's/w, h, false)/w, h, true)/' & upside=$!
+mutant rows glsl/rows.fi 's/if types.is_scalar(ty) { .* }/if types.is_scalar(ty) { return id }/' & rows=$!
+mutant layers gles/attach.fi 's/slice: (\*l).slice + /slice: /' & layers=$!
 mutant loops gles/fixed.fi 's/{ return LINE_STRIP }/{ return POINTS }/' & loops=$!
 mutant offsets gles/fixed.fi 's/(\*r).units \* UNIT/0.0f/' & offsets=$!
 wait "$ours" && ck "the library builds" ok || { ck "the library builds" no; grep '^error' -A3 "$D/ours/libEGL.so.1.log" | head; exit 1; }
+wait "$upside" && ck "the library with pictures from the top builds" ok || ck "the library with pictures from the top builds" no
+wait "$rows" && ck "counter-proof: mutant rows builds" ok || ck "counter-proof: mutant rows builds" no
+wait "$layers" && ck "counter-proof: mutant layers builds" ok || ck "counter-proof: mutant layers builds" no
 wait "$loops" && ck "counter-proof: mutant loops builds" ok || ck "counter-proof: mutant loops builds" no
 wait "$offsets" && ck "counter-proof: mutant offsets builds" ok || ck "counter-proof: mutant offsets builds" no
 
-if cases "$D/ours/libEGL.so.1" "$D/results" --groups tools/gles/functional.txt --every "$EVERY" > "$D/totals"; then ck "$(wc -l < "$D/results") conformance cases" ok
-else ck "conformance cases" no; grep '^WRONG' "$D/totals" | head -n 20 | cut -c1-220; fi
-grep '^ALL' "$D/totals"
+conformance() { # <name> <library>
+    if cases "$2" "$D/results" --groups tools/gles/functional.txt --every "$EVERY" > "$D/totals"; then ck "$(wc -l < "$D/results") conformance cases, $1" ok
+    else ck "conformance cases, $1" no; grep '^WRONG' "$D/totals" | head -n 20 | cut -c1-220; fi
+    grep '^ALL' "$D/totals"
+}
+conformance "lowest row first" "$D/ours/libEGL.so.1"
+conformance "highest row first" "$D/upside/out/libEGL.so.1"
+
+images() { gcc -O1 -o "$D/images" tools/gles/tests/images.c -L"$1" -l:libEGL.so.1 -Wl,--allow-shlib-undefined && LD_LIBRARY_PATH="$1" OSUM_VULKAN=cpu timeout 60 "$D/images"; } # <folder>
+passes() { # <name> <command ...>
+    if "${@:2}" > "$D/program.log" 2>&1; then ck "$1" ok; else ck "$1" no; grep -v '^ok' "$D/program.log" | head -n 20; fi
+}
+notices() { if "${@:2}" > "$D/program.log" 2>&1; then ck "counter-proof: mutant $1 is noticed" no; else ck "counter-proof: mutant $1 is noticed" ok; fi; } # <mutant> <command ...>
+passes "images of EGL" images "$D/ours"
+passes "windows of EGL" bash tools/gles/windows.sh "$D/ours"
+notices layers images "$D/layers/out"
+notices rows bash tools/gles/windows.sh "$D/rows/out"
 for m in loops:draw.draw_arrays.line_loop offsets:polygon_offset; do
     echo "gles3 dEQP-GLES3.functional.${m#*:}.*" > "$D/group"
     cases "$D/ours/libEGL.so.1" "$D/results" --groups "$D/group" > /dev/null && ! cases "$D/${m%%:*}/out/libEGL.so.1" "$D/results" --groups "$D/group" > /dev/null \
