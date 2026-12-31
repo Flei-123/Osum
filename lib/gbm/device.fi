@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gbm/device.fi -- calls about a card and what it can do.
+import std.rt
+import gbm.object
+import gpu.i915.uapi
+import wsi.fourcc
+import wsi.modifier
+
+export {
+    refuse, code_of, gbm_create_device, gbm_device_destroy, gbm_device_get_fd, gbm_device_get_backend_name, gbm_device_is_format_supported,
+    gbm_device_get_format_modifier_plane_count, gbm_format_get_name,
+}
+
+const EINVAL: u32 = 22
+
+const ANYWHERE: u64 = 0 // RTLD_DEFAULT
+
+// Without link_lib it stays an open symbol, and the C library that is there answers.
+#[allow_escape]
+extern fn dlsym(library: u64, name: u64) -> u64;
+
+// what a call that has failed gives back
+fn refuse() -> u64 {
+    var code: u64 = dlsym(ANYWHERE, "__errno_location\0".p as u64) // the compiler takes the two lines off names it links
+    if code != 0 {
+        let place: fn() -> u64 = ((&code) as u64) as fn() -> u64
+        rt.st32(place(), 0, EINVAL)
+    }
+    return 0
+}
+
+// the first two kinds of pixels have old numbers, too
+fn code_of(kind: u32) -> u32 {
+    if kind == 0 { return fourcc.XRGB8888 }
+    if kind == 1 { return fourcc.ARGB8888 }
+    return kind
+}
+
+// the descriptor stays with the application
+#[export_c]
+fn gbm_create_device(fd: i32) -> u64 {
+    if fd < 0 || !uapi.is_i915(fd as i64) { return refuse() }
+    return object.device_new(fd as i64) as u64
+}
+
+#[export_c]
+fn gbm_device_destroy(d: u64) { if d != 0 { object.device_free(d as *mut object.Device) } }
+
+#[export_c]
+fn gbm_device_get_fd(d: u64) -> i32 { return (*(d as *mut object.Device)).handles.fd as i32 }
+
+#[export_c]
+fn gbm_device_get_backend_name(d: u64) -> u64 { return "drm\0".p as u64 }
+
+#[export_c]
+fn gbm_device_is_format_supported(d: u64, kind: u32, usage: u32) -> i32 { return (fourcc.pixels_of(code_of(kind)).code != fourcc.NONE) as i32 }
+
+// -1 = there is no such order for these pixels
+#[export_c]
+fn gbm_device_get_format_modifier_plane_count(d: u64, kind: u32, order: u64) -> i32 {
+    if fourcc.pixels_of(code_of(kind)).code == fourcc.NONE || !modifier.is_known(order) || order == modifier.UNKNOWN { return -1 }
+    return 1
+}
+
+// out: room for five letters
+#[export_c]
+fn gbm_format_get_name(kind: u32, out: u64) -> u64 {
+    rt.st32(out, 0, code_of(kind))
+    rt.st8(out, 4, 0)
+    return out
+}

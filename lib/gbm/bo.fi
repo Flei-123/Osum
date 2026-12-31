@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gbm/bo.fi -- making buffers for pixels, taking those of other programs, and questions about them.
+import std.rt
+import gbm.buffer
+import gbm.device
+import gbm.object
+import gpu.gfx.tile
+import gpu.i915.handle as kernel
+import gpu.i915.uapi
+import gpu.pixel.format
+import wsi.fourcc
+import wsi.modifier
+
+export {
+    gbm_bo_create, gbm_bo_create_with_modifiers, gbm_bo_create_with_modifiers2, gbm_bo_import, gbm_bo_destroy, gbm_bo_get_width, gbm_bo_get_height, gbm_bo_get_stride,
+    gbm_bo_get_stride_for_plane, gbm_bo_get_format, gbm_bo_get_bpp, gbm_bo_get_offset, gbm_bo_get_device, gbm_bo_get_handle, gbm_bo_get_handle_for_plane, gbm_bo_get_fd,
+    gbm_bo_get_fd_for_plane, gbm_bo_get_modifier, gbm_bo_get_plane_count, gbm_bo_set_user_data, gbm_bo_get_user_data,
+}
+
+const LARGEST: u32 = 16384
+const IMPORT_FD: u32 = 0x5503
+const IMPORT_FD_MODIFIER: u32 = 0x5504
+const NOWHERE: u64 = 0xFFFFFFFF
+
+fn at(b: u64) -> *mut object.Bo { return b as *mut object.Bo }
+fn handles_of(b: u64) -> *mut buffer.Handles { return &(*(*at(b)).device).handles }
+
+// ---- making
+
+fn is_possible(w: u32, h: u32, p: *mut fourcc.Pixels) -> bool { return w != 0 && h != 0 && w <= LARGEST && h <= LARGEST && (*p).code != fourcc.NONE }
+
+fn create(d: u64, w: u32, h: u32, kind: u32, order: u64) -> u64 {
+    var pixels: fourcc.Pixels = fourcc.pixels_of(device.code_of(kind))
+    if d == 0 || !is_possible(w, h, &pixels) { return device.refuse() }
+    let pitch: u64 = modifier.pitch_for(order, w as u64 * format.of(pixels.stored).bytes as u64)
+    var l: tile.Layout = tile.layout(modifier.mode_of(order), pitch, h as u64)
+    let bytes: u64 = (tile.bytes_of(&l) + tile.PAGE - 1) / tile.PAGE * tile.PAGE
+    let own: *mut object.Device = d as *mut object.Device
+    let handle: u32 = buffer.make(&(*own).handles, bytes)
+    if handle == 0 { return device.refuse() }
+    return keep(object.Bo {
+        mark: 0, device: own, handle: handle, w: w, h: h, code: pixels.code, stored: pixels.stored, modifier: order, offset: 0, pitch: pitch, bytes: bytes, at: 0, data: 0, on_free: 0,
+    })
+}
+
+fn keep(x: object.Bo) -> u64 {
+    let b: *mut object.Bo = object.bo_new(x)
+    if b as u64 == 0 { buffer.leave(&(*x.device).handles, x.handle) }
+    return b as u64
+}
+
+// Whoever gets this buffer is not told in which order the pixels lie, so it has to be the plain one.
+#[export_c]
+fn gbm_bo_create(d: u64, w: u32, h: u32, kind: u32, usage: u32) -> u64 { return create(d, w, h, kind, modifier.ROWS) }
+
+#[export_c]
+fn gbm_bo_create_with_modifiers2(d: u64, w: u32, h: u32, kind: u32, orders: u64, count: u32, usage: u32) -> u64 {
+    if orders == 0 || count == 0 { return create(d, w, h, kind, modifier.ROWS) }
+    var best: u32 = modifier.COUNT
+    var i: usize = 0
+    while i < count as usize {
+        var k: u32 = 0
+        while k < best {
+            if modifier.at(k) == rt.ld64(orders, i) || (modifier.at(k) == modifier.ROWS && rt.ld64(orders, i) == modifier.UNKNOWN) { best = k }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    if best == modifier.COUNT { return device.refuse() }
+    return create(d, w, h, kind, modifier.at(best))
+}
+
+#[export_c]
+fn gbm_bo_create_with_modifiers(d: u64, w: u32, h: u32, kind: u32, orders: u64, count: u32) -> u64 { return gbm_bo_create_with_modifiers2(d, w, h, kind, orders, count, 0) }
+
+// ---- from other programs
+
+// what struct gbm_import_fd_data and struct gbm_import_fd_modifier_data say
+struct Foreign { fd: i64, w: u32, h: u32, kind: u32, pitch: u64, offset: u64, order: u64 }
+
+fn enter(d: u64, f: *mut Foreign) -> u64 {
+    var pixels: fourcc.Pixels = fourcc.pixels_of(device.code_of((*f).kind))
+    if d == 0 || !is_possible((*f).w, (*f).h, &pixels) || !modifier.is_known((*f).order) { return device.refuse() }
+    var l: tile.Layout = tile.layout(modifier.mode_of((*f).order), (*f).pitch, (*f).h as u64)
+    let bytes: u64 = uapi.length((*f).fd)
+    if (*f).pitch < (*f).w as u64 * format.of(pixels.stored).bytes as u64 || (*f).offset + tile.bytes_of(&l) > bytes { return device.refuse() }
+    let own: *mut object.Device = d as *mut object.Device
+    let handle: u32 = buffer.enter(&(*own).handles, (*f).fd)
+    if handle == 0 { return device.refuse() }
+    return keep(object.Bo {
+        mark: 0, device: own, handle: handle, w: (*f).w, h: (*f).h, code: pixels.code, stored: pixels.stored, modifier: (*f).order, offset: (*f).offset, pitch: (*f).pitch, bytes: bytes,
+        at: 0, data: 0, on_free: 0,
+    })
+}
+
+#[export_c]
+fn gbm_bo_import(d: u64, what: u32, x: u64, usage: u32) -> u64 {
+    var f: Foreign = Foreign { fd: -1, w: 0, h: 0, kind: 0, pitch: 0, offset: 0, order: modifier.UNKNOWN }
+    if what == IMPORT_FD {
+        f = Foreign { fd: rt.ld32(x, 0) as i64, w: rt.ld32(x, 1), h: rt.ld32(x, 2), kind: rt.ld32(x, 4), pitch: rt.ld32(x, 3) as u64, offset: 0, order: modifier.UNKNOWN }
+        return enter(d, &f)
+    }
+    if what != IMPORT_FD_MODIFIER || rt.ld32(x, 3) != 1 { return device.refuse() } // one plane
+    f = Foreign { fd: rt.ld32(x, 4) as i64, w: rt.ld32(x, 0), h: rt.ld32(x, 1), kind: rt.ld32(x, 2), pitch: rt.ld32(x, 8) as u64, offset: rt.ld32(x, 12) as u64, order: rt.ld64(x, 8) }
+    return enter(d, &f)
+}
+
+#[export_c]
+fn gbm_bo_destroy(b: u64) {
+    if b == 0 { return }
+    if (*at(b)).on_free != 0 {
+        var code: u64 = (*at(b)).on_free
+        let call: fn(u64, u64) = ((&code) as u64) as fn(u64, u64)
+        call(b, (*at(b)).data)
+    }
+    if (*at(b)).at != 0 { uapi.unmap((*at(b)).at, (*at(b)).bytes) }
+    buffer.leave(handles_of(b), (*at(b)).handle)
+    object.bo_free(at(b))
+}
+
+// ---- questions
+
+#[export_c]
+fn gbm_bo_get_width(b: u64) -> u32 { return (*at(b)).w }
+#[export_c]
+fn gbm_bo_get_height(b: u64) -> u32 { return (*at(b)).h }
+#[export_c]
+fn gbm_bo_get_stride(b: u64) -> u32 { return (*at(b)).pitch as u32 }
+#[export_c]
+fn gbm_bo_get_stride_for_plane(b: u64, plane: i32) -> u32 {
+    if plane > 0 { return device.refuse() as u32 }
+    return (*at(b)).pitch as u32
+}
+#[export_c]
+fn gbm_bo_get_format(b: u64) -> u32 { return (*at(b)).code }
+#[export_c]
+fn gbm_bo_get_bpp(b: u64) -> u32 { return format.of((*at(b)).stored).bytes * 8 }
+#[export_c]
+fn gbm_bo_get_offset(b: u64, plane: i32) -> u32 { return (*at(b)).offset as u32 }
+#[export_c]
+fn gbm_bo_get_device(b: u64) -> u64 { return (*at(b)).device as u64 }
+#[export_c]
+fn gbm_bo_get_modifier(b: u64) -> u64 { return (*at(b)).modifier }
+#[export_c]
+fn gbm_bo_get_plane_count(b: u64) -> i32 { return 1 }
+
+// union gbm_bo_handle, whose lower half is the number
+#[export_c]
+fn gbm_bo_get_handle(b: u64) -> u64 { return (*at(b)).handle as u64 }
+#[export_c]
+fn gbm_bo_get_handle_for_plane(b: u64, plane: i32) -> u64 {
+    if plane != 0 { return NOWHERE }
+    return (*at(b)).handle as u64
+}
+
+#[export_c]
+fn gbm_bo_get_fd(b: u64) -> i32 {
+    let fd: i64 = kernel.to_fd((*handles_of(b)).fd, (*at(b)).handle)
+    if fd >= 0 { return fd as i32 }
+    device.refuse()
+    return -1
+}
+#[export_c]
+fn gbm_bo_get_fd_for_plane(b: u64, plane: i32) -> i32 {
+    if plane == 0 { return gbm_bo_get_fd(b) }
+    device.refuse()
+    return -1
+}
+
+#[export_c]
+fn gbm_bo_set_user_data(b: u64, data: u64, on_free: u64) {
+    (*at(b)).data = data
+    (*at(b)).on_free = on_free
+}
+#[export_c]
+fn gbm_bo_get_user_data(b: u64) -> u64 { return (*at(b)).data }

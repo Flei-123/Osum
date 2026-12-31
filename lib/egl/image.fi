@@ -4,13 +4,16 @@ import egl.drawing
 import egl.lists
 import egl.number as khr
 import egl.status
+import gbm.object
 import gles.context
 import gles.eglimage
 import gles.formats
 import gles.gl
-import gles.object
+import gles.object as gl_object
 import gles.picture
 import gles.shared
+import gpu.i915.handle as kernel
+import gpu.i915.uapi
 import wsi.fourcc
 
 export { eglCreateImage, eglCreateImageKHR, eglDestroyImage, eglDestroyImageKHR }
@@ -44,6 +47,14 @@ fn plan(l: *mut List) -> shared.Plan {
 
 fn is_whole(p: *mut shared.Plan, w: u64, h: u64) -> bool { return (*p).fd >= 0 && (*p).offset != NOT_GIVEN && (*p).pitch != NOT_GIVEN && w != 0 && h != 0 && w <= 16384 && h <= 16384 }
 
+fn show(p: *mut shared.Plan, pixels: fourcc.Pixels, w: u32, h: u32) -> u64 {
+    let own: *mut gl_object.Picture = shared.picture_from(p, pixels.stored, w, h)
+    if own as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
+    let handle: u64 = give(eglimage.Image { picture: own, at: 0, slice: 0, w: w, h: h, format: formats.foreign(pixels.stored, pixels.is_solid) }, khr.BAD_ALLOC)
+    picture.let_go(own)
+    return handle
+}
+
 // the descriptor stays with the application
 fn from_program(l: *mut List) -> u64 {
     let w: u64 = wish(l, khr.WIDTH, 0)
@@ -52,10 +63,17 @@ fn from_program(l: *mut List) -> u64 {
     if !is_whole(&p, w, h) { return status.fail(khr.BAD_PARAMETER) }
     let pixels: fourcc.Pixels = fourcc.pixels_of(wish(l, khr.LINUX_DRM_FOURCC_EXT, 0) as u32)
     if pixels.code == fourcc.NONE || wish(l, khr.DMA_BUF_PLANE1_FD_EXT, NOT_GIVEN) != NOT_GIVEN { return status.fail(khr.BAD_MATCH) }
-    let own: *mut object.Picture = shared.picture_from(&p, pixels.stored, w as u32, h as u32)
-    if own as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
-    let handle: u64 = give(eglimage.Image { picture: own, at: 0, slice: 0, w: w as u32, h: h as u32, format: formats.foreign(pixels.stored, pixels.is_solid) }, khr.BAD_ALLOC)
-    picture.let_go(own)
+    return show(&p, pixels, w as u32, h as u32)
+}
+
+// a buffer of libgbm
+fn from_gbm(x: u64) -> u64 {
+    if !object.is_bo(x) { return status.fail(khr.BAD_PARAMETER) }
+    let b: *mut object.Bo = x as *mut object.Bo
+    var p: shared.Plan = shared.Plan { fd: kernel.to_fd((*(*b).device).handles.fd, (*b).handle), modifier: (*b).modifier, offset: (*b).offset, pitch: (*b).pitch }
+    if p.fd < 0 { return status.fail(khr.BAD_ALLOC) }
+    let handle: u64 = show(&p, fourcc.pixels_of((*b).code), (*b).w, (*b).h)
+    uapi.close(p.fd)
     return handle
 }
 
@@ -78,6 +96,7 @@ fn create(x: u64, what: u32, name: u64, l: *mut List) -> u64 {
         if x != 0 || name != 0 { return status.fail(khr.BAD_PARAMETER) }
         return from_program(l)
     }
+    if what == khr.NATIVE_PIXMAP_KHR && shared.can_share() { return from_gbm(name) }
     if !drawing.is_context(x) { return status.fail(khr.BAD_CONTEXT) }
     return from_context(x as *mut context.Context, what, name, l)
 }

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gbm/object.fi -- what the pointers of libgbm stand for. Our libEGL gets them from applications and reads them, too, so both libraries
+// have to be built from the same source.
+import std.rt
+import gbm.buffer
+import gpu.gfx.tile
+import wsi.modifier
+
+export { Device, Bo, device_new, device_free, bo_new, bo_free, is_device, is_bo, layout_of }
+
+const DEVICE_MARK: u64 = 0x4D42474F53554D01 // the first word, by which eglGetDisplay() knows what it was given
+const BO_MARK: u64 = 0x4D42474F53554D02
+
+struct Device { mark: u64, handles: buffer.Handles }
+
+// code: see wsi/fourcc.fi; stored: the same for gpu/pixel/format.fi; at: address for the CPU, 0 = not mapped so far;
+// data: of the application, and what it wants to be called when the buffer goes: fn(bo, data)
+struct Bo {
+    mark: u64, device: *mut Device, handle: u32, w: u32, h: u32, code: u32, stored: u32, modifier: u64, offset: u64, pitch: u64, bytes: u64, at: u64, data: u64, on_free: u64,
+}
+
+fn is_marked(x: u64, mark: u64) -> bool { return x != 0 && x % 8 == 0 && rt.ld64(x, 0) == mark }
+fn is_device(x: u64) -> bool { return is_marked(x, DEVICE_MARK) }
+fn is_bo(x: u64) -> bool { return is_marked(x, BO_MARK) }
+
+// 0 = no memory
+fn device_new(fd: i64) -> *mut Device {
+    let d: *mut Device = rt.heap_alloc(size_of[Device]()) as *mut Device
+    if d as u64 != 0 { *d = Device { mark: DEVICE_MARK, handles: buffer.handles_new(fd) } }
+    return d
+}
+
+fn device_free(d: *mut Device) {
+    buffer.handles_free(&(*d).handles)
+    (*d).mark = 0
+    rt.heap_free(d as u64, size_of[Device]())
+}
+
+fn bo_new(x: Bo) -> *mut Bo {
+    let b: *mut Bo = rt.heap_alloc(size_of[Bo]()) as *mut Bo
+    if b as u64 == 0 { return b }
+    *b = x
+    (*b).mark = BO_MARK
+    return b
+}
+
+fn bo_free(b: *mut Bo) {
+    (*b).mark = 0
+    rt.heap_free(b as u64, size_of[Bo]())
+}
+
+fn layout_of(b: *mut Bo) -> tile.Layout { return tile.layout(modifier.mode_of((*b).modifier), (*b).pitch, (*b).h as u64) }
