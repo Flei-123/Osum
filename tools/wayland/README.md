@@ -13,6 +13,8 @@ Gates and test clients for `wayd`, the Wayland server (`kernel/user/wayd.fi`, `w
 - `mixed.sh` + `wlmixed.c`, `mixedpix.py` -- a window put together like Firefox (toplevel at the integer scale, content subsurface at the fractional one,
   `wp_viewport`): the scale changes from 100 to 150 % while it runs, then it is maximized and every surface must be where it belongs, the content unblurred;
   `BASE_WAYD=<elf>` is the counter-proof with an older wayd (gate `waymixed`).
+- `fit.sh` + `wlfit.c` -- a toplevel larger than the work area gets a window, also when the client keeps its buffer and only
+  commits again (winewayland); `BASE_WAYD=<elf>` is the counter-proof with an older wayd (gate `wayfit`).
 - `protocols.sh` + `wlprot.c`, `wlprot_primary.c`, `wlprot_input.c`, `wlprot.h` -- one real client per further global at `uiscale=2`: xdg-output, fractional scale,
   presentation time, primary selection (own and second client, wrong serial refused), xdg-activation (a minimised window
   returns only with a genuine token), text-input v3 (enter/leave) and idle-inhibit (kernel idle clock) (gate `wayproto`).

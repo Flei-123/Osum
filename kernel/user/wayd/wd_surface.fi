@@ -51,7 +51,7 @@ fn toplevel_xy(c: u64, w: u64, h: u64) -> u64 {
     return (x << 16) | y
 }
 
-fn refit_oversized(c: u64, sid: u64, w: u64, h: u64) -> bool {
+fn refit_oversized(c: u64, sid: u64, bid: u64, w: u64, h: u64) -> bool {
     let max_w: u64 = wd_wmcall.free_width() - wd_wmcall.FIT_DECO_X - wd_wmcall.FIT_MARGIN
     let max_h: u64 = wd_wmcall.free_height() - wd_wmcall.FIT_DECO_Y - wd_wmcall.FIT_MARGIN
     if w <= max_w && h <= max_h {
@@ -72,20 +72,42 @@ fn refit_oversized(c: u64, sid: u64, w: u64, h: u64) -> bool {
     wd_objtab.obj_set(c, tl, wd_state.O_C, tries + 1)
     var fw: u64 = w
     var fh: u64 = h
+    // O_D: buffer the size was computed for << 32 | width << 16 | height.
     let last: u64 = wd_objtab.obj_get(c, tl, wd_state.O_D)
     if last != 0 {
-        fw = last >> 16
+        fw = (last >> 16) & 0xFFFF
         fh = last & 0xFFFF
     }
-    if w > max_w {
-        fw = fw - (w - max_w)
+    // The same buffer again is no answer: shrinking once more would drift further with every empty commit.
+    if last == 0 || (last >> 32) != bid {
+        if w > max_w {
+            fw = fw - (w - max_w)
+        }
+        if h > max_h {
+            fh = fh - (h - max_h)
+        }
     }
-    if h > max_h {
-        fh = fh - (h - max_h)
-    }
-    wd_objtab.obj_set(c, tl, wd_state.O_D, (fw << 16) | fh)
+    wd_objtab.obj_set(c, tl, wd_state.O_D, (bid << 32) | (fw << 16) | fh)
     wd_xdgnav.send_configure(c, tl, xs, fw, fh, false, false)
     return true
+}
+
+// A buffer held back by refit_oversized() was committed, so replacing it owes the client a release.
+fn release_held(c: u64, sid: u64, next: u64) {
+    let held: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
+    if held == 0 || held == next || wd_objtab.obj_get(c, sid, wd_state.O_A) != 0 {
+        return
+    }
+    let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+    if xs == 0 {
+        return
+    }
+    let tl: u64 = wd_objtab.obj_get(c, xs, wd_state.O_B)
+    if tl == 0 || wd_objtab.obj_get(c, tl, wd_state.O_C) == 0 {
+        return
+    }
+    let p: u64 = wd_wire.ev_begin(c, held, 0)
+    wd_wire.ev_end(c, p, 0)
 }
 
 fn surface_commit(c: u64, sid: u64) {
@@ -126,10 +148,9 @@ fn surface_commit(c: u64, sid: u64) {
             wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
             return
         }
-        if pop == 0 && !icon && refit_oversized(c, sid, gw, gh) {
-            let released: u64 = wd_wire.ev_begin(c, bid, 0)
-            wd_wire.ev_end(c, released, 0)
-            wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
+        // The buffer stays pending, not released: a client may answer the size request with a commit that attaches
+        // nothing (winewayland never redraws its parent surface), and that commit has to find pixels.
+        if pop == 0 && !icon && refit_oversized(c, sid, bid, gw, gh) {
             return
         }
         created = true
@@ -232,7 +253,9 @@ fn paint_surface(c: u64, sid: u64, win: u64, src: u64, stride: u64, geo: u64) {
 
 fn on_surface(c: u64, id: u64, op: u64, argp: u64) {
     if op == wlproto.RQ_WL_SURFACE_ATTACH {
-        wd_objtab.obj_set(c, id, wd_state.O_B, wd_wire.rd32(argp))
+        let next: u64 = wd_wire.rd32(argp)
+        release_held(c, id, next)
+        wd_objtab.obj_set(c, id, wd_state.O_B, next)
         wd_dragicon.on_attach(c, id, argp)
         return
     }
