@@ -83,7 +83,16 @@ if [ -s "$TMPD/sample/o/serial.txt" ]; then
 else
     tally 1 "sample budget (no serial)"
 fi
-shoot samplebug tools/pixelguard/slicebug.txt "pixelguard pgfreeze pgbug=1"
+# The second look comes 24 painted frames later, so the probe keeps the pointer moving after the fault.
+{
+    grep -v '^foto' tools/pixelguard/bug.txt
+    for i in $(seq 1 60); do
+        echo "fahre $((300 + i * 8)),300"
+        echo "fahre $((900 - i * 8)),500"
+    done
+    echo "foto 01-end"
+} > "$TMPD/slicebug.txt"
+shoot samplebug "$TMPD/slicebug.txt" "pixelguard pgfreeze pgbug=1"
 if [ -s "$TMPD/samplebug/o/serial.txt" ]; then
     python3 -I tools/pixelguard/judge.py probe 1 "$TMPD/samplebug/o/serial.txt"
     tally $? "sample probe 1"
