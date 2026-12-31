@@ -43,6 +43,8 @@ static struct xdg_wm_base *wmbase;
 static struct wl_seat *seat;
 static struct wl_display *dpy;
 static struct wl_surface *parent_surface;
+static struct xdg_toplevel *parent_toplevel;
+static uint32_t pending_key;
 static struct wl_surface *popup_surface;
 static struct wl_subcompositor *subcomp;
 static struct wl_surface *child_surface;
@@ -129,7 +131,13 @@ static void k_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surfac
 {
     say("kbd leave on=%s", surface_name(sf));
 }
-static void k_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint32_t key, uint32_t st) {}
+static void k_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint32_t key, uint32_t st)
+{
+    if (st != WL_KEYBOARD_KEY_STATE_PRESSED)
+        return;
+    say("key %u", key);
+    pending_key = key;
+}
 static void k_mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {}
 static void k_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) {}
 static const struct wl_keyboard_listener k_l = { k_keymap, k_enter, k_leave, k_key, k_mods, k_repeat };
@@ -243,6 +251,7 @@ static int open_parent(void)
     tl = xdg_surface_get_toplevel(parent_xdg);
     xdg_toplevel_add_listener(tl, &tl_l, NULL);
     xdg_toplevel_set_title(tl, name);
+    parent_toplevel = tl;
     wl_surface_commit(parent_surface);
     while (!parent_configured && wl_display_dispatch(dpy) != -1)
         ;
@@ -319,6 +328,8 @@ static void open_popup(int ring)
     wl_display_roundtrip(dpy);
     say(ring ? "popup ring up" : "popup up");
 }
+
+#include "wlpop_stack.h"
 
 static void churn_round(void)
 {
@@ -415,12 +426,14 @@ int main(int argc, char **argv)
     end = now_ms() + secs * 1000L;
     while (now_ms() < end) {
         pump_ms(100);
+        stack_tick();
         if (ring_at && now_ms() >= ring_at) {
             ring_at = 0;
             do_ring = 0;
             open_popup(1);
         }
         if (popup_gone && popup_surface) {
+            drop_sub();
             close_child();
             xdg_popup_destroy(popup_obj);
             xdg_surface_destroy(popup_xdg);

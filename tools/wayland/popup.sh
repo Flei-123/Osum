@@ -13,8 +13,10 @@
 #      window goes away
 #   3. per-pixel alpha, inside the parent and hanging over its edge: there the desktop must show, not black
 #      (counter-proof: BASE_WAYD=<older wayd> paints black)
-#   4. the popup is never a program window: with the task bar running, Alt+Tab and the bar hold the program windows only.
+#   4. the popup is never a program window: with the task bar running, Alt+Tab (section 7b) and the bar hold the program windows only.
 #      wayd runs under the session user id (WAYD_UID, default 1000): a root wayd hides what a session user may not do
+#   5. stacking (tools/wayland/popup_stack.sh): menu layer and borrowed keys for the window in use only, submenus,
+#      popups leaving with a lost focus, a minimised or a dying owner
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -79,7 +81,7 @@ taskbar &
 chmod 777 /tmp
 asuid $WAYD_UID /bin/wayd /tmp/wayland-0 2000000000 ${WAYD_TRACE:-} &
 sleep 2
-wlpop /tmp/wayland-0 240 P churn popup edge &
+wlpop /tmp/wayland-0 600 P churn popup edge &
 sleep 5
 echo ==W-READY==
 sleep 700
@@ -179,11 +181,7 @@ read -r c_in c_corner c_left c_right c_below <<< "$px"
     && ok "COUNTER-PROOF: the parent shows around the popup (no smear)" || bad "pixels around the popup: $c_left $c_right $c_below"
 
 echo "== 4b. the popup is not a program window =="
-M=$(wc -l < "$TMPD/ser.txt")
-printf 'sendkey alt-tab\n' | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
-sleep 3
-SW=$(tail -n +$((M + 1)) "$TMPD/ser.txt" | grep -ao "wm: switcher open n=[0-9]*" | tail -1)
-[ "$SW" = "wm: switcher open n=2" ] && ok "Alt+Tab holds the two program windows only" || bad "Alt+Tab with the popup open: '$SW' (want n=2: demo window and wlpop)"
+# Alt+Tab would turn to the other window and close the popup: section 7b counts the switcher entries.
 BAR=$(grep -ao "taskbar: btn i=[0-9]*" "$TMPD/ser.txt" | sort -u | tr '\n' ' ')
 [ "$BAR" = "taskbar: btn i=0 taskbar: btn i=1 " ] && ok "the task bar has the two program buttons only" || bad "task bar buttons while the popup was up: '$BAR' (want i=0 and i=1)"
 
@@ -243,6 +241,8 @@ near "$c_far" "$desk_far" && ok "alpha 0 outside the parent shows the desktop ($
 IFS=',' read -r dr dg db <<< "$desk_half"
 near "$c_half" "$((dr * 127 / 255)),$((dg * 127 / 255)),$((db * 127 / 255))" \
     && ok "the half-black ring darkens the desktop ($c_half)" || bad "half-black ring outside the parent is $c_half"
+
+. tools/wayland/popup_stack.sh
 
 kill $QPID 2>/dev/null
 wait $QPID 2>/dev/null

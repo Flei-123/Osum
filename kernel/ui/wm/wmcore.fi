@@ -366,6 +366,18 @@ fn raise_win(state: u64, i: u64) {
         dest = zslot(state, wmlayout.wg(state, i, wmlayout.W_LAYER)) - 1
     }
     move_to_z(state, i, dest)
+    raise_owned(state, wmlayout.wg(state, i, wmlayout.W_ID))
+}
+
+// Popups stay above their owner and submenus above their menu, whichever of them was pressed.
+fn raise_owned(state: u64, owner_id: u64) {
+    var k: u64 = 0
+    while k < wmbase.MAX_WIN {
+        if wmpopup.owned_by(state, k, owner_id) {
+            raise_win(state, k)
+        }
+        k = k + 1
+    }
 }
 
 // A press (mouse button or finger) on window i: bring it forward and give it the keyboard, unless it is a
@@ -377,8 +389,6 @@ fn activate(state: u64, i: u64) {
         set_focus(state, i)
     }
 }
-
-static mut layer_guard: u64 = 0
 
 
 fn set_layer(state: u64, i: u64, l: u64) {
@@ -392,8 +402,6 @@ fn set_layer(state: u64, i: u64, l: u64) {
     if l != wmlayout.L_NORMAL && l != wmlayout.L_FULL && l != wmlayout.L_FLOAT && wmlayout.wg(state, i, wmlayout.W_NODE) != 0 {
         wmhooks.fire_layer_leave(state, i)
     }
-    layer_guard = i + 1
-
     if l != wmlayout.L_NORMAL && l != wmlayout.L_FULL && wmbase.focus(state) == i
         && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_KEYS) == 0 {
         drop_focus(state, i)
@@ -409,7 +417,6 @@ fn set_layer(state: u64, i: u64, l: u64) {
             }
         }
     }
-    layer_guard = 0
     raise_win(state, i)
     wmbase.damage_all(state)
 }
@@ -428,6 +435,7 @@ fn set_hidden(state: u64, i: u64, h: bool) {
         }
         wmlayout.wsv(state, i, wmlayout.W_FLAGS, f | wmlayout.F_HIDDEN)
         wmtransient.detach(state, i)
+        wmtransient.owner_hidden(state, wmlayout.wg(state, i, wmlayout.W_ID))
 
         wmlayout.wsv(state, i, wmlayout.W_ANK, 0)
         wmlayout.wsv(state, i, wmlayout.W_ANP, 1000)
@@ -491,26 +499,12 @@ fn set_deco(state: u64, i: u64, on: bool) {
 
 static mut fokus_still: u64 = 0
 
-fn popups_dismiss_on_focus(state: u64, target: u64) {
-    let layer: u64 = wmlayout.wg(state, target, wmlayout.W_LAYER)
-    if layer == wmlayout.L_POPUP || layer == wmlayout.L_TIP || layer == wmlayout.L_TOAST {
-        return
-    }
-    var j: u64 = 0
-    while j < wmbase.MAX_WIN {
-        if j != target && j + 1 != layer_guard && wmbase.valid(state, j) && wmlayout.wg(state, j, wmlayout.W_LAYER) == wmlayout.L_POPUP && (wmlayout.wg(state, j, wmlayout.W_FLAGS) & wmlayout.F_HIDDEN) == 0 {
-            wmevent.ev_push(state, j, wmlayout.E_CLOSE, 0, 0, 0)
-        }
-        j = j + 1
-    }
-}
-
 // A window that stays but can no longer hold the keyboard must be told: wayd would otherwise keep its client's
 // wl_keyboard and text input on it while another window types.
 fn drop_focus(state: u64, i: u64) {
     wmevent.ev_push(state, i, wmlayout.E_FOCUS, 0, 0, 0)
     wmlayout.ss(state, wmlayout.S_FOCUS, 0)
-    wmtransient.focus_moved(state)
+    wmtransient.focus_moved(state, wmbase.MAX_WIN)
 }
 
 fn set_focus(state: u64, i: u64) {
@@ -525,8 +519,7 @@ fn set_focus(state: u64, i: u64) {
     if alt == i {
         return
     }
-    popups_dismiss_on_focus(state, i)
-    wmtransient.focus_moved(state)
+    wmtransient.focus_moved(state, i)
     if alt < wmbase.MAX_WIN {
         wmdamage.damage_win(state, alt)
         wmevent.ev_push(state, alt, wmlayout.E_FOCUS, 0, 0, 0)

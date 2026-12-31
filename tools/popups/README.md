@@ -2,7 +2,8 @@
 
 Gate for menus, long lists and tooltips that leave their program window (`kernel/user/fuiscene/{fspopout,uipopmenu,
 fstipout}.fi`, `kernel/ui/wm/wmtransient.fi`): focus stays with the program, keys reach the list, scale 1 and 2. A third run signs in (uid 1000) and checks that
-popups are never program windows (`kernel/ui/wm/wmpopup.fi`): no button in the task bar, not in Alt+Tab.
+popups are never program windows (`kernel/ui/wm/wmpopup.fi`): no button in the task bar, not in Alt+Tab, and that a session
+program's menu and tooltip still rise (`wmtransient.fi`). Wayland popups: `tools/wayland/popup.sh`.
 
 - `run.sh [outdir]` — builds the image once per scale via `tools/design/audit.sh` (QEMU/KVM, run through `bin/heavy`).
 - `session.txt` / `check_session.py` — the signed-in run.

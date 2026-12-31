@@ -17,6 +17,8 @@ def checks(serial):
         ("the signed-in desktop opens its menu", "popup: geom" in before_apps),
         ("a menu and a tooltip of a session program opened",
          "popup: geom" in serial[len(before_apps):] and "tip: geom" in serial),
+        ("the window server raised the session program's menu and tooltip",
+         all(re.search(rf"wm: popup id=\d+ kind={kind}", serial[len(before_apps):]) for kind in (1, 2))),
         (f"the task bar never has a popup button {stray}", bool(serial) and not stray),
         (f"Alt+Tab holds the two programs only, with menu, tooltip and one minimised {switches}",
          len(switches) >= 3 and set(switches) == {2}),
