@@ -24,6 +24,20 @@ fresh_disk
 drv_apply_confirm d1 "$OUT/feed-good"
 line_has "$OUT/d1c.txt" "version=1" "counter-proof: stale package stays at version 1"
 
+# That is the state an older client leaves behind: stand 200 installed, its drivers not.
+echo "-- same stand, stale driver package: reported, renewed by the periodic check, only once --"
+dienst "$feed_drv" && ok "d1r: feed up" || bad "d1r: feed does not start"
+lauf d1s "ota system search;cat /lib/drivers/edudemo/driver.inf;exit" keep > /dev/null
+hat "$OUT/d1s.txt" "driver files that do not match this stand" "search reports the mismatch"
+line_has "$OUT/d1s.txt" "version=1" "search changes nothing"
+lauf d1r "ota set auto ja;ota service 1 system;cat /lib/drivers/edudemo/driver.inf;ls /lib/drivers;exit" keep > /dev/null
+hat "$OUT/d1r.txt" "drivers renewed, restart to load them" "the periodic check renews the drivers itself"
+line_has "$OUT/d1r.txt" "version=2" "the installed package now matches the stand"
+hatnicht "$OUT/d1r.txt" "otherpkg" "repair installs no new package"
+lauf d1n "ota system apply;exit" keep > /dev/null
+hat "$OUT/d1n.txt" "drvstore: pkg edudemo ok" "the kernel accepts the renewed package on boot"
+hatnicht "$OUT/d1n.txt" "driver files that do not match" "nothing left to renew"
+
 echo "-- a driver file cannot be fetched: nothing changes --"
 fresh_disk
 dienst "$OUT/feed-drv-broken" && ok "feed up" || bad "feed does not start"
