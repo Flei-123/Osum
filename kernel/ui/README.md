@@ -23,7 +23,7 @@ Measured on 11.12.2026 after stage 1d: 79 files, 33859 lines (33776 in the kerne
 | boot GUI and services | `kgui.fi`, `kgui/*` (see `kgui/README.md`) | 8697 | 270 KiB | boot stages, boards, benchmarks, watchdogs, spawners, panic picture |
 | accessibility store | `ax.fi` | 776 | 17 KiB | node table with the permission check (stays kernel-owned) |
 | window interface glue | `wig.fi` | 573 | 19 KiB | blit, glyph and clip primitives behind the window syscalls |
-| diagnostics | `shot.fi`, `shotsnap.fi`, `shotframe.fi`, `pixelguard.fi`, `frameprof.fi`, `sysmon.fi`, `shellsup.fi`, `wm/vtest.fi` | 1930 | 40 KiB | screenshot service, pixel judge, frame profile, monitor, shell supervisor, boot self-test |
+| diagnostics | `shot.fi`, `shotsnap.fi`, `shotframe.fi`, `pixelguard.fi`, `pgslice.fi`, `frameprof.fi`, `sysmon.fi`, `shellsup.fi`, `wm/vtest.fi` | 1930 | 40 KiB | screenshot service, pixel judge, frame profile, monitor, shell supervisor, boot self-test |
 
 `kguiwire.fi` binds the `kgui` stage hooks at early init (`init/stage_early.fi`); `kguiwire-off.fi` replaces it
 in `--gui off` builds (`tools/build-kernel.sh`). `wm/vtest-stub.fi` replaces `wm/vtest.fi` when boot tests are off.
