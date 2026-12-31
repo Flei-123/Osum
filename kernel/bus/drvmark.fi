@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// What is known about a driver across restarts: empty files /var/lib/drvguard/<kind>/<name>. They change kind by
+// rename: atomic, no data block needed (works on a full disk) and the whole file name budget stays with the name.
+// Users: drvguard (hangs and crashes), drvtrial (unproven driver updates).
+
+import lib.kstate
+import fs.fs
+import fs.syncall
+
+export { has, set, move, drop, drop_all, move_all, entry, leftover, commit, put,
+    BINDING, UNPROVEN, LOCKED, SUSPECT, TRIAL, KEPT, REJECTED }
+
+const BINDING: u64 = 0
+const UNPROVEN: u64 = 1
+const LOCKED: u64 = 2
+const SUSPECT: u64 = 3
+const TRIAL: u64 = 4
+const KEPT: u64 = 5
+const REJECTED: u64 = 6
+const KINDS: u64 = 7
+
+const NAME_CAP: u64 = 24
+const PATH_CAP: u64 = 64
+const ENT_BYTES: u64 = 264
+const ENT_NAME: u64 = 8
+
+static mut p_var: [u8; 5] = "/var\0"
+static mut p_lib: [u8; 9] = "/var/lib\0"
+static mut p_root: [u8; 18] = "/var/lib/drvguard\0"
+static mut p_binding: [u8; 26] = "/var/lib/drvguard/binding\0"
+static mut p_unproven: [u8; 27] = "/var/lib/drvguard/unproven\0"
+static mut p_locked: [u8; 25] = "/var/lib/drvguard/locked\0"
+static mut p_suspect: [u8; 26] = "/var/lib/drvguard/suspect\0"
+static mut p_trial: [u8; 24] = "/var/lib/drvguard/trial\0"
+static mut p_kept: [u8; 23] = "/var/lib/drvguard/kept\0"
+static mut p_rejected: [u8; 27] = "/var/lib/drvguard/rejected\0"
+
+fn dir_of(kind: u64) -> u64 {
+    var dirs: [u64; 7] = [(&p_binding[0]) as u64, (&p_unproven[0]) as u64, (&p_locked[0]) as u64,
+        (&p_suspect[0]) as u64, (&p_trial[0]) as u64, (&p_kept[0]) as u64, (&p_rejected[0]) as u64]
+    return dirs[kind as usize]
+}
+
+fn put(out: u64, at: u64, s: u64, cap: u64) -> u64 {
+    var n: u64 = at
+    var i: u64 = 0
+    while kstate.get8(s + i) != 0 && n + 1 < cap {
+        kstate.set8(out + n, kstate.get8(s + i) as u8)
+        n = n + 1
+        i = i + 1
+    }
+    kstate.set8(out + n, 0 as u8)
+    return n
+}
+
+fn marker(kind: u64, name: u64, out: u64) {
+    var sep: [u8; 2] = "/\0"
+    var n: u64 = put(out, 0, dir_of(kind), PATH_CAP)
+    n = put(out, n, (&sep[0]) as u64, PATH_CAP)
+    let _end: u64 = put(out, n, name, PATH_CAP)
+}
+
+fn make_dir(state: u64, path: u64) {
+    if fs.path(state, path) == 0 {
+        let _made: u64 = fs.create_path(state, path, fs.T_DIR)
+    }
+}
+
+fn make_dirs(state: u64) {
+    make_dir(state, (&p_var[0]) as u64)
+    make_dir(state, (&p_lib[0]) as u64)
+    make_dir(state, (&p_root[0]) as u64)
+    var k: u64 = 0
+    while k < KINDS {
+        make_dir(state, dir_of(k))
+        k = k + 1
+    }
+}
+
+fn has(state: u64, kind: u64, name: u64) -> bool {
+    var path: [u8; 64] = [0 as u8; 64]
+    marker(kind, name, (&path[0]) as u64)
+    return fs.path(state, (&path[0]) as u64) != 0
+}
+
+// Not flushed: the caller commits once its whole decision is filed.
+fn set(state: u64, kind: u64, name: u64) -> bool {
+    make_dirs(state)
+    if has(state, kind, name) {
+        return true
+    }
+    var path: [u8; 64] = [0 as u8; 64]
+    marker(kind, name, (&path[0]) as u64)
+    return fs.create_path(state, (&path[0]) as u64, fs.T_FILE) != 0
+}
+
+fn move(state: u64, from: u64, to: u64, name: u64) -> bool {
+    make_dirs(state)
+    var a: [u8; 64] = [0 as u8; 64]
+    var b: [u8; 64] = [0 as u8; 64]
+    marker(from, name, (&a[0]) as u64)
+    marker(to, name, (&b[0]) as u64)
+    return fs.rename_path(state, (&a[0]) as u64, (&b[0]) as u64) == 0
+}
+
+fn drop(state: u64, kind: u64, name: u64) -> bool {
+    var path: [u8; 64] = [0 as u8; 64]
+    marker(kind, name, (&path[0]) as u64)
+    return fs.unlink_path(state, (&path[0]) as u64)
+}
+
+// Copies the name of the nth marker of one kind into out (NAME_CAP bytes).
+fn entry(state: u64, kind: u64, nth: u64, out: u64) -> bool {
+    let dir: u64 = fs.path(state, dir_of(kind))
+    if dir == 0 {
+        return false
+    }
+    var ent: [u8; 264] = [0 as u8; 264]
+    var seen: u64 = 0
+    var i: u64 = 0
+    while fs.entry_at(state, dir, i, (&ent[0]) as u64, ENT_BYTES) != 0 {
+        if ent[ENT_NAME as usize] != 46 as u8 {
+            if seen == nth {
+                let _n: u64 = put(out, 0, (&ent[ENT_NAME as usize]) as u64, NAME_CAP)
+                return true
+            }
+            seen = seen + 1
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn leftover(state: u64, kind: u64) -> bool {
+    var name: [u8; 24] = [0 as u8; 24]
+    return entry(state, kind, 0, (&name[0]) as u64)
+}
+
+fn move_all(state: u64, from: u64, to: u64) {
+    var name: [u8; 24] = [0 as u8; 24]
+    while entry(state, from, 0, (&name[0]) as u64) {
+        if !move(state, from, to, (&name[0]) as u64) {
+            return
+        }
+    }
+}
+
+fn drop_all(state: u64, kind: u64) -> bool {
+    var name: [u8; 24] = [0 as u8; 24]
+    var dropped: bool = false
+    while entry(state, kind, 0, (&name[0]) as u64) {
+        if !drop(state, kind, (&name[0]) as u64) {
+            return dropped
+        }
+        dropped = true
+    }
+    return dropped
+}
+
+fn commit(state: u64) -> bool {
+    return syncall.sync_all(state)
+}

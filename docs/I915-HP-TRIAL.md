@@ -25,7 +25,8 @@ and build; the steps below assume that manual package.
 | next start | package `locked`, firmware picture, bridge helper signs in | yes |
 | `/bin/drvctl retry lkpi-i915` on a locked package | unlocks **and loads at once** (`kernel/bus/drvstore.fi` `retry_locked`): run it only while someone looks at the panel, like a load | - |
 | probe succeeds, no mode can be set (no panel found, AUX dead) | the load fails: package locked, restart after 5 s | host harness only (gate `lkpii915load`) |
-| mode set reports success, picture wrong or black | **not detected**: `/bin/drvctl remove lkpi-i915`, then `/bin/reboot` over the bridge | - |
+| mode set reports success, picture wrong or black, **update** of an installed package | the update only runs on trial: without a "yes" within 300 s the machine restarts and the installed package binds again (`DRIVER-STORE.md` section 14) | yes (`tools/drvstore/trial.part.sh` black) |
+| the same on the **first** load (nothing installed before) | **not detected**: `/bin/drvctl remove lkpi-i915`, then `/bin/reboot` over the bridge | - |
 
 Not proven anywhere: a GPU hang that stalls the whole bus (the TCO watchdog is the last line then).
 A person should be at the HP and look at the panel: a bridge screenshot reads the compositor's

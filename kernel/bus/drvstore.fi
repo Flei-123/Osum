@@ -23,6 +23,7 @@ import net.lkwifi
 import bus.drvloose
 import bus.drvguard
 import bus.drvrescue
+import bus.drvtrial
 import bus.drvlog
 import arch.x86_64.apic
 import fs.fs
@@ -44,7 +45,7 @@ export {
     find_bind, unload_test, unload_pkg, load_pkg, last_loaded, last_refs, UL_OK, UL_NONE, UL_IDLE, UL_BUSY, UL_LOADED, UL_NODEV, UL_FAILED, best_pci, best_usb, best_acpi, bound_count, failed_count,
     CTX_OFF, ST_OK, ST_BANNED, X_SIG, X_ABI, X_NOMODULE, X_NOFILE, X_DENY,
     BR_NONE, BR_BOUND, BR_FAILED, BR_RELEASED, NONE, slot_owner, slot_of, X_DUP, X_SLOTBUSY, testmode_on, pkg_unsigned, compat_allowed, pkg_tier, X_TIER, X_NOREQ, pkg_provider,
-    pkg_locked, retry_pkg, UL_LOCKED, UL_NOTLOCKED, UL_RELEASED,
+    pkg_locked, retry_pkg, adopted, UL_LOCKED, UL_NOTLOCKED, UL_RELEASED,
 }
 
 const MAXPKG: u64 = 16
@@ -63,7 +64,9 @@ const M_UNSIGNED: u64 = 7
 const M_REQK: u64 = 8
 const M_FELLBACK: u64 = 9
 const M_REASON: u64 = 10
-const M_FIELDS: u64 = 11
+// 1 while the bound directory is an unproven update (bus/drvtrial).
+const M_TRIAL: u64 = 11
+const M_FIELDS: u64 = 12
 
 const ST_OK: u64 = 0
 const ST_BANNED: u64 = 30
@@ -108,13 +111,12 @@ const B_FIELDS: u64 = 5
 
 const NO_LOAD: u64 = 99
 
-// Directory the installer keeps the replaced package in (dot names are skipped by dir_scan).
-const PREV_PREFIX_LEN: u64 = 6
+// Longest dot directory name next to a package (.new-, .prev-, .next-; dir_scan skips dot names).
 const PREV_NAME_CAP: u64 = 24
 
 // One spare record after MAXPKG: scratch space for verify_staged.
 static mut records: [u8; 24480] = [0 as u8; 24480]
-static mut meta: [u64; 176] = [0 as u64; 176]
+static mut meta: [u64; 192] = [0 as u64; 192]
 static mut testmode: u64 = 0
 static mut compat_ok: u64 = 0
 static mut last_unsigned: u64 = 0
@@ -453,41 +455,81 @@ fn verify_pkg(state: u64, origin: u64, i: u64, dir: u64, name: u64) -> u64 {
 
 // Runs the boot-time checks on /lib/drivers/.new-<name> (the installer's staging dir).
 // Returns ST_OK or the X_*/E_* reason; touches no package record.
-fn verify_staged(state: u64, name: u64) -> u64 {
-    var prefix: [u8; 6] = ".new-\0"
+// prev_buf = <prefix><name>; false when the name is too long for a dot directory.
+fn dot_name(prefix: u64, name: u64) -> bool {
+    let p: u64 = text_len(prefix)
     let n: u64 = text_len(name)
-    if n + 5 >= PREV_NAME_CAP {
-        return X_NOFILE
+    if p + n >= PREV_NAME_CAP {
+        return false
     }
     var k: u64 = 0
-    while k < 5 {
-        prev_buf[k as usize] = prefix[k as usize]
+    while k < p {
+        prev_buf[k as usize] = kstate.get8(prefix + k) as u8
         k = k + 1
     }
     k = 0
     while k <= n {
-        prev_buf[(5 + k) as usize] = kstate.get8(name + k) as u8
+        prev_buf[(p + k) as usize] = kstate.get8(name + k) as u8
         k = k + 1
+    }
+    return true
+}
+
+fn verify_staged(state: u64, name: u64) -> u64 {
+    var prefix: [u8; 6] = ".new-\0"
+    if !dot_name((&prefix[0]) as u64, name) {
+        return X_NOFILE
     }
     return verify_pkg(state, 0, MAXPKG, (&prev_buf[0]) as u64, name)
 }
 
-fn prev_dir_name(name: u64) -> bool {
-    var prefix: [u8; 7] = ".prev-\0"
-    let n: u64 = text_len(name)
-    if n + PREV_PREFIX_LEN >= PREV_NAME_CAP {
+// An update waits in .next-<name> and takes the record when it may run (bus/drvtrial). Verified in record `i`.
+fn use_candidate(state: u64, i: u64, name: u64) -> bool {
+    var prefix: [u8; 7] = ".next-\0"
+    if drvtrial.blocked(state, name) || !dot_name((&prefix[0]) as u64, name) {
         return false
     }
+    let next: u64 = (&prev_buf[0]) as u64
+    if verify_pkg(state, 0, i, next, name) != ST_OK {
+        return false
+    }
+    copy_dir(i, next)
+    mset(i, M_FELLBACK, 0)
+    mset(i, M_REASON, 0)
+    mset(i, M_TRIAL, 0)
+    if !drvtrial.proven(state, name) {
+        mset(i, M_TRIAL, 1)
+    }
+    return true
+}
+
+// An update offered while the system runs: `load` picks it up as long as nothing of the package is bound.
+fn adopt_late(state: u64, p: u64) {
+    if mf(p, M_ORIGIN) != 0 || mf(p, M_BOUND) != 0 || mf(p, M_VALID) != 1 {
+        return
+    }
+    var name: [u8; 24] = [0 as u8; 24]
     var k: u64 = 0
-    while k < PREV_PREFIX_LEN {
-        prev_buf[k as usize] = prefix[k as usize]
+    while k < 23 && kstate.get8(pkg_name(p) + k) != 0 {
+        name[k as usize] = kstate.get8(pkg_name(p) + k) as u8
         k = k + 1
     }
-    k = 0
-    while k <= n {
-        prev_buf[(PREV_PREFIX_LEN + k) as usize] = kstate.get8(name + k) as u8
-        k = k + 1
+    var prefix: [u8; 7] = ".next-\0"
+    // Checked in the scratch record first: a broken candidate must not destroy the record that works.
+    if dot_name((&prefix[0]) as u64, (&name[0]) as u64)
+        && verify_pkg(state, 0, MAXPKG, (&prev_buf[0]) as u64, (&name[0]) as u64) == ST_OK {
+        let _used: bool = use_candidate(state, p, (&name[0]) as u64)
     }
+}
+
+// Userland moved the proven candidate over the installed package: the record follows the files.
+fn adopted(name: u64) -> bool {
+    let p: u64 = find_pkg(name)
+    if p == NONE || mf(p, M_ORIGIN) != 0 {
+        return false
+    }
+    copy_dir(p, name)
+    mset(p, M_TRIAL, 0)
     return true
 }
 
@@ -504,7 +546,8 @@ fn text_len(p: u64) -> u64 {
 fn try_previous(state: u64, origin: u64, i: u64, name: u64, reason: u64) -> u64 {
     var s_pre: [u8; 11] = "drvstore: \0"
     var s_fb: [u8; 34] = "falling back to previous package \0"
-    if origin != 0 || !prev_dir_name(name) {
+    var prefix: [u8; 7] = ".prev-\0"
+    if origin != 0 || !dot_name((&prefix[0]) as u64, name) {
         return reason
     }
     let prev: u64 = (&prev_buf[0]) as u64
@@ -538,13 +581,17 @@ fn scan_one(state: u64, origin: u64, name: u64) {
     mset(i, M_ORIGIN, origin)
     mset(i, M_FELLBACK, 0)
     mset(i, M_REASON, 0)
+    mset(i, M_TRIAL, 0)
     if name_taken(name, i) {
         mset(i, M_STATUS, X_DUP)
         return
     }
-    var st: u64 = verify_pkg(state, origin, i, name, name)
-    if st != ST_OK {
-        st = try_previous(state, origin, i, name, st)
+    var st: u64 = ST_OK
+    if origin != 0 || !use_candidate(state, i, name) {
+        st = verify_pkg(state, origin, i, name, name)
+        if st != ST_OK {
+            st = try_previous(state, origin, i, name, st)
+        }
     }
     mset(i, M_STATUS, st)
     if st != ST_OK {
@@ -963,14 +1010,25 @@ fn finish_unload(state: u64, p: u64) {
 
 // Every package bind goes through here, at boot, late and by drvctl: no driver code without a record on disk.
 fn bind_pci(state: u64, p: u64, idx: u64) -> bool {
-    if !drvguard.arm(state, pkg_name(p)) {
+    let trial: bool = mf(p, M_TRIAL) == 1
+    if (trial && !drvtrial.open(state, pkg_name(p))) || !drvguard.arm(state, pkg_name(p)) {
+        if trial {
+            drvtrial.cancel(state, pkg_name(p))
+        }
         add_bind(1, idx, p, BR_FAILED, X_NORECORD)
         return false
     }
     let claims: u64 = drvrescue.mark()
     let bound: bool = bind_run(state, p, idx)
     drvguard.passed(state, pkg_name(p))
-    drvrescue.check(state, pkg_name(p), idx, claims)
+    if !trial {
+        drvrescue.check(state, pkg_name(p), idx, claims)
+    } else if !bound && mf(p, M_LOADRC) == X_SLOTBUSY {
+        // Another driver holds the slot: the candidate never ran.
+        drvtrial.cancel(state, pkg_name(p))
+    } else {
+        drvrescue.check_trial(state, pkg_name(p), idx, claims, bound)
+    }
     return bound
 }
 
@@ -1332,6 +1390,7 @@ fn load_pkg_locked(state: u64, name: u64) -> u64 {
     if pkg_banned(p) {
         return UL_NONE
     }
+    adopt_late(state, p)
     if mf(p, M_LOADK) != NO_LOAD && mf(p, M_BOUND) > 0 {
         return UL_LOADED
     }

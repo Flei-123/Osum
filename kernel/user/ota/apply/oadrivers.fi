@@ -1,27 +1,38 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-// Driver packages travel with the system stand they were built from:
-// `sysfile driver <sha256> <length> <server name> <path> <package>` lines in the signed list.
-// Only a package this device already has is renewed; its files then go through the same staging,
-// journal and rollback as every other overlay file, so a failed download leaves the old driver.
-// Programs from before this module ignore the line kind, so they never install a package by accident.
+// Driver packages travel with the system stand they were built from, as two kinds of lines in the signed list:
+// `sysfile driverpkg <sha256> <length> <server name> <path> <package>`  a member of a package. Never swapped in place:
+//     apply/oapackages.fi hands the whole package to the installer, which keeps it a candidate until its trial start.
+// `sysfile driver <sha256> <length> <server name> <path> <package>`     shared firmware; goes through the overlay
+//     journal like every other file.
+// Only a package this device already has is renewed. Clients ignore line kinds they do not know, so one from before
+// `driverpkg` never overwrites a driver with an untried one.
 
 import ulib
 import ota.otacmd
 
-export { raw_line, wanted }
+export { raw_line, package_line, wanted, overlay_wanted }
 
 static mut L_DRIVER: [u8; 16] = "sysfile\tdriver\t\0"
+static mut L_PACKAGE: [u8; 19] = "sysfile\tdriverpkg\t\0"
 static mut P_ROOT: [u8; 14] = "/lib/drivers/\0"
 static mut P_MANIFEST: [u8; 12] = "/driver.inf\0"
 
-const LINE_PREFIX_LEN: u64 = 15
+const DRIVER_PREFIX_LEN: u64 = 15
+const PACKAGE_PREFIX_LEN: u64 = 18
+const ROOT_LEN: u64 = 13
+const FIELD_PATH: u64 = 3
 const FIELD_PACKAGE: u64 = 4
 const PACKAGE_MAX: u64 = 24
+const PATH_MAX: u64 = 60
 
 fn raw_line(k: u64) -> u64 {
-    return otacmd.line_from((&L_DRIVER[0 as usize]) as u64, LINE_PREFIX_LEN, k)
+    return otacmd.line_from((&L_DRIVER[0 as usize]) as u64, DRIVER_PREFIX_LEN, k)
+}
+
+fn package_line(k: u64) -> u64 {
+    return otacmd.line_from((&L_PACKAGE[0 as usize]) as u64, PACKAGE_PREFIX_LEN, k)
 }
 
 // Is the package named by this line installed here?
@@ -39,4 +50,13 @@ fn wanted(line: u64, end: u64) -> bool {
     ulib.strcat(path, p)
     ulib.strcat(path, (&P_MANIFEST[0 as usize]) as u64)
     return otacmd.size(path) != 0
+}
+
+// A `driver` line may swap its file in place unless it points into a package directory.
+#[allow_escape]
+fn overlay_wanted(line: u64, end: u64) -> bool {
+    var path: [u8; 64] = [0 as u8; 64]
+    let p: u64 = (&path[0 as usize]) as u64
+    otacmd.field(line, end, FIELD_PATH, p, PATH_MAX)
+    return wanted(line, end) && !ulib.strneq(p, (&P_ROOT[0 as usize]) as u64, ROOT_LEN)
 }

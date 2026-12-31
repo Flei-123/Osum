@@ -249,8 +249,8 @@ def main():
         for i, (dest, package, raw) in enumerate(driver_packages.collect(opt["--drivers"])):
             srv = "f%d-d%d-%s" % (count, i, os.path.basename(dest))
             open(os.path.join(out, srv), "wb").write(raw)
-            lines.append("sysfile\tdriver\t%s\t%d\t%s\t%s\t%s" % (
-                hashlib.sha256(raw).hexdigest(), len(raw), srv, dest, package))
+            lines.append("sysfile\t%s\t%s\t%d\t%s\t%s\t%s" % (
+                driver_packages.line_kind(dest), hashlib.sha256(raw).hexdigest(), len(raw), srv, dest, package))
             if want_gz:
                 gz_make(dest, srv, raw)
     lines.extend(link_lines)

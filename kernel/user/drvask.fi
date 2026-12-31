@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// `drvctl ask`, started by `ota boot` as root: turns the kernel's verdicts on driver updates into files (drvcand),
+// tells the person, and puts the one question no code can answer: is the picture there? (kernel/bus/drvtrial.fi)
+
+import ulib
+import libc.text
+import libc.clockapi
+import dialog
+import trusttext
+import drvcand
+
+export { run }
+
+// Long enough for a late display bind after the desktop and for the kernel's 30 s settle of the other drivers.
+const WATCH_S: u64 = 150
+const POLL_MS: u64 = 2000
+const PROC_CAP: u64 = 8192
+const MAX_ASKED: u64 = 4
+const NAME_BYTES: u64 = 24
+const MSG_CAP: u64 = 128
+const NOTE_PRIO: u64 = 1
+const SYS_REBOOT: u64 = 169
+const RB_RESTART: u64 = 0x01234567
+
+static mut ROOT: [u8; 13] = "/lib/drivers\0"
+static mut PROC: [u8; 8192] = [0 as u8; 8192]
+static mut ASKED: [u8; 96] = [0 as u8; 96]
+static mut P_PROC: [u8; 14] = "/proc/drivers\0"
+static mut W_LINE: [u8; 5] = "pkg \0"
+static mut W_AWAITS: [u8; 23] = " update-awaits-answer \0"
+static mut V_KEEP: [u8; 6] = "keep \0"
+static mut T_DE: [u8; 34] = "Neuer Treiber für den Bildschirm\0"
+static mut T_EN: [u8; 19] = "New display driver\0"
+static mut Q_DE: [u8; 109] = "Siehst du dieses Fenster richtig? Ohne „Ja“ startet der Computer neu und nimmt wieder den alten Treiber.\0"
+static mut Q_EN: [u8; 108] = "Can you see this window properly? Without a yes the computer restarts and goes back to the previous driver.\0"
+static mut KEPT_DE: [u8; 23] = "Treiber-Update aktiv: \0"
+static mut KEPT_EN: [u8; 23] = "Driver update active: \0"
+static mut BACK_DE: [u8; 51] = "Neuer Treiber lief nicht, der alte ist wieder da: \0"
+static mut BACK_EN: [u8; 52] = "New driver did not work, the previous one is back: \0"
+
+fn say_verdict(name: u64, verdict: u64) {
+    var note: [u8; 128] = [0 as u8; 128]
+    let p: u64 = (&note[0 as usize]) as u64
+    var head: u64 = (&KEPT_DE[0 as usize]) as u64
+    if verdict == drvcand.SETTLED_REJECTED {
+        head = (&BACK_DE[0 as usize]) as u64
+        if trusttext.english() {
+            head = (&BACK_EN[0 as usize]) as u64
+        }
+    } else if trusttext.english() {
+        head = (&KEPT_EN[0 as usize]) as u64
+    }
+    ulib.strcpy(p, head)
+    ulib.strcat(p, name)
+    ulib.say(p)
+    ulib.nl()
+    let _id: u64 = ulib.noti_post(NOTE_PRIO, p, text.length(p))
+}
+
+fn read_proc() -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_PROC[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    var n: u64 = 0
+    var more: bool = true
+    while more && n + 1 < PROC_CAP {
+        let got: u64 = ulib.sys(ulib.SYS_READ, fd, (&PROC[0 as usize]) as u64 + n, PROC_CAP - 1 - n)
+        more = !ulib.bad(got) && got != 0
+        if more {
+            n = n + got
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    PROC[n as usize] = 0 as u8
+    return n
+}
+
+fn asked_name(i: u64) -> u64 {
+    return (&ASKED[0 as usize]) as u64 + i * NAME_BYTES
+}
+
+fn starts(p: u64, word: u64) -> bool {
+    return ulib.strneq(p, word, text.length(word))
+}
+
+// Takes the name out of a "pkg <name> update-awaits-answer s=<n>" line at `p`.
+fn take_name(p: u64, at: u64) -> bool {
+    var k: u64 = 0
+    let from: u64 = p + text.length((&W_LINE[0 as usize]) as u64)
+    while k + 1 < NAME_BYTES && *((from + k) as *mut u8) != 32 as u8 && *((from + k) as *mut u8) != 0 as u8 {
+        *((asked_name(at) + k) as *mut u8) = *((from + k) as *mut u8)
+        k = k + 1
+    }
+    *((asked_name(at) + k) as *mut u8) = 0 as u8
+    return starts(from + k, (&W_AWAITS[0 as usize]) as u64)
+}
+
+// Display drivers the kernel is waiting on, into ASKED.
+fn awaited() -> u64 {
+    let n: u64 = read_proc()
+    let base: u64 = (&PROC[0 as usize]) as u64
+    var count: u64 = 0
+    var at: u64 = 0
+    while at < n && count < MAX_ASKED {
+        if starts(base + at, (&W_LINE[0 as usize]) as u64) && take_name(base + at, count) {
+            count = count + 1
+        }
+        while at < n && PROC[at as usize] != 10 as u8 {
+            at = at + 1
+        }
+        at = at + 1
+    }
+    return count
+}
+
+fn keep_all(count: u64) {
+    var i: u64 = 0
+    while i < count {
+        if drvcand.tell((&V_KEEP[0 as usize]) as u64, asked_name(i)) {
+            let verdict: u64 = drvcand.settle((&ROOT[0 as usize]) as u64, asked_name(i))
+            if verdict != drvcand.SETTLED_NONE {
+                say_verdict(asked_name(i), verdict)
+            }
+        }
+        i = i + 1
+    }
+}
+
+// An explicit "no" (also Enter pressed blindly: the dialog's default) restarts at once. No answer at all (lock
+// screen, nobody there) only asks again; the kernel's own deadline decides then.
+fn ask(count: u64) {
+    var title: u64 = (&T_DE[0 as usize]) as u64
+    var question: u64 = (&Q_DE[0 as usize]) as u64
+    if trusttext.english() {
+        title = (&T_EN[0 as usize]) as u64
+        question = (&Q_EN[0 as usize]) as u64
+    }
+    let answer: u64 = dialog.show(dialog.KIND_CONFIRM, dialog.SEV_INFO, title, question, 0)
+    if answer == dialog.ANSWER_YES {
+        keep_all(count)
+    } else if answer == dialog.ANSWER_NO {
+        ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+        ulib.sys(SYS_REBOOT, RB_RESTART, 0, 0)
+    }
+}
+
+fn run() -> u64 {
+    let root: u64 = (&ROOT[0 as usize]) as u64
+    drvcand.settle_all(root, say_verdict)
+    var waited: u64 = 0
+    while waited < WATCH_S && drvcand.any_waiting(root) {
+        let count: u64 = awaited()
+        if count != 0 {
+            ask(count)
+        }
+        let _s: u64 = clockapi.sleep_ms(POLL_MS)
+        waited = waited + POLL_MS / 1000
+    }
+    drvcand.settle_all(root, say_verdict)
+    return 0
+}
