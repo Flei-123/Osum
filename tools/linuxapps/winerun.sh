@@ -9,7 +9,7 @@ driver_wait=${WINERUN_DRIVER_WAIT:-240}
 settle=${WINERUN_SETTLE:-12}
 app_debug=${WINEDEBUG:--all}
 
-[ -d "$WINEPREFIX" ] || { [ -d "$template" ] && busybox cp -a "$template" "$WINEPREFIX"; }
+[ -d "$WINEPREFIX" ] || { [ -d "$template" ] && busybox cp -dR "$template" "$WINEPREFIX"; }
 [ -d "$WINEPREFIX" ] && busybox stat -c %Y /usr/share/wine/wine.inf > "$WINEPREFIX/.update-timestamp"
 
 explorer_alive() {
