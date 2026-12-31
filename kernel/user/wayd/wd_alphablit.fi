@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copies a rectangle of a picture into a window. Most pictures with an alpha channel are opaque except for a few pixels
+// (the rounded corners of Firefox): opaque pixels go to the window server as rectangles, only the others are blended here.
+profile kernel
+
+import wl_blit
+import wl_subvis
+import wayd.wd_paint
+
+export { paint }
+
+// A shorter opaque run costs more as a rectangle of its own than pixel by pixel.
+const MIN_RUN: u64 = 16
+
+// Opaque rows with the same edges, not yet handed over; empty while open_y1 == open_y0.
+static mut open_x0: u64 = 0
+static mut open_x1: u64 = 0
+static mut open_y0: u64 = 0
+static mut open_y1: u64 = 0
+
+fn hand_over(win: u64, origin: u64, stride: u64) {
+    if open_y1 > open_y0 {
+        let _b: u64 = wl_blit.blit_deferred(win, open_x0, open_y0, open_x1 - open_x0, open_y1 - open_y0, origin, stride)
+    }
+    open_y0 = 0
+    open_y1 = 0
+}
+
+fn add_run(win: u64, origin: u64, stride: u64, x0: u64, x1: u64, y: u64) {
+    if open_y1 == y && open_y1 > open_y0 && open_x0 == x0 && open_x1 == x1 {
+        open_y1 = y + 1
+        return
+    }
+    hand_over(win, origin, stride)
+    open_x0 = x0
+    open_x1 = x1
+    open_y0 = y
+    open_y1 = y + 1
+}
+
+fn paint_row(win: u64, origin: u64, stride: u64, x0: u64, x1: u64, y: u64) {
+    let row: u64 = origin + y * stride
+    var x: u64 = x0
+    while x < x1 {
+        let solid: u64 = wl_subvis.opaque_until(row, x, x1)
+        if solid - x >= MIN_RUN || (x == x0 && solid == x1) {
+            add_run(win, origin, stride, x, solid, y)
+            x = solid
+        } else {
+            let mixed: u64 = wl_subvis.mixed_until(row, solid, x1)
+            wd_paint.blend_row(win, row, x, mixed, y)
+            x = mixed
+        }
+    }
+}
+
+// `x0..x1` x `y0..y1` are window pixels inside the window; `origin` is the address of the pixel at window 0,0.
+// `alpha`: the picture has an alpha channel. Not `copyable`: none of its pixels may be copied as it is. The caller has
+// called wd_paint.paint_begin for the picture.
+fn paint(win: u64, origin: u64, stride: u64, x0: u64, y0: u64, x1: u64, y1: u64, alpha: bool, copyable: bool) {
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    if copyable && !alpha {
+        let _b: u64 = wl_blit.blit_deferred(win, x0, y0, x1 - x0, y1 - y0, origin, stride)
+        return
+    }
+    var y: u64 = y0
+    while y < y1 {
+        if copyable {
+            paint_row(win, origin, stride, x0, x1, y)
+        } else {
+            wd_paint.blend_row(win, origin + y * stride, x0, x1, y)
+        }
+        y = y + 1
+    }
+    hand_over(win, origin, stride)
+}

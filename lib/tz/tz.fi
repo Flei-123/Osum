@@ -34,7 +34,7 @@ export {
     to_wrapped, magnitude, is_west, rule_of_arg, west_bit,
     dst_active, offset_min,
     zone_count, zone_region, zone_name, zone_base, zone_rule,
-    region_n, zone_in_region, zone_find, zone_by_name,
+    region_n, zone_in_region, zone_find, zone_by_name, zone_iana, zone_of_conf,
 }
 import tz.zonedata
 import tz.rules
@@ -43,6 +43,9 @@ const SECS_PER_DAY: u64 = 86400
 const SECS_PER_MIN: u64 = 60
 const DAYS_PER_WEEK: u64 = 7
 const NONE_ZONE: u64 = 0xffffffff
+const NAME_MAX: u64 = 31
+// IANA keeps every part of a name within 14 octets; no zone of the table has more than 2 parts
+const IANA_MAX: u64 = 39
 
 // ---------------------------------------------------------------- signed minutes
 fn to_wrapped(mag: u64, west: u64) -> u64 {
@@ -217,16 +220,10 @@ fn zone_region(i: u64) -> u64 {
     return (*((zonedata.zdata() + at) as *mut u8)) as u64
 }
 
-// copies the display name (NUL-terminated) to `out` (max 31 chars); its length
-fn zone_name(i: u64, out: u64) -> u64 {
-    let at: u64 = zline(i)
-    if at == NONE_ZONE {
-        *(out as *mut u8) = 0 as u8
-        return 0
-    }
-    let p: u64 = zonedata.zdata() + at + 1
+// copies the field at `p` (NUL-terminated, at most `max` octets) to `out`; its length
+fn copy_field(p: u64, out: u64, max: u64) -> u64 {
     var k: u64 = 0
-    while k < 31 {
+    while k < max {
         let c: u8 = *((p + k) as *mut u8)
         if c == 44 as u8 || c == 10 as u8 || c == 0 as u8 {
             break
@@ -238,12 +235,8 @@ fn zone_name(i: u64, out: u64) -> u64 {
     return k
 }
 
-// the field after the first (field 1) or second (field 2) comma, as a number
-fn zfield(i: u64, field: u64) -> u64 {
-    let at: u64 = zline(i)
-    if at == NONE_ZONE {
-        return 0
-    }
+// the first octet behind the `field`-th comma of the line at `at`
+fn field_at(at: u64, field: u64) -> u64 {
     var p: u64 = zonedata.zdata() + at
     var commas: u64 = 0
     while commas < field {
@@ -252,6 +245,36 @@ fn zfield(i: u64, field: u64) -> u64 {
         }
         p = p + 1
     }
+    return p
+}
+
+// copies the display name (NUL-terminated) to `out` (max NAME_MAX chars); its length
+fn zone_name(i: u64, out: u64) -> u64 {
+    let at: u64 = zline(i)
+    if at == NONE_ZONE {
+        *(out as *mut u8) = 0 as u8
+        return 0
+    }
+    return copy_field(zonedata.zdata() + at + 1, out, NAME_MAX)
+}
+
+// copies the IANA name ("Europe/Vienna", max IANA_MAX chars) to `out`; its length
+fn zone_iana(i: u64, out: u64) -> u64 {
+    let at: u64 = zline(i)
+    if at == NONE_ZONE {
+        *(out as *mut u8) = 0 as u8
+        return 0
+    }
+    return copy_field(field_at(at, 3), out, IANA_MAX)
+}
+
+// the field after the first (field 1) or second (field 2) comma, as a number
+fn zfield(i: u64, field: u64) -> u64 {
+    let at: u64 = zline(i)
+    if at == NONE_ZONE {
+        return 0
+    }
+    var p: u64 = field_at(at, field)
     var west: bool = false
     if *(p as *mut u8) == 45 as u8 {
         west = true
@@ -348,4 +371,36 @@ fn zone_by_name(name: u64) -> u64 {
         i = i + 1
     }
     return NONE_ZONE
+}
+
+// the zone of the clock settings: `zone=` in the `n` octets of /etc/time.conf at `conf`
+// while it agrees with the running clock (`base`, `rule`), else the first zone that does
+fn zone_of_conf(conf: u64, n: u64, base: u64, rule: u64) -> u64 {
+    var name: [u8; 32] = [0 as u8; 32]
+    let out: u64 = (&name[0 as usize]) as u64
+    var i: u64 = 0
+    while i + 5 < n {
+        if (i == 0 || *((conf + i - 1) as *mut u8) == 10 as u8) && is_zone_key(conf + i) {
+            let _l: u64 = copy_field(conf + i + 5, out, NAME_MAX)
+            let z: u64 = zone_by_name(out)
+            if z != NONE_ZONE && zone_base(z) == base && zone_rule(z) == rule {
+                return z
+            }
+            break
+        }
+        i = i + 1
+    }
+    return zone_find(base, rule)
+}
+
+fn is_zone_key(p: u64) -> bool {
+    var key: [u8; 6] = "zone=\0"
+    var k: u64 = 0
+    while k < 5 {
+        if *((p + k) as *mut u8) != key[k as usize] {
+            return false
+        }
+        k = k + 1
+    }
+    return true
 }

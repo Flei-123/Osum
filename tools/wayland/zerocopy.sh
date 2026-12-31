@@ -5,11 +5,12 @@
 #   /root/jarvis/bin/heavy bash tools/wayland/zerocopy.sh [<work dir>]
 #   ZC_MEASURE=1  only print the numbers (baseline of a tree without the savings), no verdicts
 #
-# wlzc (libwayland client) commits 100 full, 100 small and 100 scattered-damage frames and prints /proc/frames before and
+# wlzc (libwayland client) commits 100 full, 100 small, 100 scattered-damage and 100 rounded-child frames and prints /proc/frames before and
 # after each phase (frames.blit.* = WM_BLIT copies and composes, frames.comp.* = the compositor). zcstat.py turns the
 # differences into per-commit figures and checks them:
 #   - copied pixels per commit follow the damage rectangles (full / 32x32 / three 16x16)
 #   - one compose per commit, however many rectangles the commit copied
+#   - a child surface with rounded corners (Firefox) goes to the window as one rectangle plus the corner rows
 #   - frame callbacks arrive at the 60 Hz vblank pace, none while the window is minimized
 # Counter-proofs: the same client against a wayd with the savings patched back (USRC copy, tools/wayland/zcmutant.sh)
 # and against the kernel word `nocull`; the matching checks must go red.
@@ -103,8 +104,8 @@ counter_proof() {
     [ "$red" -ge "$need" ] && ok "counter-proof $kind: $red checks go red" || bad "counter-proof $kind: only $red checks red (need $need)"
 }
 
-echo "== 3. counter-proof A: one bounding box, 1 ms frame pace, hidden windows drawn =="
-counter_proof ctla A "" 3
+echo "== 3. counter-proof A: one bounding box, 1 ms frame pace, hidden windows drawn, opaque pixels blended =="
+counter_proof ctla A "" 4
 echo "== 4. counter-proof B: a compose per band, no occlusion culling (word nocull) =="
 counter_proof ctlb B nocull 2
 finish

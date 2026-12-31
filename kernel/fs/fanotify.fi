@@ -9,7 +9,7 @@ import sched.taskslot
 
 export {
     pid_of, live, group_new, group_drop, group_ready, group_flags, group_open_flags,
-    mark_apply, emit_file, emit_entry, opened, wrote, closed, set_actor,
+    mark_apply, emit_file, emit_entry, opened, wrote, accessed, closed, bind_close, set_actor,
     queue_pop, QUEUE_NONE,
     FAN_ACCESS, FAN_MODIFY, FAN_CLOSE_WRITE, FAN_CLOSE_NOWRITE, FAN_OPEN, FAN_MOVED_FROM, FAN_MOVED_TO,
     FAN_CREATE, FAN_DELETE, FAN_Q_OVERFLOW, FAN_ONDIR, FAN_EVENT_ON_CHILD, FAN_EVENTS_SUPPORTED,
@@ -377,6 +377,21 @@ fn wrote(state: u64, of: u64, pid: u64) {
     emit(state, FAN_MODIFY, pid, opentrack.path_at(i), opentrack.len_at(i), false)
 }
 
+fn accessed(state: u64, of: u64, pid: u64) {
+    let i: u64 = opentrack.find(of)
+    if i == opentrack.MAX {
+        return
+    }
+    emit(state, FAN_ACCESS, pid, opentrack.path_at(i), opentrack.len_at(i), false)
+}
+
+// The inotify side of a close (fs/infire): it sits above fs/file, which calls in here, so it registers itself.
+static mut close_listener: [u64; 1] = [0 as u64; 1]
+
+fn bind_close(listener: u64) {
+    close_listener[0] = listener
+}
+
 fn closed(state: u64, of: u64) {
     let i: u64 = opentrack.find(of)
     if i == opentrack.MAX {
@@ -387,6 +402,10 @@ fn closed(state: u64, of: u64) {
         mask = FAN_CLOSE_WRITE
     }
     emit(state, mask, actor_pid[0], opentrack.path_at(i), opentrack.len_at(i), false)
+    if close_listener[0] != 0 {
+        let tell: fn(u64, u64, u64, u64) = close_listener[0] as fn(u64, u64, u64, u64)
+        tell(state, opentrack.path_at(i), opentrack.len_at(i), mask)
+    }
     opentrack.release(i)
 }
 

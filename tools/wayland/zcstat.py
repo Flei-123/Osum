@@ -16,7 +16,9 @@ SMALL, SCATTER = 32, 16
 # Three rectangles plus the one self-healing full commit wayd makes every 240 commits (wl_damage.FULL_EVERY), 5 % slack.
 SCATTER_PX_MAX = (3 * SCATTER * SCATTER + WIDTH * HEIGHT / 100) * 1.05
 CULLED_MIN_PX = 500  # of the 1024 px a small commit damages; the rest sits in the corner margin the cull keeps clear
-PHASES = ("full", "small", "scatter")
+PHASES = ("full", "small", "scatter", "rounded")
+# Two rows of corners, 12 px high, each row at most a blended edge, the opaque middle and the other edge; plus the body.
+ROUNDED_BLITS_MAX = 2 * 12 * 3 + 1
 
 
 def read_log(path):
@@ -68,9 +70,9 @@ def check(table, facts):
         print(("OK   " if good else "FAIL ") + name)
         failed += 0 if good else 1
 
-    full, small, scatter = table["full"], table["small"], table["scatter"]
-    if not (full and small and scatter):
-        verdict("all three phases measured", False)
+    full, small, scatter, rounded = (table[phase] for phase in PHASES)
+    if not (full and small and scatter and rounded):
+        verdict("all phases measured", False)
         return 1
     verdict("full damage copies the whole surface once (%.0f px)" % full["blit.px"],
             WIDTH * HEIGHT * 0.99 <= full["blit.px"] <= WIDTH * HEIGHT * 1.01)
@@ -78,6 +80,8 @@ def check(table, facts):
             small["blit.px"] <= SMALL * SMALL * 1.5)
     verdict("scattered damage copies only the three rectangles (%.0f px)" % scatter["blit.px"],
             scatter["blit.px"] <= SCATTER_PX_MAX)
+    verdict("a child with rounded corners is copied, not drawn pixel by pixel (%.1f copies, %.0f px)" % (rounded["blit.calls"], rounded["blit.px"]),
+            rounded["blit.calls"] <= ROUNDED_BLITS_MAX and rounded["blit.px"] >= WIDTH * HEIGHT * 0.97)
     verdict("one compose per commit (%.2f)" % scatter["blit.composes"], scatter["blit.composes"] <= 1.05)
     verdict("an opaque window over the damage: no desktop or lower window painted (%.0f px culled per commit)"
             % small["comp.culled_px"], small["comp.culled_px"] >= CULLED_MIN_PX)

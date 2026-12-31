@@ -16,5 +16,8 @@ File systems
 Shared file mappings
 - One page object per mapped file (`docs/MMAP-SHARED.md`): `mapview` keeps file I/O coherent with it, `mapfile` moves pages between object and file, `mapfault` serves missing pages (SIGBUS beyond the end), `mapcut` takes pages away when a file shrinks (callers: `sys/filemap`, fault hook, fsync, sync). Gate `tools/mapcoherent`.
 
+Unlinked but held files
+- `fs/orphan_release` (`fs/fscorphan.fi`) keeps the blocks of a file that a descriptor or mapping still holds; `inodepin.fi` lists them, `inodeholders.fi` answers who holds. Test: `ONLY=t_unlinked`.
+
 Tests: `tools/unterbau` (`t_linuxsurface`, `t_linuxdeep`), `tools/posix`; file systems: `tools/fsstall` (latency under write load), `fsrobust`, `jfault`, `groupcommit`, `wblazy`.
 `fsgrow` extends a file system over a grown partition once, `fsregrow` every further time (gate `tools/rootmove`).

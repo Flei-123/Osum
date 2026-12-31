@@ -20,6 +20,7 @@
 #define PACED_FRAMES 60
 #define SCATTER_SIZE 16
 #define SMALL_SIZE 32
+#define CORNER 12
 #define HIDDEN_WAIT_MS 1500
 #define PROC_FRAMES "/proc/frames"
 
@@ -31,6 +32,8 @@ static struct wl_surface *surf;
 static int configured;
 static uint32_t *px;
 static struct wl_buffer *buf;
+static struct wl_buffer *alpha_buf;
+static struct wl_subcompositor *subcomp;
 static struct xdg_toplevel *tl;
 static int frame_cbs;
 
@@ -86,6 +89,8 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t n, const char *i
 {
     if (!strcmp(iface, "wl_compositor"))
         comp = wl_registry_bind(r, n, &wl_compositor_interface, 1);
+    else if (!strcmp(iface, "wl_subcompositor"))
+        subcomp = wl_registry_bind(r, n, &wl_subcompositor_interface, 1);
     else if (!strcmp(iface, "wl_shm"))
         shm = wl_registry_bind(r, n, &wl_shm_interface, 1);
     else if (!strcmp(iface, "xdg_wm_base"))
@@ -128,9 +133,10 @@ static int make_buffer(void)
         return 0;
     pool = wl_shm_create_pool(shm, fd, size);
     buf = wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, stride, WL_SHM_FORMAT_XRGB8888);
+    alpha_buf = wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, stride, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
-    return buf != NULL;
+    return buf != NULL && alpha_buf != NULL;
 }
 
 
@@ -159,6 +165,42 @@ static void paint(int phase)
     int i;
     for (i = 0; i < WIDTH * HEIGHT; i++)
         px[i] = 0xFF000000u | ((i * 2654435761u) >> 8) | phase;
+}
+
+/* Transparent outside a slanted corner, half transparent on its edge, as a client draws an antialiased rounded window. */
+static void cut_corners(void)
+{
+    int y, x;
+    for (y = 0; y < CORNER; y++)
+        for (x = 0; x < CORNER - y; x++) {
+            uint32_t p = x == CORNER - y - 1 ? 0x80404040u : 0;
+            px[y * WIDTH + x] = p;
+            px[y * WIDTH + WIDTH - 1 - x] = p;
+            px[(HEIGHT - 1 - y) * WIDTH + x] = p;
+            px[(HEIGHT - 1 - y) * WIDTH + WIDTH - 1 - x] = p;
+        }
+}
+
+/* Built like Firefox: the content is a child surface with an alpha channel that only its rounded corners need. */
+static void run_rounded(void)
+{
+    struct wl_surface *child = wl_compositor_create_surface(comp);
+    struct wl_subsurface *sub = wl_subcompositor_get_subsurface(subcomp, child, surf);
+    int i;
+    wl_subsurface_set_desync(sub);
+    snap("rounded.begin");
+    for (i = 0; i < PHASE_FRAMES; i++) {
+        paint(i & 255);
+        cut_corners();
+        wl_surface_attach(child, alpha_buf, 0, 0);
+        wl_surface_damage_buffer(child, 0, 0, WIDTH, HEIGHT);
+        wl_surface_commit(child);
+        wl_display_roundtrip(dpy);
+    }
+    say("rounded.commits", PHASE_FRAMES);
+    snap("rounded.end");
+    wl_subsurface_destroy(sub);
+    wl_surface_destroy(child);
 }
 
 static void run_phase(const char *name, int kind)
@@ -225,7 +267,7 @@ int main(int argc, char **argv)
     reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &reg_l, NULL);
     wl_display_roundtrip(dpy);
-    if (!comp || !shm || !wmbase || !make_buffer())
+    if (!comp || !shm || !wmbase || !subcomp || !make_buffer())
         return 2;
     xdg_wm_base_add_listener(wmbase, &wm_l, NULL);
     surf = wl_compositor_create_surface(comp);
@@ -244,6 +286,7 @@ int main(int argc, char **argv)
     run_phase("full", 0);
     run_phase("small", 1);
     run_phase("scatter", 2);
+    run_rounded();
     run_paced();
     run_hidden();
     say("done", 1);

@@ -6,7 +6,6 @@ import wlproto
 import wl_damage
 import wl_scaled
 import wl_subvis
-import wl_blit
 import wayd.wd_wmcall
 import wayd.wd_state
 import wayd.wd_objtab
@@ -16,44 +15,11 @@ import wayd.wd_errors
 import wayd.wd_xdgnav
 import wayd.wd_subtree
 import wayd.wd_paint
+import wayd.wd_alphablit
+import wayd.wd_compose
 import wayd.wd_view
 
 export { sub_paint_all, sub_commit, on_subcompositor, on_subsurface, opaque_cover, cover_insets }
-
-// Paints the picture wd_view.load found last, if the child lies inside the window and hides what is behind it.
-fn sub_fast_paint(c: u64, child: u64, bid: u64, win: u64, ox: i64, oy: i64, use_damage: bool) -> bool {
-    let src: u64 = wd_view.at
-    let w: u64 = wd_view.width
-    let h: u64 = wd_view.height
-    let stride: u64 = wd_view.stride
-    let cw: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 0, 0)
-    let ch: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 1, 0)
-    if ox < 0 || oy < 0 || (ox as u64) + w > cw || (oy as u64) + h > ch {
-        return false
-    }
-    var region: u64 = wl_damage.pack_all(w, h)
-    if use_damage {
-        region = wl_damage.take_region(wd_subtree.surface_slot(c, child), 0, 0, w, h, false)
-    }
-    if region == 0 {
-        return true
-    }
-    let x0: u64 = region >> 48
-    let y0: u64 = (region >> 32) & 0xFFFF
-    let x1: u64 = (region >> 16) & 0xFFFF
-    let y1: u64 = region & 0xFFFF
-    let argb: bool = wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888
-    if argb && !wl_subvis.rect_opaque(src, stride, x0, y0, x1, y1) {
-        return false
-    }
-    // A plain copy would leave the undefined alpha byte of an XRGB buffer in a per-pixel-alpha window.
-    if !argb && wd_paint.see_through(c, wd_subtree.root_surface(c, child)) {
-        return false
-    }
-    let shifted: u64 = src - ((oy as u64) * stride + (ox as u64) * 4)
-    wl_blit.blit(win, (ox as u64) + x0, (oy as u64) + y0, x1 - x0, y1 - y0, shifted, stride)
-    return true
-}
 
 // Child position in window coordinates (the root's xdg geometry origin is window 0,0).
 fn sub_offset(c: u64, child: u64, want_y: u64) -> i64 {
@@ -171,6 +137,26 @@ fn opaque_cover(c: u64, par: u64, win: u64) -> u64 {
     return best
 }
 
+// Window coordinates of the edges `from` and `to` of a picture placed at `at`, cut to the window (0..limit).
+fn cut_low(at: i64, from: u64) -> u64 {
+    let v: i64 = at + (from as i64)
+    if v < 0 {
+        return 0
+    }
+    return v as u64
+}
+
+fn cut_high(at: i64, to: u64, limit: u64) -> u64 {
+    let v: i64 = at + (to as i64)
+    if v < 0 {
+        return 0
+    }
+    if (v as u64) > limit {
+        return limit
+    }
+    return v as u64
+}
+
 fn sub_paint(c: u64, child: u64, win: u64, use_damage: bool) {
     let bid: u64 = wd_objtab.obj_get(c, child, wd_state.O_F)
     if bid == 0 || win == 0 || win > 0xFFFFFFFFFFFF0000 || !wd_subtree.sub_visible(c, child) {
@@ -179,19 +165,33 @@ fn sub_paint(c: u64, child: u64, win: u64, use_damage: bool) {
     if !wd_view.load(c, child, bid) {
         return
     }
-    let src: u64 = wd_view.at
     let w: u64 = wd_view.width
     let h: u64 = wd_view.height
     let stride: u64 = wd_view.stride
     let ox: i64 = sub_offset(c, child, 0)
     let oy: i64 = sub_offset(c, child, 1)
-    if sub_fast_paint(c, child, bid, win, ox, oy, use_damage) {
-        return
-    }
+    // The address of window pixel 0,0, which may lie outside the picture: only cut coordinates are read.
+    let origin: u64 = ((wd_view.at as i64) - (oy * (stride as i64) + ox * 4)) as u64
     let cw: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 0, 0)
     let ch: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 1, 0)
-    wd_paint.paint_begin(c, win, child, wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888)
-    wd_paint.blit_sub(win, src, w, h, stride, ox, oy, cw, ch)
+    let argb: bool = wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888
+    // A plain copy would leave the undefined alpha byte of an XRGB buffer in a per-pixel-alpha window.
+    let copyable: bool = argb || !wd_paint.see_through(c, wd_subtree.root_surface(c, child))
+    wd_paint.paint_begin(c, win, child, argb)
+    var rects: u64 = 1
+    if use_damage {
+        rects = wl_damage.take_rects(wd_subtree.surface_slot(c, child), 0, 0, w, h, false)
+    }
+    var k: u64 = 0
+    while k < rects {
+        var r: u64 = wl_damage.pack_all(w, h)
+        if use_damage {
+            r = wl_damage.rect_at(k)
+        }
+        wd_alphablit.paint(win, origin, stride, cut_low(ox, r >> 48), cut_low(oy, (r >> 32) & 0xFFFF),
+            cut_high(ox, (r >> 16) & 0xFFFF, cw), cut_high(oy, r & 0xFFFF, ch), argb, copyable)
+        k = k + 1
+    }
 }
 
 fn sub_paint_all(c: u64, par: u64, win: u64) {
@@ -255,7 +255,7 @@ fn sub_commit(c: u64, sid: u64) {
         sub_paint(c, sid, win, true)
         sub_paint_all(c, sid, win)
         sub_repaint_above(c, sid, win)
-        ulib.sys(wd_wmcall.WM_FLUSH, win, 0, 0)
+        wd_compose.request(win)
         wd_state.n_commits = wd_state.n_commits + 1
     }
 }

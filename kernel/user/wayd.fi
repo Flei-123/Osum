@@ -24,6 +24,7 @@ import wayd.wd_dispatch
 import wayd.wd_listen
 import wayd.wd_x11
 import wayd.wd_present
+import wayd.wd_compose
 import wayd.wd_primary
 import wayd.wd_textinput
 import wayd.wd_idleinhibit
@@ -67,6 +68,40 @@ fn client_has_win(c: u64) -> bool {
         o = o + 1
     }
     return false
+}
+
+fn read_clients() {
+    var c: u64 = 0
+    while c < wd_state.MAX_CLIENTS {
+        if wd_state.c_used[c as usize] != 0 {
+            // A client that waits for its frame is not read: its queues would fill up behind the held commit.
+            let held: bool = wd_fence.waiting_on(c) != 0
+            if !held && wd_netio.recv_into(c) > 0 {
+                wd_netio.fdq_fill(c)
+                wd_dispatch.drain(c, 0)
+            }
+            if held {
+                wd_dispatch.drain(c, 0)
+            }
+        }
+        c = c + 1
+    }
+}
+
+fn answer_clients() {
+    var c: u64 = 0
+    while c < wd_state.MAX_CLIENTS {
+        if wd_state.c_used[c as usize] != 0 {
+            if wd_state.c_outlen[c as usize] + 2048 < wd_state.OUT_CAP {
+                wd_state.c_outlen[c as usize] = wl_data.emit(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
+                wd_state.c_outlen[c as usize] = wl_dnd.emit(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
+            }
+            wd_primary.emit(c)
+            wd_textinput.emit(c)
+            wd_netio.flush_out(c)
+        }
+        c = c + 1
+    }
 }
 
 fn idle_wait(ls: u64) {
@@ -239,7 +274,6 @@ fn u_start(args: u64) -> u64 {
 
         wd_seat.pump_input()
         wl_data.tick()
-        wd_present.release_due()
         if wl_input.layout_changed() {
             var kc: u64 = 0
             while kc < wd_state.MAX_CLIENTS {
@@ -253,30 +287,10 @@ fn u_start(args: u64) -> u64 {
                 kc = kc + 1
             }
         }
-        var c: u64 = 0
-        while c < wd_state.MAX_CLIENTS {
-            if wd_state.c_used[c as usize] != 0 {
-                // A client that waits for its frame is not read: its queues would fill up behind the held commit.
-                let held: bool = wd_fence.waiting_on(c) != 0
-                if !held && wd_netio.recv_into(c) > 0 {
-                    wd_netio.fdq_fill(c)
-                    wd_dispatch.drain(c, 0)
-                }
-                if held {
-                    wd_dispatch.drain(c, 0)
-                }
-                if wd_state.c_used[c as usize] != 0 {
-                    if wd_state.c_outlen[c as usize] + 2048 < wd_state.OUT_CAP {
-                        wd_state.c_outlen[c as usize] = wl_data.emit(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
-                        wd_state.c_outlen[c as usize] = wl_dnd.emit(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
-                    }
-                    wd_primary.emit(c)
-                    wd_textinput.emit(c)
-                    wd_netio.flush_out(c)
-                }
-            }
-            c = c + 1
-        }
+        read_clients()
+        wd_present.release_due()
+        answer_clients()
+        wd_compose.run()
         wd_seat.data_sync()
         wd_x11.reap(clockapi.ticks())
         wd_idleinhibit.tick(clockapi.ticks())
