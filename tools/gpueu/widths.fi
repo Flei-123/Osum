@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/widths.fi -- which pixel shaders also get a program for 32 pixels at a time (lib/gpu/gfx/program.fi), without hardware.
+
+import std.io
+import gpu.gfx.draw.copy
+import gpu.gfx.program
+import gpu.i915.device
+import gpu.i915.memory
+import gpu.i915.pool
+
+const KABY_LAKE: u32 = 0x5916 // Gen9
+const TIGER_LAKE: u32 = 0x9A49 // Gen12
+
+fn expect(chip: u32, name: str, s: *mut program.Set, widest: bool) -> bool {
+    let fine: bool = (*s).ready && (*s).has_wide && (*s).has_widest == widest
+    let result: str = if fine { "OK  " } else { "FAIL" }
+    io.fmt_print(f"{result}  chip {chip:x}: {name}\n")
+    return fine
+}
+
+fn check(chip: u32) -> bool {
+    var d: device.Device = device.offline(chip)
+    var code: pool.Pool = pool.pool_new(&d, memory.CODE)
+    var s: copy.Shaders = copy.Shaders { set: [program.set_new(); 5] }
+    copy.shaders_build(&code, d.chip.gen, &s)
+    // One read and one color: the units are the limit, not the waiting.
+    var fine: bool = expect(chip, "a plain copy stays with sixteen", &s.set[copy.PLAIN as usize], false)
+    // Four reads that depend on the notes: most of the time a thread waits.
+    fine = expect(chip, "the average of four samples runs on 32", &s.set[copy.MIX as usize], true) && fine
+    fine = expect(chip, "... also when it looks at the notes first", &s.set[copy.MIX_NOTED as usize], true) && fine
+    var k: usize = 0
+    while k < 5 {
+        program.set_free(&code, &s.set[k])
+        k = k + 1
+    }
+    pool.pool_free(&code)
+    device.shut(&d)
+    return fine
+}
+
+fn main(start: u64) -> i32 {
+    let gen9: bool = check(KABY_LAKE)
+    let gen12: bool = check(TIGER_LAKE)
+    if gen9 && gen12 { return 0 }
+    return 1
+}

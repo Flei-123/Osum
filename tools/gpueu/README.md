@@ -7,10 +7,11 @@ On the host (`run.sh`, gate `gpueu`):
 - `random.fi`: random programs on a simulated core (`sim.fi`, `alu.fi`, `ports.fi`, `hazard.fi`) against the evaluator.
 - `stages.fi`: what the hardware hands to vertex, pixel and compute threads.
 - `samples.fi`: shaders that run per sample: number, bit and place of the sample, inputs there, textures with four samples.
-- `uniforms.fi`: buffer words pushed or fetched once per thread, divisors known in advance.
+- `widths.fi`: which shaders of the driver get a program for 32 pixels at a time.
+- `uniforms.fi`: buffer words pushed or fetched once per thread, divisors known in advance, a variable read while its next value exists.
 - `cases.fi`: compiles and runs one small program for the two above; `pushes.fi` hands the pushed words to a thread.
 - `encode.sh`, `listing.sh`: the machine code against Mesa's assembler and disassembler.
-- `shader.sh <9|12> <8|16> <file.spv>`: shows the machine code of a shader; no test, for a look at what the compiler makes of it.
+- `shader.sh <9|12> <8|16|32> <file.spv>`: shows the machine code of a shader; no test, for a look at what the compiler makes of it.
 - `jobs.sh`: whole draw and compute jobs through Mesa's command decoder.
 
 On a device with an Intel GPU (build, `tools/qa/hw_walk/push.py`, run; exit 2 = no GPU):

@@ -3,8 +3,8 @@
 //
 //   random [count] [first] [size]      a small size (24) finds a readable example of a failure
 //
-// Each program runs as vertex or pixel shader, for Gen9 and Gen12, as written and optimized. A pixel shader also runs on sixteen lanes: these
-// are two groups of eight with the same planes, but with weights, coverage and memory of their own.
+// Each program runs as vertex or pixel shader, for Gen9 and Gen12, as written and optimized. A pixel shader also runs on sixteen and on 32 lanes:
+// these are groups of eight with the same planes, but with weights, coverage and memory of their own.
 
 import std.rt
 import std.io
@@ -24,6 +24,7 @@ import gpu.eu.swsb
 import gpu.eu.compile
 import spirv.ir.interface
 import divisions
+import cases
 import numbers
 import ports
 import sim
@@ -31,22 +32,24 @@ import pushes
 
 const PIXEL_OUTPUTS: u32 = 4
 
-struct Tally { ran: u32, refused: u32 }
+struct Tally { ran: u32, refused: u32, ran_32: u32, refused_32: u32 }
 
 // ---- pixel inputs: weights and planes instead of values
 
 struct Weights { u: [u32; 8], v: [u32; 8] }
 
-fn weights(half: usize) -> Weights {
+fn weights(group: usize) -> Weights {
     let low: [u32; 8] = [0x3E800000, 0x3F000000, 0x3E800000, 0x3F000000, 0x3F400000, 0x3F800000, 0x3F400000, 0x3F800000]
     let high: [u32; 8] = [0x3F000000, 0x3F000000, 0x3F400000, 0x3F400000, 0x3E000000, 0x3E000000, 0x3E800000, 0x3E800000]
-    if half == 1 { return Weights { u: high, v: low } }
+    if group == 1 { return Weights { u: high, v: low } }
+    if group == 2 { return Weights { u: high, v: high } }
+    if group == 3 { return Weights { u: low, v: low } }
     return Weights { u: low, v: high }
 }
 
 // what the plane in the first three lanes gives in every lane
-fn interpolate(s: *mut state.State, half: usize) {
-    let w: Weights = weights(half)
+fn interpolate(s: *mut state.State, group: usize) {
+    let w: Weights = weights(group)
     var slot: usize = 0
     while slot < 8 {
         let start: u32 = (*s).inputs[slot * 8]
@@ -67,12 +70,13 @@ fn load_pixel(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.Stat
     var l: usize = 0
     while l < (*r).lanes as usize {
         let w: Weights = weights(l / 8)
-        let to: usize = 16 + (l / 8) * 16 + l % 8
+        let to: usize = cases.weight_of((*r).lanes, 1, 0, l as u32)
         (*m).grf[to] = w.u[l % 8]
         (*m).grf[to + 8] = w.v[l % 8]
         l = l + 1
     }
     (*m).grf[15] = dispatched(r) | 0xFFFF0000
+    if (*r).lanes == 32 { (*m).grf[23] = (dispatched(r) >> 16) | 0xFFFF0000 }
     var n: usize = 0
     while n < (*shader).ninputs {
         var c: usize = 0
@@ -107,14 +111,14 @@ fn load_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.Sta
 
 // ---- results
 
-fn store_pixel(m: *mut ports.Machine, s: *mut state.State, r: *mut Run, half: usize) {
+fn store_pixel(m: *mut ports.Machine, s: *mut state.State, r: *mut Run, group: usize) {
     let all: usize = (*r).lanes as usize
     var k: usize = 0
     while k < 32 {
-        (*s).outputs[k] = (*m).color[(k / 8) * all + half * 8 + k % 8]
+        (*s).outputs[k] = (*m).color[(k / 8) * all + group * 8 + k % 8]
         k = k + 1
     }
-    (*s).killed = (*r).on[half] & (((*m).colored >> ((half * 8) as u32)) ^ 0xFFFFFFFF)
+    (*s).killed = (*r).on[group] & (((*m).colored >> ((group * 8) as u32)) ^ 0xFFFFFFFF)
 }
 
 fn store_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.State) {
@@ -131,56 +135,65 @@ fn store_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.St
 
 // ---- one program
 
-struct Run { stage: u32, gen: u32, modes: u64, lanes: u32, on: [u32; 2], data: u32 } // on: running lanes of each group of eight
+struct Run { stage: u32, gen: u32, modes: u64, lanes: u32, on: [u32; 4], data: u32 } // on: running lanes of each group of eight
 
 fn dispatched(r: *mut Run) -> u32 {
-    if (*r).lanes == 8 { return (*r).on[0] }
-    return (*r).on[0] | ((*r).on[1] << 8)
+    var mask: u32 = 0
+    var group: u32 = 0
+    while group < (*r).lanes / 8 {
+        mask = mask | ((*r).on[group as usize] << (group * 8))
+        group = group + 1
+    }
+    return mask
 }
 
-struct Groups { s: [state.State; 2] }
+const GROUPS: usize = 4
+
+struct Groups { s: [state.State; 4] }
+
+fn no_groups() -> Groups { return Groups { s: [state.blank(), state.blank(), state.blank(), state.blank()] } }
 
 const BUFFER_WORDS: usize = 192 // of all buffers; shared memory follows
 
-// the second group has the inputs of the first one, but memory of its own: the evaluator does not know in which order both groups write.
+// All groups have the inputs of the first one, but memory of their own: the evaluator does not know in which order they write.
 // What nobody writes is the same for the whole thread, as it is on the hardware
 fn fill(b: *mut Groups, data: u32, p: *mut prog.Prog) {
     state.fill(&(*b).s[0], data)
-    state.fill(&(*b).s[1], data ^ 0x33CC33CC)
-    (*b).s[1].inputs = (*b).s[0].inputs
-    if prog.writes_buffers(p) { return }
-    var k: usize = 0
-    while k < BUFFER_WORDS {
-        (*b).s[1].buffers[k] = (*b).s[0].buffers[k]
-        k = k + 1
+    var group: usize = 1
+    while group < GROUPS {
+        state.fill(&(*b).s[group], data ^ (0x33CC33CC *% (group as u32)))
+        (*b).s[group].inputs = (*b).s[0].inputs
+        if !prog.writes_buffers(p) { rt.mem_copy((&(*b).s[group].buffers[0]) as u64, (&(*b).s[0].buffers[0]) as u64, BUFFER_WORDS * 4) }
+        group = group + 1
     }
 }
 
 fn simulate(l: *mut inst.List, shader: *mut gen.Shader, r: *mut Run, b: *mut Groups) -> u32 {
     let first: *mut state.State = &(*b).s[0]
-    var low: eval.Env = state.environment(first)
-    var high: eval.Env = state.environment(&(*b).s[1])
-    var m: ports.Machine = ports.machine_new((*r).gen, shader, &low, dispatched(r))
-    m.env_high = &high
+    var env: [eval.Env; 4] = [state.environment(first), state.environment(&(*b).s[1]), state.environment(&(*b).s[2]), state.environment(&(*b).s[3])]
+    var m: ports.Machine = ports.machine_new((*r).gen, shader, &env[0], (*r).lanes, dispatched(r))
+    m.env = [&env[0], &env[1], &env[2], &env[3]]
     if (*r).stage == gen.PIXEL { load_pixel(&m, shader, first, r) } else { load_vertex(&m, shader, first) }
-    pushes.load(&m, shader, low.buffers)
+    pushes.load(&m, shader, env[0].buffers)
     let rc: u32 = sim.run(&m, l)
     if rc != 0 { io.fmt_print(f"      fault {rc} at instruction {m.place} of {(*l).n}\n") }
-    if (*r).stage == gen.VERTEX { store_vertex(&m, shader, first) } else {
-        store_pixel(&m, first, r, 0)
-        if (*r).lanes == 16 { store_pixel(&m, &(*b).s[1], r, 1) }
+    var group: usize = 0
+    while (*r).stage == gen.PIXEL && group < ((*r).lanes / 8) as usize {
+        store_pixel(&m, &(*b).s[group], r, group)
+        group = group + 1
     }
+    if (*r).stage == gen.VERTEX { store_vertex(&m, shader, first) }
     return rc
 }
 
 fn matches(want: *mut Groups, got: *mut Groups, r: *mut Run) -> bool {
-    var half: usize = 0
-    while half < ((*r).lanes / 8) as usize {
-        if !state.equal(&(*want).s[half], &(*got).s[half], (*r).on[half]) {
-            state.report(&(*want).s[half], &(*got).s[half])
+    var group: usize = 0
+    while group < ((*r).lanes / 8) as usize {
+        if !state.equal(&(*want).s[group], &(*got).s[group], (*r).on[group]) {
+            state.report(&(*want).s[group], &(*got).s[group])
             return false
         }
-        half = half + 1
+        group = group + 1
     }
     return true
 }
@@ -196,11 +209,15 @@ fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> b
         l = waits
     }
     var fine: bool = shader.fault == gen.E_REGISTERS
-    if fine { (*t).refused = (*t).refused + 1 }
+    if (*r).lanes == 32 {
+        (*t).refused_32 = (*t).refused_32 + fine as u32
+        (*t).ran_32 = (*t).ran_32 + (!fine) as u32
+    }
+    if fine { (*t).refused = (*t).refused + ((*r).lanes != 32) as u32 }
     else if shader.fault != 0 { io.fmt_print(f"      refused: {shader.fault}\n") }
     else {
         (*t).ran = (*t).ran + 1
-        var b: Groups = Groups { s: [state.blank(), state.blank()] }
+        var b: Groups = no_groups()
         fill(&b, (*r).data, p)
         fine = simulate(&l, &shader, r, &b) == 0 && matches(want, &b, r)
     }
@@ -210,27 +227,27 @@ fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> b
 
 fn reference(p: *mut prog.Prog, r: *mut Run, want: *mut Groups) -> bool {
     fill(want, (*r).data, p)
-    var half: usize = 0
-    while half < 2 {
-        if (*r).stage == gen.PIXEL { interpolate(&(*want).s[half], half) }
-        if state.run_reference(p, &(*want).s[half], (*r).on[half], true) != 0 { return false }
-        half = half + 1
+    var group: usize = 0
+    while group < GROUPS {
+        if (*r).stage == gen.PIXEL { interpolate(&(*want).s[group], group) }
+        if state.run_reference(p, &(*want).s[group], (*r).on[group], true) != 0 { return false }
+        group = group + 1
     }
     return true
 }
 
 fn on_all(p: *mut prog.Prog, r0: Run, t: *mut Tally) -> str {
     var r: Run = r0
-    var want: Groups = Groups { s: [state.blank(), state.blank()] }
+    var want: Groups = no_groups()
     if !reference(p, &r, &want) { return "" }
-    let names: [str; 4] = ["Gen9", "Gen12", "Gen9, sixteen lanes", "Gen12, sixteen lanes"]
+    let names: [str; 6] = ["Gen9", "Gen12", "Gen9, sixteen lanes", "Gen12, sixteen lanes", "Gen9, 32 lanes", "Gen12, 32 lanes"]
     let generations: [u32; 2] = [enc.GEN9, enc.GEN12]
-    var ways: usize = 4
+    var ways: usize = 6
     if r.stage == gen.VERTEX { ways = 2 }
     var k: usize = 0
     while k < ways {
         r.gen = generations[k % 2]
-        r.lanes = ((k / 2 + 1) as u32) * 8
+        r.lanes = (8 as u32) << ((k / 2) as u32)
         if !agrees(p, &want, &r, t) { return names[k] }
         k = k + 1
     }
@@ -261,7 +278,7 @@ fn run_for(i: u32, seed: u32, modes: *mut [u8; 128]) -> Run {
     let k: usize = (i % 3) as usize
     var stage: u32 = gen.VERTEX
     if i % 2 == 0 { stage = gen.PIXEL }
-    return Run { stage: stage, gen: enc.GEN9, modes: (&(*modes)[0]) as u64, lanes: 8, on: [masks[k], masks[(k * 2) % 3]], data: seed ^ 0x5A5A5A5A }
+    return Run { stage: stage, gen: enc.GEN9, modes: (&(*modes)[0]) as u64, lanes: 8, on: [masks[k], masks[(k * 2) % 3], masks[(k + 1) % 3], masks[0]], data: seed ^ 0x5A5A5A5A }
 }
 
 fn main(start: u64) -> i32 {
@@ -269,7 +286,7 @@ fn main(start: u64) -> i32 {
     let first: u32 = numbers.argument(start, 2, 1)
     let size: u32 = numbers.argument(start, 3, 90)
     var modes: [u8; 128] = [interface.PERSPECTIVE; 128]
-    var t: Tally = Tally { ran: 0, refused: 0 }
+    var t: Tally = Tally { ran: 0, refused: 0, ran_32: 0, refused_32: 0 }
     var i: u32 = first
     while i < first + count {
         let seed: u32 = i *% 0x9E3779B1 | 1
@@ -285,6 +302,10 @@ fn main(start: u64) -> i32 {
         io.fmt_print(f"FAIL  {t.refused} programs did not fit into the registers, only {t.ran} did\n")
         return 1
     }
-    io.fmt_print(f"OK    {t.ran} runs of random programs: shader core and evaluator agree ({t.refused} did not fit)\n")
+    if t.ran_32 == 0 {
+        io.print("FAIL  nothing ran on 32 lanes\n")
+        return 1
+    }
+    io.fmt_print(f"OK    {t.ran} runs of random programs: shader core and evaluator agree ({t.refused} did not fit; 32 lanes: {t.ran_32} ran, {t.refused_32} did not)\n")
     return 0
 }

@@ -18,11 +18,11 @@ const HALF: u32 = 0x3F000000
 const ONE: u32 = 0x3F800000
 const TWO: u32 = 0x40000000
 
-// quads side by side, the first pixel at (10, 20)
+// quads side by side, the first pixel at (10, 20); four of them in each of two registers
 fn place_quads(c: *mut cases.Case) {
     var q: u32 = 0
-    while q < 4 {
-        (*c).m.grf[(10 + q) as usize] = (10 + q * 2) | (20 << 16)
+    while q < 8 {
+        (*c).m.grf[(8 + q / 4 * 8 + 2 + q % 4) as usize] = (10 + q * 2) | (20 << 16)
         q = q + 1
     }
 }
@@ -38,12 +38,11 @@ fn position(which: u32, lanes: u32) -> bool {
     }
     var c: cases.Case = cases.empty()
     if !cases.prepare(&p, cases.pixels(which, lanes, 0), &c) { return false }
-    c.m.dispatched = ((1 as u32) << lanes) - 1
     place_quads(&c)
     var l: u32 = 0
     while l < lanes {
-        c.m.grf[(16 + l) as usize] = HALF // depth
-        c.m.grf[(16 + lanes + l) as usize] = TWO // w
+        c.m.grf[cases.payload_of(lanes, 2, 0, l)] = HALF // depth
+        c.m.grf[cases.payload_of(lanes, 2, 1, l)] = TWO // w
         l = l + 1
     }
     if !cases.run(&c) { return false }
@@ -75,19 +74,20 @@ fn facing(which: u32, lanes: u32, back: bool) -> bool {
     prog.stout(&p, slots.FRAG_DEPTH, prog.fconst(&p, 0.5f))
     var c: cases.Case = cases.empty()
     if !cases.prepare(&p, cases.pixels(which, lanes, 0), &c) { return false }
-    let all: u32 = ((1 as u32) << lanes) - 1
-    c.m.dispatched = all
+    let all: u32 = cases.all(lanes)
     c.m.grf[0] = 4
     c.m.grf[9] = 0
     if back && which == enc.GEN9 { c.m.grf[0] = 0x8004 }
     if back && which == enc.GEN12 { c.m.grf[9] = 0x8000 }
     place_quads(&c)
-    c.m.grf[15] = 0xDFDF & all // lane 5 of eight is not covered
+    // lane 5 of eight is not covered, and in the second half lane 1
+    c.m.grf[15] = 0xDFDF & all
+    c.m.grf[23] = 0xFDFD
     if !cases.run(&c) { return false }
     var want: u32 = ONE
     if back { want = TWO }
     let last: u32 = lanes - 4
-    var fine: bool = cases.expect("covered", 0, 0x1313 & all, c.m.colored)
+    var fine: bool = cases.expect("covered", 0, 0x31311313 & all, c.m.colored)
     fine = cases.expect("facing", 0, want, c.m.color[0]) && fine
     fine = cases.expect("facing", last, want, c.m.color[last as usize]) && fine
     fine = cases.expect("depth", last, HALF, c.m.color[(lanes * 4 + last) as usize]) && fine
@@ -105,15 +105,8 @@ fn interpolation(which: u32, lanes: u32) -> bool {
     prog.stout(&p, 1, prog.ldin(&p, op.T_F, 12)) // location 3
     var c: cases.Case = cases.empty()
     if !cases.prepare(&p, cases.pixels(which, lanes, (&modes[0]) as u64), &c) { return false }
-    c.m.dispatched = ((1 as u32) << lanes) - 1
-    // registers 2, 3 and again for the next eight pixels: weights (1, 0), behind them (0, 1) without perspective
-    var k: u32 = 0
-    while k < lanes * 4 {
-        c.m.grf[(16 + k) as usize] = 0
-        if (k / 8) % 2 == k / (lanes * 2) { c.m.grf[(16 + k) as usize] = ONE }
-        k = k + 1
-    }
-    let planes: u32 = 2 + lanes / 2
+    cases.weigh(&c, lanes)
+    let planes: u32 = 1 + (lanes + 15) / 16 + lanes / 2
     var a: u32 = 0
     while a < 2 {
         let at: usize = (planes * 8 + a * 16) as usize
@@ -169,9 +162,8 @@ fn two_targets(which: u32, lanes: u32) -> bool {
     }
     var c: cases.Case = cases.empty()
     if !cases.prepare(&p, cases.pixels(which, lanes, 0), &c) { return false }
-    c.m.wide = lanes / 8
-    c.m.dispatched = ((1 as u32) << lanes) - 1
-    c.m.grf[15] = c.m.dispatched
+    c.m.grf[15] = c.m.dispatched & 0xFFFF
+    c.m.grf[23] = c.m.dispatched >> 16
     if !cases.run(&c) { return false }
     var fine: bool = true
     k = 0
@@ -216,8 +208,6 @@ fn many_samplers(which: u32, lanes: u32) -> bool {
     var c: cases.Case = cases.empty()
     if !cases.prepare(&p, cases.pixels(which, lanes, 0), &c) { return false }
     c.env.tex = show_sampler as u64
-    c.m.env_high = &c.env
-    c.m.dispatched = 0xFFFF
     return cases.run(&c) && c.shader.nsamplers == SAMPLERS as usize && cases.expect("sum", lanes - 1, cases.bits(want), c.m.color[(lanes - 1) as usize])
 }
 
@@ -325,9 +315,10 @@ fn main(start: u64) -> i32 {
     var i: usize = 0
     while i < 2 {
         let g: u32 = both[i]
-        rc = rc | pixel_stage(g, 8) | pixel_stage(g, 16)
+        rc = rc | pixel_stage(g, 8) | pixel_stage(g, 16) | pixel_stage(g, 32)
         rc = rc | cases.verdict("second color", g, 8, two_colors(g))
-        rc = rc | cases.verdict("two targets", g, 8, two_targets(g, 8)) | cases.verdict("two targets", g, 16, two_targets(g, 16))
+        rc = rc | cases.verdict("two targets", g, 8, two_targets(g, 8)) | cases.verdict("two targets", g, 16, two_targets(g, 16)) |
+            cases.verdict("two targets", g, 32, two_targets(g, 32))
         rc = rc | cases.verdict("entry of a vertex", g, 8, entry_of_a_vertex())
         rc = rc | cases.verdict("vertex and instance number", g, 8, numbers(g))
         rc = rc | cases.verdict("ids of a workgroup", g, 8, workgroup(g))

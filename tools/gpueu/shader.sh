@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/gpueu/shader.sh <9|12> <8|16> <file.spv> -- shows the machine code of a pixel shader, read by Mesa's disassembler. For a person.
+# tools/gpueu/shader.sh <9|12> <8|16|32> <file.spv> -- shows the machine code of a pixel shader, read by Mesa's disassembler. For a person.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh

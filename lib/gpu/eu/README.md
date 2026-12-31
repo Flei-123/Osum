@@ -17,15 +17,20 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 | `slots.fi` | numbers of shader inputs and outputs |
 | `inst.fi` `enc.fi` | instruction list, 128 bit encoding of both generations |
 | `swsb.fi` | Gen12: what every instruction has to wait for |
+| `cost.fi` | estimate of the time a thread takes, to choose between numbers of lanes |
 
 ## Rules
 
-- Eight lanes per thread; pixel shaders also exist with sixteen (`Options.lanes`), where a value takes two registers. Registers: what the
-  hardware fills, arrays, values up to g91, constants, scratch, results, messages from g114.
+- Eight lanes per thread; pixel shaders also exist with sixteen and 32 (`Options.lanes`), where a value takes two and four registers.
+  Registers: what the hardware fills, arrays, values up to g91, constants, scratch, results, messages from g114.
+- No instruction but a branch runs on more than sixteen lanes. With 32 every instruction is written once per half (`gen.enter`), the second half
+  first, so that the first one is at hand again afterwards. What the hardware fills, values, flags and the messages to the targets exist once
+  per half; scratch and texture messages are shared, one half after the other.
+- More lanes only pay when a thread mostly waits. `cost.cycles` estimates that, `gpu.gfx.program` chooses.
 - With `Options.pushes` the driver must set up every `Shader.push`; their registers lie between `Shader.payload` and the inputs.
 - The components of a texture read arrive in neighbouring registers where there are some (`alloc.group_of`). Reads are started early
   (`gpu.ir.opt.ahead`); when that takes too many registers, `compile()` tries again without.
-- No spilling: a program that needs more registers is refused (`E_REGISTERS`). The caller then does without the sixteen
+- No spilling: a program that needs more registers is refused (`E_REGISTERS`). The caller then does without so many
   lanes, or draws on the CPU.
 - A pixel shader runs once per pixel or once per sample (`gen.PER_PIXEL`, `gen.PER_SAMPLE`). Per sample there is only one width.
 - The cores treat denormals as zero in arithmetic, round `FMAD` once and only approximate sin, cos, exp2, log2, sqrt and division.

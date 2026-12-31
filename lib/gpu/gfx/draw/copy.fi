@@ -76,31 +76,51 @@ fn read_sample(p: *mut prog.Prog, t: *mut prog.Texture, sample: u32) -> u32 {
     return prog.texture(p, t)
 }
 
-// zeroth: the red value of the first sample, already read
-fn average(p: *mut prog.Prog, t: *mut prog.Texture, zeroth: u32) -> [u32; 4] {
-    var first: [u32; 4] = [zeroth; 4]
-    var sample: u32 = 1
-    while sample < places.MANY {
-        first[sample as usize] = read_sample(p, t, sample)
-        sample = sample + 1
-    }
-    let share: u32 = prog.fconst(p, 1.0f / (places.MANY as f32))
-    var color: [u32; 4] = [0; 4]
-    var c: u32 = 0
+fn texel(first: u32) -> [u32; 4] { return [first, first + 1, first + 2, first + 3] }
+
+fn sum(p: *mut prog.Prog, a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    var s: [u32; 4] = [0; 4]
+    var c: usize = 0
     while c < 4 {
-        let above: u32 = prog.bin(p, op.OP_FADD, first[0] + c, first[1] + c)
-        let below: u32 = prog.bin(p, op.OP_FADD, first[2] + c, first[3] + c)
-        color[c as usize] = prog.bin(p, op.OP_FMUL, prog.bin(p, op.OP_FADD, above, below), share)
+        s[c] = prog.bin(p, op.OP_FADD, a[c], b[c])
         c = c + 1
     }
-    return color
+    return s
 }
 
-fn store_average(p: *mut prog.Prog, t: *mut prog.Texture) {
-    let color: [u32; 4] = average(p, t, read_sample(p, t, 0))
+// ---- four variables with a color; first: the one with the red value
+
+fn color_new(p: *mut prog.Prog) -> u32 {
+    let first: u32 = prog.var_new(p, op.T_F)
+    prog.var_new(p, op.T_F)
+    prog.var_new(p, op.T_F)
+    prog.var_new(p, op.T_F)
+    return first
+}
+
+fn color_set(p: *mut prog.Prog, first: u32, value: [u32; 4]) {
     var c: u32 = 0
     while c < 4 {
-        prog.stout(p, c, color[c as usize])
+        prog.vset(p, first + c, value[c as usize])
+        c = c + 1
+    }
+}
+
+fn color_get(p: *mut prog.Prog, first: u32) -> [u32; 4] {
+    return [prog.vget(p, first), prog.vget(p, first + 1), prog.vget(p, first + 2), prog.vget(p, first + 3)]
+}
+
+// color: the first sample, then the average of all. The sum grows in place: with 32 pixels at a time there are not enough registers for more
+// than two further samples.
+fn mix(p: *mut prog.Prog, t: *mut prog.Texture, color: u32) {
+    color_set(p, color, sum(p, color_get(p, color), texel(read_sample(p, t, 1))))
+    let second: u32 = read_sample(p, t, 2)
+    let below: [u32; 4] = sum(p, texel(second), texel(read_sample(p, t, 3)))
+    let all: [u32; 4] = sum(p, color_get(p, color), below)
+    let share: u32 = prog.fconst(p, 1.0f / (places.MANY as f32))
+    var c: u32 = 0
+    while c < 4 {
+        prog.vset(p, color + c, prog.bin(p, op.OP_FMUL, all[c as usize], share))
         c = c + 1
     }
 }
@@ -110,30 +130,16 @@ fn is_one_color(p: *mut prog.Prog, stored: u32) -> u32 {
     return prog.bin(p, op.OP_BOR, prog.bin(p, op.OP_IEQ, bits, prog.iconst(p, 0)), prog.bin(p, op.OP_IEQ, bits, prog.iconst(p, ONE_CLEARED)))
 }
 
-fn store_mixed(p: *mut prog.Prog, t: *mut prog.Texture) {
-    let first: u32 = read_sample(p, t, 0)
-    let color: u32 = prog.var_new(p, op.T_F)
-    var c: u32 = 1
+fn store_average(p: *mut prog.Prog, t: *mut prog.Texture, noted: bool) {
+    let color: u32 = color_new(p)
+    color_set(p, color, texel(read_sample(p, t, 0)))
+    if noted { prog.begin_if(p, prog.un(p, op.OP_BNOT, is_one_color(p, (*t).reference))) }
+    mix(p, t, color)
+    if noted { prog.ctl(p, op.OP_ENDIF) }
+    let mixed: [u32; 4] = color_get(p, color)
+    var c: u32 = 0
     while c < 4 {
-        prog.var_new(p, op.T_F)
-        c = c + 1
-    }
-    c = 0
-    while c < 4 {
-        prog.vset(p, color + c, first + c)
-        c = c + 1
-    }
-    prog.begin_if(p, prog.un(p, op.OP_BNOT, is_one_color(p, (*t).reference)))
-    let mixed: [u32; 4] = average(p, t, first)
-    c = 0
-    while c < 4 {
-        prog.vset(p, color + c, mixed[c as usize])
-        c = c + 1
-    }
-    prog.ctl(p, op.OP_ENDIF)
-    c = 0
-    while c < 4 {
-        prog.stout(p, c, prog.vget(p, color + c))
+        prog.stout(p, c, mixed[c as usize])
         c = c + 1
     }
 }
@@ -151,8 +157,7 @@ fn many_pixel(p: *mut prog.Prog, t: *mut prog.Texture, how: u32) {
     (*t).mode = prog.TEX_PLACES
     (*t).reference = prog.texture(p, t)
     (*t).mode = prog.TEX_SAMPLE
-    if how == MIX { store_average(p, t) }
-    if how == MIX_NOTED { store_mixed(p, t) }
+    if how == MIX || how == MIX_NOTED { store_average(p, t, how == MIX_NOTED) }
     if how == SPREAD { store_samples(p, t) }
 }
 

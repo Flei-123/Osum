@@ -41,6 +41,7 @@ const SLOT_BYTES: u32 = 16
 const VS_FLAGS: u32 = 0x405 // on, eight lanes, statistics
 const EIGHT_PIXELS: u32 = 1
 const SIXTEEN_PIXELS: u32 = 2
+const MOST_PIXELS: u32 = 4 // 32
 const WEIGHTS_SHIFT: u32 = 11
 const DEPTH_AT_SAMPLE: u32 = 3 << 17 // FragCoord.z and w
 const EVERY_SAMPLE: u32 = 1 << 6
@@ -177,25 +178,38 @@ fn only_shader(r: *mut types.Draw) -> *mut program.Program {
     return (*r).pixel
 }
 
+// Names the programs in the command and returns the sizes it may choose from. With several the hardware takes the largest one that a triangle
+// fills. The first place belongs to the smallest size, the second one to 32 pixels and the third one to sixteen.
+fn programs(c: u64, r: *mut types.Draw, p: *mut program.Program) -> u32 {
+    rt.st32(c, 1, (*p).offset)
+    var payloads: u32 = (*p).shader.payload << 16
+    var sizes: u32 = EIGHT_PIXELS
+    if (*r).pass != types.SHADE { sizes = SIXTEEN_PIXELS | (*r).pass }
+    else if p != (*r).pixel { sizes = SIXTEEN_PIXELS }
+    else {
+        if (*r).pixel_wide as u64 != 0 {
+            sizes = sizes | SIXTEEN_PIXELS
+            payloads = payloads | (*(*r).pixel_wide).shader.payload
+            rt.st32(c, 10, (*(*r).pixel_wide).offset)
+        }
+        if (*r).pixel_widest as u64 != 0 {
+            sizes = sizes | MOST_PIXELS
+            payloads = payloads | ((*(*r).pixel_widest).shader.payload << 8)
+            rt.st32(c, 8, (*(*r).pixel_widest).offset)
+        }
+    }
+    rt.st32(c, 7, payloads)
+    return sizes
+}
+
 fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
     let p: *mut program.Program = only_shader(r)
     windower(s, p, (*r).counted)
     let c: u64 = stream.command(s, PS)
-    rt.st32(c, 1, (*p).offset)
     rt.st32(c, 3, VECTOR_MASK | (program.sampler_steps(p) << 27) | (((*p).shader.nsurfaces as u32) << 18))
-    var sizes: u32 = EIGHT_PIXELS
-    var payloads: u32 = (*p).shader.payload << 16
-    // with both the hardware takes sixteen pixels wherever a triangle is large enough
-    if p != (*r).pixel { sizes = SIXTEEN_PIXELS }
-    else if (*r).pixel_wide as u64 != 0 {
-        sizes = EIGHT_PIXELS | SIXTEEN_PIXELS
-        payloads = payloads | (*(*r).pixel_wide).shader.payload
-        rt.st32(c, 10, (*(*r).pixel_wide).offset)
-    }
-    if (*r).pass != types.SHADE { sizes = SIXTEEN_PIXELS | (*r).pass }
+    var sizes: u32 = programs(c, r, p)
     if (*p).shader.npushes != 0 { sizes = sizes | PUSHES_ON }
     rt.st32(c, 6, (((*(*s).d).chip.pixel_threads - 1) << 23) | sizes)
-    rt.st32(c, 7, payloads)
     extra(s, p)
 }
 

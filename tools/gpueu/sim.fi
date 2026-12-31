@@ -19,11 +19,12 @@ const E_ENDLESS: u32 = 1
 const E_BRANCH: u32 = 2 // the thread ran past the end or a lane was left behind
 const E_LANES: u32 = 3 // a lane was off at the end
 const E_HAZARD: u32 = 4
+const E_SIZE: u32 = 5 // a branch that leaves out lanes of the thread
 const MAX_STEPS: u32 = 4000000
-const LANES: usize = 16
-const ALL: u32 = 0xFFFF // a thread for eight lanes starts with the upper eight off
+const LANES: usize = 32
+const ALL: u32 = 0xFFFFFFFF // a thread for fewer lanes starts with the others off
 
-struct Thread { m: *mut ports.Machine, l: *mut inst.List, at: u32, ip: [u32; 16], broke: [bool; 16], ended: bool }
+struct Thread { m: *mut ports.Machine, l: *mut inst.List, at: u32, ip: [u32; 32], broke: [bool; 32], ended: bool }
 
 fn bit(l: usize) -> u32 { return (1 as u32) << (l as u32) }
 
@@ -39,9 +40,9 @@ fn running(t: *mut Thread) -> u32 {
 
 fn predicate(t: *mut Thread, x: *mut inst.Inst) -> u32 {
     if !(*x).predicated { return ALL }
-    let f: u32 = alu.flag((*t).m, (*x).flag)
-    if (*x).inverted { return (f ^ ALL) & ALL }
-    return f & ALL
+    let f: u32 = alu.condition((*t).m, (*x).flag)
+    if (*x).inverted { return ~f }
+    return f
 }
 
 fn move_lanes(t: *mut Thread, mask: u32, to: u32) {
@@ -86,6 +87,7 @@ fn repeat(t: *mut Thread, mask: u32, top: u32) {
 }
 
 fn branch(t: *mut Thread, x: *mut inst.Inst) {
+    if (*x).size != (*(*t).m).lanes { (*(*t).m).fault = E_SIZE }
     let on: u32 = running(t)
     let taken: u32 = on & predicate(t, x)
     let here: u32 = (*t).at
@@ -112,6 +114,7 @@ fn plain(t: *mut Thread, x: *mut inst.Inst) {
     else if (*x).op == inst.SEL { alu.select((*t).m, x, mask, predicate(t, x)) }
     else if (*x).op != inst.NOP && (*x).op != inst.SYNC { alu.run((*t).m, x, mask & predicate(t, x)) }
     if (*x).last {
+        if !ports.is_released((*t).m) { (*(*t).m).fault = ports.E_MESSAGE }
         (*t).ended = true
         if (*(*t).m).dispatched != on && (*(*t).m).fault == 0 { (*(*t).m).fault = E_LANES }
     }
@@ -121,7 +124,7 @@ fn plain(t: *mut Thread, x: *mut inst.Inst) {
 
 // 0 = the thread ended the way it should
 fn run(m: *mut ports.Machine, l: *mut inst.List) -> u32 {
-    var t: Thread = Thread { m: m, l: l, at: 0, ip: [0 as u32; 16], broke: [false; 16], ended: false }
+    var t: Thread = Thread { m: m, l: l, at: 0, ip: [0 as u32; 32], broke: [false; 32], ended: false }
     var h: hazard.Watch = hazard.watch_new()
     (*m).wide = (*l).lanes / 8
     var steps: u32 = 0
