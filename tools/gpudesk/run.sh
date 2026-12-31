@@ -16,8 +16,9 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 oracle() { # oracle <source folder> -> exit code of the test, output in <folder>/log
-    FIRNLIB= "$FIRNC0" "$1/oracle.fi" -o "$1/oracle" > "$1/log" 2>&1 || return 100
-    timeout 60 "$1/oracle" >> "$1/log" 2>&1
+    mkdir "$1/src" && tools/gpudesk/stage.sh "$1" "$1/src" > "$1/log" 2>&1 || return 100
+    FIRNLIB=$PWD/lib "$FIRNC0" "$1/src/oracle.fi" -o "$1/oracle" >> "$1/log" 2>&1 || return 100
+    (cd "$1" && timeout 60 ./oracle) >> "$1/log" 2>&1
 }
 
 mutant() { # mutant <name> <file> <sed expression>   the test must turn red
@@ -50,6 +51,11 @@ cmp -s "$D/fresh.spv" tools/gpudesk/compose.spv && ok "compose.spv is built from
 mutant wrong-order scene.fi 's/order > l.order/order < l.order/'
 mutant no-blending compose.comp 's/colour + below \* (1.0 - colour.a)/colour/'
 mutant no-damage-tracking scene.fi 's/return content_damage(table, new)/return rect.none()/'
+mutant one-shadow-for-all scene.fi 's/word = word >> 16/word = word/'
+mutant square-frames scene.fi 's/l.radius = .*255$/l.radius = 0/'
+mutant stale-title-bar decor.fi 's/keys\[l.slot\] == key/keys[l.slot] != 0/'
+mutant no-title-bar render.fi 's/frame_pass(&l, damage, MODE_OPAQUE)/frame_pass(\&l, rect.none(), MODE_OPAQUE)/'
+mutant retry-for-ever takeover.fi 's/return t.strikes < MAX_STRIKES/return true/'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

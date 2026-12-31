@@ -4,7 +4,7 @@
 
 import rect
 
-export { Layer, Scene, blank, plan, TABLE_WORDS, MAX_LAYERS, SHADOW_SPREAD, CORNER_RADIUS }
+export { Layer, Scene, blank, plan, TABLE_WORDS, MAX_LAYERS, CHROME_NONE, CHROME_FRAME, CHROME_CAPTION }
 
 const TABLE_WORDS: usize = 432
 const MAX_LAYERS: usize = 32
@@ -16,23 +16,45 @@ const LOW32: u64 = 0xFFFFFFFF
 const HIDDEN_OR_PEEK: u64 = 257
 const SHADOW_BIT: u64 = 0x200000000
 const PIXEL_ALPHA_BIT: u64 = 0x1000000000000
-const SHADOW_SPREAD: i64 = 16
-const CORNER_RADIUS: u64 = 8
+const PLAIN_BIT: u64 = 0x100000000
+const CAPTION_CLIENT_FLAG: u64 = 64
+// header words of the window theme (ui/wm/wmcompose.fi `tab_publish`)
+const FOCUS_WORD: usize = 4
+const SHADOW_WORD: usize = 8
+const SHADOW_COLOUR_WORD: usize = 9
+const SHADOW_ON_BIT: u64 = 0x100000000
+const SHADOW_OLD_BIT: u64 = 0x200000000
+const SHADOW_REACH_MAX: u64 = 16
+// what decor.fi painted for a decorated window
+const CHROME_NONE: u64 = 0
+const CHROME_FRAME: u64 = 1 // the picture is the whole frame, the client goes over it
+const CHROME_CAPTION: u64 = 2 // solid frame below the client, the picture (buttons) over it
 const OPAQUE: u64 = 255
 
 struct Layer {
     used: bool,
     slot: usize,
+    row: usize, // row in the window table, the index into the chrome page
     window: u64, // the window id, for WM_BUFFD
+    flags: u64,
     order: u64,
     picture: u64, // shared-memory object number: a new one means a new picture
     pitch: u64, // bytes
-    body: rect.Rect, // where the picture lies on the screen
-    outer: rect.Rect, // body plus shadow
-    radius: u64,
+    frame: rect.Rect, // the window with its border and title bar
+    body: rect.Rect, // where the client picture lies on the screen
+    outer: rect.Rect, // frame plus shadow
+    radius: u64, // theme corner radius of the frame, 0 without decoration
+    inner: u64, // radius of the client's cut inside the border
     opacity: u64,
     alpha: bool, // the picture carries premultiplied alpha
-    shadow: bool,
+    decorated: bool,
+    focused: bool,
+    shadow_reach: u64, // 0 = no shadow
+    shadow_strength: u64, // 0..255
+    shadow_colour: u64,
+    chrome: u64, // CHROME_*, set by decor.fi
+    chrome_opacity: u64,
+    frame_colour: u64,
 }
 
 struct Scene {
@@ -43,9 +65,15 @@ struct Scene {
     damage: rect.Rect,
 }
 
+fn no_layer() -> Layer {
+    return Layer { used: false, slot: 0, row: 0, window: 0, flags: 0, order: 0, picture: 0, pitch: 0, frame: rect.none(),
+        body: rect.none(), outer: rect.none(), radius: 0, inner: 0, opacity: 0, alpha: false, decorated: false,
+        focused: false, shadow_reach: 0, shadow_strength: 0, shadow_colour: 0, chrome: CHROME_NONE, chrome_opacity: 0,
+        frame_colour: 0 }
+}
+
 fn blank() -> Scene {
-    let l: Layer = Layer { used: false, slot: 0, window: 0, order: 0, picture: 0, pitch: 0, body: rect.none(), outer: rect.none(),
-        radius: 0, opacity: 0, alpha: false, shadow: false }
+    let l: Layer = no_layer()
     return Scene { count: 0, layers: [l; 32], before: [l; 32], started: false, damage: rect.none() }
 }
 
@@ -62,24 +90,71 @@ fn opacity_of(word: u64) -> u64 {
     return v - 1
 }
 
+// Focused and unfocused windows have their own strength and reach; the kernel paints a percentage as 0..255.
+fn add_shadow(table: &[u64; 432], l: &Layer) -> Layer {
+    var out: Layer = *l
+    let colour: u64 = (*table)[SHADOW_COLOUR_WORD]
+    if (colour & SHADOW_ON_BIT) == 0 || (colour & SHADOW_OLD_BIT) != 0 {
+        return out
+    }
+    var word: u64 = (*table)[SHADOW_WORD]
+    if !out.focused {
+        word = word >> 16
+    }
+    var reach: u64 = (word >> 8) & 255
+    if reach > SHADOW_REACH_MAX {
+        reach = SHADOW_REACH_MAX
+    }
+    if reach == 0 || (word & 255) == 0 {
+        return out
+    }
+    out.shadow_reach = reach
+    out.shadow_strength = (word & 255) * 255 / 100
+    out.shadow_colour = 0xFF000000 | (colour & 0xFFFFFF)
+    // the kernel's shadow sits one pixel below the frame and ends `reach` pixels outside of it
+    out.outer = rect.cover(out.frame, rect.grow(rect.shift(out.frame, 0, 1), reach as i64))
+    return out
+}
+
 fn layer_of(table: &[u64; 432], row: usize) -> Layer {
     let at: usize = FIRST_ROW + row * ROW_WORDS
     let inset: u64 = (*table)[at + 8]
     let flags: u64 = (*table)[at + 11]
-    let shadow: bool = (flags & SHADOW_BIT) != 0
-    let body: rect.Rect = rect.make(signed((*table)[at + 2]) + ((inset & LOW32) as i64),
-        signed((*table)[at + 3]) + ((inset >> 32) as i64), (*table)[at + 4] as i64, (*table)[at + 5] as i64)
-    var outer: rect.Rect = body
-    var radius: u64 = 0
-    if shadow {
-        outer = rect.grow(body, SHADOW_SPREAD)
-        radius = CORNER_RADIUS
-    }
     let z: u64 = (*table)[at + 6]
-    return Layer { used: true, slot: ((*table)[at] >> 32) as usize, window: (*table)[at] & LOW32,
-        order: (((z >> 16) & 255) << 16) | (z & 0xFFFF), picture: (*table)[at + 9], pitch: (*table)[at + 10],
-        body: body, outer: outer, radius: radius, opacity: opacity_of(flags),
-        alpha: (flags & PIXEL_ALPHA_BIT) != 0, shadow: shadow }
+    var l: Layer = no_layer()
+    l.used = true
+    l.row = row
+    l.slot = ((*table)[at] >> 32) as usize
+    l.window = (*table)[at] & LOW32
+    l.flags = (*table)[at + 7]
+    l.order = (((z >> 16) & 255) << 16) | (z & 0xFFFF)
+    l.picture = (*table)[at + 9]
+    l.pitch = (*table)[at + 10]
+    let x: i64 = signed((*table)[at + 2])
+    let y: i64 = signed((*table)[at + 3])
+    let w: i64 = (*table)[at + 4] as i64
+    let h: i64 = (*table)[at + 5] as i64
+    let left: i64 = (inset & LOW32) as i64
+    let top: i64 = (inset >> 32) as i64
+    l.body = rect.make(x + left, y + top, w, h)
+    l.frame = rect.make(x, y, w + 2 * left, h + top + left)
+    l.outer = l.frame
+    l.opacity = opacity_of(flags)
+    l.alpha = (flags & PIXEL_ALPHA_BIT) != 0
+    l.focused = l.window == (*table)[FOCUS_WORD]
+    // glass and blur windows are not "plain": the kernel gives them no frame
+    l.decorated = (flags & SHADOW_BIT) != 0 && (flags & PLAIN_BIT) != 0
+    if !l.decorated {
+        return l
+    }
+    l.radius = ((*table)[SHADOW_WORD] >> 32) & 255
+    if l.radius > (left as u64) {
+        l.inner = l.radius - (left as u64)
+    }
+    if (l.flags & CAPTION_CLIENT_FLAG) != 0 {
+        l.inner = l.radius
+    }
+    return add_shadow(table, &l)
 }
 
 fn visible(table: &[u64; 432], row: usize) -> bool {
@@ -115,7 +190,8 @@ fn content_damage(table: &[u64; 432], l: Layer) -> rect.Rect {
 
 fn moved(a: Layer, b: Layer) -> bool {
     return !rect.same(a.outer, b.outer) || a.order != b.order || a.opacity != b.opacity || a.alpha != b.alpha
-        || a.shadow != b.shadow
+        || a.radius != b.radius || a.focused != b.focused || a.shadow_reach != b.shadow_reach
+        || a.shadow_strength != b.shadow_strength || a.shadow_colour != b.shadow_colour
 }
 
 fn slot_damage(table: &[u64; 432], old: Layer, new: Layer) -> rect.Rect {

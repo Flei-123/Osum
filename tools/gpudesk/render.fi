@@ -15,6 +15,7 @@ const MODE_FILL: u64 = 0
 const MODE_OPAQUE: u64 = 1
 const MODE_ALPHA: u64 = 2
 const MODE_SHADOW: u64 = 3
+const MODE_SOLID: u64 = 4
 const COMPUTE_STAGE: u64 = 0x800
 const TRANSFER_STAGE: u64 = 0x1000
 const SHADER_ACCESS: u64 = 0x60 // read | write
@@ -39,62 +40,129 @@ fn barrier(x: *mut vk_mem.X, cmd: u64, from_access: u64, to_stage: u64, to_acces
     }
 }
 
-fn push(x: *mut vk_mem.X, cmd: u64, layout: u64, area: rect.Rect, l: scene.Layer, mode: u64, value: u64, pitch: u64) {
+// One compute pass; push constants as declared in compose.comp.
+struct Pass {
+    set: usize,
+    area: rect.Rect,
+    body: rect.Rect, // the picture read, on the screen
+    shape: rect.Rect, // the rectangle whose corners are rounded
+    source_pitch: u64, // pixels; the reach of a shadow
+    radius: u64,
+    opacity: u64,
+    mode: u64,
+    tint: u64,
+}
+
+fn put_rect(at: u64, off: usize, r: rect.Rect) {
+    unsafe {
+        vk_mem.w32(at, off, (r.x0 as u64) & 0xFFFFFFFF) // negative positions travel as two's complement
+        vk_mem.w32(at, off + 4, (r.y0 as u64) & 0xFFFFFFFF)
+        vk_mem.w32(at, off + 8, (r.x1 as u64) & 0xFFFFFFFF)
+        vk_mem.w32(at, off + 12, (r.y1 as u64) & 0xFFFFFFFF)
+    }
+}
+
+fn push(x: *mut vk_mem.X, cmd: u64, layout: u64, q: &Pass, pitch: u64) {
     unsafe {
         (*x).top = 0
-        let at: u64 = vk_mem.xsa(x, 56)
-        vk_mem.w32(at, 0, area.x0 as u64)
-        vk_mem.w32(at, 4, area.y0 as u64)
-        vk_mem.w32(at, 8, area.x1 as u64)
-        vk_mem.w32(at, 12, area.y1 as u64)
-        vk_mem.w32(at, 16, (l.body.x0 as u64) & 0xFFFFFFFF) // negative positions travel as two's complement
-        vk_mem.w32(at, 20, (l.body.y0 as u64) & 0xFFFFFFFF)
-        vk_mem.w32(at, 24, (l.body.x1 as u64) & 0xFFFFFFFF)
-        vk_mem.w32(at, 28, (l.body.y1 as u64) & 0xFFFFFFFF)
-        vk_mem.w32(at, 32, pitch / 4)
-        vk_mem.w32(at, 36, l.pitch / 4)
-        vk_mem.w32(at, 40, l.radius)
-        vk_mem.w32(at, 44, value)
-        vk_mem.w32(at, 48, mode)
+        let at: u64 = vk_mem.xsa(x, 72)
+        put_rect(at, 0, q.area)
+        put_rect(at, 16, q.body)
+        put_rect(at, 32, q.shape)
+        vk_mem.w32(at, 48, pitch / 4)
+        vk_mem.w32(at, 52, q.source_pitch)
+        vk_mem.w32(at, 56, q.radius)
+        vk_mem.w32(at, 60, q.opacity)
+        vk_mem.w32(at, 64, q.mode)
+        vk_mem.w32(at, 68, q.tint)
         vk_mem.cx(x, vk_mem.X_CMD_PUSH, cmd, layout, 0x20, 0, pipeline.PUSH_BYTES, at, 0, 0, 0, 0)
     }
 }
 
-fn dispatch(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, set: usize, area: rect.Rect, l: scene.Layer,
-    mode: u64, value: u64, pitch: u64) {
-    if rect.empty(area) {
+fn dispatch(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, q: Pass, pitch: u64) {
+    if rect.empty(q.area) {
         return
     }
     unsafe {
         (*x).top = 0
         let sets: u64 = vk_mem.xsa(x, 8)
-        vk_mem.w64(sets, 0, (*p).sets[set])
+        vk_mem.w64(sets, 0, (*p).sets[q.set])
         vk_mem.cx(x, vk_mem.X_CMD_BIND_DS, cmd, 1, (*p).layout, 0, 1, sets, 0, 0, 0, 0)
     }
     unsafe {
-        push(x, cmd, (*p).layout, area, l, mode, value, pitch)
+        push(x, cmd, (*p).layout, &q, pitch)
     }
-    let across: u64 = ((area.x1 - area.x0 + GROUP - 1) / GROUP) as u64
-    let down: u64 = ((area.y1 - area.y0 + GROUP - 1) / GROUP) as u64
+    let across: u64 = ((q.area.x1 - q.area.x0 + GROUP - 1) / GROUP) as u64
+    let down: u64 = ((q.area.y1 - q.area.y0 + GROUP - 1) / GROUP) as u64
     vk_mem.cx(x, vk_mem.X_CMD_DISPATCH, cmd, across, down, 1, 0, 0, 0, 0, 0, 0)
     barrier(x, cmd, SHADER_ACCESS, COMPUTE_STAGE, SHADER_ACCESS)
+}
+
+fn pass_over(set: usize, area: rect.Rect, shape: rect.Rect, mode: u64) -> Pass {
+    return Pass { set: set, area: area, body: shape, shape: shape, source_pitch: 0, radius: 0, opacity: 255,
+        mode: mode, tint: 0 }
+}
+
+fn shadow_pass(l: &scene.Layer, damage: rect.Rect) -> Pass {
+    var q: Pass = pass_over(pipeline.BACKDROP_SET, rect.clip(l.outer, damage), rect.shift(l.frame, 0, 1), MODE_SHADOW)
+    q.source_pitch = l.shadow_reach
+    q.radius = l.radius
+    q.opacity = l.shadow_strength
+    q.tint = l.shadow_colour
+    return q
+}
+
+// The chrome picture covers the frame; a client-caption window gets a solid border instead, its picture comes on top.
+fn frame_pass(l: &scene.Layer, damage: rect.Rect, mode: u64) -> Pass {
+    var q: Pass = pass_over(pipeline.CHROME_SET + l.slot, rect.clip(l.frame, damage), l.frame, mode)
+    q.source_pitch = (l.frame.x1 - l.frame.x0) as u64
+    q.radius = l.radius
+    q.opacity = l.chrome_opacity
+    q.tint = l.frame_colour
+    return q
+}
+
+fn client_pass(l: &scene.Layer, damage: rect.Rect) -> Pass {
+    var mode: u64 = MODE_OPAQUE
+    if l.alpha {
+        mode = MODE_ALPHA
+    }
+    var q: Pass = pass_over(l.slot, rect.clip(l.body, damage), l.body, mode)
+    q.source_pitch = l.pitch / 4
+    q.radius = l.inner
+    q.opacity = l.opacity
+    if l.chrome == scene.CHROME_FRAME {
+        // under a title bar the top edge is straight: move the upper corners out of the client
+        q.shape.y0 = q.shape.y0 - (l.inner as i64)
+    }
+    return q
+}
+
+fn record_window(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, l: scene.Layer, damage: rect.Rect, pitch: u64) {
+    if l.shadow_reach != 0 {
+        dispatch(x, p, cmd, shadow_pass(&l, damage), pitch)
+    }
+    if l.chrome == scene.CHROME_FRAME {
+        dispatch(x, p, cmd, frame_pass(&l, damage, MODE_OPAQUE), pitch)
+    }
+    if l.chrome == scene.CHROME_CAPTION {
+        dispatch(x, p, cmd, frame_pass(&l, damage, MODE_SOLID), pitch)
+    }
+    dispatch(x, p, cmd, client_pass(&l, damage), pitch)
+    if l.chrome == scene.CHROME_CAPTION {
+        dispatch(x, p, cmd, frame_pass(&l, damage, MODE_ALPHA), pitch)
+    }
 }
 
 fn record_layers(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, s: *mut scene.Scene, pitch: u64) {
     unsafe {
         let damage: rect.Rect = (*s).damage
-        dispatch(x, p, cmd, pipeline.BACKDROP_SET, damage, (*s).layers[0], MODE_FILL, BACKDROP, pitch)
+        var fill: Pass = pass_over(pipeline.BACKDROP_SET, damage, damage, MODE_FILL)
+        fill.tint = BACKDROP
+        dispatch(x, p, cmd, fill, pitch)
         var i: usize = 0
         while i < (*s).count {
-            let l: scene.Layer = (*s).layers[i]
-            if l.shadow {
-                dispatch(x, p, cmd, l.slot, rect.clip(l.outer, damage), l, MODE_SHADOW, l.opacity, pitch)
-            }
-            var mode: u64 = MODE_OPAQUE
-            if l.alpha {
-                mode = MODE_ALPHA
-            }
-            dispatch(x, p, cmd, l.slot, rect.clip(l.body, damage), l, mode, l.opacity, pitch)
+            record_window(x, p, cmd, (*s).layers[i], damage, pitch)
             i = i + 1
         }
     }
