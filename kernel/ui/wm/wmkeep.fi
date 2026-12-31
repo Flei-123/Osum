@@ -5,7 +5,7 @@
 profile kernel
 
 import fs.unixsock
-import mm.mmframe
+import ui.wm.wmbuffer
 import ui.wm.wmdraw
 import ui.wm.wmlayout
 import ui.wm.wmshared
@@ -74,34 +74,33 @@ fn rebuffer(state: u64, i: u64, w: u64, h: u64, keep: bool) -> bool {
     if old.base != 0 && old.w == w && old.h == h {
         return true
     }
-    let shm: u64 = wmlayout.wg(state, i, wmlayout.W_SHM)
-    let old_bytes: u64 = wmlayout.wg(state, i, wmlayout.W_BUFBYTES)
-    var base: u64 = old.base
-    var bytes: u64 = old_bytes
+    let held: u64 = wmlayout.wg(state, i, wmlayout.W_SHM)
+    let client: bool = wmbuffer.client_shared(state, i)
     // Never rearranged in place while the content is kept: the compositor may be reading it.
-    let fresh: bool = shm != 0 || (keep && old.base != 0) || w * h * 4 > old_bytes
+    let fresh: bool = client || (keep && old.base != 0) || w * h * 4 > wmlayout.wg(state, i, wmlayout.W_BUFBYTES)
+    var next: u64 = held
+    var base: u64 = old.base
     if fresh {
-        let frames: u64 = (w * h * 4 + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
-        base = mmframe.frame_run(state, frames)
-        if base == 0 {
+        next = wmbuffer.allocate(state, w * h * 4)
+        if next == 0 {
             wmshared.wm_note(state, 0, i, w * h * 4)
             return false
         }
-        bytes = frames * mmframe.FRAME_SIZE
+        base = unixsock.shm_base(state, next - 1)
     }
     let new: Picture = Picture { base: base, w: w, h: h }
     paint(state, i, &new, &old, keep)
-    wmlayout.wsv(state, i, wmlayout.W_BUF, base)
-    wmlayout.wsv(state, i, wmlayout.W_BUFBYTES, bytes)
-    wmlayout.wsv(state, i, wmlayout.W_SHM, 0)
+    if fresh {
+        wmbuffer.publish(state, i, next)
+    }
     wmlayout.wsv(state, i, wmlayout.W_W, w)
     wmlayout.wsv(state, i, wmlayout.W_H, h)
-    if shm != 0 {
+    if client {
         wmshared.wm_note(state, 1, i, w * h * 4)
-        unixsock.shm_unref(state, shm - 1)
         wmlayout.ss(state, wmlayout.S_SH_DET, wmlayout.gs(state, wmlayout.S_SH_DET) + 1)
-    } else if fresh && old.base != 0 {
-        mmframe.frame_free_run(state, old.base, old_bytes / mmframe.FRAME_SIZE)
+    }
+    if fresh {
+        wmbuffer.release(state, held)
     }
     return true
 }

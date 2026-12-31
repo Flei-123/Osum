@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The desktop compositor on the graphics card (docs/GPU-PLAN.md 17.5). Started by hand as root; every failure ends the
+// process, and the kernel then composes on the CPU again (CP_F_OWN).
+//
+//     gpudesk      (bounded run: `timeout 60 gpudesk`; killing it gives the screen back)
+
+import std.io
+import std.rt
+import gpu.vk
+import gpu.vk_mem
+import gpu.vk_dmabuf
+import drm_scanout
+import pictures
+import pipeline
+import rect
+import render
+import scene
+import shmimport
+import wmclient
+
+const SYS_CLOCK_GETTIME: i64 = 228
+const CLOCK_MONOTONIC: i64 = 1
+const FORMAT_XR24: u32 = 0x34325258
+const WAIT_MS: i64 = 500
+const REPORT_FRAMES: u64 = 300
+const DESK_BYTES: usize = 65536
+
+struct Desk {
+    v: vk.Vk,
+    x: vk_mem.X,
+    card: i64,
+    pipe: pipeline.Pipeline,
+    target: render.Target,
+    screen: rect.Rect,
+    scene: scene.Scene,
+    cache: pictures.Cache,
+    table: [u64; 432],
+    page: u64,
+    frames: u64,
+    busy_us: u64,
+}
+
+fn now_us() -> u64 {
+    var t: [u64; 2] = [0; 2]
+    unsafe {
+        let _r: i64 = syscall(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC, (&t[0]) as u64 as i64, 0, 0, 0, 0)
+    }
+    return t[0] * 1000000 + t[1] / 1000
+}
+
+fn fail(what: str) -> bool {
+    io.print("gpudesk: ")
+    io.print_line(what)
+    return false
+}
+
+// Too large for the stack of a small task: the desk lives on the heap.
+fn blank_desk() -> *mut Desk {
+    let d: *mut Desk = rt.heap_alloc(DESK_BYTES) as *mut Desk
+    if d as u64 == 0 {
+        return d
+    }
+    unsafe {
+        (*d).v = vk.vk_new()
+        (*d).x = vk_mem.x_new()
+        (*d).scene = scene.blank()
+        (*d).cache = pictures.blank()
+        (*d).frames = 0
+        (*d).busy_us = 0
+    }
+    return d
+}
+
+fn open_screen(d: *mut Desk) -> bool {
+    unsafe {
+        (*d).card = drm_scanout.open_card()
+        if (*d).card < 0 {
+            return fail("cannot open /dev/dri/card0")
+        }
+        let sc: drm_scanout.Scanout = drm_scanout.find((*d).card)
+        if !sc.ok || sc.format != FORMAT_XR24 || sc.offset != 0 {
+            return fail("no usable scan-out buffer")
+        }
+        let lit: vk_dmabuf.Import = shmimport.from_dmabuf(&(*d).x, &(*d).v, sc.fd as i64, vk_mem.U_DST)
+        let frame: vk_mem.Buf = vk_mem.buf_make(&(*d).x, sc.pitch * sc.height, vk_mem.U_STORAGE | vk_mem.U_SRC,
+            vk_mem.MEM_DEVICE)
+        if !lit.ok || !frame.ok {
+            return fail("cannot import the scan-out or allocate the frame")
+        }
+        (*d).target = render.Target { frame: frame.buf, scanout: lit.buf, pitch: sc.pitch }
+        (*d).screen = rect.make(0, 0, sc.width as i64, sc.height as i64)
+        pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.BACKDROP_SET, frame.buf, frame.buf)
+    }
+    return true
+}
+
+fn start(d: *mut Desk) -> bool {
+    unsafe {
+        if !vk.open(&(*d).v, false, false) || !vk_mem.x_open(&(*d).x, &(*d).v) || !vk.has_dmabuf(&(*d).v) {
+            return fail("no Vulkan GPU with dma-buf import")
+        }
+        (*d).pipe = pipeline.open(&(*d).x)
+        if !(*d).pipe.ok {
+            return fail("cannot build the compose pipeline")
+        }
+        if !open_screen(d) {
+            return false
+        }
+        (*d).page = wmclient.table_map()
+        if (*d).page == 0 || !wmclient.attach() {
+            return fail("the window manager refused the compositor")
+        }
+    }
+    return true
+}
+
+fn report(d: *mut Desk) {
+    unsafe {
+        if (*d).frames % REPORT_FRAMES != 0 {
+            return
+        }
+        let head: str = "gpudesk: frames="
+        let avg: str = " avg_us="
+        var f: io.Fmt = io.fmt_text(io.fmt_new(), head.p as u64, head.n)
+        f = io.fmt_number(f, (*d).frames as i64)
+        f = io.fmt_text(f, avg.p as u64, avg.n)
+        f = io.fmt_number(f, ((*d).busy_us / REPORT_FRAMES) as i64)
+        io.fmt_print(f)
+        io.new_line()
+        (*d).busy_us = 0
+    }
+}
+
+fn compose(d: *mut Desk) -> bool {
+    unsafe {
+        let started: u64 = now_us()
+        if wmclient.take() < 0 || !wmclient.snapshot((*d).page, &(*d).table) {
+            return fail("cannot read the window table")
+        }
+        scene.plan(&(*d).scene, &(*d).table, (*d).screen)
+        if !pictures.update(&(*d).x, &(*d).v, (*d).card, &(*d).cache, &(*d).pipe, (*d).target.frame, &(*d).scene) {
+            return fail("a window picture cannot be imported")
+        }
+        if !render.frame(&(*d).x, &(*d).v, &(*d).pipe, (*d).target, &(*d).scene) {
+            return fail("the GPU did not finish the frame")
+        }
+        if wmclient.present() < 0 {
+            return fail("present refused")
+        }
+        (*d).frames = (*d).frames + 1
+        (*d).busy_us = (*d).busy_us + (now_us() - started)
+    }
+    report(d)
+    return true
+}
+
+fn serve(d: *mut Desk) {
+    var seen: i64 = 0
+    if !compose(d) {
+        return
+    }
+    while true {
+        let newest: i64 = wmclient.wait(seen, WAIT_MS)
+        if newest < 0 {
+            let _f: bool = fail("the kernel took the screen back")
+            return
+        }
+        if newest != seen {
+            seen = newest
+            if !compose(d) {
+                return
+            }
+        }
+    }
+}
+
+fn main() -> i32 {
+    let d: *mut Desk = blank_desk()
+    if d as u64 == 0 || !start(d) {
+        return 1
+    }
+    serve(d)
+    return 1
+}

@@ -150,6 +150,10 @@ unsigned long long k_drm_uaccess(unsigned long long to, unsigned long long from,
 #define OSUM_DRM_FD_BIND 2ULL    /* a = descriptor, b = struct file */
 #define OSUM_DRM_FD_DROP 3ULL    /* a = reserved descriptor */
 #define OSUM_DRM_FD_TOKEN 4ULL   /* a = descriptor; returns the struct file or 0 */
+#define OSUM_DRM_FD_SHM_PIN 5ULL   /* a = shared-memory descriptor; returns a cookie or -errno */
+#define OSUM_DRM_FD_SHM_PAGES 6ULL /* a = cookie; returns the page count */
+#define OSUM_DRM_FD_SHM_FRAME 7ULL /* a = cookie, b = page; returns its physical address or 0 */
+#define OSUM_DRM_FD_SHM_UNPIN 8ULL /* a = cookie; needs no process */
 unsigned long long k_drm_fd(unsigned long long op, unsigned long long a, unsigned long long b);
 
 #define OSUM_WIFI_HW_RESET 1ULL

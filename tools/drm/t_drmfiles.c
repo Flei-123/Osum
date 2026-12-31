@@ -158,7 +158,8 @@ static void check_page_order(int fd)
 }
 
 /* A mapping holds the buffer: closing the handle must not free the pages under it. */
-#define MANY_BUFFERS 120
+// above both former limits of the kernel: 256 driver mappings and, with the objects the system holds, the old 512
+#define MANY_BUFFERS 320
 #define MANY_BYTES (9 * PAGE_BYTES)
 
 /* Buffers spread over the driver's memory: every page of every one is mapped and is its own. */
@@ -457,6 +458,8 @@ static void check_events(int fd)
     CHECK("poll_wakes_for_event", armed == 0 && ready == 1 && n == (ssize_t)sizeof ev && ev.cookie == 7, "armed=%d ready=%d n=%zd", armed, ready, n);
 }
 
+#include "t_shmexport.h"
+
 static int suite(void)
 {
     int card = open(CARD, O_RDWR), a = open(RENDER, O_RDWR), b = open(RENDER, O_RDWR);
@@ -471,6 +474,7 @@ static int suite(void)
     check_gem_lifetime(a);
     check_prime(a, b);
     check_dmabuf_file(a);
+    check_shm_export(a);
     check_syncobj(a, b);
     check_fence(a);
     check_wait(a);

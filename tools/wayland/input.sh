@@ -571,10 +571,11 @@ echo "== 10. idle with three windows open =="
 mark
 keys f5
 sleep 8
+# Window events wake wayd through WM_EVENTFD: measured 3112 calls, a wayd that polls every 10 ms makes 12073.
 ID3=$(since B ${M[B]} | grep -a 'idle syscalls=' | tail -1)
 note "$ID3"
 n3=$(num "$ID3" syscalls)
-[ -n "$n3" ] && [ "$n3" -lt 15000 ] && ok "three windows open, nobody touching: the whole system made $n3 system calls in 5 s (wayd wakes about every 20 ms)" \
+[ -n "$n3" ] && [ "$n3" -lt 6000 ] && ok "three windows open, nobody touching: the whole system made $n3 system calls in 5 s (wayd sleeps until an event)" \
     || bad "idle with three windows: '$ID3'"
 
 printf 'quit\n' | socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1

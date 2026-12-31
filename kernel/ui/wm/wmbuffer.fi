@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Every window picture is a shared-memory object, so a compositor process can map or export any window by descriptor,
+// and a picture stays alive while somebody still holds it. W_SHM is the object index plus one.
+profile kernel
+
+import fs.unixsock
+import mm.mmframe
+import ui.wm.wmbase
+import ui.wm.wmlayout
+
+export { allocate, adopt, publish, release, client_shared, attachable, object_of }
+
+// A compositor maps whole pages: the bytes behind the last pixel must not carry somebody else's old data.
+fn clear_slack(base: u64, bytes: u64, frames: u64) {
+    var k: u64 = bytes
+    while k < frames * mmframe.FRAME_SIZE {
+        __mmio_write32((base +% k) as *mut u32, 0)
+        k = k + 4
+    }
+}
+
+// A new window-manager-owned picture of at least `bytes`; returns object index plus one, 0 without memory.
+fn allocate(state: u64, bytes: u64) -> u64 {
+    let frames: u64 = (bytes + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE
+    let base: u64 = mmframe.frame_run(state, frames)
+    if base == 0 {
+        return 0
+    }
+    let obj: u64 = unixsock.shm_wrap_owned(state, base, frames, unixsock.SMF_WINDOW)
+    if obj >= unixsock.USHM_MAX {
+        mmframe.frame_free_run(state, base, frames)
+        return 0
+    }
+    clear_slack(base, bytes, frames)
+    return obj + 1
+}
+
+// A client's buffer becomes the picture of a window; returns the value for W_SHM.
+fn adopt(state: u64, obj: u64) -> u64 {
+    unixsock.shm_ref(state, obj)
+    return obj + 1
+}
+
+fn publish(state: u64, i: u64, held: u64) {
+    let obj: u64 = held - 1
+    wmlayout.wsv(state, i, wmlayout.W_SHM, held)
+    wmlayout.wsv(state, i, wmlayout.W_BUF, unixsock.shm_base(state, obj))
+    wmlayout.wsv(state, i, wmlayout.W_BUFBYTES, unixsock.shm_pages(state, obj) * mmframe.FRAME_SIZE)
+}
+
+// Gives up the window's reference; `held` is an earlier W_SHM value.
+fn release(state: u64, held: u64) {
+    if held != 0 {
+        unixsock.shm_unref(state, held - 1)
+    }
+}
+
+fn object_of(state: u64, i: u64) -> u64 {
+    if !wmbase.valid(state, i) {
+        return 0
+    }
+    return wmlayout.wg(state, i, wmlayout.W_SHM)
+}
+
+// True while the client draws into the picture itself (attached buffer), false while the window manager owns it.
+fn client_shared(state: u64, i: u64) -> bool {
+    let held: u64 = object_of(state, i)
+    return held != 0 && (unixsock.shm_flags(state, held - 1) & unixsock.SMF_WINDOW) == 0
+}
+
+// A window picture handed out to a compositor must never come back as another window's client buffer.
+fn attachable(state: u64, obj: u64) -> bool {
+    return obj < unixsock.USHM_MAX && unixsock.shm_contig(state, obj) && (unixsock.shm_flags(state, obj) & unixsock.SMF_WINDOW) == 0
+}

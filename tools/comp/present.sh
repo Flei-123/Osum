@@ -48,6 +48,7 @@ ziehe 700,300 200,150
 warte 3
 taste f12
 warte 1
+foto end
 DREH
 
 run() { # run <name> <wigapp arguments> [extra kernel words]
@@ -134,6 +135,31 @@ C=$(comp "$S" 3)
 [ "$(val "$C" miss)" -ge 3 ] 2>/dev/null && ok "the watchdog pushed $(val "$C" miss) late frames" || bad "miss=$(val "$C" miss)"
 [ "$(val "$C" det)" -ge 2 ] 2>/dev/null && ok "a compositor that is always late is detached again and again (det=$(val "$C" det))" || bad "det=$(val "$C" det)"
 [ "$(dl "$(comp "$S" 1)" "$C" kpres)" -gt 0 ] 2>/dev/null && ok "the kernel showed frames itself (kpres $(val "$(comp "$S" 1)" kpres) -> $(val "$C" kpres))" || bad "kpres $(val "$(comp "$S" 1)" kpres) -> $(val "$C" kpres)"
+
+# ---------------------------------------------------------------------------------------------------- own composition
+# own=1: the compositor claims the screen (CP_F_OWN) and draws nothing, so every window picture on screen after it is gone
+# was composed by the kernel after it took the screen back.
+echo "== 4b. own composition, the compositor dies: the kernel composes again =="
+run odie "own=1,dieon=1"
+S="$D/odie/serial.txt"
+show odie
+A=$(comp "$S" 1); C=$(comp "$S" 3)
+grep -aq '^wm: compositor detached why=1' "$S" && ok "own composition: death seen, detached (why=1)" || bad "own: no detach why=1"
+[ "$(val "$C" on)" = 0 ] && [ "$(val "$C" kpres)" -ge "$(( $(val "$A" kpres) + 10 ))" ] 2>/dev/null && ok "the kernel presents again (kpres $(val "$A" kpres) -> $(val "$C" kpres))" || bad "own die: on=$(val "$C" on) kpres $(val "$A" kpres) -> $(val "$C" kpres)"
+
+echo "== 4c. own composition, the compositor hangs: the watchdog takes the screen back =="
+run ohng "own=1,hangon=1"
+S="$D/ohng/serial.txt"
+show ohng
+A=$(comp "$S" 1); C=$(comp "$S" 3)
+grep -aq '^wm: compositor detached why=2' "$S" && ok "own composition: detached by the watchdog (why=2)" || bad "own: no detach why=2"
+[ "$(val "$C" kpres)" -ge "$(( $(val "$A" kpres) + 10 ))" ] 2>/dev/null && ok "the kernel presents the drag after it (kpres $(val "$A" kpres) -> $(val "$C" kpres))" || bad "own hang: kpres $(val "$A" kpres) -> $(val "$C" kpres)"
+[ "$(val "$A" kpres)" -le "$(val "$(comp "$D/nor/serial.txt" 1)" kpres)" ] 2>/dev/null && ok "while it owned the screen the kernel presented nothing extra" || bad "kpres moved while the compositor owned the screen: $(val "$A" kpres)"
+
+# The final screen after the take-over must be the one the plain kernel path paints.
+for n in odie ohng; do
+    python3 tools/comp/final_cmp.py "$D/die/end.ppm" "$D/$n/end.ppm" > "$D/cmp.log" 2>&1 && ok "$n: the final screen equals the one without own composition" || bad "$n: the screen differs: $(head -2 "$D/cmp.log")"
+done
 
 # ---------------------------------------------------------------------------------------------------- 5 counter-proofs
 echo "== 5a. counter-proof nowatch: a hung compositor and no watchdog =="
