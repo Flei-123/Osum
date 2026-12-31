@@ -48,11 +48,29 @@ fn output_named(w: *mut link.Work, name: str) -> Captured {
     let v: *mut unit.Unit = (*w).unit[object.VERTEX]
     if name.n == 11 && rt.mem_eq(name.p as u64, "gl_Position".p as u64, 11) { return capture_position(w) }
     if name.n == 12 && rt.mem_eq(name.p as u64, "gl_PointSize".p as u64, 12) { return Captured { ty: types.FLOAT, slot: POSITION_SLOT + 4 } }
-    let k: u32 = names.known(&(*v).names, name)
+    var dot: usize = 0
+    while dot < name.n && name[dot] != b'.' { dot = dot + 1 }
+    let k: u32 = names.known(&(*v).names, str { p: name.p, n: dot })
     var i: u32 = 1
     while i <= (*v).ports.len() as u32 {
         let x: *mut unit.Port = unit.port(v, i)
-        if (*x).kind == unit.P_OUTPUT && (*x).name == k && (*x).location != unit.NO_LOCATION { return Captured { ty: (*x).ty, slot: (*x).location * 4 } }
+        i = i + 1
+        if (*x).kind != unit.P_OUTPUT || (*x).name != k || (*x).location == unit.NO_LOCATION { continue }
+        let whole: Captured = Captured { ty: (*x).ty, slot: (*x).location * 4 }
+        if dot == name.n { return whole }
+        return member_named(v, whole, str { p: rt.ptr_of(name.p as u64 + dot as u64 + 1), n: name.n - dot - 1 })
+    }
+    return Captured { ty: 0, slot: 0 }
+}
+
+fn member_named(v: *mut unit.Unit, whole: Captured, name: str) -> Captured {
+    let t: *mut types.Types = &(*v).types
+    var slot: u32 = whole.slot
+    var i: u32 = 0
+    while types.is_struct(whole.ty) && i < types.struct_of(t, whole.ty).count {
+        let m: types.Member = types.member_at(t, whole.ty, i)
+        if names.is(&(*v).names, m.name, name) { return Captured { ty: m.ty, slot: slot } }
+        slot = slot + glsl_link.slots(t, m.ty) * 4
         i = i + 1
     }
     return Captured { ty: 0, slot: 0 }
@@ -65,7 +83,7 @@ fn capture_one(w: *mut link.Work, c: *mut feedback.Captures, at: u32, n: u32, bu
     let text: u64 = texts.text_of(&(*p).captured_names, at)
     let part: texts.Indexed = texts.split_index(text, n)
     var found: Captured = output_named(w, str { p: rt.ptr_of(text), n: part.length as usize })
-    if found.ty == 0 {
+    if found.ty == 0 || types.is_struct(found.ty) {
         link.fail(w, "an output for transform feedback does not exist")
         return 0
     }

@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/budget.fi -- how much of everything the shaders of a program may use, one by one and all together.
+import glsl.limits as shader
+import glsl.log
+import glsl.types
+import glsl.unit
+import gles.limits
+import gles.object
+
+export { check }
+
+const TEXTURES: usize = 0
+const IMAGES: usize = 1
+const BLOCKS: usize = 2
+const STORAGE: usize = 3
+const COUNTER_BUFFERS: usize = 4
+const COLORS: usize = 5
+const KINDS: usize = 6
+
+struct Most { each: u32, all: u32, text: str }
+
+fn most_of(kind: usize) -> Most {
+    match kind {
+        TEXTURES => { return Most { each: shader.STAGE_TEXTURES, all: shader.ALL_TEXTURES, text: "too many samplers" } }
+        IMAGES => { return Most { each: shader.STAGE_IMAGES, all: shader.ALL_IMAGES, text: "too many images" } }
+        BLOCKS => { return Most { each: limits.STAGE_BLOCKS, all: limits.STAGE_BLOCKS * object.STAGES as u32, text: "too many uniform blocks" } }
+        STORAGE => { return Most { each: shader.STAGE_STORAGE, all: shader.ALL_STORAGE, text: "too many buffer blocks" } }
+        COUNTER_BUFFERS => { return Most { each: shader.COUNTER_BUFFERS, all: shader.COUNTER_BUFFERS, text: "too many buffers for counters" } }
+        _ => { return Most { each: shader.DRAW_BUFFERS, all: shader.DRAW_BUFFERS, text: "too many outputs" } }
+    }
+}
+
+// KINDS = not limited here
+fn kind_of(u: *mut unit.Unit, x: *mut unit.Port) -> usize {
+    match (*x).kind {
+        unit.P_SAMPLER => {
+            if types.is_image((*x).ty) { return IMAGES }
+            return TEXTURES
+        }
+        unit.P_BLOCK => { return BLOCKS }
+        unit.P_STORAGE => { return STORAGE }
+        unit.P_OUTPUT => {
+            if (*u).stage == unit.FRAGMENT { return COLORS }
+            return KINDS
+        }
+        unit.P_COUNTERS => { return COUNTER_BUFFERS }
+        _ => { return KINDS }
+    }
+}
+
+fn count(u: *mut unit.Unit) -> [u32; 6] {
+    var n: [u32; 6] = [0; 6]
+    var i: u32 = 1
+    while i <= (*u).ports.len() as u32 {
+        let x: *mut unit.Port = unit.port(u, i)
+        let k: usize = kind_of(u, x)
+        let is_active: bool = (*x).id != 0 || k == BLOCKS || k == STORAGE // the layout of a block keeps it, read or not
+        if k != KINDS && is_active {
+            if (*x).count > 1 { n[k] = n[k] + (*x).count } else { n[k] = n[k] + 1 }
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn check(units: *mut [*mut unit.Unit; 3], l: *mut log.Log) {
+    var all: [u32; 6] = [0; 6]
+    var stage: usize = 0
+    while stage < object.STAGES {
+        let u: *mut unit.Unit = (*units)[stage]
+        stage = stage + 1
+        if u as u64 == 0 { continue }
+        let own: [u32; 6] = count(u)
+        var k: usize = 0
+        while k < KINDS {
+            all[k] = all[k] + own[k]
+            if own[k] > most_of(k).each || (all[k] > most_of(k).all && k != COUNTER_BUFFERS) { log.fail(l, 0, most_of(k).text) }
+            k = k + 1
+        }
+    }
+    if all[IMAGES] + all[STORAGE] + all[COLORS] > shader.OUTPUT_RESOURCES { log.fail(l, 0, "the shaders write to too many things") }
+}

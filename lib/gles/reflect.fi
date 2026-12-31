@@ -64,7 +64,7 @@ struct Walk {
     location: i32, // of the next one, -1 = the shader chose none
     leaf: u32, // samplers passed inside of the type; those of an array count once
     element: u32, // of all arrays around the place
-    is_open: bool, // storage blocks: only the first element of each array is told
+    is_first_only: bool, // storage blocks: a member that is an array only tells its first element
     top_count: u32,
     top_stride: u32,
 }
@@ -72,7 +72,7 @@ struct Walk {
 struct Spot { offset: u32, rules: u32 } // rules: see glsl/packing.fi
 
 fn walk_new(p: *mut object.Program, u: *mut unit.Unit, stage: usize) -> Walk {
-    return Walk { p: p, u: u, list: &(*p).uniforms, stage: stage, block: -1, port: 0 as *mut unit.Port, number: 0, location: -1, leaf: 0, element: 0, is_open: false, top_count: 1, top_stride: 0 }
+    return Walk { p: p, u: u, list: &(*p).uniforms, stage: stage, block: -1, port: 0 as *mut unit.Port, number: 0, location: -1, leaf: 0, element: 0, is_first_only: false, top_count: 1, top_stride: 0 }
 }
 
 fn put(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
@@ -90,7 +90,9 @@ fn put(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
     }
     let u: *mut object.Uniform = vec_elem_ptr[object.Uniform]((*w).list, (k - 1) as usize)
     (*u).stages = (*u).stages | (1 as u32) << ((*w).stage as u32)
-    if (*w).location >= 0 { (*w).location = (*w).location + (*u).count as i32 }
+    if (*w).location >= 0 {
+        (*w).location = (*w).location + (*u).count as i32
+    }
     if types.has_binding(t, of) { put_sampler(w, u, of) } else if (*w).block < 0 && (*u).counters < 0 { (*u).at[(*w).stage] = s.offset }
 }
 
@@ -169,8 +171,11 @@ fn walk_elements(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
     let of: u32 = types.element(t, ty)
     let leaf: u32 = (*w).leaf
     let element: u32 = (*w).element
+    var count: u32 = types.length(t, ty)
+    if (*w).is_first_only { count = 1 }
+    (*w).is_first_only = false
     var i: u32 = 0
-    while i < types.length(t, ty) || (i == 0 && (*w).is_open) {
+    while i < count {
         (*w).leaf = leaf
         (*w).element = element * types.length(t, ty) + i
         var b: rt.Buf = child(name)
@@ -180,7 +185,6 @@ fn walk_elements(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
         walk(w, &b, of, Spot { offset: s.offset + i * packing.stride(t, of, s.rules), rules: s.rules })
         rt.buf_free(&b)
         i = i + 1
-        if (*w).is_open { break }
     }
     (*w).element = element
 }
@@ -195,6 +199,7 @@ fn walk(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
         put(w, name, ty, s)
         return
     }
+    (*w).is_first_only = false
     var i: u32 = 0
     while i < types.struct_of(t, ty).count {
         let m: types.Member = types.member_at(t, ty, i)
@@ -207,12 +212,12 @@ fn walk(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
     }
 }
 
-// k: a uniform outside of blocks that the shader uses
-fn add_uniforms(p: *mut object.Program, u: *mut unit.Unit, stage: usize, k: u32) {
+// k: a uniform outside of blocks that the shader uses; location: chosen by one of the shaders, or -1
+fn add_uniforms(p: *mut object.Program, u: *mut unit.Unit, stage: usize, k: u32, location: i32) {
     var w: Walk = walk_new(p, u, stage)
     w.port = unit.port(u, k)
     w.number = k
-    w.location = (*w.port).said_location as% i32
+    w.location = location
     var rules: u32 = 0
     if types.is_counter(types.innermost(&(*u).types, (*w.port).ty)) { rules = packing.TIGHT }
     var b: rt.Buf = rt.buf_new()
@@ -238,8 +243,7 @@ fn add_block(p: *mut object.Program, u: *mut unit.Unit, port: *mut unit.Port, in
     let t: *mut types.Types = &(*u).types
     var w: Walk = walk_new(p, u, 0)
     w.block = index
-    w.is_open = (*port).kind == unit.P_STORAGE
-    if w.is_open { w.list = &(*p).variables }
+    if (*port).kind == unit.P_STORAGE { w.list = &(*p).variables }
     let ty: u32 = types.innermost(t, (*port).ty)
     var i: u32 = 0
     while i < types.struct_of(t, ty).count {
@@ -252,6 +256,7 @@ fn add_block(p: *mut object.Program, u: *mut unit.Unit, port: *mut unit.Port, in
         }
         texts.append(&b, names.text(&(*u).names, m.name))
         note_top(&w, m.ty, rules)
+        w.is_first_only = (*port).kind == unit.P_STORAGE
         walk(&w, &b, m.ty, Spot { offset: packing.member_offset(t, ty, i, rules_of(port)), rules: rules })
         rt.buf_free(&b)
         i = i + 1
