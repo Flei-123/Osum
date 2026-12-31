@@ -17,12 +17,14 @@ library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 | `buffer.fi` `mapping.fi` `vertexarray.fi` `inputs.fi` `indices.fi` | vertices and indices |
 | `shader.fi` `program.fi` `link.fi` `capture.fi` `pipeline.fi` `reflect.fi` `activeuniform.fi` | shaders (translated by `lib/glsl`) and programs |
 | `uniform.fi` `bindings.fi` | what shaders read |
-| `formats.fi` `convert.fi` `unpack.fi` `picture.fi` | formats, pixels in and out |
+| `formats.fi` `client.fi` `convert.fi` `unpack.fi` `picture.fi` | formats, pixels in and out |
 | `texture.fi` `teximage.fi` `compressed.fi` `etc2.fi` `texparam.fi` `look.fi` `mipmap.fi` `copytex.fi` | textures |
+| `eglimage.fi` `shared.fi` | pictures that other contexts and other programs see as well |
 | `attach.fi` `framebuffer.fi` `renderbuffer.fi` `target.fi` `attachquery.fi` | what is drawn to |
 | `state.fi` `fixed.fi` | tests, blending, viewport; their form for the renderer |
 | `draw.fi` | draws |
-| `clear.fi` `blit.fi` `readpixels.fi` `transfer.fi` `quad.fi` | clears and copies |
+| `rows.fi` | windows are stored top row first |
+| `clear.fi` `blit.fi` `single.fi` `readpixels.fi` `transfer.fi` `quad.fi` | clears and copies |
 | `query.fi` `feedback.fi` `sync.fi` | queries, transform feedback, fences |
 | `get.fi` `values.fi` `limits.fi` `strings.fi` `names.fi` | questions |
 
@@ -34,4 +36,4 @@ Rules:
 - Memory of `stream.fi` is good for the current job and the next one. After a change of its piece everything in it is written anew.
 - The target stays attached between draws. Whoever reads or writes its pixels in another way calls `target.leave` or `carry_out_clears` before.
 
-Tests: `tools/gles/run.sh` (gate `gles`), the conformance tests with `tools/gpuref/gles.py`, frame times with `tools/vulkan/hwgl.sh`.
+Tests: `tools/gles/run.sh` (gate `gles`), `tools/gles/hwtests.sh` on a device, the conformance tests with `tools/gpuref/gles.py`, frame times with `tools/vulkan/hwgl.sh`.

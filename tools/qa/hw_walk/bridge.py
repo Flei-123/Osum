@@ -91,7 +91,8 @@ class Bridge:
         for d in self.devices():
             if (d.get("device_id") or d.get("kennung")) == self.device:
                 return bool(d.get("connected") or d.get("verbunden"))
-        return False
+        # a wrong name must not look like a device that is switched off
+        raise RuntimeError("the bridge knows no device %s; online: %s" % (self.device, " ".join(self.online_devices()) or "none"))
 
     def submit(self, kind, target="", value="", ttl=120):
         code, _, body = self.request("POST", "/bridge/job", dict(

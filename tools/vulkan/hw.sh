@@ -5,11 +5,15 @@
 ON_DEVICE=/tmp/hwvulkan
 
 hw_online() {
-    python3 - "$DEVICE" <<'EOF' || { echo "$DEVICE is offline"; exit 1; }
+    python3 - "$DEVICE" <<'EOF' || exit 1
 import sys
 sys.path.insert(0, "tools/qa/hw_walk")
 from bridge import Bridge
-sys.exit(not Bridge(device=sys.argv[1]).online())
+try:
+    online = Bridge(device=sys.argv[1]).online()
+except RuntimeError as e:
+    sys.exit(str(e))
+sys.exit(None if online else sys.argv[1] + " is offline")
 EOF
 }
 

@@ -7,7 +7,7 @@ import gpu.i915.uapi
 import gpu.i915.device
 import gpu.i915.trace
 
-export { Buffer, make, handle_of_fd, size_of_fd, adopt, export_fd, drop, nothing, CODE, STATE, DATA, CODE_BASE }
+export { Buffer, make, make_shared, handle_of_fd, size_of_fd, adopt, export_fd, drop, nothing, CODE, STATE, DATA, CODE_BASE }
 
 // zones: what the address must be near to
 const CODE: usize = 0
@@ -59,16 +59,21 @@ fn create_handle(d: *mut device.Device, bytes: u64) -> u32 {
     return handles.make((*d).fd, bytes)
 }
 
-// the content starts as zero
-fn make(d: *mut device.Device, bytes: u64, zone: usize) -> Buffer {
+fn make_new(d: *mut device.Device, bytes: u64, zone: usize, shared: bool) -> Buffer {
     let size: u64 = (bytes + PAGE - 1) & ~(PAGE - 1)
     if (*d).lost || size == 0 || size < bytes { return nothing() }
     let handle: u32 = create_handle(d, size)
     if handle == 0 { return nothing() }
     var map: u64 = 0
     if device.is_offline(d) { map = uapi.map_anonymous(size) } else { map = handles.map((*d).fd, handle, size) }
-    return enter(d, handle, map, size, zone, false)
+    return enter(d, handle, map, size, zone, shared)
 }
+
+// the content starts as zero
+fn make(d: *mut device.Device, bytes: u64, zone: usize) -> Buffer { return make_new(d, bytes, zone, false) }
+
+// For export_fd. It is shared from the start, because jobs that were sent before its descriptor goes out have to hold up others, too.
+fn make_shared(d: *mut device.Device, bytes: u64) -> Buffer { return make_new(d, bytes, DATA, true) }
 
 fn drop(d: *mut device.Device, b: *mut Buffer) {
     if (*b).handle == 0 { return }
@@ -80,23 +85,10 @@ fn drop(d: *mut device.Device, b: *mut Buffer) {
 
 // ---- sharing with other processes
 
-fn mark_shared(d: *mut device.Device, handle: u32) {
-    var i: usize = 1
-    while i < (*d).count {
-        let entry: usize = i * device.LIST_WORDS
-        if rt.ld64((*d).list, entry) == handle as u64 {
-            rt.st64((*d).list, entry + 4, uapi.OBJECT_PINNED | uapi.OBJECT_48BIT | uapi.OBJECT_WRITE)
-        }
-        i = i + 1
-    }
-}
-
-// file descriptor of a dma-buf, negative = refused
+// file descriptor of a dma-buf, negative = refused. Only for buffers of make_shared
 fn export_fd(d: *mut device.Device, b: *mut Buffer) -> i64 {
     if device.is_offline(d) { return -1 }
-    let fd: i64 = handles.to_fd((*d).fd, (*b).handle)
-    if fd >= 0 { mark_shared(d, (*b).handle) }
-    return fd
+    return handles.to_fd((*d).fd, (*b).handle)
 }
 
 // 0 = refused. The same buffer has the same handle every time; closing it once ends it for everybody.
