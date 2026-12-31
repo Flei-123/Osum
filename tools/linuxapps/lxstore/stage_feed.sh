@@ -10,6 +10,11 @@ PASS_FILE=${OSUM_PASS_FILE:-/root/.secrets/osum-ota-pass.txt}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/stand"
 cp "$LIVE_ROOT"/aktuell/*.opk "$T/stand/"
+# A feed offers one version per package: a new <name>-<version>.opk replaces whatever version of that name is live.
+for new in "$PKGS"/*.opk; do
+    base=${new##*/}
+    rm -f "$T/stand/${base%-*}"-[0-9]*.opk
+done
 cp "$PKGS"/*.opk "$T/stand/"
 for part in "$LIVE_ROOT"/aktuell/*.tar.part[0-9][0-9][0-9] "$PKGS"/*.tar.part[0-9][0-9][0-9]; do
     [ -f "$part" ] && cp "$part" "$T/stand/"
