@@ -337,16 +337,18 @@ fn store_depth(k: *mut Link, z: u32) {
     prog.stpix(p, depth_at(k), word)
 }
 
+// to the range of the viewport
 fn clamped(k: *mut Link, z: u32) -> u32 {
-    if !(*(*k).s).depth_clamp { return z }
     let p: *mut prog.Prog = (*k).p
     return prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, z, constant(k, op.T_F, words.T_LOWEST)), constant(k, op.T_F, words.T_HIGHEST))
 }
 
-fn run_tests(k: *mut Link, cover: u32, exact: u32) -> Tested {
+fn run_tests(k: *mut Link, cover: u32, exact: u32, may_leave: bool) -> Tested {
     let p: *mut prog.Prog = (*k).p
     let s: *mut state.Pixel = (*k).s
-    let z: u32 = rounded(p, s, clamped(k, exact))
+    var z: u32 = exact
+    if may_leave { z = clamped(k, exact) }
+    z = rounded(p, s, z)
     var near: u32 = prog.bconst(p, true)
     if (*s).depth { near = depthstencil.compare_float(p, (*s).depth_compare, z, stored_depth(k)) }
     if !(*s).stencil { return Tested { live: prog.bin(p, op.OP_BAND, cover, near), depth: z, stencil: op.NONE } }
@@ -472,8 +474,8 @@ fn depth_at_sample(k: *mut Link) -> u32 {
 fn late_tests(k: *mut Link, cover: u32, own_depth: bool) -> Tested {
     var covers: u32 = cover
     if (*(*k).s).alpha_covers { covers = covered_by_alpha(k, cover) }
-    if own_depth { return run_tests(k, covers, prog.vget((*k).p, (*k).out[OUT_DEPTH])) }
-    return run_tests(k, covers, depth_at_sample(k))
+    if own_depth { return run_tests(k, covers, prog.vget((*k).p, (*k).out[OUT_DEPTH]), true) }
+    return run_tests(k, covers, depth_at_sample(k), (*(*k).s).depth_clamp)
 }
 
 // Every sample has its own coverage, tests and pixels. The shader in between runs once, when any of them needs it.
@@ -487,7 +489,7 @@ fn assemble(k: *mut Link) -> bool {
     while (*k).sample < samples {
         let i: usize = (*k).sample as usize
         t[i].live = covered(k)
-        if !late { t[i] = run_tests(k, t[i].live, depth_at_sample(k)) }
+        if !late { t[i] = run_tests(k, t[i].live, depth_at_sample(k), (*(*k).s).depth_clamp) }
         if running == op.NONE { running = t[i].live } else { running = prog.bin(p, op.OP_BOR, running, t[i].live) }
         (*k).sample = (*k).sample + 1
     }

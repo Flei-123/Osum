@@ -26,7 +26,12 @@ EOF
 
 hw_library() { # DRIVER takes a finished one instead of building it
     if [ -n "${DRIVER:-}" ]; then cp "$DRIVER" "$D/libvulkan.so.1"; return; fi
-    FIRNLIB="$PWD/lib" "$FIRNC" --shared --opt-level=release-fast -o "$D/libvulkan.so.1" lib/vulkan/libvulkan.fi > "$D/build.log" 2>&1
+    hw_build lib/vulkan/libvulkan.fi "$D/libvulkan.so.1"
+}
+
+hw_build() { # <source> <library>; without its private names it is a third smaller, and the way to the device is slow
+    FIRNLIB="$PWD/lib" "$FIRNC" --shared --opt-level=release-fast -o "$2" "$1" > "$2.log" 2>&1
+    strip --strip-unneeded "$2"
 }
 
 hw_prepare() { # <flags for draw.c>; the shaders end up in $ON_DEVICE.spv

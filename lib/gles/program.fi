@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/program.fi -- program objects: what belongs to them, which one is in use, and questions about them.
+import std.rt
+import std.vec
+import gles.context
+import gles.gl
+import gles.link
+import gles.names
+import gles.object
+import gles.shader
+import gles.table
+
+export {
+    find, linked, let_go, create_program, delete_program, is_program, attach_shader, detach_shader, get_attached_shaders, link_program, use_program, validate_program, bind_attrib_location, get_programiv,
+    get_program_info_log, get_attrib_location, get_active_attrib, transform_feedback_varyings, get_transform_feedback_varying, program_parameteri, get_frag_data_location, get_program_binary, program_binary,
+}
+
+const SHADER_BIT: u64 = 1 // see shader.fi
+
+// ---- life
+
+// 0 = the call has failed
+fn find(c: *mut context.Context, name: u32) -> *mut object.Program {
+    let x: u64 = table.get(&(*(*c).share).programs, name)
+    if x != 0 && x & SHADER_BIT == 0 { return x as *mut object.Program }
+    if x != 0 { context.fail(c, gl.INVALID_OPERATION) } else { context.fail(c, gl.INVALID_VALUE) }
+    return 0 as *mut object.Program
+}
+
+fn linked(c: *mut context.Context, name: u32) -> *mut object.Program {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 || (*p).is_linked { return p }
+    context.fail(c, gl.INVALID_OPERATION)
+    return 0 as *mut object.Program
+}
+
+fn is_program(c: *mut context.Context, name: u32) -> bool {
+    let x: u64 = table.get(&(*(*c).share).programs, name)
+    return x != 0 && x & SHADER_BIT == 0
+}
+
+fn create_program(c: *mut context.Context) -> u32 {
+    let p: *mut object.Program = object.program_new()
+    if p as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return 0
+    }
+    let names: *mut table.Table = &(*(*c).share).programs
+    (*p).refs = 1
+    (*p).name = table.fresh(names)
+    (*p).log = rt.buf_new()
+    (*p).names = rt.buf_new()
+    (*p).wanted_names = rt.buf_new()
+    (*p).captured_names = rt.buf_new()
+    (*p).capture_mode = gl.INTERLEAVED_ATTRIBS
+    (*p).active_mode = gl.INTERLEAVED_ATTRIBS
+    table.put(names, (*p).name, p as u64)
+    return (*p).name
+}
+
+fn let_go(c: *mut context.Context, p: *mut object.Program) {
+    if p as u64 == 0 { return }
+    (*p).refs = (*p).refs - 1
+    if (*p).refs != 0 { return }
+    table.remove(&(*(*c).share).programs, (*p).name)
+    link.forget(p)
+    shader.let_go(c, (*p).vertex)
+    shader.let_go(c, (*p).pixel)
+    vec_free[object.Uniform](&(*p).uniforms)
+    vec_free[u32](&(*p).locations)
+    vec_free[object.Block](&(*p).blocks)
+    vec_free[object.Input](&(*p).inputs)
+    vec_free[object.SamplerSlot](&(*p).samplers)
+    vec_free[u32](&(*p).units)
+    vec_free[object.Input](&(*p).capture)
+    vec_free[object.Input](&(*p).colors)
+    vec_free[u32](&(*p).wanted)
+    vec_free[u32](&(*p).captured)
+    rt.buf_free(&(*p).log)
+    rt.buf_free(&(*p).names)
+    rt.buf_free(&(*p).wanted_names)
+    rt.buf_free(&(*p).captured_names)
+    object.program_free(p)
+}
+
+fn delete_program(c: *mut context.Context, name: u32) {
+    if name == 0 { return }
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 || (*p).is_deleted { return }
+    (*p).is_deleted = true
+    let_go(c, p)
+}
+
+// ---- shaders
+
+fn seat(p: *mut object.Program, s: *mut object.Shader) -> *mut *mut object.Shader {
+    if (*s).stage == gl.VERTEX_SHADER { return &(*p).vertex }
+    return &(*p).pixel
+}
+
+fn attach_shader(c: *mut context.Context, name: u32, shader_name: u32) {
+    let p: *mut object.Program = find(c, name)
+    let s: *mut object.Shader = shader.find(c, shader_name)
+    if p as u64 == 0 || s as u64 == 0 { return }
+    let at: *mut *mut object.Shader = seat(p, s)
+    let old: *mut object.Shader = *at
+    if old as u64 != 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    (*s).refs = (*s).refs + 1
+    *at = s
+}
+
+fn detach_shader(c: *mut context.Context, name: u32, shader_name: u32) {
+    let p: *mut object.Program = find(c, name)
+    let s: *mut object.Shader = shader.find(c, shader_name)
+    if p as u64 == 0 || s as u64 == 0 { return }
+    let at: *mut *mut object.Shader = seat(p, s)
+    let old: *mut object.Shader = *at
+    if old != s {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    *at = 0 as *mut object.Shader
+    shader.let_go(c, s)
+}
+
+fn get_attached_shaders(c: *mut context.Context, name: u32, room: i32, count: u64, out: u64) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let both: [u64; 2] = [(*p).vertex as u64, (*p).pixel as u64]
+    var n: i32 = 0
+    var i: usize = 0
+    while i < 2 {
+        if both[i] != 0 && n < room {
+            rt.st32(out, n as usize, (*(both[i] as *mut object.Shader)).name)
+            n = n + 1
+        }
+        i = i + 1
+    }
+    if count != 0 { rt.st32(count, 0, n as u32) }
+}
+
+fn link_program(c: *mut context.Context, name: u32) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if (*c).captures && (*c).program == p {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    link.link_shaders(p)
+    if (*c).program == p { context.touch(c, context.EVERYTHING) }
+}
+
+fn use_program(c: *mut context.Context, name: u32) {
+    var p: *mut object.Program = 0 as *mut object.Program
+    if name != 0 {
+        p = linked(c, name)
+        if p as u64 == 0 { return }
+    }
+    if (*c).captures {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if (*c).program == p { return }
+    if p as u64 != 0 { (*p).refs = (*p).refs + 1 }
+    let_go(c, (*c).program)
+    (*c).program = p
+    context.touch(c, context.PROGRAM | context.INPUT | context.TEXTURES | context.BLOCKS | context.LOOK)
+}
+
+fn validate_program(c: *mut context.Context, name: u32) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 != 0 { (*p).is_valid = (*p).is_linked }
+}
+
+// ---- wishes for the next linking
+
+fn keep_name(list: *mut Vec[u32], texts: *mut rt.Buf, text: u64) {
+    let n: u32 = names.length(text)
+    (*list).push(rt.buf_len(texts) as u32)
+    (*list).push(n)
+    rt.buf_push_bytes(texts, text, n as usize)
+}
+
+fn bind_attrib_location(c: *mut context.Context, name: u32, index: u32, text: u64) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if index as usize >= object.ATTRIBUTES {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if names.length(text) >= 3 && rt.mem_eq(text, "gl_".p as u64, 3) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    keep_name(&(*p).wanted, &(*p).wanted_names, text)
+    (*p).wanted.push(index)
+}
+
+fn transform_feedback_varyings(c: *mut context.Context, name: u32, n: i32, list: u64, mode: u32) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if mode != gl.INTERLEAVED_ATTRIBS && mode != gl.SEPARATE_ATTRIBS {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if n < 0 || (mode == gl.SEPARATE_ATTRIBS && n as usize > object.CAPTURES) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    vec_clear[u32](&(*p).captured)
+    rt.buf_clear(&(*p).captured_names)
+    (*p).capture_mode = mode
+    var i: usize = 0
+    while i < n as usize {
+        keep_name(&(*p).captured, &(*p).captured_names, rt.ld64(list, i))
+        i = i + 1
+    }
+}
+
+fn program_parameteri(c: *mut context.Context, name: u32, what: u32, x: i32) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if what != gl.PROGRAM_BINARY_RETRIEVABLE_HINT {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if x != 0 && x != 1 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    (*p).keeps_binary[1] = x != 0
+}
+
+// there is no format of our own for finished programs
+fn get_program_binary(c: *mut context.Context, name: u32, room: i32, written: u64, kind: u64, to: u64) { context.fail(c, gl.INVALID_OPERATION) }
+fn program_binary(c: *mut context.Context, name: u32, kind: u32, data: u64, bytes: i32) { context.fail(c, gl.INVALID_ENUM) }
+
+// ---- questions
+
+fn longest_uniform(p: *mut object.Program) -> u32 {
+    var most: u32 = 0
+    var i: usize = 0
+    while i < (*p).uniforms.len() {
+        if (*p).uniforms[i].length + 1 > most { most = (*p).uniforms[i].length + 1 }
+        i = i + 1
+    }
+    return most
+}
+
+fn longest_of(list: *mut Vec[object.Input]) -> u32 {
+    var most: u32 = 0
+    var i: usize = 0
+    while i < (*list).len() {
+        if (*list)[i].length + 1 > most { most = (*list)[i].length + 1 }
+        i = i + 1
+    }
+    return most
+}
+
+fn longest_block(p: *mut object.Program) -> u32 {
+    var most: u32 = 0
+    var i: usize = 0
+    while i < (*p).blocks.len() {
+        if (*p).blocks[i].length + 1 > most { most = (*p).blocks[i].length + 1 }
+        i = i + 1
+    }
+    return most
+}
+
+fn length_of_log(p: *mut object.Program) -> u32 {
+    let n: u32 = rt.buf_len(&(*p).log) as u32
+    if n == 0 { return 0 }
+    return n + 1
+}
+
+fn get_programiv(c: *mut context.Context, name: u32, what: u32, out: u64) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    var x: u32 = 0
+    match what {
+        gl.DELETE_STATUS => { x = (*p).is_deleted as u32 }
+        gl.LINK_STATUS => { x = (*p).is_linked as u32 }
+        gl.VALIDATE_STATUS => { x = (*p).is_valid as u32 }
+        gl.INFO_LOG_LENGTH => { x = length_of_log(p) }
+        gl.ATTACHED_SHADERS => { x = ((*p).vertex as u64 != 0) as u32 + ((*p).pixel as u64 != 0) as u32 }
+        gl.ACTIVE_ATTRIBUTES => { x = (*p).inputs.len() as u32 }
+        gl.ACTIVE_ATTRIBUTE_MAX_LENGTH => { x = longest_of(&(*p).inputs) }
+        gl.ACTIVE_UNIFORMS => { x = (*p).uniforms.len() as u32 }
+        gl.ACTIVE_UNIFORM_MAX_LENGTH => { x = longest_uniform(p) }
+        gl.ACTIVE_UNIFORM_BLOCKS => { x = (*p).blocks.len() as u32 }
+        gl.ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH => { x = longest_block(p) }
+        gl.TRANSFORM_FEEDBACK_BUFFER_MODE => { x = (*p).capture_mode }
+        gl.TRANSFORM_FEEDBACK_VARYINGS => { x = (*p).capture.len() as u32 }
+        gl.TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH => { x = longest_of(&(*p).capture) }
+        gl.PROGRAM_BINARY_RETRIEVABLE_HINT => { x = (*p).keeps_binary[0] as u32 }
+        gl.PROGRAM_BINARY_LENGTH => { x = 0 }
+        _ => {
+            context.fail(c, gl.INVALID_ENUM)
+            return
+        }
+    }
+    rt.st32(out, 0, x)
+}
+
+fn get_program_info_log(c: *mut context.Context, name: u32, room: i32, written: u64, to: u64) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    names.copy_out(rt.buf_ptr(&(*p).log), rt.buf_len(&(*p).log) as u32, room, written, to)
+}
+
+fn get_attrib_location(c: *mut context.Context, name: u32, text: u64) -> i32 {
+    let p: *mut object.Program = linked(c, name)
+    if p as u64 == 0 { return -1 }
+    var i: usize = 0
+    while i < (*p).inputs.len() {
+        let x: object.Input = (*p).inputs[i]
+        if names.same(&(*p).names, x.name, x.length, text, names.length(text)) { return x.location }
+        i = i + 1
+    }
+    return -1
+}
+
+fn columns_of(kind: u32) -> u32 {
+    if kind == gl.FLOAT_MAT2 || kind == gl.FLOAT_MAT2x3 || kind == gl.FLOAT_MAT2x4 { return 2 }
+    if kind == gl.FLOAT_MAT3 || kind == gl.FLOAT_MAT3x2 || kind == gl.FLOAT_MAT3x4 { return 3 }
+    if kind == gl.FLOAT_MAT4 || kind == gl.FLOAT_MAT4x2 || kind == gl.FLOAT_MAT4x3 { return 4 }
+    return 1
+}
+
+fn give(p: *mut object.Program, x: *mut object.Input, count: u32, room: i32, written: u64, size: u64, kind: u64, to: u64) {
+    rt.st32(size, 0, count)
+    rt.st32(kind, 0, (*x).kind)
+    names.copy_out(names.text_of(&(*p).names, (*x).name), (*x).length, room, written, to)
+}
+
+fn get_active_attrib(c: *mut context.Context, name: u32, index: u32, room: i32, written: u64, size: u64, kind: u64, to: u64) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if index as usize >= (*p).inputs.len() || room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var x: object.Input = (*p).inputs[index as usize]
+    give(p, &x, x.count / columns_of(x.kind), room, written, size, kind, to)
+}
+
+fn get_transform_feedback_varying(c: *mut context.Context, name: u32, index: u32, room: i32, written: u64, size: u64, kind: u64, to: u64) {
+    let p: *mut object.Program = linked(c, name)
+    if p as u64 == 0 { return }
+    if index as usize >= (*p).capture.len() || room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var x: object.Input = (*p).capture[index as usize]
+    give(p, &x, x.count, room, written, size, kind, to)
+}
+
+fn get_frag_data_location(c: *mut context.Context, name: u32, text: u64) -> i32 {
+    let p: *mut object.Program = linked(c, name)
+    if p as u64 == 0 { return -1 }
+    let part: names.Indexed = names.split_index(text, names.length(text))
+    var i: usize = 0
+    while i < (*p).colors.len() {
+        let x: object.Input = (*p).colors[i]
+        if names.same(&(*p).names, x.name, x.length, text, part.length) && part.index < x.count { return x.location + part.index as i32 }
+        i = i + 1
+    }
+    return -1
+}

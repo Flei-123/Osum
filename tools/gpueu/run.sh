@@ -17,7 +17,7 @@ done
 "$T/tiles" || rc=1
 "$T/random" "${RANDOM_PROGRAMS:-3000}" 1 60 | tail -12 || rc=1
 "$T/random" 600 100000 200 | tail -12 || rc=1
-if tools/gpuref/run.sh "$T" true 2> "$T/skip"; then
+if tools/gpuref/inside.sh "$T" true 2> "$T/skip"; then
     bash tools/gpueu/encode.sh || rc=1
     bash tools/gpueu/listing.sh || rc=1
     bash tools/gpueu/jobs.sh "$T" || rc=1
@@ -65,12 +65,14 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random quads16 arith.fi 's/(\*x).first = quad \* 4/(*x).first = (quad % 2) * 4/' &
     mutant random span16 inst.fi 's/return (r.sub + (last + 1).*$/return 1/' &
     mutant random divide16 arith.fi 's/gen.eight(math(\(.*\)), k)$/math(\1)/' &
+    mutant stages vertexentry ../gfx/draw/shade.fi 's/, fetch.elements(p))$/, 0)/' &
     mutant tiles column ../gfx/tile.fi 's/^const COLUMN_BYTES: u64 = 512/const COLUMN_BYTES: u64 = 256/' &
     mutant tiles bitorder ../gfx/tile.fi 's/((y \& 56) << 3) | ((x \& 56) << 6)/((x \& 56) << 3) | ((y \& 56) << 6)/' &
     mutant random groupsize ../ir/regs/alloc.fi 's/if free == n { return r - n }/if free == 1 { return r - 1 }/' &
-    mutant random groupplace texture.fi 's/first \* (\*g).wide, inst.UD)/first, inst.UD)/' &
+    mutant random groupplace texture.fi 's|home \* (\*g).wide, inst.UD)|home, inst.UD)|' &
     mutant uniforms inverse arith.fi 's|1.0f / \*((&bits)|2.0f / *((\&bits)|' &
     mutant stages samplergroup texture.fi 's/^const GROUP_BYTES: u32 = 256/const GROUP_BYTES: u32 = 128/' &
+    mutant stages leftout texture.fi 's/^const LEFT_OUT_SHIFT: u32 = 12/const LEFT_OUT_SHIFT: u32 = 24/' &
     mutant stages secondcolor pixel.fi 's/ahead + 4, slots.SECOND_COLOR/ahead + 4, 0/' &
     mutant stages headermask pixel.fi 's/if (\*(\*g).out).discards { gen.once.*$//' &
     mutant stages target9 pixel.fi 's/inst.imm(inst.UD, target)/inst.imm(inst.UD, 0)/' &

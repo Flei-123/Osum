@@ -9,7 +9,7 @@ FIRNLIB="${EU_LIB:-$PWD/lib}" "$FIRNC" --profile=app tools/gpueu/encode.fi -o "$
 rc=0
 compare() { # <generation> <Mesa name>
     local src="tools/gpueu/encode.$2.asm"
-    cp "$src" "$T/in.asm"; tools/gpuref/run.sh "$T" brw_asm -g "$3" -t bin -o "/work/$1.bin" /work/in.asm || { echo "FAIL  Mesa refuses $src"; rc=1; return; }
+    cp "$src" "$T/in.asm"; tools/gpuref/inside.sh "$T" brw_asm -g "$3" -t bin -o "/work/$1.bin" /work/in.asm || { echo "FAIL  Mesa refuses $src"; rc=1; return; }
     od -An -v -tx4 -w16 "$T/$1.bin" | sed 's/^ //' > "$T/$1.mesa"
     "$T/encode" "$1" > "$T/$1.own"
     if diff "$T/$1.mesa" "$T/$1.own" > "$T/diff"; then echo "OK    gen$1: $(wc -l < "$T/$1.own") instructions identical to Mesa"

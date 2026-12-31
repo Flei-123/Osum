@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/renderbuffer.fi -- renderbuffer objects: pictures that are only drawn to.
+import std.rt
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.limits
+import gles.object
+import gles.picture
+import gles.table
+import gles.target
+
+export { named, renderbuffer_new, define, gen_renderbuffers, delete_renderbuffers, is_renderbuffer, bind_renderbuffer, renderbuffer_storage, renderbuffer_storage_multisample, get_renderbuffer_parameteriv }
+
+fn list_of(c: *mut context.Context) -> *mut table.Table { return &(*(*c).share).renderbuffers }
+
+fn named(c: *mut context.Context, name: u32) -> *mut object.Renderbuffer { return table.get(list_of(c), name) as *mut object.Renderbuffer }
+
+fn renderbuffer_new(name: u32) -> *mut object.Renderbuffer {
+    let r: *mut object.Renderbuffer = object.renderbuffer_new()
+    if r as u64 == 0 { return r }
+    (*r).refs = 1
+    (*r).name = name
+    return r
+}
+
+fn gen_renderbuffers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st32(names, i, table.fresh(list_of(c)))
+        i = i + 1
+    }
+}
+
+fn is_renderbuffer(c: *mut context.Context, name: u32) -> bool { return named(c, name) as u64 != 0 }
+
+fn bind_renderbuffer(c: *mut context.Context, what: u32, name: u32) {
+    if what != gl.RENDERBUFFER {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if name != 0 && named(c, name) as u64 == 0 {
+        let r: *mut object.Renderbuffer = renderbuffer_new(name)
+        if r as u64 == 0 {
+            context.fail(c, gl.OUT_OF_MEMORY)
+            return
+        }
+        table.put(list_of(c), name, r as u64)
+    }
+    (*c).renderbuffer = named(c, name)
+}
+
+fn delete_renderbuffers(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let name: u32 = rt.ld32(names, i)
+        let r: *mut object.Renderbuffer = named(c, name)
+        if name != 0 { table.remove(list_of(c), name) }
+        if r as u64 != 0 {
+            if (*c).renderbuffer == r { (*c).renderbuffer = 0 as *mut object.Renderbuffer }
+            target.leave(c)
+            attach.detach((*c).drawing, r as u64)
+            attach.detach((*c).reading, r as u64)
+            attach.let_go_renderbuffer(r)
+        }
+        i = i + 1
+    }
+}
+
+// Samples the driver has for a wish; 0 = too many. is_whole: colors that are integers have none
+fn samples_for(wish: u32, is_whole: bool) -> u32 {
+    if wish == 0 { return 1 }
+    if wish > limits.SAMPLES || is_whole { return 0 }
+    return limits.SAMPLES
+}
+
+// false = no memory
+fn define(r: *mut object.Renderbuffer, number: u32, w: u32, h: u32, samples: u32) -> bool {
+    picture.let_go((*r).picture)
+    (*r).picture = 0 as *mut object.Picture
+    (*r).format = number
+    (*r).w = w
+    (*r).h = h
+    (*r).samples = 0
+    if samples > 1 { (*r).samples = samples }
+    if w == 0 || h == 0 { return true }
+    (*r).picture = picture.picture_new((*formats.at(number)).stored, w, h, 1, 1, false, samples)
+    return (*r).picture as u64 != 0
+}
+
+fn renderbuffer_storage_multisample(c: *mut context.Context, what: u32, wish: i32, internal: u32, w: i32, h: i32) {
+    if what != gl.RENDERBUFFER {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let number: u32 = formats.sized(internal, gl.UNSIGNED_BYTE)
+    let is_sized: bool = number != formats.NONE && ((*formats.at(number)).name == internal || internal == gl.BGRA_EXT) // which stands for both
+    if !is_sized || !(*formats.at(number)).draws {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if wish < 0 || w < 0 || h < 0 || w as u32 > limits.SIZE || h as u32 > limits.SIZE {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let r: *mut object.Renderbuffer = (*c).renderbuffer
+    let samples: u32 = samples_for(wish as u32, formats.is_integer(formats.at(number)) && formats.is_color(formats.at(number)))
+    if r as u64 == 0 || samples == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    target.leave(c)
+    if !define(r, number, w as u32, h as u32, samples) {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+}
+
+fn renderbuffer_storage(c: *mut context.Context, what: u32, internal: u32, w: i32, h: i32) { renderbuffer_storage_multisample(c, what, 0, internal, w, h) }
+
+fn bits(r: *mut object.Renderbuffer, k: usize) -> u32 {
+    if (*r).format == formats.NONE { return 0 }
+    return (*formats.at((*r).format)).bits[k] as u32
+}
+
+fn format_name(r: *mut object.Renderbuffer) -> u32 {
+    if (*r).format == formats.NONE { return gl.RGBA4 }
+    return (*formats.at((*r).format)).name
+}
+
+fn get_renderbuffer_parameteriv(c: *mut context.Context, what: u32, name: u32, out: u64) {
+    if what != gl.RENDERBUFFER {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let r: *mut object.Renderbuffer = (*c).renderbuffer
+    if r as u64 == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var x: u32 = 0
+    match name {
+        gl.RENDERBUFFER_WIDTH => { x = (*r).w }
+        gl.RENDERBUFFER_HEIGHT => { x = (*r).h }
+        gl.RENDERBUFFER_SAMPLES => { x = (*r).samples }
+        gl.RENDERBUFFER_INTERNAL_FORMAT => { x = format_name(r) }
+        gl.RENDERBUFFER_RED_SIZE => { x = bits(r, 0) }
+        gl.RENDERBUFFER_GREEN_SIZE => { x = bits(r, 1) }
+        gl.RENDERBUFFER_BLUE_SIZE => { x = bits(r, 2) }
+        gl.RENDERBUFFER_ALPHA_SIZE => { x = bits(r, 3) }
+        gl.RENDERBUFFER_DEPTH_SIZE => { x = bits(r, 4) }
+        gl.RENDERBUFFER_STENCIL_SIZE => { x = bits(r, 5) }
+        _ => {
+            context.fail(c, gl.INVALID_ENUM)
+            return
+        }
+    }
+    rt.st32(out, 0, x)
+}

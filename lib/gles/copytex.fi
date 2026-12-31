@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/copytex.fi -- glCopyTexImage2D, glCopyTexSubImage*: from the framebuffer into a texture.
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.quad
+import gles.target
+import gles.teximage
+import gles.texture
+import gles.transfer
+
+export { copy_tex_image_2d, copy_tex_sub_image_2d, copy_tex_sub_image_3d }
+
+// the color that is read. format NONE = the call has failed
+fn color_read(c: *mut context.Context) -> attach.Image {
+    let f: *mut object.Framebuffer = (*c).reading
+    var k: usize = 0
+    if (*f).read >= gl.COLOR_ATTACHMENT0 { k = ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
+    var x: attach.Image = attach.image_of(&(*f).at[k])
+    if !target.is_ready(c, f) {
+        x.format = formats.NONE
+        return x
+    }
+    if (*f).read == gl.NONE || x.format == formats.NONE || x.samples > 1 {
+        context.fail(c, gl.INVALID_OPERATION)
+        x.format = formats.NONE
+    }
+    return x
+}
+
+fn has(from: *mut formats.Row, to: *mut formats.Row) -> bool {
+    var k: usize = 0
+    var is_luminance: bool = (*to).base == gl.LUMINANCE || (*to).base == gl.LUMINANCE_ALPHA
+    while k < 4 {
+        if (*to).bits[k] != 0 && (*from).bits[k] == 0 && !(is_luminance && k == 0) { return false }
+        k = k + 1
+    }
+    return (*from).bits[0] != 0 || !is_luminance
+}
+
+fn fits(from: u32, to: u32) -> bool {
+    let a: *mut formats.Row = formats.at(from)
+    let b: *mut formats.Row = formats.at(to)
+    let same_class: bool = transfer.class_of((*a).stored) == transfer.class_of((*b).stored)
+    let same_curve: bool = is_srgb(a) == is_srgb(b)
+    return formats.is_color(b) && !formats.is_blocks(to) && has(a, b) && same_class && same_curve && (*b).name != gl.RGB9_E5
+}
+
+fn is_srgb(r: *mut formats.Row) -> bool { return (*r).name == gl.SRGB8 || (*r).name == gl.SRGB8_ALPHA8 }
+
+// what the target keeps as red, green, ...
+fn order_for(from: *mut formats.Row, to: *mut formats.Row) -> [u32; 4] {
+    let o: [u32; 4] = formats.swizzle(from)
+    if (*to).base == gl.ALPHA { return [o[3], o[3], o[3], o[3]] }
+    if (*to).base == gl.LUMINANCE_ALPHA { return [o[0], o[3], o[3], o[3]] }
+    return o
+}
+
+fn low(a: i32, b: i32) -> i32 { if a < b { return a } return b }
+
+struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+// r: in the framebuffer; x, y: the corner in the texture
+fn move_into(c: *mut context.Context, from: *mut attach.Image, r0: Rect, l: *mut object.Level, slice: u32, x0: i32, y0: i32) {
+    var r: Rect = r0
+    var x: i32 = x0
+    var y: i32 = y0
+    if r.x < 0 {
+        x = x - r.x
+        r.w = r.w + r.x
+        r.x = 0
+    }
+    if r.y < 0 {
+        y = y - r.y
+        r.h = r.h + r.y
+        r.y = 0
+    }
+    r.w = low(r.w, (*from).w as i32 - r.x)
+    r.h = low(r.h, (*from).h as i32 - r.y)
+    if r.w <= 0 || r.h <= 0 { return }
+    let to: quad.Rect = quad.Rect { x: x, y: y, w: r.w, h: r.h }
+    var m: transfer.Move = transfer.Move {
+        from: transfer.End { picture: (*from).picture, level: (*from).level, slice: (*from).slice, w: (*from).w, h: (*from).h }, order: order_for(formats.at((*from).format), formats.at((*l).format)),
+        source: [r.x as f32, r.y as f32, r.w as f32, r.h as f32], to: transfer.End { picture: (*l).picture, level: (*l).at, slice: slice, w: (*l).w, h: (*l).h }, rect: to, cut: to,
+        aspect: transfer.COLOR, linear: false,
+    }
+    if !transfer.run(c, &m) { context.fail(c, gl.OUT_OF_MEMORY) }
+}
+
+// the sized format a copy gets that only says which components it wants
+fn sized_like(internal: u32, from: u32) -> u32 {
+    let r: *mut formats.Row = formats.at(from)
+    if internal == (*r).base { return from }
+    if internal == gl.RGB && (*r).name == gl.RGB5_A1 { return formats.sized(gl.RGB565, gl.UNSIGNED_BYTE) }
+    if internal == gl.RGB && (*r).name == gl.SRGB8_ALPHA8 { return formats.sized(gl.SRGB8, gl.UNSIGNED_BYTE) }
+    return formats.sized(internal, gl.UNSIGNED_BYTE)
+}
+
+fn copy_tex_image_2d(c: *mut context.Context, what: u32, level: i32, internal: u32, x: i32, y: i32, w: i32, h: i32, border: i32) {
+    if what != gl.TEXTURE_2D && !texture.is_face(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let t: *mut object.Texture = texture.bound(c, what)
+    if formats.sized(internal, gl.UNSIGNED_BYTE) == formats.NONE {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if !teximage.check_level(c, t, level) || !teximage.check_size(c, t, w, h, 1) { return }
+    if border != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var from: attach.Image = color_read(c)
+    if from.format == formats.NONE { return }
+    let number: u32 = sized_like(internal, from.format)
+    if !fits(from.format, number) || (*t).fixed_levels != 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    target.leave(c)
+    let face: u32 = texture.face_of(what)
+    let kept: *mut object.Picture = picture.hold(from.picture) // the framebuffer may read from the level that is defined anew
+    let made: bool = teximage.define(c, t, face, level as u32, number, w as u32, h as u32, 1)
+    if !made { context.fail(c, gl.OUT_OF_MEMORY) }
+    if made && w != 0 && h != 0 { move_into(c, &from, Rect { x: x, y: y, w: w, h: h }, object.level_of(t, face, level as u32), face, 0, 0) }
+    picture.let_go(kept)
+}
+
+fn part(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, tz: i32, x: i32, y: i32, w: i32, h: i32) {
+    let t: *mut object.Texture = texture.bound(c, what)
+    if !teximage.check_level(c, t, level) { return }
+    let face: u32 = texture.face_of(what)
+    let into: *mut object.Level = object.level_of(t, face, level as u32)
+    if (*into).picture as u64 == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if !teximage.is_part(into, tx, w, (*into).w) || !teximage.is_part(into, ty, h, (*into).h) || !teximage.is_part(into, tz, 1, (*into).d) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var from: attach.Image = color_read(c)
+    if from.format == formats.NONE { return }
+    if !fits(from.format, (*into).format) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    target.leave(c)
+    if w != 0 && h != 0 { move_into(c, &from, Rect { x: x, y: y, w: w, h: h }, into, face + tz as u32, tx, ty) }
+}
+
+fn copy_tex_sub_image_2d(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, x: i32, y: i32, w: i32, h: i32) {
+    if what != gl.TEXTURE_2D && !texture.is_face(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    part(c, what, level, tx, ty, 0, x, y, w, h)
+}
+
+fn copy_tex_sub_image_3d(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, tz: i32, x: i32, y: i32, w: i32, h: i32) {
+    if what != gl.TEXTURE_3D && what != gl.TEXTURE_2D_ARRAY {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    part(c, what, level, tx, ty, tz, x, y, w, h)
+}

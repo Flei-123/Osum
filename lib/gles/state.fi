@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/state.fi -- the switches and numbers of the fixed parts: tests, blending, faces, viewport. fixed.fi tells them to the renderer.
+import std.rt
+import gles.context
+import gles.gl
+
+export {
+    plain, limited, switch, enable, disable, is_enabled, blend_func, blend_func_separate, blend_equation, blend_equation_separate, blend_color, color_mask, depth_func, depth_mask, depth_rangef,
+    stencil_func, stencil_func_separate, stencil_mask, stencil_mask_separate, stencil_op, stencil_op_separate, cull_face, front_face, polygon_offset, line_width, sample_coverage,
+    viewport, scissor, clear_color, clear_depthf, clear_stencil, pixel_storei, hint,
+}
+
+// ---- how everything is at the start
+
+fn plain_test() -> context.Test { return context.Test { compare: gl.ALWAYS, reference: 0, mask: 0xFFFFFFFF, fail: gl.KEEP, depth_fail: gl.KEEP, pass: gl.KEEP, write_mask: 0xFFFFFFFF } }
+fn plain_pixels() -> context.Pixels { return context.Pixels { alignment: 4, row: 0, height: 0, skip_pixels: 0, skip_rows: 0, skip_images: 0 } }
+
+fn plain_raster() -> context.Raster {
+    return context.Raster {
+        culls: false, cull: gl.BACK, front: gl.CCW, is_biased: false, slope: 0.0f, units: 0.0f, width: 1.0f, restarts: false, discards: false, dithers: true, alpha_covers: false,
+        covers: false, coverage: 1.0f, inverts: false,
+    }
+}
+
+// c: all zeros
+fn plain(c: *mut context.Context) {
+    (*c).range = [0.0f, 1.0f]
+    (*c).raster = plain_raster()
+    (*c).mixing = context.Mixing { is_on: false, src: gl.ONE, dst: gl.ZERO, op: gl.FUNC_ADD, src_alpha: gl.ONE, dst_alpha: gl.ZERO, op_alpha: gl.FUNC_ADD, constant: [0.0f; 4] }
+    (*c).color_mask = 15
+    (*c).depth_compare = gl.LESS
+    (*c).writes_depth = true
+    (*c).stencil = context.Stencil { is_on: false, front: plain_test(), back: plain_test() }
+    (*c).clear_depth = 1.0f
+    (*c).pack = plain_pixels()
+    (*c).unpack = plain_pixels()
+    (*c).hint_mipmap = gl.DONT_CARE
+    (*c).hint_derivative = gl.DONT_CARE
+}
+
+// ---- switches
+
+// 0 = there is no such switch
+fn switch(c: *mut context.Context, what: u32) -> *mut bool {
+    match what {
+        gl.BLEND => { return &(*c).mixing.is_on }
+        gl.CULL_FACE => { return &(*c).raster.culls }
+        gl.DEPTH_TEST => { return &(*c).tests_depth }
+        gl.DITHER => { return &(*c).raster.dithers }
+        gl.POLYGON_OFFSET_FILL => { return &(*c).raster.is_biased }
+        gl.SAMPLE_ALPHA_TO_COVERAGE => { return &(*c).raster.alpha_covers }
+        gl.SAMPLE_COVERAGE => { return &(*c).raster.covers }
+        gl.SCISSOR_TEST => { return &(*c).cuts }
+        gl.STENCIL_TEST => { return &(*c).stencil.is_on }
+        _ => {}
+    }
+    if (*c).version >= 3 && what == gl.PRIMITIVE_RESTART_FIXED_INDEX { return &(*c).raster.restarts }
+    if (*c).version >= 3 && what == gl.RASTERIZER_DISCARD { return &(*c).raster.discards }
+    return 0 as *mut bool
+}
+
+fn turn(c: *mut context.Context, what: u32, on: bool) {
+    let at: *mut bool = switch(c, what)
+    if at as u64 == 0 {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if *at == on { return }
+    *at = on
+    context.touch(c, context.LOOK)
+}
+
+fn enable(c: *mut context.Context, what: u32) { turn(c, what, true) }
+fn disable(c: *mut context.Context, what: u32) { turn(c, what, false) }
+
+fn is_enabled(c: *mut context.Context, what: u32) -> bool {
+    let at: *mut bool = switch(c, what)
+    if at as u64 != 0 { return *at }
+    context.fail(c, gl.INVALID_ENUM)
+    return false
+}
+
+fn set(c: *mut context.Context, at: *mut u32, x: u32) {
+    if *at == x { return }
+    *at = x
+    context.touch(c, context.LOOK)
+}
+
+// ---- blending
+
+fn is_factor(x: u32) -> bool { return x <= gl.ONE || (x >= gl.SRC_COLOR && x <= gl.SRC_ALPHA_SATURATE) || (x >= gl.CONSTANT_COLOR && x <= gl.ONE_MINUS_CONSTANT_ALPHA) }
+
+fn is_equation(c: *mut context.Context, x: u32) -> bool { return x == gl.FUNC_ADD || x == gl.FUNC_SUBTRACT || x == gl.FUNC_REVERSE_SUBTRACT || x == gl.MIN || x == gl.MAX }
+
+fn blend_func_separate(c: *mut context.Context, src: u32, dst: u32, src_alpha: u32, dst_alpha: u32) {
+    if !is_factor(src) || !is_factor(dst) || !is_factor(src_alpha) || !is_factor(dst_alpha) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    set(c, &(*c).mixing.src, src)
+    set(c, &(*c).mixing.dst, dst)
+    set(c, &(*c).mixing.src_alpha, src_alpha)
+    set(c, &(*c).mixing.dst_alpha, dst_alpha)
+}
+
+fn blend_func(c: *mut context.Context, src: u32, dst: u32) { blend_func_separate(c, src, dst, src, dst) }
+
+fn blend_equation_separate(c: *mut context.Context, op: u32, op_alpha: u32) {
+    if !is_equation(c, op) || !is_equation(c, op_alpha) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    set(c, &(*c).mixing.op, op)
+    set(c, &(*c).mixing.op_alpha, op_alpha)
+}
+
+fn blend_equation(c: *mut context.Context, op: u32) { blend_equation_separate(c, op, op) }
+
+fn blend_color(c: *mut context.Context, r: f32, g: f32, b: f32, a: f32) {
+    (*c).mixing.constant = [r, g, b, a]
+    context.touch(c, context.LOOK)
+}
+
+fn color_mask(c: *mut context.Context, r: bool, g: bool, b: bool, a: bool) { set(c, &(*c).color_mask, r as u32 | (g as u32 << 1) | (b as u32 << 2) | (a as u32 << 3)) }
+
+// ---- depth
+
+fn is_compare(x: u32) -> bool { return x >= gl.NEVER && x <= gl.ALWAYS }
+
+fn depth_func(c: *mut context.Context, compare: u32) {
+    if !is_compare(compare) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    set(c, &(*c).depth_compare, compare)
+}
+
+fn depth_mask(c: *mut context.Context, on: bool) {
+    if (*c).writes_depth == on { return }
+    (*c).writes_depth = on
+    context.touch(c, context.LOOK)
+}
+
+fn limited(x: f32) -> f32 {
+    if x > 0.0f { if x > 1.0f { return 1.0f } return x }
+    return 0.0f // numbers below, and what is no number
+}
+
+fn depth_rangef(c: *mut context.Context, near: f32, far: f32) {
+    (*c).range = [limited(near), limited(far)]
+    context.touch(c, context.LOOK)
+}
+
+// ---- stencil
+
+const FRONT: u32 = 1
+const BACK: u32 = 2
+
+// 0 = the call has failed
+fn faces(c: *mut context.Context, face: u32) -> u32 {
+    if face == gl.FRONT { return FRONT }
+    if face == gl.BACK { return BACK }
+    if face == gl.FRONT_AND_BACK { return FRONT | BACK }
+    context.fail(c, gl.INVALID_ENUM)
+    return 0
+}
+
+fn stencil_func_separate(c: *mut context.Context, face: u32, compare: u32, reference: i32, mask: u32) {
+    let which: u32 = faces(c, face)
+    if which == 0 { return }
+    if !is_compare(compare) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let both: [*mut context.Test; 2] = [&(*c).stencil.front, &(*c).stencil.back]
+    var i: usize = 0
+    while i < 2 {
+        if (which >> (i as u32)) & 1 != 0 {
+            (*both[i]).compare = compare
+            (*both[i]).reference = reference
+            (*both[i]).mask = mask
+        }
+        i = i + 1
+    }
+    context.touch(c, context.LOOK)
+}
+
+fn stencil_func(c: *mut context.Context, compare: u32, reference: i32, mask: u32) { stencil_func_separate(c, gl.FRONT_AND_BACK, compare, reference, mask) }
+
+fn stencil_mask_separate(c: *mut context.Context, face: u32, mask: u32) {
+    let which: u32 = faces(c, face)
+    if which & FRONT != 0 { set(c, &(*c).stencil.front.write_mask, mask) }
+    if which & BACK != 0 { set(c, &(*c).stencil.back.write_mask, mask) }
+}
+
+fn stencil_mask(c: *mut context.Context, mask: u32) { stencil_mask_separate(c, gl.FRONT_AND_BACK, mask) }
+
+fn is_op(x: u32) -> bool { return x == gl.ZERO || (x >= gl.KEEP && x <= gl.DECR) || x == gl.INVERT || x == gl.INCR_WRAP || x == gl.DECR_WRAP }
+
+fn set_ops(t: *mut context.Test, fail: u32, depth_fail: u32, pass: u32) {
+    (*t).fail = fail
+    (*t).depth_fail = depth_fail
+    (*t).pass = pass
+}
+
+fn stencil_op_separate(c: *mut context.Context, face: u32, fail: u32, depth_fail: u32, pass: u32) {
+    let which: u32 = faces(c, face)
+    if which == 0 { return }
+    if !is_op(fail) || !is_op(depth_fail) || !is_op(pass) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if which & FRONT != 0 { set_ops(&(*c).stencil.front, fail, depth_fail, pass) }
+    if which & BACK != 0 { set_ops(&(*c).stencil.back, fail, depth_fail, pass) }
+    context.touch(c, context.LOOK)
+}
+
+fn stencil_op(c: *mut context.Context, fail: u32, depth_fail: u32, pass: u32) { stencil_op_separate(c, gl.FRONT_AND_BACK, fail, depth_fail, pass) }
+
+// ---- triangles
+
+fn cull_face(c: *mut context.Context, face: u32) { if faces(c, face) != 0 { set(c, &(*c).raster.cull, face) } }
+
+fn front_face(c: *mut context.Context, winding: u32) {
+    if winding != gl.CW && winding != gl.CCW {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    set(c, &(*c).raster.front, winding)
+}
+
+fn polygon_offset(c: *mut context.Context, slope: f32, units: f32) {
+    if (*c).raster.slope == slope && (*c).raster.units == units { return }
+    (*c).raster.slope = slope
+    (*c).raster.units = units
+    context.touch(c, context.LOOK)
+}
+
+// there are only lines of one pixel, but the number can be asked for
+fn line_width(c: *mut context.Context, width: f32) { if width > 0.0f { (*c).raster.width = width } else { context.fail(c, gl.INVALID_VALUE) } }
+
+fn sample_coverage(c: *mut context.Context, part: f32, inverts: bool) {
+    (*c).raster.coverage = limited(part)
+    (*c).raster.inverts = inverts
+    context.touch(c, context.LOOK)
+}
+
+// ---- rectangles
+
+fn set_rect(c: *mut context.Context, at: *mut [i32; 4], x: i32, y: i32, w: i32, h: i32) {
+    if w < 0 || h < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if (*at)[0] == x && (*at)[1] == y && (*at)[2] == w && (*at)[3] == h { return }
+    *at = [x, y, w, h]
+    context.touch(c, context.LOOK)
+}
+
+fn viewport(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32) { set_rect(c, &(*c).viewport, x, y, w, h) }
+fn scissor(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32) { set_rect(c, &(*c).scissor, x, y, w, h) }
+
+// ---- values for clearing
+
+fn clear_color(c: *mut context.Context, r: f32, g: f32, b: f32, a: f32) { (*c).clear_color = [r, g, b, a] }
+fn clear_depthf(c: *mut context.Context, x: f32) { (*c).clear_depth = limited(x) }
+fn clear_stencil(c: *mut context.Context, x: i32) { (*c).clear_stencil = x }
+
+// ---- pixels of the application
+
+fn place_of(c: *mut context.Context, what: u32) -> *mut u32 {
+    if what == gl.PACK_ALIGNMENT { return &(*c).pack.alignment }
+    if what == gl.UNPACK_ALIGNMENT { return &(*c).unpack.alignment }
+    if (*c).version < 3 { return 0 as *mut u32 }
+    match what {
+        gl.PACK_ROW_LENGTH => { return &(*c).pack.row }
+        gl.PACK_SKIP_PIXELS => { return &(*c).pack.skip_pixels }
+        gl.PACK_SKIP_ROWS => { return &(*c).pack.skip_rows }
+        gl.UNPACK_ROW_LENGTH => { return &(*c).unpack.row }
+        gl.UNPACK_IMAGE_HEIGHT => { return &(*c).unpack.height }
+        gl.UNPACK_SKIP_PIXELS => { return &(*c).unpack.skip_pixels }
+        gl.UNPACK_SKIP_ROWS => { return &(*c).unpack.skip_rows }
+        gl.UNPACK_SKIP_IMAGES => { return &(*c).unpack.skip_images }
+        _ => { return 0 as *mut u32 }
+    }
+}
+
+fn pixel_storei(c: *mut context.Context, what: u32, x: i32) {
+    let at: *mut u32 = place_of(c, what)
+    if at as u64 == 0 {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let is_alignment: bool = what == gl.PACK_ALIGNMENT || what == gl.UNPACK_ALIGNMENT
+    if x < 0 || (is_alignment && x != 1 && x != 2 && x != 4 && x != 8) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    *at = x as u32
+}
+
+fn hint(c: *mut context.Context, what: u32, x: u32) {
+    if x != gl.FASTEST && x != gl.NICEST && x != gl.DONT_CARE {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if what == gl.GENERATE_MIPMAP_HINT { (*c).hint_mipmap = x }
+    else if what == gl.FRAGMENT_SHADER_DERIVATIVE_HINT { (*c).hint_derivative = x }
+    else { context.fail(c, gl.INVALID_ENUM) }
+}

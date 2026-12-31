@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/convert.fi -- rows of pixels from one format to another. Each pair of formats gets a program of its own, compiled once.
+import std.rt
+import std.vec
+import gpu.ir.eval
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.codec
+import gpu.pixel.format
+import gpu.cpu.exec
+import gles.formats
+
+export { row, bytes_of, split }
+
+struct Pair { from: u32, to: u32, ready: bool, code: exec.Exec }
+
+const RGB8_UNORM: u32 = 23
+const WORDS: usize = 4
+const LANES: usize = 8
+const LARGEST_24: f32 = 16777215.0f
+const LARGEST_32: f64 = 4294967295.0
+
+static mut PAIRS: Vec[u64] = Vec[u64].new()
+static mut WORK: exec.Work = exec.Work { block: 0, bytes: 0 }
+
+fn load(p: *mut prog.Prog, f: *mut format.Format) -> codec.Raw {
+    var raw: codec.Raw = codec.Raw { w: [op.NONE; 4] }
+    var k: usize = 0
+    while k < codec.words(f) as usize {
+        raw.w[k] = prog.ldin(p, op.T_I, k as u32)
+        k = k + 1
+    }
+    return raw
+}
+
+// integers keep their value, everything else goes through floats
+fn build(from: u32, to: u32) -> u64 {
+    let at: u64 = rt.heap_alloc(size_of[Pair]())
+    if at == 0 { return 0 }
+    let x: *mut Pair = at as *mut Pair
+    var a: format.Format = format.of(from)
+    var b: format.Format = format.of(to)
+    var p: prog.Prog = prog.prog_new()
+    var raw: codec.Raw = load(&p, &a)
+    var color: codec.Color = codec.decode(&p, &a, &raw)
+    var out: codec.Raw = codec.encode(&p, &b, &color)
+    var k: usize = 0
+    while k < codec.words(&b) as usize {
+        prog.stout(&p, k as u32, out.w[k])
+        k = k + 1
+    }
+    (*x).from = from
+    (*x).to = to
+    (*x).ready = exec.build(&(*x).code, p)
+    PAIRS.push(at)
+    return at
+}
+
+fn pair_of(from: u32, to: u32) -> *mut Pair {
+    var i: usize = 0
+    while i < PAIRS.len() {
+        let x: *mut Pair = PAIRS[i] as *mut Pair
+        if (*x).from == from && (*x).to == to { return x }
+        i = i + 1
+    }
+    return build(from, to) as *mut Pair
+}
+
+fn eight(x: *mut Pair, from: u64, to: u64, n: usize, a: usize, b: usize) {
+    var into: [u32; 32] = [0; 32]
+    var out: [u32; 32] = [0; 32]
+    var l: usize = 0
+    while l < n {
+        var pixel: [u32; 4] = [0; 4]
+        rt.mem_copy((&pixel[0]) as u64, from + (l * a) as u64, a)
+        var k: usize = 0
+        while k < WORDS {
+            into[k * LANES + l] = pixel[k]
+            k = k + 1
+        }
+        l = l + 1
+    }
+    var env: eval.Env = eval.env_new((&into[0]) as u64, (&out[0]) as u64)
+    exec.run(&(*x).code, &env, exec.ALL_LANES, &WORK)
+    l = 0
+    while l < n {
+        var pixel: [u32; 4] = [out[l], out[LANES + l], out[2 * LANES + l], out[3 * LANES + l]]
+        rt.mem_copy(to + (l * b) as u64, (&pixel[0]) as u64, b)
+        l = l + 1
+    }
+}
+
+fn add_alpha(from: u64, to: u64, n: usize) {
+    var i: usize = 0
+    while i < n {
+        let at: usize = i * 3
+        let word: u32 = rt.ld8(from, at) as u32 | ((rt.ld8(from, at + 1) as u32) << 8) | ((rt.ld8(from, at + 2) as u32) << 16) | 0xFF000000
+        rt.st32(to, i, word)
+        i = i + 1
+    }
+}
+
+// the application may give floats that no depth can have
+fn put_depth(to: u64, i: usize, z: f32) {
+    var x: f32 = 0.0f // numbers below, and what is no number
+    if z >= 1.0f { x = 1.0f } else if z > 0.0f { x = z }
+    *((to + (i * 4) as u64) as *mut f32) = x
+}
+
+fn float_at(from: u64, i: usize) -> f32 { return *((from + (i * 4) as u64) as *mut f32) }
+
+fn from_uint(from: u64, to: u64, n: usize) {
+    var i: usize = 0
+    while i < n {
+        *((to + (i * 4) as u64) as *mut f32) = (rt.ld32(from, i) as f64 / LARGEST_32) as f32
+        i = i + 1
+    }
+}
+
+// n pixels; the formats are those of lib/gpu/pixel/format.fi, or UINT_DEPTH for depth in floats
+fn row(from_format: u32, to_format: u32, from: u64, to: u64, n: usize) {
+    if from_format == format.D32_SFLOAT && to_format == format.D32_SFLOAT {
+        var i: usize = 0
+        while i < n {
+            put_depth(to, i, float_at(from, i))
+            i = i + 1
+        }
+        return
+    }
+    if from_format == to_format {
+        rt.mem_copy(to, from, n * bytes_of(to_format) as usize)
+        return
+    }
+    if from_format == RGB8_UNORM && to_format == format.RGBA8_UNORM {
+        add_alpha(from, to, n)
+        return
+    }
+    if from_format == formats.UINT_DEPTH {
+        from_uint(from, to, n)
+        return
+    }
+    let x: *mut Pair = pair_of(from_format, to_format)
+    if x as u64 == 0 || !(*x).ready { return }
+    let a: usize = bytes_of(from_format) as usize
+    let b: usize = bytes_of(to_format) as usize
+    var done: usize = 0
+    while done < n {
+        var m: usize = n - done
+        if m > LANES { m = LANES }
+        eight(x, from + (done * a) as u64, to + (done * b) as u64, m, a, b)
+        done = done + m
+    }
+}
+
+// depth and stencil of the application in one: into rows of 32 bit floats and of bytes
+fn split(from_format: u32, from: u64, depths: u64, stencils: u64, n: usize) {
+    var i: usize = 0
+    while i < n {
+        if from_format == formats.D24_S8 {
+            let word: u32 = rt.ld32(from, i)
+            *((depths + (i * 4) as u64) as *mut f32) = (word >> 8) as f32 / LARGEST_24
+            rt.st8(stencils, i, (word & 255) as u8)
+        } else {
+            put_depth(depths, i, float_at(from, i * 2))
+            rt.st8(stencils, i, (rt.ld32(from, i * 2 + 1) & 255) as u8)
+        }
+        i = i + 1
+    }
+}
+
+fn bytes_of(number: u32) -> u32 {
+    if number == formats.D24_S8 || number == formats.UINT_DEPTH { return 4 }
+    if number == formats.F32_S8 { return 8 }
+    return format.of(number).bytes
+}

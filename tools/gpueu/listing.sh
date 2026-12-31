@@ -12,8 +12,8 @@ round_trip() { # <generation> <Mesa name>
     "$T/code" "$1" "${COUNT:-60}" > "$d/own.hex" || { echo "FAIL  gen$1: $(tail -1 "$d/own.hex")"; return 1; }
     python3 -I -c 'import sys,struct
 sys.stdout.buffer.write(b"".join(struct.pack("<4I",*(int(w,16) for w in l.split())) for l in sys.stdin))' < "$d/own.hex" > "$d/own.bin"
-    tools/gpuref/run.sh "$d" brw_disasm --gen="$2" --input-path=/work/own.bin > "$d/own.asm" 2> "$d/err" || { echo "FAIL  gen$1: disassembler"; head -5 "$d/err"; return 1; }
-    tools/gpuref/run.sh "$d" brw_asm -g "$2" -t bin -o /work/mesa.bin /work/own.asm > "$d/err" 2>&1 || { echo "FAIL  gen$1: Mesa refuses the code"; head -${LINES_SHOWN:-20} "$d/err"; [ -z "${KEEP:-}" ] || cp "$d/own.asm" "$KEEP"; return 1; }
+    tools/gpuref/inside.sh "$d" brw_disasm --gen="$2" --input-path=/work/own.bin > "$d/own.asm" 2> "$d/err" || { echo "FAIL  gen$1: disassembler"; head -5 "$d/err"; return 1; }
+    tools/gpuref/inside.sh "$d" brw_asm -g "$2" -t bin -o /work/mesa.bin /work/own.asm > "$d/err" 2>&1 || { echo "FAIL  gen$1: Mesa refuses the code"; head -${LINES_SHOWN:-20} "$d/err"; [ -z "${KEEP:-}" ] || cp "$d/own.asm" "$KEEP"; return 1; }
     od -An -v -tx4 -w16 "$d/mesa.bin" | sed 's/^ //' > "$d/mesa.hex"
     if ! diff "$d/mesa.hex" "$d/own.hex" > "$d/diff"; then
         echo "FAIL  gen$1: $(grep -c '^>' "$d/diff") instructions differ (< Mesa, > own)"; head -${LINES_SHOWN:-20} "$d/diff"; [ -z "${KEEP:-}" ] || cp "$d/own.asm" "$KEEP"; return 1

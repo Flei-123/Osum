@@ -14,4 +14,4 @@ On a device over the bridge (`hw.sh` is what they share; nothing is installed th
 
 - `hwdraw.sh DEVICE`: the same pictures, drawn by the GPU.
 - `hwbench.sh DEVICE`: frame times of Vulkan against Mesa.
-- `hwgl.sh DEVICE [SCENE]`: frame times of OpenGL (`gl/`) through Zink on our driver against Mesa's own OpenGL.
+- `hwgl.sh DEVICE [SCENE]`: frame times of OpenGL (`gl/`) on `lib/gles` and through Zink on our driver against Mesa's own OpenGL, and a comparison of the pictures.

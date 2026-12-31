@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/readpixels.fi -- glReadPixels: from the framebuffer into the memory of the application or a buffer.
+import std.rt
+import vulkan.vkimage
+import gles.attach
+import gles.buffer
+import gles.context
+import gles.convert
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.target
+import gles.transfer
+import gles.unpack
+
+export { read_pixels, natural_layout, natural_kind }
+
+// ---- which pairs of layout and type
+
+// the pair glGet calls GL_IMPLEMENTATION_COLOR_READ_*
+fn natural_layout(r: *mut formats.Row) -> u32 {
+    if (*r).base == gl.RGB || (*r).base == gl.BGRA_EXT { return (*r).base }
+    if formats.is_integer(r) { return gl.RGBA_INTEGER }
+    return (*r).base
+}
+
+fn natural_kind(r: *mut formats.Row) -> u32 {
+    let class: u32 = transfer.class_of((*r).stored)
+    if class == transfer.SIGNED { return gl.INT }
+    if class == transfer.UNSIGNED { return gl.UNSIGNED_INT }
+    match (*r).name {
+        gl.RGB565 => { return gl.UNSIGNED_SHORT_5_6_5 }
+        gl.RGB5_A1 => { return gl.UNSIGNED_SHORT_5_5_5_1 }
+        gl.RGBA4 => { return gl.UNSIGNED_SHORT_4_4_4_4 }
+        gl.RGB10_A2 => { return gl.UNSIGNED_INT_2_10_10_10_REV }
+        _ => {}
+    }
+    if is_float(r) { return gl.FLOAT }
+    return gl.UNSIGNED_BYTE
+}
+
+fn is_float(r: *mut formats.Row) -> bool { return (*r).bits[0] > 10 }
+
+fn is_allowed(r: *mut formats.Row, layout: u32, kind: u32) -> bool {
+    if layout == natural_layout(r) && kind == natural_kind(r) { return true }
+    let class: u32 = transfer.class_of((*r).stored)
+    if class == transfer.SIGNED { return layout == gl.RGBA_INTEGER && kind == gl.INT }
+    if class == transfer.UNSIGNED { return layout == gl.RGBA_INTEGER && (kind == gl.UNSIGNED_INT || ((*r).name == gl.RGB10_A2UI && kind == gl.UNSIGNED_INT_2_10_10_10_REV)) }
+    if is_float(r) { return layout == gl.RGBA && (kind == gl.FLOAT || kind == gl.HALF_FLOAT || kind == gl.HALF_FLOAT_OES || kind == gl.UNSIGNED_BYTE) }
+    return (layout == gl.RGBA || layout == gl.BGRA_EXT) && kind == gl.UNSIGNED_BYTE
+}
+
+fn is_known(layout: u32, kind: u32) -> bool { return formats.client_base(layout) && (formats.client(layout, kind) != formats.NONE || formats.client(gl.RGBA, kind) != formats.NONE || formats.client(gl.RGBA_INTEGER, kind) != formats.NONE || formats.client(gl.RGB, kind) != formats.NONE) }
+
+// ---- where they go
+
+struct Goal { at: u64, row: u64, bytes: u32, form: u32 } // at = 0: the call has failed; form: see formats.client
+
+fn goal_of(c: *mut context.Context, w: u32, h: u32, layout: u32, kind: u32, to: u64) -> Goal {
+    let p: *mut context.Pixels = &(*c).pack
+    let form: u32 = formats.client(layout, kind)
+    let bytes: u32 = convert.bytes_of(form)
+    let row: u64 = unpack.row_bytes(p, w, bytes)
+    let skipped: u64 = (*p).skip_pixels as u64 * bytes as u64 + (*p).skip_rows as u64 * row
+    var g: Goal = Goal { at: to + skipped, row: row, bytes: bytes, form: form }
+    let b: *mut object.Buffer = (*c).pack_buffer
+    if b as u64 == 0 { return g }
+    let end: u64 = g.at + (h as u64 - 1) * row + w as u64 * bytes as u64
+    if (*b).is_mapped || end > (*b).bytes || to % formats.step(kind) as u64 != 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        g.at = 0
+        return g
+    }
+    buffer.ready_for_cpu(b)
+    g.at = (*b).store.at + g.at
+    return g
+}
+
+// The picture may keep an alpha the format of the application does not have.
+fn fill_alpha(at: u64, n: u32, kind: u32) {
+    var i: usize = 0
+    while i < n as usize {
+        if kind == gl.UNSIGNED_BYTE { rt.st8(at, i * 4 + 3, 255) }
+        if kind == gl.FLOAT { rt.st32(at, i * 4 + 3, 0x3F800000) }
+        i = i + 1
+    }
+}
+
+fn low(a: i64, b: i64) -> i64 { if a < b { return a } return b }
+
+// one rectangle; pixels outside of the framebuffer stay as they are
+fn carry_out(c: *mut context.Context, from: *mut attach.Image, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, g: *mut Goal) {
+    var x0: i64 = x as i64
+    var y0: i64 = y as i64
+    if x0 < 0 { x0 = 0 }
+    if y0 < 0 { y0 = 0 }
+    let n: i64 = low(x as i64 + w as i64, (*from).w as i64) - x0
+    let rows: i64 = low(y as i64 + h as i64, (*from).h as i64) - y0
+    if n <= 0 || rows <= 0 { return }
+    let into: u32 = unpack.stored_as((*(*from).picture).stored)
+    let pitch: u64 = n as u64 * convert.bytes_of(into) as u64
+    let bytes: usize = (pitch * rows as u64) as usize
+    let memory: u64 = rt.heap_alloc(bytes)
+    if memory == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    var place: picture.Place = picture.Place { level: (*from).level, slice: (*from).slice, x: x0 as u32, y: y0 as u32, w: n as u32, h: rows as u32 }
+    picture.take((*from).picture, vkimage.COLOR, &place, memory, pitch)
+    let r: *mut formats.Row = formats.at((*from).format)
+    let lacks_alpha: bool = (*r).bits[3] == 0 && (layout == gl.RGBA || layout == gl.BGRA_EXT)
+    var i: u64 = 0
+    while i < rows as u64 {
+        let to: u64 = (*g).at + ((y0 - y as i64) as u64 + i) * (*g).row + (x0 - x as i64) as u64 * (*g).bytes as u64
+        convert.row(into, (*g).form, memory + i * pitch, to, n as usize)
+        if lacks_alpha { fill_alpha(to, n as u32, kind) }
+        i = i + 1
+    }
+    rt.heap_free(memory, bytes)
+}
+
+fn read_pixels(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, to: u64) {
+    if w < 0 || h < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if !is_known(layout, kind) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let f: *mut object.Framebuffer = (*c).reading
+    if !target.is_ready(c, f) { return }
+    var k: usize = 0
+    if (*f).read >= gl.COLOR_ATTACHMENT0 { k = ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
+    var from: attach.Image = attach.image_of(&(*f).at[k])
+    if (*f).read == gl.NONE || from.format == formats.NONE || from.samples > 1 || !is_allowed(formats.at(from.format), layout, kind) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if w == 0 || h == 0 { return }
+    var g: Goal = goal_of(c, w as u32, h as u32, layout, kind, to)
+    if g.at == 0 { return }
+    target.leave(c)
+    carry_out(c, &from, x, y, w, h, layout, kind, &g)
+}

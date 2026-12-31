@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/feedback.fi -- transform feedback: outputs of the vertices into buffers.
+import std.rt
+import vulkan.vkcapture
+import gles.buffer
+import gles.context
+import gles.gl
+import gles.gpu
+import gles.object
+import gles.table
+
+export {
+    let_go, gen_transform_feedbacks, delete_transform_feedbacks, is_transform_feedback, bind_transform_feedback, begin_transform_feedback, end_transform_feedback, pause_transform_feedback,
+    resume_transform_feedback, buffers_of,
+}
+
+const BIND: u64 = 0 // see vulkan/vkcapture.fi
+const START: u64 = 1
+
+fn let_go(f: *mut object.Feedback) {
+    var k: usize = 0
+    while k < object.CAPTURES {
+        buffer.let_go((*f).span[k].buffer)
+        k = k + 1
+    }
+    object.feedback_free(f)
+}
+
+fn gen_transform_feedbacks(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st32(names, i, table.fresh(&(*c).feedbacks))
+        i = i + 1
+    }
+}
+
+fn is_transform_feedback(c: *mut context.Context, name: u32) -> bool { return table.get(&(*c).feedbacks, name) != 0 }
+
+fn named(c: *mut context.Context, name: u32) -> *mut object.Feedback {
+    if name == 0 { return (*c).plain_feedback }
+    let t: *mut table.Table = &(*c).feedbacks
+    if table.get(t, name) == 0 && table.is_taken(t, name) {
+        let f: *mut object.Feedback = object.feedback_new()
+        if f as u64 != 0 {
+            (*f).name = name
+            table.put(t, name, f as u64)
+        }
+    }
+    return table.get(t, name) as *mut object.Feedback
+}
+
+fn bind_transform_feedback(c: *mut context.Context, what: u32, name: u32) {
+    if what != gl.TRANSFORM_FEEDBACK {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let f: *mut object.Feedback = named(c, name)
+    if f as u64 == 0 || (*c).captures {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    (*c).feedback = f
+}
+
+fn delete_transform_feedbacks(c: *mut context.Context, n: i32, names: u64) {
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var i: usize = 0
+    while i < n as usize {
+        let name: u32 = rt.ld32(names, i)
+        let f: *mut object.Feedback = table.get(&(*c).feedbacks, name) as *mut object.Feedback
+        if f as u64 != 0 && (*f).runs {
+            context.fail(c, gl.INVALID_OPERATION)
+            return
+        }
+        if name != 0 { table.remove(&(*c).feedbacks, name) }
+        if f as u64 != 0 {
+            if f == (*c).feedback { (*c).feedback = (*c).plain_feedback }
+            let_go(f)
+        }
+        i = i + 1
+    }
+}
+
+// ---- running
+
+fn is_mode(mode: u32) -> bool { return mode == gl.POINTS || mode == gl.LINES || mode == gl.TRIANGLES }
+
+fn buffers_of(p: *mut object.Program) -> usize {
+    if (*p).active_mode == gl.SEPARATE_ATTRIBS { return (*p).capture.len() }
+    return 1
+}
+
+fn has_buffers(f: *mut object.Feedback, n: usize) -> bool {
+    var k: usize = 0
+    while k < n {
+        if (*f).span[k].buffer as u64 == 0 { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn command(c: *mut context.Context, what: u64, k: usize, buffer: u64, offset: u64, bytes: u64) {
+    var rec: [u64; 6] = [0, what, k as u64, buffer, offset, bytes]
+    vkcapture.exec_feedback(&(*(*c).state).feedback, (&rec[0]) as u64)
+}
+
+fn set_running(c: *mut context.Context, on: bool) {
+    (*c).captures = on
+    (*(*c).state).feedback.on = on
+    (*(*c).state).settled = false
+    (*c).may_repeat = false
+}
+
+fn begin_transform_feedback(c: *mut context.Context, mode: u32) {
+    if !is_mode(mode) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let f: *mut object.Feedback = (*c).feedback
+    let p: *mut object.Program = (*c).program
+    if (*f).runs || p as u64 == 0 || (*p).capture.len() == 0 || !has_buffers(f, buffers_of(p)) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    gpu.settle_cpu()
+    var k: usize = 0
+    while k < buffers_of(p) {
+        let s: *mut object.Span = &(*f).span[k]
+        buffer.ready_for_cpu((*s).buffer)
+        var bytes: u64 = (*s).bytes
+        if bytes == 0 { bytes = 0xFFFFFFFFFFFFFFFF }
+        command(c, BIND, k, (*(*s).buffer).store.buffer, (*s).offset, bytes)
+        k = k + 1
+    }
+    command(c, START, 0, 0, 0, 0)
+    (*f).mode = mode
+    (*f).runs = true
+    (*f).is_paused = false
+    (*f).program = p
+    set_running(c, true)
+}
+
+fn end_transform_feedback(c: *mut context.Context) {
+    let f: *mut object.Feedback = (*c).feedback
+    if !(*f).runs {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    (*f).runs = false
+    (*f).is_paused = false
+    set_running(c, false)
+}
+
+fn pause_transform_feedback(c: *mut context.Context) {
+    let f: *mut object.Feedback = (*c).feedback
+    if !(*f).runs || (*f).is_paused {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    (*f).kept = (*(*c).state).feedback
+    (*f).is_paused = true
+    set_running(c, false)
+}
+
+fn resume_transform_feedback(c: *mut context.Context) {
+    let f: *mut object.Feedback = (*c).feedback
+    if !(*f).runs || !(*f).is_paused || (*f).program != (*c).program {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    (*(*c).state).feedback = (*f).kept
+    (*f).is_paused = false
+    set_running(c, true)
+}

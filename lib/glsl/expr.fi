@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/expr.fi -- expressions. The code for an operand is written as soon as it was read.
+import std.vec
+import glsl.builtin
+import glsl.call
+import glsl.construct
+import glsl.library
+import glsl.logic
+import glsl.names
+import glsl.operate
+import glsl.refer
+import glsl.scan
+import glsl.types
+import glsl.typing
+import glsl.unit
+import glsl.value
+import glsl.words
+import spirv.spv
+
+export { expression, assignment, constant, binary, length_of, condition, put, arguments }
+
+// ---- places that can be written
+
+fn is_repeated(p: *mut value.Place) -> bool {
+    var seen: u32 = 0
+    var i: u32 = 0
+    while i < (*p).picks {
+        let bit: u32 = (1 as u32) << (((*p).pick >> (4 * i)) & 15)
+        if seen & bit != 0 { return true }
+        seen = seen | bit
+        i = i + 1
+    }
+    return false
+}
+
+fn is_writable(u: *mut unit.Unit, v: *mut value.Val) -> bool {
+    let p: *mut value.Place = &(*v).place
+    if (*p).base == 0 || (*p).symbol == 0 || is_repeated(p) { return false }
+    if (*unit.symbol(u, (*p).symbol)).flags & unit.READ_ONLY != 0 { return false }
+    return (*p).class == spv.SC_FUNCTION || (*p).class == spv.SC_PRIVATE || (*p).class == spv.SC_OUTPUT
+}
+
+fn assign(u: *mut unit.Unit, to: *mut value.Val, from: *mut value.Val) -> value.Val {
+    if unit.failed(u) { return value.nothing() }
+    if (*to).ty != (*from).ty { unit.fail(u, "the types on both sides differ") }
+    else if (*u).version < 300 && types.has_array(&(*u).types, (*to).ty) { unit.fail(u, "arrays cannot be assigned") }
+    return put(u, to, from)
+}
+
+fn put(u: *mut unit.Unit, to: *mut value.Val, from: *mut value.Val) -> value.Val {
+    if !unit.failed(u) && !is_writable(u, to) { unit.fail(u, "this cannot be written to") }
+    let id: u32 = value.load(u, from)
+    if unit.failed(u) { return value.nothing() }
+    let s: *mut unit.Symbol = unit.symbol(u, (*to).place.symbol)
+    (*s).flags = (*s).flags | unit.WRITTEN
+    value.store(u, &(*to).place, (*to).ty, id)
+    return value.result((*to).ty, id)
+}
+
+// a = a op b
+fn update(u: *mut unit.Unit, op: u32, to: *mut value.Val, by: *mut value.Val) -> value.Val {
+    var old: value.Val = *to
+    old.id = 0
+    if unit.failed(u) { return value.nothing() }
+    var r: value.Val = operate.binary(u, op, &old, by)
+    return assign(u, to, &r)
+}
+
+// ---- operands
+
+fn arguments(u: *mut unit.Unit, list: *mut Vec[value.Val]) {
+    unit.expect(u, b'(', "'(' is missing")
+    if unit.kind(u) == words.TYPE && unit.ahead(u, 1) == b')' && unit.token(u).value == types.VOID { unit.next(u) }
+    while unit.kind(u) != b')' && !unit.failed(u) {
+        var v: value.Val = assignment(u)
+        // it counts as it is now, not as a later argument leaves it
+        if !types.has_opaque(&(*u).types, v.ty) && !unit.failed(u) { value.load(u, &v) }
+        (*list).push(v)
+        if unit.kind(u) != b')' { unit.expect(u, b',', "',' or ')' is missing") }
+        if unit.kind(u) == b')' && unit.before(u) == b',' { unit.fail(u, "an argument is missing") }
+    }
+    unit.expect(u, b')', "')' is missing")
+}
+
+fn constructor(u: *mut unit.Unit) -> value.Val {
+    let ty: u32 = typing.specifier(u)
+    var list: Vec[value.Val] = Vec[value.Val].new()
+    var of: u32 = ty
+    var is_open: bool = false
+    if unit.accept(u, b'[') {
+        if (*u).version < 300 { unit.fail(u, "arrays have no constructor") }
+        if unit.accept(u, b']') { is_open = true } else {
+            of = types.array_of(&(*u).types, ty, length_of(u))
+            unit.expect(u, b']', "']' is missing")
+        }
+        if types.is_array(ty) || unit.kind(u) == b'[' { unit.fail(u, "arrays of arrays") }
+    }
+    arguments(u, &list)
+    if is_open && list.len() != 0 { of = types.array_of(&(*u).types, ty, list.len() as u32) }
+    let r: value.Val = construct.construct(u, of, &list)
+    vec_free[value.Val](&list)
+    return r
+}
+
+fn call_by_name(u: *mut unit.Unit) -> value.Val {
+    let name: u32 = unit.name(u)
+    var list: Vec[value.Val] = Vec[value.Val].new()
+    arguments(u, &list)
+    var r: value.Val = value.nothing()
+    let line: u32 = library.find(u, name)
+    let own: u32 = call.find(u, name, &list)
+    if unit.failed(u) { return r }
+    if own != 0 { r = call.call(u, own - 1, &list) }
+    else if line != 0 { r = builtin.call(u, line, &list) }
+    else { unit.fail_at(u, name, "no function of that name takes these arguments") }
+    vec_free[value.Val](&list)
+    return r
+}
+
+fn named(u: *mut unit.Unit) -> value.Val {
+    let name: u32 = unit.token(u).value
+    let k: u32 = unit.find(u, name)
+    let is_variable: bool = k != 0 && (*unit.symbol(u, k)).kind != unit.V_FUNCTION
+    if unit.ahead(u, 1) == b'(' && !is_variable { return call_by_name(u) }
+    unit.next(u)
+    if k != 0 { return refer.refer(u, k) }
+    unit.fail_at(u, name, "is not declared")
+    return value.nothing()
+}
+
+fn primary(u: *mut unit.Unit) -> value.Val {
+    if typing.is_type(u) { return constructor(u) }
+    let k: u32 = unit.kind(u)
+    if k == words.NAME { return named(u) }
+    let t: scan.Token = unit.next(u)
+    match k {
+        words.INT => { return value.of_uint(u, types.INT, t.value) }
+        words.UINT => { return value.of_uint(u, types.UINT, t.value) }
+        words.FLOAT => { return value.of_uint(u, types.FLOAT, t.value) }
+        words.BOOL => { return value.of_uint(u, types.BOOL, t.value) }
+        b'(' => {
+            let v: value.Val = expression(u)
+            unit.expect(u, b')', "')' is missing")
+            return v
+        }
+        _ => {
+            unit.fail(u, "an expression is missing")
+            return value.nothing()
+        }
+    }
+}
+
+// ---- behind an operand
+
+fn letter_of(c: u32) -> u32 {
+    let sets: str = "xyzwrgbastpq"
+    var i: usize = 0
+    while i < sets.n && sets[i] as u32 != c { i = i + 1 }
+    return i as u32
+}
+
+fn swizzle(u: *mut unit.Unit, v: *mut value.Val, name: u32) -> value.Val {
+    let n: usize = names.text_length(&(*u).names, name)
+    let text: str = names.text(&(*u).names, name)
+    var which: u32 = 0
+    var set: u32 = 3
+    var i: usize = 0
+    while i < n && i < 4 {
+        let l: u32 = letter_of(text[i] as u32)
+        if l == 12 || l & 3 >= types.rows((*v).ty) || (set != 3 && l / 4 != set) { set = 4 } else { set = l / 4 }
+        if set == 4 { break }
+        which = which | (l & 3) << (4 * i as u32)
+        i = i + 1
+    }
+    if set < 3 && n <= 4 { return value.pick(u, v, n as u32, which) }
+    unit.fail_at(u, name, "no such components")
+    return value.nothing()
+}
+
+fn length(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
+    unit.expect(u, b'(', "'(' is missing")
+    unit.expect(u, b')', "')' is missing")
+    return value.of_uint(u, types.INT, types.length(&(*u).types, (*v).ty))
+}
+
+fn field(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
+    let name: u32 = unit.name(u)
+    if unit.failed(u) { return value.nothing() }
+    if types.is_vector((*v).ty) { return swizzle(u, v, name) }
+    if types.is_array((*v).ty) && (*u).version >= 300 && names.is(&(*u).names, name, "length") { return length(u, v) }
+    if types.is_struct((*v).ty) {
+        let k: u32 = types.find_member(&(*u).types, (*v).ty, name)
+        if k < types.struct_of(&(*u).types, (*v).ty).count {
+            var r: value.Val = value.member(u, v, k)
+            r.fixed = (*v).fixed
+            return r
+        }
+    }
+    unit.fail_at(u, name, "no such member")
+    return value.nothing()
+}
+
+fn element(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
+    var i: value.Val = expression(u)
+    unit.expect(u, b']', "']' is missing")
+    if unit.failed(u) { return value.nothing() }
+    // the one of an array of blocks and of samplers must be known in 3.00
+    if (*u).version >= 300 && !i.fixed && types.has_opaque(&(*u).types, (*v).ty) { unit.fail(u, "samplers need a constant index") }
+    var r: value.Val = value.index(u, v, &i)
+    r.fixed = (*v).fixed && i.fixed
+    return r
+}
+
+fn one_of(ty: u32) -> u32 { if types.base(ty) == types.FLOATS { return 0x3F800000 } return 1 }
+
+// ++ and --, which make the operator of the same first sign
+fn step(u: *mut unit.Unit, op: u32, v: *mut value.Val) -> value.Val {
+    if !types.is_number((*v).ty) {
+        unit.fail(u, "only numbers can be counted up and down")
+        return value.nothing()
+    }
+    var one: value.Val = value.of_uint(u, types.component((*v).ty), one_of((*v).ty))
+    return update(u, op & 0xFF, v, &one)
+}
+
+fn postfix(u: *mut unit.Unit) -> value.Val {
+    var v: value.Val = primary(u)
+    while !unit.failed(u) {
+        let k: u32 = unit.kind(u)
+        if unit.accept(u, b'[') { v = element(u, &v) }
+        else if unit.accept(u, b'.') { v = field(u, &v) }
+        else if unit.accept(u, words.INC) || unit.accept(u, words.DEC) {
+            let old: u32 = value.load(u, &v)
+            step(u, k, &v)
+            v = value.result(v.ty, old)
+        }
+        else { break }
+    }
+    return v
+}
+
+// ---- operators
+
+fn unary(u: *mut unit.Unit) -> value.Val {
+    let k: u32 = unit.kind(u)
+    if k != b'-' && k != b'+' && k != b'!' && k != b'~' && k != words.INC && k != words.DEC { return postfix(u) }
+    unit.next(u)
+    var v: value.Val = unary(u)
+    if unit.failed(u) { return value.nothing() }
+    if k == words.INC || k == words.DEC { return step(u, k, &v) }
+    if k == b'!' { return operate.invert(u, &v) }
+    if k == b'~' {
+        modern(u)
+        return operate.complement(u, &v)
+    }
+    let fixed: bool = v.fixed
+    if k == b'-' { v = operate.negate(u, &v) }
+    else if !types.is_number(v.ty) { unit.fail(u, "the operand does not fit the operator") }
+    else if v.known == 0 { v = value.result(v.ty, value.load(u, &v)) }
+    v.fixed = fixed
+    return v
+}
+
+fn modern(u: *mut unit.Unit) { if (*u).version < 300 { unit.fail(u, "this operator came with version 3.00") } }
+
+const NO_LEVEL: u32 = 99
+
+// the higher, the tighter an operator binds
+fn level_of(k: u32) -> u32 {
+    match k {
+        b'*' => { return 10 }
+        b'/' => { return 10 }
+        b'%' => { return 10 }
+        b'+' => { return 9 }
+        b'-' => { return 9 }
+        words.SHL => { return 8 }
+        words.SHR => { return 8 }
+        b'<' => { return 7 }
+        b'>' => { return 7 }
+        words.LE => { return 7 }
+        words.GE => { return 7 }
+        words.EQ => { return 6 }
+        words.NE => { return 6 }
+        b'&' => { return 5 }
+        b'^' => { return 4 }
+        b'|' => { return 3 }
+        words.AND => { return 2 }
+        words.XOR => { return 1 }
+        words.OR => { return 0 }
+        _ => { return NO_LEVEL }
+    }
+}
+
+fn exclusive(u: *mut unit.Unit, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    if (*a).ty == types.BOOL && (*b).ty == types.BOOL { return operate.join(u, words.XOR, a, b) }
+    unit.fail(u, "^^ joins truth values")
+    return value.nothing()
+}
+
+// everything that binds at least as tight as `lowest`
+fn binary(u: *mut unit.Unit, lowest: u32) -> value.Val {
+    var a: value.Val = unary(u)
+    while !unit.failed(u) {
+        let op: u32 = unit.kind(u)
+        let level: u32 = level_of(op)
+        if level == NO_LEVEL || level < lowest { break }
+        unit.next(u)
+        if op == b'%' || level == 8 || (level >= 3 && level <= 5) { modern(u) }
+        if op == words.AND || op == words.OR { a = logic.lazy(u, op, &a, level + 1) }
+        else {
+            if a.known == 0 { value.load(u, &a) } // before the right side changes it
+            var b: value.Val = binary(u, level + 1)
+            if unit.failed(u) { break }
+            if op == words.XOR { a = exclusive(u, &a, &b) } else { a = operate.binary(u, op, &a, &b) }
+        }
+    }
+    return a
+}
+
+fn set_operator(k: u32) -> u32 {
+    match k {
+        words.ADD_SET => { return b'+' }
+        words.SUB_SET => { return b'-' }
+        words.MUL_SET => { return b'*' }
+        words.DIV_SET => { return b'/' }
+        words.MOD_SET => { return b'%' }
+        words.AND_SET => { return b'&' }
+        words.OR_SET => { return b'|' }
+        words.XOR_SET => { return b'^' }
+        words.SHL_SET => { return words.SHL }
+        words.SHR_SET => { return words.SHR }
+        _ => { return 0 }
+    }
+}
+
+fn assignment(u: *mut unit.Unit) -> value.Val {
+    var a: value.Val = binary(u, 0)
+    if unit.accept(u, b'?') { return logic.conditional(u, &a) }
+    let k: u32 = unit.kind(u)
+    let op: u32 = set_operator(k)
+    if op == 0 && k != b'=' { return a }
+    unit.next(u)
+    if op != 0 && op != b'+' && op != b'-' && op != b'*' && op != b'/' { modern(u) }
+    var b: value.Val = assignment(u)
+    if op == 0 { return assign(u, &a, &b) }
+    return update(u, op, &a, &b)
+}
+
+fn expression(u: *mut unit.Unit) -> value.Val {
+    var v: value.Val = assignment(u)
+    while unit.accept(u, b',') {
+        v = assignment(u)
+        if v.ty != types.VOID && !types.has_opaque(&(*u).types, v.ty) { v = value.result(v.ty, value.load(u, &v)) }
+    }
+    return v
+}
+
+// ---- where the language wants something certain
+
+// not an assignment, and its value does not change
+fn constant(u: *mut unit.Unit) -> value.Val {
+    var v: value.Val = binary(u, 0)
+    if unit.accept(u, b'?') { v = logic.conditional(u, &v) }
+    if !v.fixed { unit.fail(u, "a constant expression is needed") }
+    return v
+}
+
+fn length_of(u: *mut unit.Unit) -> u32 {
+    var v: value.Val = constant(u)
+    if unit.failed(u) { return 1 }
+    if v.known == 0 || !types.is_scalar(v.ty) || !types.is_whole(v.ty) { unit.fail(u, "the length of an array is a whole number") }
+    else if value.pool_at(u, &v, 0) == 0 || value.pool_at(u, &v, 0) > 0x10000 { unit.fail(u, "the length of an array is out of range") }
+    if unit.failed(u) { return 1 }
+    return value.pool_at(u, &v, 0)
+}
+
+// id of a truth value
+fn condition(u: *mut unit.Unit) -> value.Val {
+    var v: value.Val = expression(u)
+    if !unit.failed(u) && v.ty != types.BOOL { unit.fail(u, "the condition is no truth value") }
+    value.load(u, &v)
+    return v
+}

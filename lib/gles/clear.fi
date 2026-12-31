@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/clear.fi -- glClear and glClearBuffer*. A clear of everything waits for the next draw (vulkan/vkattach.fi), one inside of the
+// scissor goes out as a rectangle, and one that leaves some bits alone is a draw.
+import std.rt
+import gpu.cpu.state as pixels
+import vulkan.vkattach
+import vulkan.vkcpudraw
+import vulkan.vkimage
+import vulkan.vkstate
+import gles.attach
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+import gles.quad
+import gles.state
+import gles.target
+
+export { clear, clear_bufferfv, clear_bufferiv, clear_bufferuiv, clear_bufferfi }
+
+const ALL_COLORS: u32 = 15
+const RGB: u32 = 7
+const STENCIL_BITS: u32 = 255
+const REPLACE: u32 = 2 // VkStencilOp
+
+fn bits(x: f32) -> u32 {
+    var f: f32 = x
+    return *((&f) as u64 as *mut u32)
+}
+
+fn is_there(c: *mut context.Context, place: usize) -> bool { return (*(*c).state).attachments.view[place].image != 0 }
+
+// ---- all bits
+
+fn covers_all(c: *mut context.Context) -> bool {
+    let s: [i32; 4] = (*c).scissor
+    let a: *mut vkattach.Attachments = &(*(*c).state).attachments
+    return !(*c).cuts || (s[0] <= 0 && s[1] <= 0 && s[0] as i64 + s[2] as i64 > (*a).area.x1 && s[1] as i64 + s[3] as i64 > (*a).area.y1)
+}
+
+fn aspect_at(place: usize) -> u32 {
+    if place == object.PLACE_DEPTH { return vkimage.DEPTH }
+    if place == object.PLACE_STENCIL { return vkimage.STENCIL }
+    return vkimage.COLOR
+}
+
+// see vkattach.clear_part
+fn part(c: *mut context.Context, place: usize, value: *mut [u32; 4]) {
+    var rec: [u64; 8] = [0; 8]
+    let at: u64 = (&rec[0]) as u64
+    rt.st32(at, 2, aspect_at(place))
+    if place < object.COLORS { rt.st32(at, 3, place as u32) }
+    rt.mem_copy(at + 16, value as u64, 16)
+    if place == object.PLACE_STENCIL { rt.st32(at, 5, (*value)[0]) }
+    rt.mem_copy(at + 32, (&(*c).scissor[0]) as u64, 16)
+    rt.st32(at, 13, 1)
+    vkattach.clear_part(&(*(*c).state).attachments, at)
+}
+
+fn all_bits(c: *mut context.Context, place: usize, value: *mut [u32; 4]) {
+    if !covers_all(c) {
+        part(c, place, value)
+        return
+    }
+    let a: *mut vkattach.Attachments = &(*(*c).state).attachments
+    (*a).waiting = (*a).waiting | ((1 as u32) << (place as u32))
+    (*a).value[place] = *value
+}
+
+// ---- some bits
+
+fn rect_of(c: *mut context.Context) -> quad.Rect {
+    let a: *mut vkattach.Attachments = &(*(*c).state).attachments
+    return quad.Rect { x: 0, y: 0, w: (*a).w as i32, h: (*a).h as i32 }
+}
+
+fn some_bits(c: *mut context.Context, program: usize, value: *mut [u32; 4], f: *mut vkstate.Fixed) {
+    var q: quad.Quad = quad.Quad { program: program, from: [0.0f; 4], value: *value, view: 0, look: 0, to: rect_of(c), cut: rect_of(c) }
+    if (*c).cuts { q.cut = quad.Rect { x: (*c).scissor[0], y: (*c).scissor[1], w: (*c).scissor[2], h: (*c).scissor[3] } }
+    if !quad.draw(c, &q, f) { context.fail(c, gl.OUT_OF_MEMORY) }
+}
+
+fn some_colors(c: *mut context.Context, program: usize, place: usize, value: *mut [u32; 4]) {
+    var f: vkstate.Fixed = vkstate.fixed_new()
+    f.samples = (*(*c).state).attachments.samples
+    var k: usize = 0
+    while k < object.COLORS {
+        f.pixel.output[k].write_mask = 0
+        f.pixel.output[k].format = (*(*c).state).attachments.view[k].format
+        k = k + 1
+    }
+    f.pixel.output[place].write_mask = (*c).color_mask
+    some_bits(c, program, value, &f)
+}
+
+fn some_stencil(c: *mut context.Context, value: u32) {
+    var f: vkstate.Fixed = vkstate.fixed_new()
+    f.samples = (*(*c).state).attachments.samples
+    var k: usize = 0
+    while k < object.COLORS {
+        f.pixel.output[k].write_mask = 0
+        k = k + 1
+    }
+    let face: pixels.Face = pixels.Face { compare: pixels.COMPARE_ALWAYS, fail: REPLACE, pass: REPLACE, depth_fail: REPLACE, compare_mask: STENCIL_BITS, write_mask: (*c).stencil.front.write_mask & STENCIL_BITS, reference: value }
+    f.pixel.stencil = true
+    f.pixel.front = face
+    f.pixel.back = face
+    var none: [u32; 4] = [0; 4]
+    some_bits(c, quad.FILL, &none, &f)
+}
+
+// ---- one attachment
+
+// is there something to clear at a place that is drawn to
+fn is_drawn(c: *mut context.Context, k: usize) -> bool { return (*(*c).drawing).draw[k] != gl.NONE && is_there(c, k) }
+
+fn color(c: *mut context.Context, place: usize, program: usize, value: *mut [u32; 4]) {
+    if !is_drawn(c, place) || (*c).color_mask == 0 { return }
+    let r: *mut formats.Row = formats.at(attach.image_of(&(*(*c).drawing).at[place]).format)
+    var seen: u32 = ALL_COLORS
+    if (*r).bits[3] == 0 { seen = RGB }
+    if (*c).color_mask & seen == seen { all_bits(c, place, value) } else { some_colors(c, program, place, value) }
+}
+
+fn depth(c: *mut context.Context, x: f32) {
+    if !is_there(c, object.PLACE_DEPTH) || !(*c).writes_depth { return }
+    var value: [u32; 4] = [bits(x), 0, 0, 0]
+    all_bits(c, object.PLACE_DEPTH, &value)
+}
+
+fn stencil(c: *mut context.Context, x: i32) {
+    let mask: u32 = (*c).stencil.front.write_mask & STENCIL_BITS
+    if !is_there(c, object.PLACE_STENCIL) || mask == 0 { return }
+    var value: [u32; 4] = [x as% u32 & STENCIL_BITS, 0, 0, 0]
+    if mask == STENCIL_BITS { all_bits(c, object.PLACE_STENCIL, &value) } else { some_stencil(c, value[0]) }
+}
+
+// ---- calls
+
+// false = the call has failed, or nothing may be drawn
+fn prepare(c: *mut context.Context) -> bool {
+    if !target.is_ready(c, (*c).drawing) || (*c).raster.discards { return false }
+    target.open(c)
+    vkcpudraw.forget(&(*(*c).state).last)
+    (*c).may_repeat = false
+    return true
+}
+
+fn clear(c: *mut context.Context, what: u32) {
+    if what & ~(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT) != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if !prepare(c) { return }
+    var value: [u32; 4] = [bits((*c).clear_color[0]), bits((*c).clear_color[1]), bits((*c).clear_color[2]), bits((*c).clear_color[3])]
+    var k: usize = 0
+    while k < object.COLORS && what & gl.COLOR_BUFFER_BIT != 0 {
+        color(c, k, quad.FILL, &value)
+        k = k + 1
+    }
+    if what & gl.DEPTH_BUFFER_BIT != 0 { depth(c, (*c).clear_depth) }
+    if what & gl.STENCIL_BUFFER_BIT != 0 { stencil(c, (*c).clear_stencil) }
+}
+
+// false = the call has failed
+fn is_place(c: *mut context.Context, place: i32, most: usize) -> bool {
+    if place >= 0 && (place as usize) < most { return true }
+    context.fail(c, gl.INVALID_VALUE)
+    return false
+}
+
+fn clear_color(c: *mut context.Context, place: i32, program: usize, value: u64) {
+    if !is_place(c, place, object.COLORS) || !prepare(c) { return }
+    var v: [u32; 4] = [0; 4]
+    rt.mem_copy((&v[0]) as u64, value, 16)
+    color(c, place as usize, program, &v)
+}
+
+fn clear_bufferfv(c: *mut context.Context, what: u32, place: i32, value: u64) {
+    if what == gl.COLOR {
+        clear_color(c, place, quad.FILL, value)
+        return
+    }
+    if what != gl.DEPTH {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if is_place(c, place, 1) && prepare(c) { depth(c, state.limited(*(value as *mut f32))) }
+}
+
+fn clear_bufferiv(c: *mut context.Context, what: u32, place: i32, value: u64) {
+    if what == gl.COLOR {
+        clear_color(c, place, quad.FILL_INT, value)
+        return
+    }
+    if what != gl.STENCIL {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if is_place(c, place, 1) && prepare(c) { stencil(c, rt.ld32(value, 0) as% i32) }
+}
+
+fn clear_bufferuiv(c: *mut context.Context, what: u32, place: i32, value: u64) {
+    if what != gl.COLOR {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    clear_color(c, place, quad.FILL_UINT, value)
+}
+
+fn clear_bufferfi(c: *mut context.Context, what: u32, place: i32, deep: f32, mark: i32) {
+    if what != gl.DEPTH_STENCIL {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if !is_place(c, place, 1) || !prepare(c) { return }
+    depth(c, state.limited(deep))
+    stencil(c, mark)
+}

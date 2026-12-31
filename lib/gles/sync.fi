@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/sync.fi -- how far the GPU is: glFlush, glFinish and fences, which are the numbers of jobs.
+import std.rt
+import std.vec
+import gpu.gfx.ring
+import vulkan.vkscene
+import vulkan.intel.engine
+import gles.context
+import gles.gl
+import gles.gpu
+import gles.names
+import gles.target
+
+export { flush, finish, fence_sync, is_sync, delete_sync, client_wait_sync, wait_sync, get_synciv }
+
+struct Fence { job: u64 }
+
+const FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
+const LONGEST: u64 = 0x7FFFFFFFFFFFFFFF
+
+fn flush(c: *mut context.Context) {
+    target.carry_out_clears(c)
+    vkscene.finish()
+    engine.complete()
+    gpu.sweep()
+}
+
+fn finish(c: *mut context.Context) {
+    target.carry_out_clears(c)
+    vkscene.finish()
+    engine.finish()
+    gpu.sweep()
+}
+
+fn fence_sync(c: *mut context.Context, condition: u32, flags: u32) -> u64 {
+    if condition != gl.SYNC_GPU_COMMANDS_COMPLETE {
+        context.fail(c, gl.INVALID_ENUM)
+        return 0
+    }
+    if flags != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return 0
+    }
+    let at: u64 = rt.heap_alloc(size_of[Fence]())
+    if at == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return 0
+    }
+    target.carry_out_clears(c)
+    vkscene.finish()
+    (*(at as *mut Fence)).job = gpu.now()
+    let free: usize = seat(c, 0)
+    let list: *mut Vec[u64] = &(*(*c).share).syncs
+    if free < (*list).len() { (*list).set(free, at) } else { (*list).push(at) }
+    return at
+}
+
+// 0: a free place
+fn seat(c: *mut context.Context, sync: u64) -> usize {
+    let list: *mut Vec[u64] = &(*(*c).share).syncs
+    var i: usize = 0
+    while i < (*list).len() && (*list)[i] != sync { i = i + 1 }
+    return i
+}
+
+fn is_sync(c: *mut context.Context, sync: u64) -> bool { return sync != 0 && seat(c, sync) < (*(*c).share).syncs.len() }
+
+// false = the call has failed
+fn check(c: *mut context.Context, sync: u64) -> bool {
+    if is_sync(c, sync) { return true }
+    context.fail(c, gl.INVALID_VALUE)
+    return false
+}
+
+fn delete_sync(c: *mut context.Context, sync: u64) {
+    if sync == 0 || !check(c, sync) { return }
+    (*(*c).share).syncs.set(seat(c, sync), 0)
+    rt.heap_free(sync, size_of[Fence]())
+}
+
+fn client_wait_sync(c: *mut context.Context, sync: u64, flags: u32, nanoseconds: u64) -> u32 {
+    if !check(c, sync) { return gl.WAIT_FAILED }
+    if flags & ~gl.SYNC_FLUSH_COMMANDS_BIT != 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return gl.WAIT_FAILED
+    }
+    let job: u64 = (*(sync as *mut Fence)).job
+    if !gpu.is_busy(job) { return gl.ALREADY_SIGNALED }
+    if flags & gl.SYNC_FLUSH_COMMANDS_BIT != 0 || nanoseconds != 0 { engine.complete() }
+    if nanoseconds == 0 { return gl.TIMEOUT_EXPIRED }
+    var time: u64 = nanoseconds
+    if time > LONGEST { time = LONGEST }
+    let r: u32 = engine.wait(job, time as i64)
+    if r == ring.DONE { return gl.CONDITION_SATISFIED }
+    if r == ring.RUNNING { return gl.TIMEOUT_EXPIRED }
+    return gl.WAIT_FAILED
+}
+
+// all contexts share one stream of commands, so the GPU never has to wait
+fn wait_sync(c: *mut context.Context, sync: u64, flags: u32, nanoseconds: u64) {
+    if check(c, sync) && (flags != 0 || nanoseconds != FOREVER) { context.fail(c, gl.INVALID_VALUE) }
+}
+
+fn get_synciv(c: *mut context.Context, sync: u64, what: u32, room: i32, written: u64, out: u64) {
+    if !check(c, sync) { return }
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var x: u32 = 0
+    match what {
+        gl.OBJECT_TYPE => { x = gl.SYNC_FENCE }
+        gl.SYNC_CONDITION => { x = gl.SYNC_GPU_COMMANDS_COMPLETE }
+        gl.SYNC_FLAGS => { x = 0 }
+        gl.SYNC_STATUS => {
+            x = gl.SIGNALED
+            if gpu.is_busy((*(sync as *mut Fence)).job) { x = gl.UNSIGNALED }
+        }
+        _ => {
+            context.fail(c, gl.INVALID_ENUM)
+            return
+        }
+    }
+    if room > 0 { rt.st32(out, 0, x) }
+    if written != 0 { rt.st32(written, 0, (room > 0) as u32) }
+}
