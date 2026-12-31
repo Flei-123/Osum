@@ -8,7 +8,7 @@ import spirv.check
 export {
     Type, type_of, axes, Read, is_read, mask_word, decode, operand, is_dref, is_projected, is_gather, is_whole, check_type, check_read, check_query, is_query, QUERY_LOD, QUERY_SAMPLES, SAMPLE, SAMPLES, SAMPLES_SHIFT, READ, BIAS, LOD, GRAD,
     CONST_OFFSET, OFFSET, CONST_OFFSETS,
-    WRITE, storage_shape, is_written, check_write,
+    WRITE, storage_shape, is_written, check_write, format_of,
 }
 
 // Dim
@@ -43,14 +43,14 @@ const SAMPLE: u32 = 64
 const HINTS: u32 = 0x7000 // without an operand. Sign or zero extend: the format decides anyway; not needed again: nothing to do
 const KNOWN: u32 = 0x707F
 
-struct Type { number: u32, dim: u32, arrayed: bool, many: bool, sampled: u32 } // many: several samples per pixel
+struct Type { number: u32, dim: u32, arrayed: bool, many: bool, sampled: u32, stored: u32 } // many: several samples per pixel; stored: Image Format
 
 // t: image or sampled image
 fn type_of(m: *mut parse.Module, t: u32) -> Type {
     var p: usize = parse.def_pos(m, t)
     if check.is_op(m, t, spv.OP_TYPESAMPLEDIMAGE) { p = parse.def_pos(m, parse.w32(m, p + 2)) }
-    if p == 0 || parse.op_at(m, p) != spv.OP_TYPEIMAGE { return Type { number: 0, dim: 0, arrayed: false, many: false, sampled: 0 } }
-    return Type { number: parse.w32(m, p + 2), dim: parse.w32(m, p + 3), arrayed: parse.w32(m, p + 5) != 0, many: parse.w32(m, p + 6) != 0, sampled: parse.w32(m, p + 7) }
+    if p == 0 || parse.op_at(m, p) != spv.OP_TYPEIMAGE { return Type { number: 0, dim: 0, arrayed: false, many: false, sampled: 0, stored: 0 } }
+    return Type { number: parse.w32(m, p + 2), dim: parse.w32(m, p + 3), arrayed: parse.w32(m, p + 5) != 0, many: parse.w32(m, p + 6) != 0, sampled: parse.w32(m, p + 7), stored: parse.w32(m, p + 8) }
 }
 
 const SAMPLES: u32 = 4 // per pixel of an image that has several, see vksamples.MANY
@@ -68,6 +68,17 @@ fn storage_shape(t0: Type) -> Type {
 }
 
 fn is_written(t: *mut Type) -> bool { return (*t).number != 0 && (*t).sampled == STORAGE && (*t).dim != DIM_SUBPASS }
+
+// numbers of the pixel formats (gpu/pixel/format.fi) in the order of SPIR-V's Image Format, the first one is unknown
+static FORMATS: [u8; 40] = [
+    0, 109, 97, 100, 37, 38, 103, 83, 122, 76, 91, 64, 77, 16, 70, 9, 92, 78, 17, 71,
+    10, 108, 96, 42, 99, 102, 82, 21, 75, 14, 107, 95, 41, 98, 68, 101, 81, 20, 74, 13,
+]
+
+fn format_of(t: *mut Type) -> u32 {
+    if (*t).stored >= 40 { return 0 }
+    return FORMATS[(*t).stored as usize] as u32
+}
 
 // coordinates without the layer
 fn axes(dim: u32) -> u32 {

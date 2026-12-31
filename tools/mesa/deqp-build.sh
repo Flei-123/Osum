@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/mesa/deqp-build.sh OUT [gl|vk] -- builds the conformance tests of Khronos for musl: OpenGL ES 2 and 3, or Vulkan.
+# tools/mesa/deqp-build.sh OUT [gl|vk] -- builds the conformance tests of Khronos for musl: OpenGL ES 2 to 3.1 and glcts, or Vulkan.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=tools/mesa

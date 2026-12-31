@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/texels.fi -- reads of images that shaders write. The data port knows few formats, so it reads the words of a texel, and the
+// shader makes four components of them.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.codec
+import gpu.pixel.format
+
+export { run }
+
+const COMPONENTS: u32 = 4
+
+fn is_read(p: *mut prog.Prog, i: u32) -> bool {
+    let imm: u32 = prog.ins_imm(p, i)
+    return prog.ins_op(p, i) == op.OP_TEX && prog.tex_mode(imm) == prog.TEX_READ && format.exists((imm >> 8) & 255)
+}
+
+fn has_reads(p: *mut prog.Prog) -> bool {
+    var i: u32 = 0
+    while i < (*p).n {
+        if is_read(p, i) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn mapped(src: *mut prog.Prog, i: u32, k: u32, map: u64) -> u32 {
+    let v: u32 = prog.ins_arg(src, i, k)
+    if v == op.NONE { return v }
+    return rt.ld32(map, v as usize)
+}
+
+fn read(dst: *mut prog.Prog, src: *mut prog.Prog, i: u32, map: u64) {
+    let imm: u32 = prog.ins_imm(src, i)
+    var f: format.Format = format.of((imm >> 8) & 255)
+    var t: prog.Texture = prog.texture_new(imm & 255, format.whole_numbers(f.bytes), prog.TEX_READ)
+    var k: u32 = 0
+    while k < COMPONENTS - 1 {
+        t.at[k as usize] = mapped(src, i, k, map)
+        k = k + 1
+    }
+    let first: u32 = prog.texture(dst, &t)
+    var raw: codec.Raw = codec.Raw { w: [0 as u32; 4] }
+    k = 0
+    while k < codec.words(&f) {
+        raw.w[k as usize] = prog.un(dst, op.OP_BITI, first + k)
+        k = k + 1
+    }
+    let color: codec.Color = codec.decode(dst, &f, &raw)
+    k = 0
+    while k < COMPONENTS {
+        rt.st32(map, (i + k) as usize, color.c[k as usize])
+        k = k + 1
+    }
+}
+
+fn copy(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) {
+    var i: u32 = 0
+    while i < (*src).n {
+        if is_read(src, i) {
+            read(dst, src, i, map)
+            i = i + COMPONENTS
+            continue
+        }
+        rt.st32(map, i as usize, prog.copy_ins(dst, src, i, map))
+        i = i + 1
+    }
+}
+
+// Changes p. A read that does not say its format stays, storage.fi refuses it.
+fn run(p: *mut prog.Prog) {
+    if !has_reads(p) { return }
+    let bytes: usize = ((*p).n as usize) * 4 + 4
+    let map: u64 = rt.heap_alloc(bytes)
+    if map == 0 {
+        (*p).full = true
+        return
+    }
+    var made: prog.Prog = prog.prog_like(p)
+    copy(&made, p, map)
+    rt.heap_free(map, bytes)
+    prog.prog_free(p)
+    unsafe { *p = made }
+}

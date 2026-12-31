@@ -8,8 +8,9 @@ import gpu.eu.inst
 import gpu.eu.enc
 import gpu.eu.gen
 import gpu.eu.slots
+import gpu.eu.storage
 
-export { layout, input, finish }
+export { layout, input, barrier, finish }
 
 const COUNTS: u32 = 1
 const LOCAL: u32 = 2
@@ -19,6 +20,8 @@ const KEEP_URB: u32 = 1 << 4 // Gen9: nothing to release, the thread did not use
 
 fn layout(g: *mut gen.Gen) -> u32 {
     (*(*g).out).payload = COUNTS
+    (*(*g).out).waits = prog.waits((*g).p)
+    (*(*g).out).shared = (*(*g).p).shared
     var i: u32 = 0
     while i < (*(*g).p).n {
         let c: u32 = prog.ins_op((*g).p, i)
@@ -52,6 +55,31 @@ fn input(g: *mut gen.Gen, i: u32) {
     else if slot < slots.GLOBAL_ID { gen.one(g, inst.MOV, d, inst.grf(LOCAL + k, inst.UD)) }
     else if slot < slots.LOCAL_INDEX { global(g, i, k) }
     else { gen.one(g, inst.MOV, d, inst.grf(INDEX, inst.UD)) }
+}
+
+const GROUP_GEN9: u32 = 0x8F000000 // bits of the second word that say which barrier belongs to the workgroup
+const GROUP_GEN12: u32 = 0x7F000000
+const MEET: u32 = 4 // message of the gateway
+
+// Nobody goes on before all threads of the workgroup are here and have written what they had to write.
+fn barrier(g: *mut gen.Gen) {
+    storage.fence(g)
+    let m: inst.Reg = inst.grf(gen.MESSAGE, inst.UD)
+    gen.whole_register(gen.one(g, inst.MOV, m, inst.imm(inst.UD, 0)))
+    var group: u32 = GROUP_GEN12
+    if (*g).gen == enc.GEN9 { group = GROUP_GEN9 }
+    gen.once(gen.two(g, inst.AND, inst.scalar(gen.MESSAGE, 8, inst.UD), inst.scalar(0, 8, inst.UD), inst.imm(inst.UD, group)))
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), m)
+    gen.whole_register(x)
+    (*x).function = inst.SF_GATEWAY
+    (*x).desc = MEET
+    (*x).a_len = 1
+    if (*g).gen == enc.GEN9 { gen.once(gen.two(g, inst.WAIT, inst.notification(), inst.notification(), inst.null_reg(inst.F))) }
+    else {
+        let s: *mut inst.Inst = inst.add((*g).l, inst.SYNC)
+        gen.once(s)
+        (*s).cond = inst.FOR_GROUP
+    }
 }
 
 // the thread hands back its first register

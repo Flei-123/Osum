@@ -17,8 +17,8 @@ import gpu.eu.enc
 
 export {
     Gen, Scope, Shader, shader_new, VERTEX, PIXEL, COMPUTE, KEEP, NO_SLOT, T0, T1, RESULT, MESSAGE, POOL, POOL_REGS, POOL_WORDS, FLAG, LIVE,
-    src, reg_src, dst, home, placed, arg, reg_arg, is_const, ty_of, one, two, three, value_type, condition, surface_of, sampler_of, refuse, reads_input, array_reg, is_unused,
-    E_REGISTERS, E_UNSUPPORTED, E_SURFACES, E_MEMORY, MAX_SURFACES, TEXTURE, TARGET, Options, results, once,
+    src, reg_src, dst, home, placed, arg, reg_arg, is_const, ty_of, one, two, three, value_type, condition, surface_of, stored_image, image_words, sampler_of, refuse, reads_input, array_reg, is_unused,
+    E_REGISTERS, E_UNSUPPORTED, E_SURFACES, E_MEMORY, MAX_SURFACES, TEXTURE, STORED, WORDS, IMAGE, TARGET, Options, results, once, whole_register,
     eight, enter, halves, BLOCKS, BLOCK_BYTES, PUSHES, Push, aim, SLOTS, SEATS_APART, PER_PIXEL, PER_SAMPLE, AT_SAMPLE, MIDDLE, CENTROID, SAMPLE, WITHOUT_PERSPECTIVE,
 }
 
@@ -55,6 +55,9 @@ const TEXTURE: u32 = 0x10000 // marks an image in Shader.surface
 const BLOCKS: usize = 16 // buffer pieces that are there from the start, see uniform.fi
 const BLOCK_BYTES: u32 = 32
 const PUSHES: usize = 3
+const STORED: u32 = 0x40000 // ... for shaders to write to
+const WORDS: u32 = 0x80000 // ... whose texels are read as whole numbers of the same size
+const IMAGE: u32 = TEXTURE | STORED | WORDS
 const TARGET: u32 = 0x20000 // marks color targets, always the first entries of a pixel shader
 
 // Options.runs: how often a pixel shader runs
@@ -87,7 +90,7 @@ struct Shader {
     bytes: u32,
     fault: u32,
     cycles: f32, // see cost.fi
-    surface: [u32; 64], // binding table entry -> buffer slot, image slot | TEXTURE or number of a color target | TARGET
+    surface: [u32; 64], // binding table entry -> buffer slot, image slot | TEXTURE, STORED or WORDS, or number of a color target | TARGET
     nsurfaces: usize,
     sampler: [u32; 32], // sampler slot per table entry
     nsamplers: usize,
@@ -111,6 +114,8 @@ struct Shader {
     two_colors: bool, // the second one is for the blend factors of the first target
     discards: bool,
     writes_memory: bool,
+    waits: bool, // compute: the threads of a workgroup wait for each other
+    shared: u32, // ... and share so many bytes
     sized: bool, // vertex: says how large points are
     point_coord: bool, // pixel: the last input is the place inside of a point
 }
@@ -120,7 +125,7 @@ fn shader_new() -> Shader {
         code: 0, bytes: 0, fault: 0, cycles: 0.0f, surface: [0 as u32; 64], nsurfaces: 0, sampler: [0 as u32; 32], nsamplers: 0, payload: 0,
         push: [Push { slot: 0, at: 0, blocks: 0 }; 3], npushes: 0, pushed: 0,
         input: [0 as u32; 32], ninputs: 0, draw_ids: false, output: [0 as u32; 32], noutputs: 0, flat: 0, weights: 0, runs: PER_PIXEL,
-        reads_depth: false, reads_w: false, writes_depth: false, two_colors: false, discards: false, writes_memory: false, sized: false, point_coord: false,
+        reads_depth: false, reads_w: false, writes_depth: false, two_colors: false, discards: false, writes_memory: false, waits: false, shared: 0, sized: false, point_coord: false,
     }
 }
 
@@ -312,6 +317,12 @@ fn once(i: *mut inst.Inst) {
     (*i).all_lanes = true
 }
 
+// the same for eight words that are no lanes
+fn whole_register(i: *mut inst.Inst) {
+    once(i)
+    (*i).size = 8
+}
+
 // runs on the eight lanes from 8 * k on, counted from the start of the half; its operands must be parts, see inst.part
 fn eight(i: *mut inst.Inst, k: u32) {
     (*i).size = 8
@@ -374,6 +385,9 @@ fn surface_of(g: *mut Gen, slot: u32, image: bool) -> u32 {
     if image { return entry(g, slot | TEXTURE) }
     return entry(g, slot)
 }
+
+fn stored_image(g: *mut Gen, slot: u32) -> u32 { return entry(g, slot | STORED) }
+fn image_words(g: *mut Gen, slot: u32) -> u32 { return entry(g, slot | WORDS) }
 
 fn sampler_of(g: *mut Gen, slot: u32) -> u32 {
     let o: *mut Shader = (*g).out
