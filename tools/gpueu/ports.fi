@@ -8,37 +8,39 @@ import gpu.eu.inst
 import gpu.eu.gen
 import gpu.eu.enc
 
-export { Machine, machine_new, registers, send, E_REGISTER, E_ILLEGAL, E_MESSAGE, OUTPUT_WORDS }
+export { Machine, machine_new, registers, send, lanes_of, is_released, E_REGISTER, E_ILLEGAL, E_MESSAGE, OUTPUT_WORDS }
 
 const E_REGISTER: u32 = 10 // access behind the last register
 const E_ILLEGAL: u32 = 11
 const E_MESSAGE: u32 = 12
-const COLOR_WORDS: u32 = 80
+const LAST_TARGET: u32 = 0x1000 // in the description of a color
+const COLOR_WORDS: u32 = 160
 const OUTPUT_WORDS: usize = 136 // 34 vec4 per lane
 
 struct Machine {
     gen: u32,
     shader: *mut gen.Shader,
-    env: *mut eval.Env,
-    env_high: *mut eval.Env, // of the lanes from 8 on
-    wide: u32, // registers per value, see sim.run
+    env: [*mut eval.Env; 4], // of each eight lanes
+    lanes: u32, // of the thread
+    wide: u32, // registers per value in a message, see sim.run
     dispatched: u32, // lanes the thread was started with
     grf: [u32; 1024],
     flags: [u32; 2],
     accumulator: [u32; 8], // lower half of what the last multiplication left there
     entry: [u32; 1088], // output entries, word * 8 + lane
-    color: [u32; 80], // four components (twice with a second color) and depth, each with all lanes
-    other: [u32; 80], // the same of the second target
+    color: [u32; 160], // four components (twice with a second color) and depth, each with all lanes
+    other: [u32; 160], // the same of the second target
     colored: u32, // lanes that reached the color target
+    released: u32, // lanes whose last color was written
     fault: u32,
     place: u32,
 }
 
-fn machine_new(gen_: u32, shader: *mut gen.Shader, env: *mut eval.Env, lanes: u32) -> Machine {
+fn machine_new(gen_: u32, shader: *mut gen.Shader, env: *mut eval.Env, lanes: u32, dispatched: u32) -> Machine {
     // registers nobody filled hold rubbish
     return Machine {
-        gen: gen_, shader: shader, env: env, env_high: env, wide: 1, dispatched: lanes, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], accumulator: [0xDEADBEEF; 8], entry: [0 as u32; 1088],
-        color: [0 as u32; 80], other: [0 as u32; 80], colored: 0, fault: 0, place: 0,
+        gen: gen_, shader: shader, env: [env; 4], lanes: lanes, wide: 1, dispatched: dispatched, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], accumulator: [0xDEADBEEF; 8], entry: [0 as u32; 1088],
+        color: [0 as u32; 160], other: [0 as u32; 160], colored: 0, released: 0, fault: 0, place: 0,
     }
 }
 
@@ -47,9 +49,17 @@ fn word(m: *mut Machine, r: inst.Reg, k: u32, lane: u32) -> u32 { return (*m).gr
 
 // environment of a lane
 fn env_of(m: *mut Machine, lane: u32) -> *mut eval.Env {
-    if lane >= 8 { return (*m).env_high }
-    return (*m).env
+    return (*m).env[(lane / 8) as usize]
 }
+
+// the lanes an instruction can touch
+fn lanes_of(x: *mut inst.Inst) -> u32 {
+    if (*x).size == 32 { return 0xFFFFFFFF }
+    return (((1 as u32) << (*x).size) - 1) << (*x).first
+}
+
+// The pixels behind this thread wait until all of its own are written.
+fn is_released(m: *mut Machine) -> bool { return (*(*m).shader).nsurfaces == 0 || (*m).released == 0 || (*m).released >> ((*m).lanes - 1) == 1 }
 
 // the message must say how many lanes it has
 fn check_lanes(m: *mut Machine, code: u32, eight: u32, sixteen: u32) {
@@ -77,11 +87,11 @@ fn data(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
     if ((*x).desc >> 12) & 3 != 16 / (*x).size || (*x).a_len != (*x).size / 8 { (*m).fault = E_MESSAGE }
     var l: u32 = 0
     while l < (*x).size {
-        let t: Table = table(m, (*x).desc & 255, env_of(m, l))
+        let t: Table = table(m, (*x).desc & 255, env_of(m, (*x).first + l))
         // the unit ignores the two low bits of an address
         let at: u32 = word(m, (*x).a, 0, l) & 0xFFFFFFFC
         let inside: bool = (at as u64) + 4 <= t.len
-        if is_on(mask, l) {
+        if is_on(mask, (*x).first + l) {
             if kind == 1 {
                 var v: u32 = 0
                 if inside { v = rt.ld32(t.base, (at / 4) as usize) }
@@ -180,7 +190,7 @@ fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
     let message: u32 = ((*x).desc >> 12) & 31
     var how: u32 = 0
     if message == LOAD_SAMPLE || message == LOAD_PLACES { how = load_sample(m, x, half, &args) } else { how = filtered(m, x, half, &args) }
-    let e: *mut eval.Env = env_of(m, half * 8)
+    let e: *mut eval.Env = env_of(m, (*x).first + half * 8)
     let image: u32 = (*(*m).shader).surface[((*x).desc & 255) as usize]
     let sampler: u32 = (*(*m).shader).sampler[sampler_entry(m, x) as usize]
     let f: fn(u64, u32, u64, u64) -> u64 = (*e).tex as fn(u64, u32, u64, u64) -> u64
@@ -190,7 +200,7 @@ fn sample_half(m: *mut Machine, x: *mut inst.Inst, mask: u32, half: u32) {
     var k: u32 = 0
     while k < wanted {
         let to: u32 = ((*x).dst.nr + (k / 8) * (*m).wide + half) * 8 + k % 8
-        if is_on(mask, half * 8 + k % 8) { (*m).grf[to as usize] = out[k as usize] }
+        if is_on(mask, (*x).first + half * 8 + k % 8) { (*m).grf[to as usize] = out[k as usize] }
         k = k + 1
     }
 }
@@ -239,10 +249,11 @@ fn target_number(m: *mut Machine, x: *mut inst.Inst) -> u32 {
 fn write_color(m: *mut Machine, x: *mut inst.Inst, mask0: u32) {
     let target: u32 = target_number(m, x)
     if target != (*x).desc & 255 || target > 1 { (*m).fault = E_MESSAGE }
-    var out: *mut [u32; 80] = &(*m).color
+    var out: *mut [u32; 160] = &(*m).color
     if target == 1 { out = &(*m).other }
     var a: inst.Reg = (*x).a
-    var mask: u32 = mask0
+    var mask: u32 = mask0 >> (*x).first
+    if (((*x).desc >> 11) & 1) != (*x).first / 16 { (*m).fault = E_MESSAGE }
     var words: u32 = (*x).a_len * 8
     if (*x).header {
         mask = (*m).grf[((a.nr + 1) * 8 + 7) as usize] & 0xFFFF
@@ -254,10 +265,11 @@ fn write_color(m: *mut Machine, x: *mut inst.Inst, mask0: u32) {
     let lanes: u32 = 8 * (*m).wide
     var k: u32 = 0
     while k < words && k < COLOR_WORDS {
-        if is_on(mask, k % lanes) { (*out)[k as usize] = word(m, a, k / lanes, k % lanes) }
+        if is_on(mask, k % lanes) { (*out)[(k / lanes * (*m).lanes + (*x).first + k % lanes) as usize] = word(m, a, k / lanes, k % lanes) }
         k = k + 1
     }
-    (*m).colored = mask
+    (*m).colored = ((*m).colored & ~lanes_of(x)) | (mask << (*x).first) & lanes_of(x)
+    if ((*x).desc & LAST_TARGET) != 0 { (*m).released = (*m).released | lanes_of(x) }
 }
 
 fn send(m: *mut Machine, x: *mut inst.Inst, mask: u32) {

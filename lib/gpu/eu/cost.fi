@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/cost.fi -- estimate of the time a thread takes, to choose between programs that do the same for a different number of pixels.
+//
+// A core starts the instructions of a thread in order and waits for their registers. The units behind it (arithmetic, math box, sampler, data
+// port, colors) work on one thing at a time and are shared by all threads. So a program is held up either by its own waiting, then more pixels
+// per thread help, or by the unit it uses most, then they do not. The numbers are those of Mesa's model (brw_analysis_performance.cpp).
+
+import std.rt
+import gpu.eu.inst
+
+export { cycles }
+
+const REGS: usize = 128
+const UNITS: usize = 5
+const ARITHMETIC: usize = 0
+const MATH_BOX: usize = 1
+const SAMPLER: usize = 2
+const DATA: usize = 3
+const COLOR: usize = 4
+const NO_UNIT: usize = 5
+const ROUNDS: f32 = 10.0f // of a loop, the real number is unknown
+
+const FLAG_LATENCY: f32 = 12.0f
+
+// start: until the next instruction may start, busy: until the unit takes the next one, done: until the result is there, fetched: until the
+// payload of a message may be overwritten
+struct Timing { unit: usize, start: f32, busy: f32, done: f32, fetched: f32 }
+
+struct Thread {
+    now: f32,
+    total: f32, // with loops counted several times
+    weight: f32,
+    register: [f32; 128], // when it can be used
+    flag: [f32; 2],
+    unit: [f32; 5],
+    busy: [f32; 5], // sum per unit
+}
+
+// ---- one instruction
+
+fn message(x: *mut inst.Inst, n: f32) -> Timing {
+    if (*x).function == inst.SF_SAMPLER {
+        let length: f32 = 2.0f * ((*x).a_len as f32)
+        return Timing { unit: SAMPLER, start: 2.0f, busy: 16.0f * n, done: 750.0f + length, fetched: 8.0f + length }
+    }
+    if (*x).function == inst.SF_RENDER { return Timing { unit: COLOR, start: 2.0f, busy: 450.0f * n, done: 300.0f, fetched: 10.0f } }
+    return Timing { unit: DATA, start: 2.0f, busy: 20.0f * n, done: 100.0f, fetched: 10.0f }
+}
+
+fn math(x: *mut inst.Inst, n: f32) -> Timing {
+    if (*x).cond == inst.M_IQUOT || (*x).cond == inst.M_IREM { return Timing { unit: MATH_BOX, start: 2.0f, busy: 26.0f, done: 28.0f, fetched: 0.0f } }
+    return Timing { unit: MATH_BOX, start: 4.0f * n - 2.0f, busy: 4.0f * n, done: 16.0f, fetched: 0.0f }
+}
+
+fn timing(x: *mut inst.Inst) -> Timing {
+    let n: f32 = (((*x).size + 7) / 8) as f32
+    if inst.is_branch((*x).op) { return Timing { unit: NO_UNIT, start: 8.0f, busy: 0.0f, done: 0.0f, fetched: 0.0f } }
+    if inst.is_message((*x).op) { return message(x, n) }
+    if (*x).op == inst.MATH { return math(x, n) }
+    if (*x).op == inst.PLN { return Timing { unit: ARITHMETIC, start: 4.0f * n, busy: 4.0f * n, done: 12.0f, fetched: 0.0f } }
+    return Timing { unit: ARITHMETIC, start: 2.0f * n, busy: 2.0f * n, done: 8.0f, fetched: 0.0f }
+}
+
+fn wait(t: *mut Thread, until: f32) { if until > (*t).now { (*t).now = until } }
+
+fn wait_for(t: *mut Thread, r: inst.Reg, count: u32) {
+    var k: u32 = 0
+    while k < count {
+        wait(t, (*t).register[((r.nr + k) & 127) as usize])
+        k = k + 1
+    }
+}
+
+fn mark(t: *mut Thread, r: inst.Reg, count: u32, at: f32) {
+    var k: u32 = 0
+    while k < count {
+        (*t).register[((r.nr + k) & 127) as usize] = at
+        k = k + 1
+    }
+}
+
+fn reads_flag(x: *mut inst.Inst) -> bool { return (*x).predicated }
+fn writes_flag(x: *mut inst.Inst) -> bool { return (*x).op == inst.CMP }
+
+fn wait_for_operands(t: *mut Thread, x: *mut inst.Inst) {
+    wait_for(t, (*x).a, inst.a_len(x))
+    wait_for(t, (*x).b, inst.b_len(x))
+    wait_for(t, (*x).c, inst.span((*x).c, (*x).size))
+    wait_for(t, (*x).dst, inst.dst_len(x))
+    if reads_flag(x) || writes_flag(x) { wait(t, (*t).flag[((*x).flag / 2) as usize]) }
+}
+
+fn step(t: *mut Thread, x: *mut inst.Inst) {
+    let before: f32 = (*t).now
+    let c: Timing = timing(x)
+    wait_for_operands(t, x)
+    (*t).now = (*t).now + c.start
+    if c.unit != NO_UNIT {
+        wait(t, (*t).unit[c.unit])
+        (*t).unit[c.unit] = (*t).now + c.busy
+        (*t).busy[c.unit] = (*t).busy[c.unit] + c.busy * (*t).weight
+    }
+    if inst.is_message((*x).op) {
+        mark(t, (*x).a, inst.a_len(x), (*t).now + c.fetched)
+        mark(t, (*x).b, inst.b_len(x), (*t).now + c.fetched)
+    }
+    mark(t, (*x).dst, inst.dst_len(x), (*t).now + c.done)
+    if writes_flag(x) { (*t).flag[((*x).flag / 2) as usize] = (*t).now + FLAG_LATENCY }
+    (*t).total = (*t).total + ((*t).now - before) * (*t).weight
+}
+
+// ---- the program
+
+// Number of loops that start at each instruction; 0 = no memory
+fn loop_starts(l: *mut inst.List) -> u64 {
+    let bytes: usize = ((*l).n as usize) * 4 + 4
+    let starts: u64 = rt.heap_alloc(bytes)
+    if starts == 0 { return 0 }
+    rt.mem_set(starts, 0 as u8, bytes)
+    var i: u32 = 0
+    while i < (*l).n {
+        let x: *mut inst.Inst = inst.at(l, i)
+        if (*x).op == inst.WHILE {
+            let top: usize = inst.label_at(l, (*x).jip) as usize
+            rt.st32(starts, top, rt.ld32(starts, top) + 1)
+        }
+        i = i + 1
+    }
+    return starts
+}
+
+// Time between the ends of two threads, in cycles of no particular core: only good for comparing. 0 = no memory
+fn cycles(l: *mut inst.List) -> f32 {
+    let starts: u64 = loop_starts(l)
+    if starts == 0 { return 0.0f }
+    var t: Thread = Thread { now: 0.0f, total: 0.0f, weight: 1.0f, register: [0.0f; REGS], flag: [0.0f; 2], unit: [0.0f; UNITS], busy: [0.0f; UNITS] }
+    var i: u32 = 0
+    while i < (*l).n {
+        var loops: u32 = rt.ld32(starts, i as usize)
+        while loops > 0 {
+            t.weight = t.weight * ROUNDS
+            loops = loops - 1
+        }
+        let x: *mut inst.Inst = inst.at(l, i)
+        step(&t, x)
+        if (*x).op == inst.WHILE { t.weight = t.weight / ROUNDS }
+        i = i + 1
+    }
+    rt.heap_free(starts, ((*l).n as usize) * 4 + 4)
+    var most: f32 = t.total
+    var u: usize = 0
+    while u < UNITS {
+        if t.busy[u] > most { most = t.busy[u] }
+        u = u + 1
+    }
+    return most
+}

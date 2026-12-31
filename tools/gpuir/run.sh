@@ -37,6 +37,8 @@ mutant() { # <test> <name> <file below lib/gpu/ir> <sed expression>
     mutant native reuse opt/values.fi 's/ \&\& is_open(w, c - 1)//' &
     mutant native loopstate opt/values.fi 's/if code == op.OP_LOOP { forget_writes(w, n) }//' &
     mutant native lifetime regs/alloc.fi 's/stretch(a, v, shape.end((\*a).s, l - 1))//' &
+    mutant stores lateshare regs/share.fi 's/ \&\& alloc.get((\*a).first, u) == i//' &
+    mutant stores changedhost regs/share.fi 's/ || alloc.get((\*a).host, u) != 0//' &
     mutant native saved x86/gen.fi 's/transfer(g, set, false)/transfer(g, 0x8000, false)/' &
     mutant native retired x86/flow.fi 's/enc.vex(a, ins.ANDNPS, gen.EXEC, gen.S1, enc.reg(gen.EXEC))//' &
     mutant stores loopleft regs/live.fi 's/^    cover(l, behind(d), i, end)$//' &

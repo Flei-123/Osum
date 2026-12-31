@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/regs/share.fi -- finds values and variables that can live in one place, so that reads, writes and bit casts cost nothing.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.regs.alloc
+import gpu.ir.regs.shape
+
+export { join_at }
+
+const MAX_LOOK_AHEAD: u32 = 256
+
+fn stays_same(a: *mut alloc.Alloc, i: u32) -> bool {
+    return is_kept(a, i, alloc.get((*a).last, i))
+}
+
+// the variable that instruction i reads or writes keeps its value until `to`
+fn is_kept(a: *mut alloc.Alloc, i: u32, to: u32) -> bool {
+    let p: *mut prog.Prog = (*a).p
+    if to > i && to - i > MAX_LOOK_AHEAD { return false }
+    var n: u32 = i + 1
+    while n <= to {
+        if prog.ins_op(p, n) == op.OP_VSET && prog.ins_imm(p, n) == prog.ins_imm(p, i) {
+            // the last reader may be the write itself: it reads before it writes
+            return n == to && shape.parent_loop((*a).s, n) == shape.parent_loop((*a).s, i)
+        }
+        n = n + 1
+    }
+    return true
+}
+
+fn join(a: *mut alloc.Alloc, i: u32, other: u32) {
+    let root: u32 = alloc.unit_of(a, other)
+    alloc.put((*a).alias, i, root)
+    alloc.stretch(a, root, alloc.get((*a).last, i))
+    alloc.add_weight(a, root, alloc.weight_of(a, i))
+}
+
+// u changes while other names of it may still be read
+fn is_var(a: *mut alloc.Alloc, u: u32) -> bool { return u >= (*(*a).p).n || alloc.get((*a).host, u) != 0 }
+
+// nothing between value x and its only reader, the write at i, needs the old value of the variable, and the same lanes run both
+fn is_free_between(a: *mut alloc.Alloc, x: u32, i: u32, u: u32) -> bool {
+    let p: *mut prog.Prog = (*a).p
+    if alloc.get((*a).last, x) != i || i - x > MAX_LOOK_AHEAD { return false }
+    var n: u32 = x + 1
+    while n < i {
+        let code: u32 = prog.ins_op(p, n)
+        if op.is_flow(code) || ((code == op.OP_VGET || code == op.OP_VSET) && alloc.var_unit(a, prog.ins_imm(p, n)) == u) { return false }
+        var k: u32 = 0
+        while k < 4 {
+            let v: u32 = prog.ins_arg(p, n, k)
+            if v != op.NONE && alloc.unit_of(a, v) == u { return false }
+            k = k + 1
+        }
+        n = n + 1
+    }
+    return true
+}
+
+// A write to a variable costs nothing when the value was computed right in its place, or when the place of the value becomes the variable: it
+// starts here, and does not change as long as somebody reads the value.
+fn share_write(a: *mut alloc.Alloc, i: u32) {
+    let p: *mut prog.Prog = (*a).p
+    let x: u32 = alloc.unit_of(a, prog.ins_arg(p, i, 0))
+    let u: u32 = alloc.var_unit(a, prog.ins_imm(p, i))
+    if x == u || is_var(a, x) || alloc.needs_no_place(a, x) || alloc.get((*a).last, u) == 0 { return }
+    let code: u32 = prog.ins_op(p, x)
+    if (*a).m.masked && code != op.OP_TEX && code != op.OP_TEXC && is_free_between(a, x, i, u) {
+        alloc.stretch(a, u, x)
+        join(a, x, u)
+    }
+    else if is_var(a, u) && u >= (*p).n && alloc.get((*a).first, u) == i && !alloc.needs_zero(a, u) && is_kept(a, i, alloc.get((*a).last, x)) {
+        join(a, u, x)
+        alloc.put((*a).host, x, 1)
+    }
+}
+
+fn join_at(a: *mut alloc.Alloc, i: u32) {
+    let p: *mut prog.Prog = (*a).p
+    let code: u32 = prog.ins_op(p, i)
+    if code == op.OP_VGET && stays_same(a, i) { join(a, i, alloc.var_unit(a, prog.ins_imm(p, i))) }
+    if code == op.OP_VSET { share_write(a, i) }
+    if code != op.OP_BITF && code != op.OP_BITI { return }
+    let src: u32 = alloc.unit_of(a, prog.ins_arg(p, i, 0))
+    // a bit cast of a variable read would outlive the check of stays_same
+    if !is_var(a, src) { join(a, i, src) }
+}

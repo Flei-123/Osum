@@ -14,9 +14,39 @@ import gpu.eu.compile
 import ports
 import sim
 
-export { Case, prepare, empty, run, bits, expect, options, pixels, verdict }
+export { Case, prepare, all, payload_of, weight_of, weigh, empty, run, bits, expect, options, pixels, verdict }
 
 struct Case { l: inst.List, shader: gen.Shader, m: ports.Machine, env: eval.Env }
+
+// a bit for every lane
+fn all(lanes: u32) -> u32 {
+    if lanes == 32 { return 0xFFFFFFFF }
+    return ((1 as u32) << lanes) - 1
+}
+
+// Word of the payload where pixel `lane` finds value k of n, one per pixel each. Up to sixteen pixels share a register for places in front of all
+// values; of 32 pixels each half has one, and the values of the first half come before those of the second one.
+fn payload_of(lanes: u32, n: u32, k: u32, lane: u32) -> usize {
+    if lanes < 32 { return (16 + k * lanes + lane) as usize }
+    return (24 + (lane / 16 * n + k) * 16 + lane % 16) as usize
+}
+
+// The same for the first of two interpolation weights; the second one stands a register further on. `kind` of `kinds` places to interpolate at.
+fn weight_of(lanes: u32, kinds: u32, kind: u32, lane: u32) -> usize {
+    return payload_of(lanes, kinds * 2, kind * 2, lane / 16 * 16) + ((lane % 16 / 8) * 16 + lane % 8) as usize
+}
+
+// a pair of weights for every lane: (1, 0) of the first kind, (0, 1) of the second one
+fn weigh(c: *mut Case, lanes: u32) {
+    var k: u32 = 0
+    while k < lanes * 2 {
+        let at: usize = weight_of(lanes, 2, k / lanes, k % lanes)
+        (*c).m.grf[at] = 0
+        (*c).m.grf[at + 8] = 0
+        (*c).m.grf[at + (k / lanes * 8) as usize] = bits(1.0f)
+        k = k + 1
+    }
+}
 
 fn prepare(p: *mut prog.Prog, o: gen.Options, c: *mut Case) -> bool {
     optimize.optimize_math(p)
@@ -29,13 +59,13 @@ fn prepare(p: *mut prog.Prog, o: gen.Options, c: *mut Case) -> bool {
         (*c).l = waits
     }
     (*c).env = eval.env_new(0, 0)
-    (*c).m = ports.machine_new(o.gen, &(*c).shader, &(*c).env, 255)
+    (*c).m = ports.machine_new(o.gen, &(*c).shader, &(*c).env, o.lanes, all(o.lanes))
     return (*c).shader.fault == 0
 }
 
 fn empty() -> Case {
-    var l: inst.List = inst.List { base: 0, stride: 0, n: 0, cap: 0, labels: 0, nlabels: 0, full: false, lanes: 8 }
-    return Case { l: l, shader: gen.shader_new(), m: ports.machine_new(9, 0 as *mut gen.Shader, 0 as *mut eval.Env, 255), env: eval.env_new(0, 0) }
+    var l: inst.List = inst.List { base: 0, stride: 0, n: 0, cap: 0, labels: 0, nlabels: 0, full: false, lanes: 8, first: 0 }
+    return Case { l: l, shader: gen.shader_new(), m: ports.machine_new(9, 0 as *mut gen.Shader, 0 as *mut eval.Env, 8, 255), env: eval.env_new(0, 0) }
 }
 
 fn run(c: *mut Case) -> bool {

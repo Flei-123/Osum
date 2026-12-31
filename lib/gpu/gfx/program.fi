@@ -9,7 +9,7 @@ import gpu.eu.enc
 import gpu.eu.gen
 import gpu.eu.compile
 
-export { Program, Set, load, unload, set_new, set_build, set_free, wide_of, nothing, vertex_build, kernel_build, sampler_steps }
+export { Program, Set, load, unload, set_new, set_build, set_free, wide_of, widest_of, nothing, vertex_build, kernel_build, sampler_steps }
 
 const PREFETCH: u64 = 128 // the cores fetch ahead; behind the last program of a buffer there must be something to fetch
 
@@ -26,11 +26,13 @@ struct Set {
     pixel: Program,
     pixel_wide: Program, // for sixteen pixels at a time
     has_wide: bool, // false = too many values for that
+    pixel_widest: Program, // ... for 32
+    has_widest: bool,
 }
 
 fn nothing() -> Program { return Program { shader: gen.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0 } }
 
-fn set_new() -> Set { return Set { ready: false, vertex: nothing(), pixel: nothing(), pixel_wide: nothing(), has_wide: false } }
+fn set_new() -> Set { return Set { ready: false, vertex: nothing(), pixel: nothing(), pixel_wide: nothing(), has_wide: false, pixel_widest: nothing(), has_widest: false } }
 
 // takes the shader over; piece.map 0 = no memory
 fn load(p: *mut pool.Pool, s: *mut gen.Shader) -> Program {
@@ -86,6 +88,33 @@ fn same_pushes(a: *mut gen.Shader, b: *mut gen.Shader) -> bool {
     return same
 }
 
+// All sizes run in the same draw, so they find the same pushes and tables.
+fn reads_the_same(a: *mut gen.Shader, b: *mut gen.Shader) -> bool {
+    if !same_pushes(a, b) || (*a).nsurfaces != (*b).nsurfaces || (*a).nsamplers != (*b).nsamplers { return false }
+    var n: usize = 0
+    while n < (*a).nsurfaces {
+        if (*a).surface[n] != (*b).surface[n] { return false }
+        n = n + 1
+    }
+    n = 0
+    while n < (*a).nsamplers {
+        if (*a).sampler[n] != (*b).sampler[n] { return false }
+        n = n + 1
+    }
+    return true
+}
+
+// the pixel shader once more, for more pixels at a time
+fn widen(p: *mut pool.Pool, source: *mut prog.Prog, o: gen.Options, narrow: *mut Program, out: *mut Program) -> bool {
+    if !translate(p, source, o, out) { return false }
+    if reads_the_same(&(*narrow).shader, &(*out).shader) { return true }
+    unload(p, out)
+    return false
+}
+
+// A shader for twice as many pixels must take less than twice as long.
+fn pays(twice: *mut gen.Shader, once: *mut gen.Shader) -> bool { return (*twice).cycles < (*once).cycles * 2.0f }
+
 // modes: interpolation per input of the pixel shader, runs: how often it runs for a pixel, both see gen.Options. The sources stay as they are.
 fn set_build(p: *mut pool.Pool, generation: u32, vertex: *mut prog.Prog, pixel: *mut prog.Prog, modes: u64, runs: u32, out: *mut Set) {
     var o: gen.Options = options(generation, gen.VERTEX)
@@ -96,9 +125,11 @@ fn set_build(p: *mut pool.Pool, generation: u32, vertex: *mut prog.Prog, pixel: 
     o.runs = runs
     (*out).ready = translate(p, pixel, o, &(*out).pixel)
     o.lanes = 16
-    if !(*out).ready || !translate(p, pixel, o, &(*out).pixel_wide) { return }
-    // both run in the same draw, so they find the same pushes
-    if same_pushes(&(*out).pixel.shader, &(*out).pixel_wide.shader) { (*out).has_wide = true } else { unload(p, &(*out).pixel_wide) }
+    if !(*out).ready || !widen(p, pixel, o, &(*out).pixel, &(*out).pixel_wide) { return }
+    (*out).has_wide = true
+    o.lanes = 32
+    if runs != gen.PER_PIXEL || !widen(p, pixel, o, &(*out).pixel, &(*out).pixel_widest) { return }
+    if pays(&(*out).pixel_widest.shader, &(*out).pixel_wide.shader) { (*out).has_widest = true } else { unload(p, &(*out).pixel_widest) }
 }
 
 // only a vertex shader
@@ -116,12 +147,19 @@ fn set_free(p: *mut pool.Pool, s: *mut Set) {
     if (*s).vertex.piece.map != 0 { unload(p, &(*s).vertex) }
     if (*s).pixel.piece.map != 0 { unload(p, &(*s).pixel) }
     if (*s).has_wide { unload(p, &(*s).pixel_wide) }
+    if (*s).has_widest { unload(p, &(*s).pixel_widest) }
     (*s).ready = false
     (*s).has_wide = false
+    (*s).has_widest = false
 }
 
 // for types.Draw: 0 = there is none
 fn wide_of(s: *mut Set) -> *mut Program {
     if (*s).has_wide { return &(*s).pixel_wide }
+    return 0 as *mut Program
+}
+
+fn widest_of(s: *mut Set) -> *mut Program {
+    if (*s).has_widest { return &(*s).pixel_widest }
     return 0 as *mut Program
 }

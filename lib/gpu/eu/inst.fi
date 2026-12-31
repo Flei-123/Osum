@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/eu/inst.fi -- instructions of the Intel shader cores (EU) before encoding, and the growing list that holds them.
 //
-// An instruction runs on all lanes of the thread, List.lanes, unless `size` says otherwise. Registers are 32 bytes: a 32-bit value takes one
-// of them with eight lanes and two neighbours with sixteen.
+// An instruction runs on List.lanes lanes from List.first on, unless `size` and `first` say otherwise. Registers are 32 bytes: a 32-bit value
+// takes one of them with eight lanes and two neighbours with sixteen. No operand may be longer, so a thread with 32 lanes needs two instructions
+// for everything but branches.
 
 import std.rt
 
@@ -13,7 +14,7 @@ export {
     ILLEGAL, MOV, SEL, NOT, AND, OR, XOR, SHR, SHL, ASR, CMP, IF, ELSE, ENDIF, WHILE, BREAK, CONT, HALT, SEND, SENDC, MATH, ADD, MUL, MACH, RNDD, RNDE,
     RNDZ, MAD, NOP, SYNC, PLN, C_NONE, C_Z, C_NZ, C_G, C_GE, C_L, C_LE,
     M_INV, M_LOG, M_EXP, M_SQRT, M_SIN, M_COS, M_IQUOT, M_IREM,
-    SF_SAMPLER, SF_RENDER, SF_URB, SF_THREAD, SF_DATA, is_branch, is_message, has_dst, sources, type_bytes, span, part,
+    SF_SAMPLER, SF_RENDER, SF_URB, SF_THREAD, SF_DATA, is_branch, is_message, has_dst, sources, type_bytes, span, part, dst_len, a_len, b_len,
 }
 
 // register files
@@ -96,7 +97,7 @@ struct Reg { file: u32, ty: u32, nr: u32, sub: u32, vstride: u32, width: u32, hs
 
 struct Inst {
     op: u32,
-    size: u32, // lanes: 1, 4, 8 or 16
+    size: u32, // lanes: 1, 4, 8 or 16; branches also 32
     first: u32, // its lane 0 is this lane of the thread, a multiple of 4
     dst: Reg,
     a: Reg,
@@ -135,7 +136,8 @@ struct List {
     labels: u64, // instruction index per label
     nlabels: u32,
     full: bool,
-    lanes: u32, // of the thread: 8 or 16
+    lanes: u32, // the next instructions run on: 8 or 16
+    first: u32, // ... from this one of the thread on
 }
 
 fn nothing() -> Reg {
@@ -155,7 +157,7 @@ fn list_new() -> List {
     let stride: u64 = size_of[Inst]() as u64
     var l: List = List {
         base: rt.heap_alloc((cap as usize) * (stride as usize)), stride: stride, n: 0, cap: cap, labels: rt.heap_alloc((MAX_LABELS as usize) * 4), nlabels: 0, full: false,
-        lanes: 8,
+        lanes: 8, first: 0,
     }
     if l.base == 0 || l.labels == 0 { l.full = true }
     return l
@@ -192,6 +194,7 @@ fn add(l: *mut List, op: u32) -> *mut Inst {
     let i: *mut Inst = at(l, (*l).n)
     unsafe { *i = blank(op) }
     (*i).size = (*l).lanes
+    (*i).first = (*l).first
     (*l).n = (*l).n + 1
     return i
 }
@@ -304,4 +307,25 @@ fn sources(op: u32) -> u32 {
     if is_branch(op) || op == NOP || op == SYNC || op == ILLEGAL { return 0 }
     if op == MOV || op == NOT || op == RNDD || op == RNDE || op == RNDZ { return 1 }
     return 2
+}
+
+// ---- registers an instruction touches
+
+fn in_registers(r: Reg, len: u32) -> u32 {
+    if r.file != GRF { return 0 }
+    return len
+}
+
+fn dst_len(i: *mut Inst) -> u32 {
+    if is_message((*i).op) { return in_registers((*i).dst, (*i).dst_len) }
+    if !has_dst((*i).op) { return 0 }
+    return span((*i).dst, (*i).size)
+}
+fn a_len(i: *mut Inst) -> u32 {
+    if is_message((*i).op) { return in_registers((*i).a, (*i).a_len) }
+    return span((*i).a, (*i).size)
+}
+fn b_len(i: *mut Inst) -> u32 {
+    if is_message((*i).op) { return in_registers((*i).b, (*i).b_len) }
+    return span((*i).b, (*i).size)
 }

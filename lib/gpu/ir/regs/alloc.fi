@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/ir/regs/alloc.fi -- decides where every value and variable lives: one register or one memory slot for its whole life.
 //
-// A unit is a value (its instruction index) or a variable (n + variable). Values that are only another name for a unit (bit casts,
-// reads of a variable that does not change while the copy is alive) share its place. Constants never get one, inputs only on request.
+// A unit is a value (its instruction index) or a variable (n + variable). Values and variables that can do with one place (share.fi) are one
+// unit. Constants never get a place, inputs only on request.
 
 import std.rt
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.ir.regs.shape
 import gpu.ir.regs.live
+import gpu.ir.regs.share
 
-export { Alloc, alloc_new, alloc_free, unit_of, place, start_of, end_of, var_unit, first_unit, next_unit, needs_zero, group_of, group_size, Machine, NOWHERE }
+export { Alloc, alloc_new, alloc_free, unit_of, place, start_of, end_of, var_unit, first_unit, next_unit, needs_zero, group_of, group_size, Machine, NOWHERE,
+    get, put, stretch, add_weight, weight_of, needs_no_place }
 
 const MAX_REGS: usize = 128
 const NOWHERE: u32 = 0xFFFFFFFF // place: 0..regs-1 register, from regs on spill slot, NOWHERE = never used
 const MAX_LOOP_WEIGHT: u32 = 4
-const MAX_LOOK_AHEAD: u32 = 256
 
 // what the code generator offers
 struct Machine {
@@ -23,6 +24,7 @@ struct Machine {
     keep_inputs: bool, // inputs take a register; otherwise the generator reads them where they arrive
     fixed: u64, // 0 or a u32 per instruction: not zero = the generator has a place for this value
     reads_in_place: bool, // the components of a texture read arrive in neighbouring registers
+    masked: bool, // lanes that are off keep what is in the register of a result, not only what is in a variable
 }
 
 struct Alloc {
@@ -41,6 +43,7 @@ struct Alloc {
     chain: u64,
     group: u64, // per instruction that is a texture read: register of its first component, NOWHERE = they are scattered
     zero: u64, // 1 = a variable that has to start as zero
+    host: u64, // 1 = a value whose place is the one of a variable from some point on
     nslots: u32,
     span: u32, // index of SPAN, 0 = none
 }
@@ -51,13 +54,13 @@ fn put(t: u64, u: u32, v: u32) { rt.st32(t, u as usize, v) }
 // first register of the components of texture read i, NOWHERE = every component has a place of its own
 fn group_of(a: *mut Alloc, i: u32) -> u32 { return get((*a).group, i) }
 
-fn var_unit(a: *mut Alloc, v: u32) -> u32 { return (*(*a).p).n + v }
-
 fn unit_of(a: *mut Alloc, u0: u32) -> u32 {
     var u: u32 = u0
     while get((*a).alias, u) != u { u = get((*a).alias, u) }
     return u
 }
+
+fn var_unit(a: *mut Alloc, v: u32) -> u32 { return unit_of(a, (*(*a).p).n + v) }
 
 fn place(a: *mut Alloc, u: u32) -> u32 { return get((*a).where, unit_of(a, u)) }
 fn start_of(a: *mut Alloc, u: u32) -> u32 { return get((*a).first, u) }
@@ -133,47 +136,12 @@ fn variables(a: *mut Alloc, l: *mut live.Live) {
     }
 }
 
-// ---- shared places
-
-fn stays_same(a: *mut Alloc, i: u32) -> bool {
-    let p: *mut prog.Prog = (*a).p
-    let to: u32 = get((*a).last, i)
-    if to - i > MAX_LOOK_AHEAD { return false }
-    var n: u32 = i + 1
-    while n <= to {
-        if prog.ins_op(p, n) == op.OP_VSET && prog.ins_imm(p, n) == prog.ins_imm(p, i) {
-            // the last reader may be the write itself: it reads before it writes
-            return n == to && shape.parent_loop((*a).s, n) == shape.parent_loop((*a).s, i)
-        }
-        n = n + 1
-    }
-    return true
-}
-
-fn join(a: *mut Alloc, i: u32, other: u32) {
-    let root: u32 = unit_of(a, other)
-    put((*a).alias, i, root)
-    stretch(a, root, get((*a).last, i))
-    add_weight(a, root, weight_of(a, i))
-}
-
-fn is_var(a: *mut Alloc, u: u32) -> bool { return u >= (*(*a).p).n }
 fn needs_zero(a: *mut Alloc, u: u32) -> bool { return get((*a).zero, u) != 0 }
 
 fn needs_no_place(a: *mut Alloc, i: u32) -> bool {
     if (*a).m.fixed != 0 && get((*a).m.fixed, i) != 0 { return true }
     let code: u32 = prog.ins_op((*a).p, i)
     return code == op.OP_CONST || (code == op.OP_LDIN && !(*a).m.keep_inputs)
-}
-
-fn share(a: *mut Alloc, i: u32) {
-    let p: *mut prog.Prog = (*a).p
-    let code: u32 = prog.ins_op(p, i)
-    if code == op.OP_VGET && stays_same(a, i) { join(a, i, var_unit(a, prog.ins_imm(p, i))) }
-    if code != op.OP_BITF && code != op.OP_BITI { return }
-    let src: u32 = unit_of(a, prog.ins_arg(p, i, 0))
-    // a bit cast of a variable read would outlive the check of stays_same
-    if !is_var(a, src) { join(a, i, src) }
 }
 
 // ---- linear scan: on pressure the least used unit moves to memory
@@ -198,12 +166,19 @@ fn expire(a: *mut Alloc, act: *mut Active, i: u32) {
     }
 }
 
+// Single values fill the registers from the end where groups are looked for last, so that neighbours stay free for those.
+fn nth(a: *mut Alloc, k: u32) -> usize {
+    if (*a).m.reads_in_place { return ((*a).m.regs - 1 - k) as usize }
+    return k as usize
+}
+
 fn assign(a: *mut Alloc, act: *mut Active, u: u32) {
-    var r: usize = 0
+    var k: u32 = 0
     var worst: usize = 0
     var low: f32 = density(a, u)
     var evict: bool = false
-    while r < ((*a).m.regs as usize) {
+    while k < (*a).m.regs {
+        let r: usize = nth(a, k)
         if !(*act).used[r] {
             (*act).used[r] = true
             (*act).unit[r] = u
@@ -216,7 +191,7 @@ fn assign(a: *mut Alloc, act: *mut Active, u: u32) {
             worst = r
             evict = true
         }
-        r = r + 1
+        k = k + 1
     }
     if !evict {
         put((*a).where, u, new_slot(a))
@@ -312,7 +287,7 @@ fn fill(a: *mut Alloc, l: *mut live.Live) {
     while i < (*p).n { scan(a, i); i = i + 1 }
     variables(a, l)
     i = 0
-    while i < (*p).n { share(a, i); i = i + 1 }
+    while i < (*p).n { share.join_at(a, i); i = i + 1 }
     chain_units(a)
     distribute(a)
 }
@@ -320,11 +295,11 @@ fn fill(a: *mut Alloc, l: *mut live.Live) {
 fn alloc_new(m0: Machine, p: *mut prog.Prog, s: *mut shape.Shape) -> Alloc {
     let units: u32 = (*p).n + (*p).nvars
     let row: u64 = (units as u64) * 4 + 4
-    let bytes: usize = (row as usize) * 9
+    let bytes: usize = (row as usize) * 10
     let m: u64 = rt.heap_alloc(bytes)
     var a: Alloc = Alloc {
         m: m0, p: p, s: s, units: units, mem: m, bytes: bytes, alias: m, first: m + row, last: m + row * 2, weight: m + row * 3, where: m + row * 4,
-        by_start: m + row * 5, chain: m + row * 6, zero: m + row * 7, group: m + row * 8, nslots: 0, span: 0,
+        by_start: m + row * 5, chain: m + row * 6, zero: m + row * 7, group: m + row * 8, host: m + row * 9, nslots: 0, span: 0,
     }
     if m == 0 { return a }
     rt.mem_set(m, 0 as u8, bytes)

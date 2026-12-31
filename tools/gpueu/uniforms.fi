@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // tools/gpueu/uniforms.fi -- values that are the same for every lane: buffer words in long runs, more runs than the hardware pushes, and
-// divisors known in advance. Random programs hardly ever contain any of them.
+// divisors known in advance; and a variable whose old value is read after its next one is known. Random programs hardly ever contain any of them.
 
 import std.rt
 import gpu.ir.op
@@ -78,7 +78,6 @@ fn start(p: *mut prog.Prog, which: u32, lanes: u32, b: *mut Buffers, c: *mut cas
     fill(b)
     (*c).env.buffers = (&(*b).table[0]) as u64
     (*c).env.nbuffers = SLOTS as u32
-    (*c).m.dispatched = ((1 as u32) << lanes) - 1
     pushes.load(&(*c).m, &(*c).shader, (*c).env.buffers)
     return cases.run(c)
 }
@@ -116,15 +115,46 @@ fn known_divisor(which: u32, lanes: u32) -> bool {
     return same_everywhere("third", lanes, 24.0f * (1.0f / 3.0f), &c, 0) && same_everywhere("negative", lanes, 24.0f * (1.0f / -0.7f), &c, 1)
 }
 
+// Both branches are always taken, but the compiler does not know that, and the array keeps it from computing them without a jump.
+fn read_before_write(which: u32, lanes: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let word: u32 = prog.ldbuf(&p, op.T_F, 0, prog.iconst(&p, 96))
+    let is_positive: u32 = prog.bin(&p, op.OP_FLT, prog.fconst(&p, 0.0f), word)
+    let variable: u32 = prog.var_new(&p, op.T_F)
+    let seen: u32 = prog.var_new(&p, op.T_F)
+    let zero: u32 = prog.iconst(&p, 0)
+    let array: u32 = prog.array_new(&p, op.T_F, 1)
+    prog.begin_if(&p, is_positive)
+    prog.vset(&p, variable, prog.bin(&p, op.OP_FADD, word, word))
+    prog.aset(&p, array, zero, word)
+    prog.ctl(&p, op.OP_ENDIF)
+    prog.begin_if(&p, is_positive)
+    let old: u32 = prog.vget(&p, variable)
+    let next: u32 = prog.bin(&p, op.OP_FMUL, word, word)
+    prog.vset(&p, seen, prog.bin(&p, op.OP_FMAX, old, word))
+    prog.aset(&p, array, zero, old)
+    prog.vset(&p, variable, next)
+    prog.ctl(&p, op.OP_ENDIF)
+    prog.stout(&p, 0, prog.vget(&p, seen))
+    prog.stout(&p, 1, prog.vget(&p, variable))
+    prog.stout(&p, 2, prog.aget(&p, array, zero))
+    var c: cases.Case = cases.empty()
+    var b: Buffers = Buffers { words: [[0.0f; 128]; 3], table: [0 as u64; 6] }
+    if !start(&p, which, lanes, &b, &c) { return false }
+    return same_everywhere("old", lanes, 48.0f, &c, 0) && same_everywhere("next", lanes, 576.0f, &c, 1)
+        && same_everywhere("old, once more", lanes, 48.0f, &c, 2)
+}
+
 fn main(start_: u64) -> i32 {
     let both: [u32; 2] = [enc.GEN9, enc.GEN12]
     var rc: i32 = 0
     var i: usize = 0
-    while i < 4 {
+    while i < 6 {
         let g: u32 = both[i % 2]
-        let lanes: u32 = ((i / 2 + 1) as u32) * 8
+        let lanes: u32 = (8 as u32) << ((i / 2) as u32)
         rc = rc | cases.verdict("long runs of buffer words", g, lanes, long_runs(g, lanes))
         rc = rc | cases.verdict("division by a known number", g, lanes, known_divisor(g, lanes))
+        rc = rc | cases.verdict("a variable read before its next value arrives", g, lanes, read_before_write(g, lanes))
         i = i + 1
     }
     return rc

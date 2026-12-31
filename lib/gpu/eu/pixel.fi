@@ -4,6 +4,7 @@
 // Start of the thread, eight pixels = two quads: g0, g1 (positions, coverage), then as far as the shader wants them: weights (2 registers for
 // each bit of Shader.weights), depth (1), w (1), the pushes, and two registers per attribute with a plane (d/dx, d/dy, -, start) per component.
 // Sixteen pixels have twice as many registers for weights, depth and w. The weights alternate: both for pixels 0..7, then both for 8..15.
+// 32 pixels are two such halves: g2 is for the second one what g1 is for the first, and weights, depth and w come once more behind the first ones.
 
 import std.rt
 import gpu.ir.op
@@ -18,15 +19,16 @@ import spirv.ir.interface
 
 export { layout, prolog, input, seats, finish, is_flat, plane_start }
 
-const FIRST: u32 = 2
+const PLACES: u32 = 1 // positions and coverage, a register for each half
 const PLANES: u32 = 2 // registers per attribute
 const FRONT_G9: u32 = 0 // bytes
 const FRONT_G12: u32 = 4
-const QUADS: u32 = 8 // byte offset of the quad positions in g1
-const COVERAGE: u32 = 28 // byte offset of the pixel mask in g1
+const QUADS: u32 = 8 // byte offset of the quad positions
+const COVERAGE: u32 = 28 // byte offset of the pixel mask
 const QUAD_OFFSETS: u32 = 0x11001010 // x of four pixels, then y of the same four
 const WRITE_TARGET: u32 = 0x30000 // sixteen lanes
 const LAST_TARGET: u32 = 0x1000
+const SECOND_HALF: u32 = 0x800
 const MAX_TARGETS: u32 = 8
 const ALL_WEIGHTS: u32 = 1 << 6 // behind the last bit
 const WRITE_EIGHT_LANES: u32 = 0x400
@@ -129,14 +131,16 @@ fn layout(g: *mut gen.Gen) -> u32 {
         k = k + 1
     }
     (*o).nsurfaces = (*g).targets as usize
-    var at: u32 = FIRST
+    var at: u32 = PLACES + gen.halves(g)
     (*g).weights = at
     at = sample.weights_at(g, ALL_WEIGHTS)
     (*g).depth_reg = take(&at, (*o).reads_depth, (*g).wide)
     (*g).w_reg = take(&at, (*o).reads_w, (*g).wide)
+    (*g).apart = at - (*g).weights
+    at = at + (gen.halves(g) - 1) * (*g).apart
     (*o).payload = at
     at = at + (*o).pushed + ((*o).ninputs as u32) * PLANES
-    (*g).position = take(&at, (*g).reads_place, (*g).wide)
+    (*g).position = take(&at, (*g).reads_place, (*g).whole)
     return at
 }
 
@@ -144,11 +148,14 @@ fn layout(g: *mut gen.Gen) -> u32 {
 
 fn counts_pixels(g: *mut gen.Gen) -> bool { return (*(*g).out).discards || (*(*g).out).writes_memory }
 
+// register of the unpacked position for the half at hand
+fn position(g: *mut gen.Gen) -> u32 { return (*g).position + (*g).half * (*g).wide }
+
 fn unpack_position(g: *mut gen.Gen) {
     var k: u32 = 0
     while k < (*g).wide { // two quads each
-        let quads: inst.Reg = inst.region(inst.scalar(1, QUADS + k * 8, inst.UW), 1, 4, 0)
-        let x: *mut inst.Inst = gen.two(g, inst.ADD, inst.grf((*g).position + k, inst.UW), quads, inst.imm(inst.V, QUAD_OFFSETS))
+        let quads: inst.Reg = inst.region(inst.scalar(PLACES + (*g).half, QUADS + k * 8, inst.UW), 1, 4, 0)
+        let x: *mut inst.Inst = gen.two(g, inst.ADD, inst.grf(position(g) + k, inst.UW), quads, inst.imm(inst.V, QUAD_OFFSETS))
         (*x).size = 16
         (*x).all_lanes = true
         k = k + 1
@@ -157,7 +164,7 @@ fn unpack_position(g: *mut gen.Gen) {
 
 fn prolog(g: *mut gen.Gen) {
     if (*g).reads_place { unpack_position(g) }
-    if counts_pixels(g) { gen.once(gen.one(g, inst.MOV, inst.flag_reg(gen.LIVE), inst.scalar(1, COVERAGE, inst.UW))) }
+    if counts_pixels(g) { gen.once(gen.one(g, inst.MOV, inst.flag_reg(gen.LIVE + (*g).half), inst.scalar(PLACES + (*g).half, COVERAGE, inst.UW))) }
 }
 
 // ---- inputs
@@ -196,7 +203,7 @@ fn varying(g: *mut gen.Gen, i: u32) {
 fn coordinate(g: *mut gen.Gen, i: u32, k: u32) {
     let d: inst.Reg = gen.dst(g, i, inst.F)
     if k < 2 {
-        let corner: inst.Reg = inst.region(inst.scalar((*g).position, k * 8, inst.UW), 8, 4, 1)
+        let corner: inst.Reg = inst.region(inst.scalar(position(g), k * 8, inst.UW), 8, 4, 1)
         if (*g).o.runs == gen.AT_SAMPLE {
             sample.place(g, inst.grf(gen.T0, inst.F), k)
             gen.one(g, inst.MOV, inst.grf(gen.T1, inst.F), corner)
@@ -206,9 +213,9 @@ fn coordinate(g: *mut gen.Gen, i: u32, k: u32) {
         gen.one(g, inst.MOV, d, corner)
         gen.two(g, inst.ADD, d, d, inst.imm_f(0.5f))
     }
-    else if k == 2 { gen.one(g, inst.MOV, d, inst.grf((*g).depth_reg, inst.F)) }
+    else if k == 2 { gen.one(g, inst.MOV, d, inst.grf((*g).depth_reg + (*g).half * (*g).apart, inst.F)) }
     else {
-        let x: *mut inst.Inst = gen.one(g, inst.MATH, d, inst.grf((*g).w_reg, inst.F))
+        let x: *mut inst.Inst = gen.one(g, inst.MATH, d, inst.grf((*g).w_reg + (*g).half * (*g).apart, inst.F))
         (*x).b = inst.null_reg(inst.F)
         (*x).cond = inst.M_INV
     }
@@ -243,15 +250,28 @@ fn is_written(g: *mut gen.Gen, target: u32) -> bool {
     return false
 }
 
-// Blend state and write mask follow the number of the target. Gen9 only reads it from a header, a copy of g0 and g1, whose pixel mask then
+// First register of the message to a target. Both halves have a place of their own, where results can wait for the end; the second one is among
+// the upper registers, from which the last message must come.
+fn message(g: *mut gen.Gen) -> u32 {
+    if gen.halves(g) == 1 { return gen.MESSAGE }
+    return gen.RESULT + (*g).half * gen.SEATS_APART
+}
+
+fn copy(g: *mut gen.Gen, to: u32, from: u32) {
+    let x: *mut inst.Inst = gen.one(g, inst.MOV, inst.grf(to, inst.UD), inst.grf(from, inst.UD))
+    (*x).size = 8
+    (*x).all_lanes = true
+}
+
+// Blend state and write mask follow the number of the target. Gen9 only reads it from a header, a copy of g0 and of the places, whose pixel mask then
 // counts instead of the predicate. Returns the registers in front of the colors.
 fn header(g: *mut gen.Gen, target: u32) -> u32 {
     if target == 0 || (*g).gen == enc.GEN12 { return 0 }
-    let start: *mut inst.Inst = gen.one(g, inst.MOV, inst.grf(gen.MESSAGE, inst.UD), inst.grf(0, inst.UD))
-    (*start).size = 16
-    (*start).all_lanes = true
-    gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE, INDEX, inst.UD), inst.imm(inst.UD, target)))
-    if (*(*g).out).discards { gen.once(gen.one(g, inst.MOV, inst.scalar(gen.MESSAGE + 1, COVERAGE, inst.UW), inst.flag_reg(gen.LIVE))) }
+    let start: u32 = message(g)
+    copy(g, start, 0)
+    copy(g, start + 1, PLACES + (*g).half)
+    gen.once(gen.one(g, inst.MOV, inst.scalar(start, INDEX, inst.UD), inst.imm(inst.UD, target)))
+    if (*(*g).out).discards { gen.once(gen.one(g, inst.MOV, inst.scalar(start + 1, COVERAGE, inst.UW), inst.flag_reg(gen.LIVE + (*g).half))) }
     return HEADER_REGISTERS
 }
 
@@ -260,38 +280,53 @@ fn seats(g: *mut gen.Gen) {
     if (*g).targets != 1 { return }
     var c: u32 = 0
     while c < 4 {
-        aim.at_result(g, c, gen.MESSAGE + c * (*g).wide)
-        if (*(*g).out).two_colors { aim.at_result(g, slots.SECOND_COLOR + c, gen.MESSAGE + 4 + c) }
+        aim.at_result(g, c, message(g) + c * (*g).wide)
+        if (*(*g).out).two_colors { aim.at_result(g, slots.SECOND_COLOR + c, message(g) + 4 + c) }
         c = c + 1
     }
 }
 
+fn control_of(g: *mut gen.Gen, target: u32, last: bool) -> u32 {
+    var x: u32 = WRITE_TARGET | target
+    if (*(*g).out).two_colors { x = x | WRITE_TWO_COLORS } else if (*g).wide == 1 { x = x | WRITE_EIGHT_LANES }
+    if (*g).half != 0 { x = x | SECOND_HALF }
+    if last { x = x | LAST_TARGET }
+    return x
+}
+
+// what the half at hand has for one target
 fn write(g: *mut gen.Gen, target: u32, last: bool) {
     let ahead: u32 = header(g, target)
-    gen.results(g, gen.MESSAGE + ahead, target * 4, 4)
+    let start: u32 = message(g)
+    gen.results(g, start + ahead, target * 4, 4)
     var words: u32 = 4
-    var control: u32 = 0
-    if (*g).wide == 1 { control = WRITE_EIGHT_LANES }
     if (*(*g).out).two_colors {
-        gen.results(g, gen.MESSAGE + ahead + 4, slots.SECOND_COLOR, 4)
+        gen.results(g, start + ahead + 4, slots.SECOND_COLOR, 4)
         words = 8
-        control = WRITE_TWO_COLORS
     }
     if (*(*g).out).writes_depth {
-        gen.results(g, gen.MESSAGE + ahead + words * (*g).wide, slots.FRAG_DEPTH, 1)
+        gen.results(g, start + ahead + words * (*g).wide, slots.FRAG_DEPTH, 1)
         words = words + 1
     }
-    let x: *mut inst.Inst = gen.one(g, inst.SENDC, inst.null_reg(inst.UW), inst.grf(gen.MESSAGE, inst.UD))
+    let x: *mut inst.Inst = gen.one(g, inst.SENDC, inst.null_reg(inst.UW), inst.grf(start, inst.UD))
     (*x).function = inst.SF_RENDER
-    (*x).desc = WRITE_TARGET | control | target
-    if last { (*x).desc = (*x).desc | LAST_TARGET }
+    (*x).desc = control_of(g, target, last)
     if (*g).gen == enc.GEN12 { (*x).ex_desc = target * INDEX_GEN12 }
     (*x).header = ahead != 0
     (*x).a_len = ahead + words * (*g).wide
-    (*x).last = last
+    (*x).last = last && (*g).half + 1 == gen.halves(g)
     if (*(*g).out).discards {
         (*x).predicated = true
         (*x).flag = gen.LIVE
+    }
+}
+
+fn write_all(g: *mut gen.Gen, target: u32, last: bool) {
+    var half: u32 = 0
+    while half < gen.halves(g) {
+        gen.enter(g, half)
+        write(g, target, last)
+        half = half + 1
     }
 }
 
@@ -299,7 +334,7 @@ fn finish(g: *mut gen.Gen) {
     let n: u32 = (*g).targets
     var k: u32 = 0
     while k < n {
-        if k + 1 == n || is_written(g, k) { write(g, k, k + 1 == n) }
+        if k + 1 == n || is_written(g, k) { write_all(g, k, k + 1 == n) }
         k = k + 1
     }
 }

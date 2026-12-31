@@ -206,10 +206,19 @@ fn sample(g: *mut gen.Gen, i: u32) {
     (*x).a_len = q.registers
     (*x).dst_len = q.components * (*g).wide
     let home: u32 = alloc.group_of((*g).r, i)
-    if home != alloc.NOWHERE { (*x).dst = inst.grf((*g).values + home * (*g).wide, inst.UD) }
+    if home != alloc.NOWHERE { (*x).dst = inst.grf(gen.placed(g, home), inst.UD) } else { fetch(g, i) }
 }
 
-// Components arrive at home when they have neighbouring registers, otherwise all of them in RESULT, from where each one is fetched.
+// Components arrive at home when they have neighbouring registers, otherwise all of them in RESULT. The two halves of 32 lanes share that place,
+// so everything is fetched at once.
+fn fetch(g: *mut gen.Gen, i: u32) {
+    var k: u32 = 0
+    while i + k < (*(*g).p).n && (k == 0 || prog.ins_op((*g).p, i + k) == op.OP_TEXC && prog.ins_imm((*g).p, i + k) == k) {
+        if !gen.is_unused(g, i + k) { gen.one(g, inst.MOV, gen.dst(g, i + k, inst.UD), inst.grf(gen.RESULT + k * (*g).wide, inst.UD)) }
+        k = k + 1
+    }
+}
+
 fn components_of(g: *mut gen.Gen, i: u32) -> u32 {
     if alloc.group_of((*g).r, i) == alloc.NOWHERE { return 4 }
     return alloc.group_size((*g).r, i)
@@ -217,10 +226,6 @@ fn components_of(g: *mut gen.Gen, i: u32) -> u32 {
 
 fn emit(g: *mut gen.Gen, i: u32) -> bool {
     let c: u32 = prog.ins_op((*g).p, i)
-    if c != op.OP_TEX && c != op.OP_TEXC { return false }
-    var k: u32 = 0
-    if c == op.OP_TEX { sample(g, i) } else { k = prog.ins_imm((*g).p, i) }
-    if alloc.group_of((*g).r, i - k) != alloc.NOWHERE { return true }
-    if !gen.is_unused(g, i) { gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.grf(gen.RESULT + k * (*g).wide, inst.UD)) }
-    return true
+    if c == op.OP_TEX { sample(g, i) }
+    return c == op.OP_TEX || c == op.OP_TEXC // its other components, see fetch()
 }

@@ -9,13 +9,14 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpueu/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in random stages samples uniforms tiles device triangles precision; do
+for t in random stages samples uniforms tiles widths device triangles precision; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -A4 '^error' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/stages" || rc=1
 "$T/samples" || rc=1
 "$T/uniforms" || rc=1
 "$T/tiles" || rc=1
+"$T/widths" || rc=1
 "$T/random" "${RANDOM_PROGRAMS:-3000}" 1 60 | tail -12 || rc=1
 "$T/random" 600 100000 200 | tail -12 || rc=1
 if tools/gpuref/inside.sh "$T" true 2> "$T/skip"; then
@@ -68,14 +69,14 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random plane pixel.fi 's/inst.PLN, d, across/inst.PLN, d, start/' &
     mutant random unsure lower.fi 's/(depth != 0 || returned)/returned/' &
     mutant random weights16 pixel.fi 's/weights + k \* 2 + 1/weights + 1/' &
-    mutant random quads16 arith.fi 's/(\*x).first = quad \* 4/(*x).first = (quad % 2) * 4/' &
+    mutant random quads16 arith.fi 's/(\*x).first + quad \* 4/(*x).first + (quad % 2) * 4/' &
     mutant random span16 inst.fi 's/return (r.sub + (last + 1).*$/return 1/' &
     mutant random divide16 arith.fi 's/gen.eight(math(\(.*\)), k)$/math(\1)/' &
     mutant stages vertexentry ../gfx/draw/shade.fi 's/, fetch.elements(p))$/, 0)/' &
     mutant tiles column ../gfx/tile.fi 's/^const COLUMN_BYTES: u64 = 512/const COLUMN_BYTES: u64 = 256/' &
     mutant tiles bitorder ../gfx/tile.fi 's/((y \& 56) << 3) | ((x \& 56) << 6)/((x \& 56) << 3) | ((y \& 56) << 6)/' &
     mutant random groupsize ../ir/regs/alloc.fi 's/if free == n { return r - n }/if free == 1 { return r - 1 }/' &
-    mutant random groupplace texture.fi 's|home \* (\*g).wide, inst.UD)|home, inst.UD)|' &
+    mutant random groupplace texture.fi 's|inst.grf(gen.placed(g, home), inst.UD)|inst.grf(gen.placed(g, 0) + home, inst.UD)|' &
     mutant uniforms inverse arith.fi 's|1.0f / \*((&bits)|2.0f / *((\&bits)|' &
     mutant stages samplergroup texture.fi 's/^const GROUP_BYTES: u32 = 256/const GROUP_BYTES: u32 = 128/' &
     mutant stages leftout texture.fi 's/^const LEFT_OUT_SHIFT: u32 = 12/const LEFT_OUT_SHIFT: u32 = 24/' &
@@ -84,6 +85,23 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant stages target9 pixel.fi 's/inst.imm(inst.UD, target)/inst.imm(inst.UD, 0)/' &
     mutant stages target12 pixel.fi 's/ex_desc = target \* INDEX_GEN12/ex_desc = 0/' &
     mutant stages place16 pixel.fi 's/QUADS + k \* 8/QUADS/' &
+    wait
+    mutant random sharedflag flow.fi 's/^        (\*g).condition = before$//' &
+    mutant random halfjump flow.fi 's/(\*x).size = (\*g).whole \* 8/(*x).size = (*g).wide * 8/' &
+    mutant random secondpayload pixel.fi 's/^    (\*g).apart = .*$/    (*g).apart = 0/' &
+    mutant stages secondplaces pixel.fi 's/inst.scalar(PLACES + (\*g).half, QUADS/inst.scalar(PLACES, QUADS/' &
+    mutant random secondpixels pixel.fi 's/inst.scalar(PLACES + (\*g).half, COVERAGE/inst.scalar(PLACES, COVERAGE/' &
+    mutant random secondtarget pixel.fi 's/^const SECOND_HALF: u32 = 0x800/const SECOND_HALF: u32 = 0/' &
+    mutant random secondseat gen.fi 's/^const SEATS_APART: u32 = 10/const SEATS_APART: u32 = 4/' &
+    mutant random secondlanes gen.fi 's/(\*(\*g).l).first = half .*$/(*(*g).l).first = 0/' &
+    wait
+    mutant random secondarray gen.fi 's/(\*g).whole + (\*g).half \* (\*g).wide, value_type/(*g).whole, value_type/' &
+    mutant random sharedcast arith.fi 's/if from.file != inst.GRF || from.nr != ud.nr {/if from.file != inst.GRF {/' &
+    mutant uniforms writeearly ../ir/regs/share.fi 's/if v != op.NONE \&\& alloc.unit_of(a, v) == u { return false }//' &
+    mutant random writeflow ../ir/regs/share.fi 's/if op.is_flow(code) || /if /' &
+    mutant widths always ../gfx/program.fi 's/(\*once).cycles \* 2.0f/(*once).cycles * 9.0f/' &
+    mutant widths never ../gfx/program.fi 's/(\*once).cycles \* 2.0f/(*once).cycles/' &
+    mutant widths scattered ../ir/regs/alloc.fi 's/return ((\*a).m.regs - 1 - k) as usize/return k as usize/' &
     wait
 } > "$T/mutants"
 sort "$T/mutants"
