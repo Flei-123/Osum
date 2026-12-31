@@ -9,7 +9,9 @@ import sys
 import tarfile
 import tempfile
 
-GOOD = [("usr/bin/demo", tarfile.REGTYPE, 0o755, b"#!/bin/sh\necho demo\n", "")]
+PROGRAM = ("usr/bin/demo", tarfile.REGTYPE, 0o755, b"#!/bin/sh\necho demo\n", "")
+ENTRY = b"[Desktop Entry]\nName=Demo App\nComment=A demo\nExec=demo --flag %U\n[Desktop Action x]\nName=Wrong\n"
+GOOD = [PROGRAM, ("usr/share/applications/demo.desktop", tarfile.REGTYPE, 0o644, ENTRY, "")]
 HOSTILE = {
     "dotdot": [("usr/../../escape", tarfile.REGTYPE, 0o644, b"x", "")],
     "absolute": [("/etc/escape", tarfile.REGTYPE, 0o644, b"x", "")],
@@ -74,6 +76,7 @@ def main(out):
     for name, entries in HOSTILE.items():
         deb(os.path.join(out, name + ".deb"), GOOD + entries)
     deb(os.path.join(out, "badname.deb"), GOOD, package="../..")
+    deb(os.path.join(out, "noentry.deb"), [PROGRAM], package="noentry")
     appimage(os.path.join(out, "good.AppImage"), 0o755)
     appimage(os.path.join(out, "setuid.AppImage"), 0o4755)
     with open(os.path.join(out, "good.deb"), "rb") as handle:

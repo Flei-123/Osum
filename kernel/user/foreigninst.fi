@@ -108,6 +108,48 @@ fn note_fs(ok: *mut bool) -> bool {
     return false
 }
 
+fn asked(text: str) -> bool {
+    return show_line(dialog.KIND_CONFIRM, dialog.SEV_WARNING, foreigntext.title(), text) == dialog.ANSWER_YES
+}
+
+fn base_text() -> str {
+    return text_of((&base_dir[0 as usize]) as u64)
+}
+
+fn uninstall(name: str) -> u64 {
+    if userdir.remove_installed(base_text(), name) != userdir.DONE {
+        return fail(foreigntext.not_removed())
+    }
+    show_line(dialog.KIND_MESSAGE, dialog.SEV_INFO, foreigntext.removed(), name)
+    return EXIT_OK
+}
+
+fn system_has(name: str) -> bool {
+    return fs.exists(userdir.folder_of("/apps", name))
+}
+
+// Says so right away when the program could be installed but would not start.
+fn report_installed(name: str) {
+    var b: rt.Buf = rt.buf_new()
+    append(&b, name)
+    if !fs.exists(fs.path_join("/usr/share/lx", "runtime-glibc-debian13.installed")) {
+        append(&b, foreigntext.runtime_missing())
+    }
+    let text: str = str { p: rt.ptr_of(rt.buf_ptr(&b)), n: rt.buf_len(&b) }
+    show_line(dialog.KIND_MESSAGE, dialog.SEV_INFO, foreigntext.installed(), text)
+}
+
+fn install_result(result: u32, name: str) -> u64 {
+    if result == userdir.DONE {
+        report_installed(name)
+        return EXIT_OK
+    }
+    if result == userdir.NO_PROGRAM {
+        return fail(foreigntext.no_program())
+    }
+    return fail(foreigntext.failed())
+}
+
 fn install_file(path: str) -> u64 {
     var data: rt.Buf = rt.buf_new()
     var ok: bool = true
@@ -119,27 +161,27 @@ fn install_file(path: str) -> u64 {
     if p.verdict != judge.OK {
         return fail(judge.verdict_text(p.verdict))
     }
+    if system_has(p.name) {
+        return fail(foreigntext.name_taken())
+    }
+    if fs.exists(userdir.folder_of(base_text(), p.name)) {
+        if asked(foreigntext.offer_remove()) {
+            return uninstall(p.name)
+        }
+        return EXIT_OK
+    }
     if !confirmed(&p, path) {
         return EXIT_FAILED
     }
-    let base: str = text_of((&base_dir[0 as usize]) as u64)
-    fs.mkdir_all(base) catch | e | (note_fs(&ok))
-    let result: u32 = userdir.install(base, rt.buf_ptr(&data), rt.buf_len(&data), &p, path)
-    if result == userdir.ALREADY_THERE {
-        return fail(foreigntext.already())
-    }
-    if result != userdir.DONE {
-        return fail(foreigntext.failed())
-    }
-    show_line(dialog.KIND_MESSAGE, dialog.SEV_INFO, foreigntext.installed(), p.name)
-    return EXIT_OK
+    fs.mkdir_all(base_text()) catch | e | (note_fs(&ok))
+    return install_result(userdir.install(base_text(), rt.buf_ptr(&data), rt.buf_len(&data), &p, path), p.name)
 }
 
 fn remove(name: str) -> u64 {
-    if userdir.remove_installed(text_of((&base_dir[0 as usize]) as u64), name) != userdir.DONE {
-        return fail(foreigntext.not_removed())
+    if !asked(foreigntext.remove_question()) {
+        return EXIT_OK
     }
-    return EXIT_OK
+    return uninstall(name)
 }
 
 fn u_start(args: u64) -> u64 {

@@ -29,12 +29,18 @@ B="$T/base"; mkdir "$B"
 for good in good.deb:demo good.AppImage:good; do
     file=${good%:*}; name=${good#*:}
     "$P" install "$T/$file" good "$B" > "$T/out" && ok "$file installs" || bad "$file: $(tr '\n' ' ' < "$T/out")"
-    grep -q "^name=$name$" "$T/out" && grep -q "^bytes=20$" "$T/out" && ok "$file: name and size" || bad "$file: $(tr '\n' ' ' < "$T/out")"
-    [ -s "$B/$name/origin.meta" ] && ok "$file: origin recorded" || bad "$file: no origin.meta"
+    grep -q "^name=$name$" "$T/out" && grep -q "^bytes=[0-9]*$" "$T/out" && ok "$file: name and size" || bad "$file: $(tr '\n' ' ' < "$T/out")"
+    [ -s "$B/$name.osp/origin.meta" ] && ok "$file: origin recorded" || bad "$file: no origin.meta"
     "$P" install "$T/$file" good "$B" > "$T/out"; grep -q "^result=1$" "$T/out" && ok "$file: second install says already there" || bad "$file: reinstall"
 done
-[ -x "$B/demo/root/usr/bin/demo" ] && [ -x "$B/good/root/AppRun" ] && ok "programs are executable" || bad "programs missing"
-grep -q "^origin=Demo <d@example.org>$" "$B/demo/origin.meta" && ok "maintainer is the origin" || bad "origin line"
+[ -x "$B/demo.osp/root/usr/bin/demo" ] && [ -x "$B/good.osp/root/AppRun" ] && ok "programs are executable" || bad "programs missing"
+grep -q "^origin=Demo <d@example.org>$" "$B/demo.osp/origin.meta" && ok "maintainer is the origin" || bad "origin line"
+A="$B/demo.osp"
+grep -q "^exec=$A/root/usr/bin/demo --flag$" "$A/lx.app" && grep -q "^check=$A/root/usr/bin/demo$" "$A/lx.app" \
+    && grep -q "^needs=runtime-glibc-debian13$" "$A/lx.app" && ok "lx.app names the program and its runtime" || bad "lx.app: $(tr '\n' ' ' < "$A/lx.app")"
+grep -q "^name=Demo App$" "$A/INFO" && grep -q "^exec=$A/start$" "$A/INFO" && ok "INFO from the desktop entry" || bad "INFO: $(tr '\n' ' ' < "$A/INFO")"
+[ -x "$A/start" ] && [ "$(cat "$A/start")" = "#!/bin/lxapp" ] && ok "start file is the shared launcher" || bad "start file"
+grep -q "^exec=$B/good.osp/root/AppRun$" "$B/good.osp/lx.app" && ok "an AppImage starts through AppRun" || bad "AppImage lx.app"
 [ ! -e "$T/script-ran" ] && ! find "$B" -name postinst -o -name preinst | grep -q . && ok "maintainer scripts neither run nor unpacked" || bad "maintainer script"
 
 refuse() { # file expected-verdict
@@ -55,15 +61,18 @@ refuse badname.deb "damaged package"
 refuse truncated.deb "damaged package"
 refuse text.deb "not a .deb or AppImage"
 refuse setuid.AppImage "setuid or setgid file"
+mkdir "$T/r-noentry"
+"$P" install "$T/noentry.deb" x "$T/r-noentry" > "$T/out" 2>&1
+grep -q "^result=6$" "$T/out" && [ ! -e "$T/r-noentry/noentry.osp" ] && ok "a package without a program entry is not installed" || bad "noentry: $(tr '\n' ' ' < "$T/out")"
 [ ! -e /etc/escape ] && [ ! -e "$T/escape" ] && ok "no file outside the base" || bad "escaped"
 
-echo keep > "$T/outside"; ln -s "$T/outside" "$B/demo/root/usr/planted"
-"$P" remove "$B" demo > /dev/null && [ ! -e "$B/demo" ] && ok "uninstall removes the folder" || bad "uninstall"
+echo keep > "$T/outside"; ln -s "$T/outside" "$B/demo.osp/root/usr/planted"
+"$P" remove "$B" demo > /dev/null && [ ! -e "$B/demo.osp" ] && ok "uninstall removes the folder" || bad "uninstall"
 [ "$(cat "$T/outside")" = keep ] && ok "uninstall does not follow links" || bad "uninstall followed a link"
 for name in "../base" ".staging" "" "nothere"; do
     "$P" remove "$B" "$name" > /dev/null 2>&1 && bad "remove '$name' accepted" || ok "remove '$name' refused"
 done
-[ -d "$B/good" ] && ok "the other package is untouched" || bad "other package gone"
+[ -d "$B/good.osp" ] && ok "the other package is untouched" || bad "other package gone"
 
 echo "FOREIGNPKG: $pass ok, $fail fail"
 [ "$fail" = 0 ]

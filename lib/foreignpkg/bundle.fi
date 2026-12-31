@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Turns an unpacked foreign package into the same bundle a Store Linux app is: `start`, `lx.app`, `INFO`.
+// So the start menu and `lxapp` need nothing special for it.
+
+import std.rt
+import std.fs
+import std.dir
+import foreignpkg.desktop
+import foreignpkg.package
+
+export { write, RUNTIME, WRITTEN, NO_PROGRAM, PATH_TOO_LONG, IO_FAILED }
+
+const RUNTIME: str = "runtime-glibc-debian13"
+const WRITTEN: u32 = 0
+const NO_PROGRAM: u32 = 1
+const PATH_TOO_LONG: u32 = 2
+const IO_FAILED: u32 = 3
+
+// Limits of the launcher (kernel/user/lxapp.fi, xfxpath.fi): longer paths would install but never start.
+const BUNDLE_MAX: usize = 79
+const PROGRAM_MAX: usize = 95
+const PROC_MAX: usize = 8
+const START_MODE: u32 = 493
+
+fn add(out: *mut rt.Buf, part: str) {
+    rt.buf_push_bytes(out, rt.addr_of(part.p), part.n)
+}
+
+fn line(out: *mut rt.Buf, key: str, value: str) {
+    add(out, key)
+    add(out, value)
+    rt.buf_push(out, 10 as u8)
+}
+
+fn as_text(b: *mut rt.Buf) -> str {
+    return str { p: rt.ptr_of(rt.buf_ptr(b)), n: rt.buf_len(b) }
+}
+
+fn ends_with(s: str, tail: str) -> bool {
+    if s.n < tail.n {
+        return false
+    }
+    var i: usize = 0
+    while i < tail.n {
+        if s.chars(s.n - tail.n + i) != tail.chars(i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn note_read(ok: *mut bool) -> str {
+    unsafe {
+        *ok = false
+    }
+    return ""
+}
+
+fn read(path: str) -> str {
+    var ok: bool = true
+    let body: str = fs.read_text(path) catch | e | (note_read(&ok))
+    return body
+}
+
+// First .desktop file of `folder`; empty when there is none.
+fn desktop_in(folder: str) -> str {
+    var hit: rt.Buf = rt.buf_new() // `d.name` dies with `d`
+    var d: dir.Dir = dir.open(folder)
+    while rt.buf_len(&hit) == 0 && dir.next(&d) {
+        if ends_with(d.name, ".desktop") {
+            add(&hit, d.name)
+        }
+    }
+    dir.close(&d)
+    if rt.buf_len(&hit) == 0 {
+        return ""
+    }
+    return fs.path_join(folder, as_text(&hit))
+}
+
+fn find_desktop(root: str, kind: u32) -> str {
+    if kind == package.KIND_APPIMAGE {
+        return desktop_in(root)
+    }
+    return desktop_in(fs.path_join(root, "usr/share/applications"))
+}
+
+// Path below `root` of the program an Exec word names; empty when the package does not ship it.
+fn program_below(root: str, word: str) -> str {
+    if word.n == 0 {
+        return ""
+    }
+    if word.chars(0) == 47 as u8 {
+        let rel: str = str { p: rt.ptr_of(rt.addr_of(word.p) + 1), n: word.n - 1 }
+        if fs.is_file(fs.path_join(root, rel)) {
+            return rel
+        }
+        return ""
+    }
+    let in_bin: str = fs.path_join("usr/bin", word)
+    if fs.is_file(fs.path_join(root, in_bin)) {
+        return in_bin
+    }
+    let in_games: str = fs.path_join("usr/games", word)
+    if fs.is_file(fs.path_join(root, in_games)) {
+        return in_games
+    }
+    return ""
+}
+
+fn exec_line(out: *mut rt.Buf, program: str, exec: str) {
+    add(out, "exec=")
+    add(out, program)
+    var i: usize = 1
+    var word: str = desktop.words(exec, i)
+    while word.n > 0 {
+        // field codes (%f, %U ...) stand for files the menu does not pass
+        if word.chars(0) != 37 as u8 {
+            rt.buf_push(out, 32 as u8)
+            add(out, word)
+        }
+        i = i + 1
+        word = desktop.words(exec, i)
+    }
+    rt.buf_push(out, 10 as u8)
+}
+
+fn config(out: *mut rt.Buf, root: str, program: str, exec: str) {
+    var name: str = fs.path_name(program)
+    if name.n > PROC_MAX {
+        name = str { p: name.p, n: PROC_MAX }
+    }
+    exec_line(out, program, exec)
+    line(out, "proc=", name)
+    line(out, "check=", program)
+    line(out, "env=APPDIR=", root)
+    var libs: rt.Buf = rt.buf_new()
+    add(&libs, fs.path_join(root, "usr/lib"))
+    rt.buf_push(&libs, 58 as u8)
+    add(&libs, fs.path_join(root, "usr/lib/x86_64-linux-gnu"))
+    line(out, "env=LD_LIBRARY_PATH=", as_text(&libs))
+    line(out, "needs=", RUNTIME)
+}
+
+fn info(out: *mut rt.Buf, name: str, e: desktop.Entry, target: str) {
+    var title: str = e.title
+    if title.n == 0 {
+        title = name
+    }
+    line(out, "name=", title)
+    line(out, "info=", e.comment)
+    line(out, "keys=", name)
+    line(out, "exec=", fs.path_join(target, "start"))
+    line(out, "role=", "app")
+}
+
+fn note_fs(ok: *mut bool) -> usize {
+    unsafe {
+        *ok = false
+    }
+    return 0
+}
+
+fn note_mode(ok: *mut bool) -> bool {
+    unsafe {
+        *ok = false
+    }
+    return false
+}
+
+fn save(path: str, body: *mut rt.Buf, ok: *mut bool) {
+    fs.write_file(path, rt.buf_ptr(body), rt.buf_len(body)) catch | e | (note_fs(ok))
+}
+
+fn save_all(staging: str, lx: *mut rt.Buf, meta: *mut rt.Buf) -> bool {
+    var ok: bool = true
+    var start: rt.Buf = rt.buf_new()
+    add(&start, "#!/bin/lxapp\n")
+    let start_path: str = fs.path_join(staging, "start")
+    save(fs.path_join(staging, "lx.app"), lx, &ok)
+    save(fs.path_join(staging, "INFO"), meta, &ok)
+    save(start_path, &start, &ok)
+    fs.chmod(start_path, START_MODE) catch | e | (note_mode(&ok))
+    rt.buf_free(&start)
+    return ok
+}
+
+// `staging` holds `root/` now and is renamed to `target` afterwards, so every written path names `target`.
+fn write(staging: str, target: str, name: str, kind: u32) -> u32 {
+    let found: str = find_desktop(fs.path_join(staging, "root"), kind)
+    var body: str = ""
+    if found.n > 0 {
+        body = read(found)
+    }
+    let e: desktop.Entry = desktop.parse(body)
+    var rel: str = "AppRun"
+    if kind == package.KIND_DEB {
+        rel = program_below(fs.path_join(staging, "root"), desktop.words(e.exec, 0))
+    }
+    if rel.n == 0 || !fs.is_file(fs.path_join(staging, fs.path_join("root", rel))) {
+        return NO_PROGRAM
+    }
+    let root: str = fs.path_join(target, "root")
+    let program: str = fs.path_join(root, rel)
+    if target.n > BUNDLE_MAX || program.n > PROGRAM_MAX {
+        return PATH_TOO_LONG
+    }
+    var lx: rt.Buf = rt.buf_new()
+    var meta: rt.Buf = rt.buf_new()
+    config(&lx, root, program, e.exec)
+    info(&meta, name, e, target)
+    let ok: bool = save_all(staging, &lx, &meta)
+    rt.buf_free(&lx)
+    rt.buf_free(&meta)
+    if !ok {
+        return IO_FAILED
+    }
+    return WRITTEN
+}

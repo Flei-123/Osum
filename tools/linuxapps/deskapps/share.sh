@@ -53,7 +53,7 @@ echo SHARE-stopped
 sleep 10
 /bin/xfxt procs
 echo SHARE-logs
-cat /var/log/lx-office.log
+cat /run/xfx-1000/lx-office.log
 echo SHARE-server
 cat /var/log/wayd.log
 echo FX-END

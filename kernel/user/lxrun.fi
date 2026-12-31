@@ -15,6 +15,7 @@ import xdgsession
 import x11env
 import tzenv
 import waydsession
+import userdrop
 import gpuenv
 
 export { start, stop }
@@ -22,6 +23,7 @@ export { start, stop }
 // Static: the environment has to outlive the frame that fills it (`ulib.set_env`).
 static mut env: [u8; 2048] = [0 as u8; 2048]
 
+const SYS_GETUID: u64 = 102
 const O_LOG: u64 = 1089
 const FMODE: u64 = 420
 const ENV_CAP: u64 = 2048
@@ -72,7 +74,8 @@ fn app_argv(argv: u64) -> u64 {
 }
 
 fn start() -> u64 {
-    var e_root: [u8; 14] = "lx: root only\0"
+    var e_user: [u8; 36] = "lx: only the session user may start\0"
+    var e_drop: [u8; 35] = "lx: cannot switch to session user \0"
     var e_inst: [u8; 18] = "lx: not installed\0"
     var p_rt_mark: [u8; 32] = "/usr/share/lx/linuxrt.installed\0"
     var e_rt: [u8; 26] = "lx: runtime not installed\0"
@@ -88,10 +91,6 @@ fn start() -> u64 {
     var e_uid: [u8; 51] = "lx: app is not running as the session user, killed\0"
     var m_ok: [u8; 13] = "lx: started \0"
     var k_uid: [u8; 5] = "uid=\0"
-    if !xfxio.is_root() {
-        xfxio.msg((&e_root[0 as usize]) as u64)
-        return 1
-    }
     if !xfxio.exists(xfxpath.p_fx()) || !xfxio.exists(xfxpath.p_mark()) {
         xfxio.msg((&e_inst[0 as usize]) as u64)
         return 1
@@ -128,12 +127,25 @@ fn start() -> u64 {
     }
     var rd: [u8; 48] = [0 as u8; 48]
     var sock: [u8; 80] = [0 as u8; 80]
+    let root: bool = xfxio.is_root()
+    if !root && ulib.sys(SYS_GETUID, 0, 0, 0) != uid {
+        xfxio.msg((&e_user[0 as usize]) as u64)
+        return 1
+    }
+    if root {
+        xdgsession.prepare_system()
+    }
     waydsession.prepare(uid, gid, (&rd[0 as usize]) as u64, (&sock[0 as usize]) as u64)
+    // From here on there is one path: a root caller becomes the session user too.
+    if root && !userdrop.become((&name[0 as usize]) as u64, uid, gid) {
+        xfxio.msg((&e_drop[0 as usize]) as u64)
+        return 1
+    }
     xfxwatch.reap_app(uid)
     var at: u64 = build_env((&env[0 as usize]) as u64, (&home[0 as usize]) as u64, (&rd[0 as usize]) as u64, (&sock[0 as usize]) as u64)
     let s1: u64 = ulib.sys(ulib.SYS_DUP, 1, 0, 0)
     let s2: u64 = ulib.sys(ulib.SYS_DUP, 2, 0, 0)
-    let lf: u64 = ulib.sys(ulib.SYS_OPEN, xfxpath.p_log(), O_LOG, FMODE)
+    let lf: u64 = ulib.sys(ulib.SYS_OPEN, xfxpath.p_runlog(), O_LOG, FMODE)
     if !ulib.bad(lf) {
         ulib.sys(ulib.SYS_DUP2, lf, 1, 0)
         ulib.sys(ulib.SYS_DUP2, lf, 2, 0)
@@ -185,17 +197,9 @@ fn start() -> u64 {
 }
 
 fn stop() -> u64 {
-    var e_root: [u8; 14] = "lx: root only\0"
     var m_stop: [u8; 12] = "lx: stopped\0"
-    if !xfxio.is_root() {
-        xfxio.msg((&e_root[0 as usize]) as u64)
-        return 1
-    }
-    var uid: u64 = xfxio.pid_field(xfxpath.p_pidf(), 1)
-    if uid == 0 {
-        uid = ulib.session_owner()
-    }
-    xfxwatch.reap_app(uid)
+    // The pid file is user-writable: take the uid from the session, never from the file.
+    xfxwatch.reap_app(ulib.session_owner())
     xfxio.msg((&m_stop[0 as usize]) as u64)
     return 0
 }

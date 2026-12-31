@@ -68,6 +68,7 @@ fn kind(a: u64) -> u64 {
 }
 
 // Detail panel: Open, Open file location, Pin to Start, Pin to taskbar, Uninstall.
+const SLASH_BYTE: u8 = 47 as u8
 const A_LOCATION: u64 = 1
 const A_PIN_START: u64 = 2
 const A_PIN_TASKBAR: u64 = 3
@@ -94,15 +95,35 @@ fn action_label(a: u64, i: u64) -> u64 {
     return lnact.text(lnact.T_OPEN)
 }
 
-// The bundle directory of the programme: "/apps/<bundle>".
+// The bundle directory of the programme is where its `start` file lies.
 fn bundle_dir(a: u64) -> u64 {
-    ulib.strcpy((&lnstate.path[0 as usize]) as u64, (&lnstate.t_dir[0 as usize]) as u64)
-    ulib.strcat((&lnstate.path[0 as usize]) as u64, (&SLASH[0 as usize]) as u64)
-    ulib.strcat((&lnstate.path[0 as usize]) as u64, appdir.file_of(a))
-    return (&lnstate.path[0 as usize]) as u64
+    let out: u64 = (&lnstate.path[0 as usize]) as u64
+    let n: u64 = ulib.strcpy(out, appdir.exec_of(a))
+    var i: u64 = n
+    while i > 0 && *((out + i) as *mut u8) != SLASH_BYTE {
+        i = i - 1
+    }
+    *((out + i) as *mut u8) = 0 as u8
+    return out
 }
 
-// Uninstalling is the Store's job (it asks, and refuses system apps): its page of the app opens.
+// Anything outside /apps is a foreign app of this user; the Store does not know it.
+fn is_foreign(a: u64) -> bool {
+    var system: [u8; 7] = "/apps/\0"
+    return !ulib.strneq(appdir.exec_of(a), (&system[0 as usize]) as u64, 6)
+}
+
+fn remove_foreign(name: u64) {
+    var tool: [u8; 17] = "/bin/foreigninst\0"
+    var verb: [u8; 7] = "remove\0"
+    var argv: [u64; 3] = [0 as u64; 3]
+    argv[0 as usize] = (&tool[0 as usize]) as u64
+    argv[1 as usize] = (&verb[0 as usize]) as u64
+    argv[2 as usize] = name
+    let _pid: u64 = ulib.spawn_app((&tool[0 as usize]) as u64, (&argv[0 as usize]) as u64, 3)
+}
+
+// Uninstalling is the Store's job (it asks, and refuses system apps); foreign apps have their own installer.
 fn action_run(a: u64, i: u64) -> u64 {
     var token: [u8; 24] = [0 as u8; 24]
     if i == A_LOCATION {
@@ -114,7 +135,11 @@ fn action_run(a: u64, i: u64) -> u64 {
         lnpins.taskbar_pin_add(a)
     } else if i == A_UNINSTALL {
         lnpins.app_token(a, (&token[0 as usize]) as u64)
-        let _pid: u64 = startcat.open_store_app((&token[0 as usize]) as u64)
+        if is_foreign(a) {
+            remove_foreign((&token[0 as usize]) as u64)
+        } else {
+            let _pid: u64 = startcat.open_store_app((&token[0 as usize]) as u64)
+        }
         lnlaunch.close_menu()
     }
     return 0
