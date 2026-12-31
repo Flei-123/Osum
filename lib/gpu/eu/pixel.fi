@@ -17,7 +17,7 @@ import gpu.eu.aim
 import gpu.eu.sample
 import spirv.ir.interface
 
-export { layout, prolog, input, seats, finish, is_flat, plane_start }
+export { layout, prolog, input, seats, finish, is_flat, plane_start, mode, interpolate }
 
 const PLACES: u32 = 1 // positions and coverage, a register for each half
 const PLANES: u32 = 2 // registers per attribute
@@ -69,7 +69,8 @@ fn note(g: *mut gen.Gen, i: u32, used: *mut u32, smooth: *mut u32) {
         else if slot >= MAX_TARGETS * 4 { gen.refuse(g, gen.E_UNSUPPORTED) }
         else if slot / 4 >= (*g).targets { (*g).targets = slot / 4 + 1 }
     }
-    if !gen.reads_input((*g).p, i) { return }
+    if c != op.OP_LDIN && c != op.OP_LDINAT { return }
+    if !gen.reads_input((*g).p, i) { (*o).asks_for_weights = true }
     if slot < slots.LOCATIONS * 4 { note_varying(g, i, used, smooth) }
     else if slot / 4 == slots.POINT_COORD / 4 && slot < slots.FRONT_FACING {
         (*o).point_coord = true
@@ -183,10 +184,10 @@ fn is_flat(g: *mut gen.Gen, i: u32) -> bool {
     return prog.ins_imm((*g).p, i) < slots.LOCATIONS * 4 && mode(g, i) == interface.FLAT
 }
 
-fn varying(g: *mut gen.Gen, i: u32) {
+// weights: first register of those for the lanes at hand
+fn interpolate(g: *mut gen.Gen, i: u32, weights: u32) {
     let start: inst.Reg = plane_start(g, prog.ins_imm((*g).p, i))
     let across: inst.Reg = inst.scalar(start.nr, start.sub - 12, inst.F)
-    let weights: u32 = sample.weights_at(g, sample.weights_of(g, i, mode(g, i)))
     let d: inst.Reg = gen.dst(g, i, inst.F)
     if (*g).gen == enc.GEN9 {
         gen.two(g, inst.PLN, d, across, inst.grf(weights, inst.F))
@@ -201,6 +202,8 @@ fn varying(g: *mut gen.Gen, i: u32) {
         k = k + 1
     }
 }
+
+fn varying(g: *mut gen.Gen, i: u32) { interpolate(g, i, sample.weights_at(g, sample.weights_of(g, i, mode(g, i)))) }
 
 fn coordinate(g: *mut gen.Gen, i: u32, k: u32) {
     let d: inst.Reg = gen.dst(g, i, inst.F)

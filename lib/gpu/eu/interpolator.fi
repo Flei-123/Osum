@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/interpolator.fi -- inputs of a pixel shader at a place it names. The thread starts with weights for a few places only; those for any
+// other one come from the unit that made them, which takes a place for every lane.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.gen
+import gpu.eu.pixel
+import spirv.ir.interface
+
+export { emit }
+
+const STEPS: f32 = 16.0f // in a pixel
+const FURTHEST: u32 = 7 // steps from the middle; half a pixel would need one bit more
+const PLACE_PER_LANE: u32 = 3 << 12
+const LINEAR: u32 = 1 << 14
+const SIXTEEN_LANES: u32 = 1 << 16
+const SECOND_HALF: u32 = 1 << 11
+const WEIGHTS: u32 = 2 // values that come back, in the same order as at the start of the thread
+
+fn put_steps(g: *mut gen.Gen, i: u32, axis: u32) {
+    let d: inst.Reg = inst.grf(gen.MESSAGE + axis * (*g).wide, inst.D)
+    let t: inst.Reg = inst.grf(gen.T0, inst.F)
+    gen.two(g, inst.MUL, t, gen.arg(g, i, axis, inst.F), inst.imm_f(STEPS))
+    gen.one(g, inst.MOV, d, t)
+    let least: *mut inst.Inst = gen.two(g, inst.SEL, d, d, inst.imm(inst.D, FURTHEST))
+    (*least).cond = inst.C_L
+}
+
+fn ask(g: *mut gen.Gen, is_linear: bool) {
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.grf(gen.RESULT, inst.UD), inst.grf(gen.MESSAGE, inst.UD))
+    (*x).function = inst.SF_INTERPOLATOR
+    (*x).desc = PLACE_PER_LANE
+    if is_linear { (*x).desc = (*x).desc | LINEAR }
+    if (*g).wide == 2 { (*x).desc = (*x).desc | SIXTEEN_LANES }
+    if (*g).half != 0 { (*x).desc = (*x).desc | SECOND_HALF }
+    (*x).a_len = 2 * (*g).wide
+    (*x).dst_len = WEIGHTS * (*g).wide
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    if (*g).stage != gen.PIXEL || prog.ins_op((*g).p, i) != op.OP_LDINAT { return false }
+    let mode: u8 = pixel.mode(g, i)
+    if mode == interface.FLAT {
+        gen.one(g, inst.MOV, gen.dst(g, i, inst.F), pixel.plane_start(g, prog.ins_imm((*g).p, i)))
+        return true
+    }
+    put_steps(g, i, 0)
+    put_steps(g, i, 1)
+    ask(g, mode == interface.LINEAR)
+    pixel.interpolate(g, i, gen.RESULT)
+    return true
+}

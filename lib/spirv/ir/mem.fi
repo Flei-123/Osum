@@ -293,7 +293,7 @@ fn binding_slot(table: u64, set: u32, binding: u32) -> u32 {
 }
 
 fn resource_slot(f: *mut state.Fe, r: *mut Ptr) -> u32 {
-    if (*r).pick != op.NONE { state.fail(f, state.F_UNSUPPORTED) } // buffers: no feature promises an index known at run time
+    if (*r).pick != op.NONE { state.fail(f, state.F_UNSUPPORTED) } // no feature promises to write to a buffer that is known at run time only
     return first_slot_of(f, r)
 }
 
@@ -321,9 +321,25 @@ fn address(f: *mut state.Fe, r: *mut Ptr, c: u32) -> u32 {
     return prog.bin((*f).p, op.OP_SHL, word, prog.iconst((*f).p, 2))
 }
 
+// An instruction names its buffer. When only the running shader knows which one it is, all are read and one is taken.
+fn load_buffer(f: *mut state.Fe, r: *mut Ptr, c: u32, kind: u32) -> u32 {
+    let p: *mut prog.Prog = (*f).p
+    let first: u32 = first_slot_of(f, r)
+    let at: u32 = address(f, r, c)
+    var v: u32 = prog.ldbuf(p, kind, first, at)
+    if (*r).pick == op.NONE { return v }
+    if (first % 32) +% (*r).many > 32 { state.fail(f, state.F_INTERFACE) }
+    var k: u32 = 1
+    while k < (*r).many && (*f).err == 0 {
+        v = prog.sel(p, prog.bin(p, op.OP_IEQ, (*r).pick, prog.iconst(p, k)), prog.ldbuf(p, kind, first + k, at), v)
+        k = k + 1
+    }
+    return v
+}
+
 fn load_leaf(f: *mut state.Fe, r: *mut Ptr, c: u32) -> u32 {
     let kind: u32 = state.kind_of(f, (*r).ty, c)
-    if in_buffer(class_of(f, (*r).root)) { return prog.ldbuf((*f).p, kind, resource_slot(f, r), address(f, r, c)) }
+    if in_buffer(class_of(f, (*r).root)) { return load_buffer(f, r, c, kind) }
     find_place(f, (*r).root)
     let mode: u32 = state.tab((*f).store, (*r).root)
     let all: u32 = parse.ptr_pointee((*f).m, state.type_id(f, (*r).root))
