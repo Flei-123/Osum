@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/target.fi -- a pixel shader reads the color that is there. The render cache answers when all earlier threads for the same pixel
+// have written theirs, so this needs no barrier, not even between the triangles of a draw.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.gen
+
+export { emit, note }
+
+const READ: u32 = 13 << 14
+const OF_SAMPLE: u32 = 1 << 13
+const EIGHT_LANES: u32 = 1 << 8
+const HEADER: u32 = 2 // registers: copies of the first two of the thread
+const FOR_WRITES: u32 = 0xF << 11 // what the first word says about the payload of a write
+const COMPONENTS: u32 = 4
+
+// a read counts as a use of the target
+fn note(g: *mut gen.Gen, i: u32) {
+    if prog.ins_op((*g).p, i) != op.OP_LDTARGET { return }
+    let target: u32 = prog.target_of(prog.ins_imm((*g).p, i))
+    if target >= (*g).targets { (*g).targets = target + 1 }
+    if gen.halves(g) != 1 { gen.refuse(g, gen.E_UNSUPPORTED) } // the header of the second half would need other places
+}
+
+fn header(g: *mut gen.Gen) {
+    var k: u32 = 0
+    while k < HEADER {
+        gen.whole_register(gen.one(g, inst.MOV, inst.grf(gen.MESSAGE + k, inst.UD), inst.grf(k, inst.UD)))
+        k = k + 1
+    }
+    let first: inst.Reg = inst.scalar(gen.MESSAGE, 0, inst.UD)
+    gen.once(gen.two(g, inst.AND, first, first, inst.imm(inst.UD, ~FOR_WRITES)))
+}
+
+fn fetch(g: *mut gen.Gen, target: u32) {
+    header(g)
+    let x: *mut inst.Inst = gen.one(g, inst.SENDC, inst.grf(gen.RESULT, inst.UD), inst.grf(gen.MESSAGE, inst.UD))
+    (*x).function = inst.SF_RENDER
+    (*x).desc = READ | target
+    if (*g).o.runs != gen.PER_PIXEL { (*x).desc = (*x).desc | OF_SAMPLE }
+    if (*g).wide == 1 { (*x).desc = (*x).desc | EIGHT_LANES }
+    (*x).header = true
+    (*x).a_len = HEADER
+    (*x).dst_len = COMPONENTS * (*g).wide
+}
+
+// The four components of a target come with one message; they usually follow one another.
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    if prog.ins_op((*g).p, i) != op.OP_LDTARGET {
+        (*g).fetched = gen.KEEP
+        return false
+    }
+    let place: u32 = prog.ins_imm((*g).p, i)
+    let target: u32 = prog.target_of(place)
+    if (*g).fetched != target { fetch(g, target) }
+    (*g).fetched = target
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.grf(gen.RESULT + place % COMPONENTS * (*g).wide, inst.UD))
+    return true
+}

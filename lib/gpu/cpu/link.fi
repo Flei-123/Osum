@@ -199,6 +199,29 @@ fn read_input(k: *mut Link, i: u32) -> u32 {
     return as_type((*k).p, v, ty)
 }
 
+fn stored_color(k: *mut Link, target: u32) -> codec.Raw {
+    let kind: u32 = (*(*k).s).output[target as usize].format
+    var f: format.Format = format.of(kind)
+    var r: codec.Raw = codec.Raw { w: [op.NONE; 4] }
+    var i: u32 = 0
+    while i < codec.words(&f) {
+        r.w[i as usize] = prog.ldpix((*k).p, op.T_I, pixel_of(k, words.color_surface(target), kind, i))
+        i = i + 1
+    }
+    return r
+}
+
+// component of a color that is there before this pixel is written
+fn read_target(k: *mut Link, i: u32) -> u32 {
+    let at: u32 = prog.ins_imm((*k).src, i)
+    let ty: u32 = prog.ins_ty((*k).src, i)
+    let kind: u32 = (*(*k).s).output[prog.target_of(at) as usize].format
+    if kind == state.NO_FORMAT { return as_type((*k).p, prog.iconst((*k).p, 0), ty) }
+    var f: format.Format = format.of(kind)
+    var raw: codec.Raw = stored_color(k, prog.target_of(at))
+    return as_type((*k).p, codec.decode((*k).p, &f, &raw).c[(at % 4) as usize], ty)
+}
+
 // number of the varying in this slot
 fn varying_of(l: *mut Linked, slot: u32) -> usize {
     var i: usize = 0
@@ -274,6 +297,7 @@ fn copy_body(k: *mut Link, map: u64) {
         let code: u32 = prog.ins_op((*k).src, i)
         if code == op.OP_LDIN { rt.st32(map, i as usize, read_input(k, i)) }
         else if code == op.OP_LDINAT { rt.st32(map, i as usize, read_at(k, i, mapped(k, map, i, 0), mapped(k, map, i, 1))) }
+        else if code == op.OP_LDTARGET { rt.st32(map, i as usize, read_target(k, i)) }
         else if code == op.OP_STOUT { write_output(k, i, rt.ld32(map, prog.ins_arg((*k).src, i, 0) as usize)) }
         else if lower.touches(code) { lower.instruction((*k).p, (*k).src, i, (*k).units, map) }
         else if code == op.OP_RET { leave(k) }
@@ -430,16 +454,11 @@ fn store_color(k: *mut Link, target: u32) {
     let p: *mut prog.Prog = (*k).p
     let o: *mut state.Output = &(*(*k).s).output[target as usize]
     var f: format.Format = format.of((*o).format)
-    var old: codec.Raw = codec.Raw { w: [op.NONE; 4] }
-    var i: u32 = 0
-    while i < codec.words(&f) {
-        old.w[i as usize] = prog.ldpix(p, op.T_I, pixel_of(k, words.color_surface(target), (*o).format, i))
-        i = i + 1
-    }
+    var old: codec.Raw = stored_color(k, target)
     var src: codec.Color = color_from(k, target * 4)
     var second: codec.Color = color_from(k, OUT_SECOND)
     let fresh: codec.Raw = blend.write(p, (*k).s, o, &src, &second, &old)
-    i = 0
+    var i: u32 = 0
     while i < codec.words(&f) {
         prog.stpix(p, pixel_of(k, words.color_surface(target), (*o).format, i), fresh.w[i as usize])
         i = i + 1
