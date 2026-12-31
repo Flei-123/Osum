@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import mm.tlbshoot
+import sched.prstate
+import sched.taskconst
+import sched.taskslot
+import sys.sysmem
+import sys.sysuser
+
+export { call }
+
+const CMD_QUERY: u64 = 0
+const CMD_GLOBAL: u64 = 1
+const CMD_GLOBAL_EXPEDITED: u64 = 2
+const CMD_REGISTER_GLOBAL_EXPEDITED: u64 = 4
+const CMD_PRIVATE_EXPEDITED: u64 = 8
+const CMD_REGISTER_PRIVATE_EXPEDITED: u64 = 16
+const CMD_PRIVATE_SYNC_CORE: u64 = 32
+const CMD_REGISTER_PRIVATE_SYNC_CORE: u64 = 64
+const CMD_GET_REGISTRATIONS: u64 = 512
+
+// The RSEQ variants are left out on purpose: there are no restartable sequences to restart.
+const SUPPORTED: u64 = 639
+
+fn fail(e: u64) -> u64 {
+    return sysuser.neg(e)
+}
+
+// Linux registers per address space: the bits live in the slot that owns the memory, so every thread sees them.
+fn register(state: u64, me: u64, flag: u64) -> u64 {
+    prstate.flag_set(state, sysmem.mem_owner(state, me), flag, true)
+    return 0
+}
+
+// The shootdown interrupt is the barrier: it serialises the target core, and a core that does not run this address
+// space right now serialises when it loads it (mov cr3).
+fn barrier_private(state: u64, me: u64, flag: u64) -> u64 {
+    if !prstate.flag_get(state, sysmem.mem_owner(state, me), flag) {
+        return fail(errno.E_PERM)
+    }
+    tlbshoot.shoot(state, taskslot.tget(state, me, taskconst.T_CR3))
+    return 0
+}
+
+fn barrier_global(state: u64) -> u64 {
+    tlbshoot.flush_all(state)
+    return 0
+}
+
+fn registrations(state: u64, me: u64) -> u64 {
+    let owner: u64 = sysmem.mem_owner(state, me)
+    var mask: u64 = 0
+    if prstate.flag_get(state, owner, prstate.FLAG_MB_GLOBAL) {
+        mask = mask | CMD_REGISTER_GLOBAL_EXPEDITED
+    }
+    if prstate.flag_get(state, owner, prstate.FLAG_MB_PRIVATE) {
+        mask = mask | CMD_REGISTER_PRIVATE_EXPEDITED
+    }
+    if prstate.flag_get(state, owner, prstate.FLAG_MB_SYNC_CORE) {
+        mask = mask | CMD_REGISTER_PRIVATE_SYNC_CORE
+    }
+    return mask
+}
+
+fn call(state: u64, me: u64, cmd: u64, flags: u64) -> u64 {
+    if flags != 0 {
+        return fail(errno.E_INVAL)
+    }
+    if cmd == CMD_QUERY {
+        return SUPPORTED
+    }
+    if cmd == CMD_GLOBAL || cmd == CMD_GLOBAL_EXPEDITED {
+        return barrier_global(state)
+    }
+    if cmd == CMD_REGISTER_GLOBAL_EXPEDITED {
+        return register(state, me, prstate.FLAG_MB_GLOBAL)
+    }
+    if cmd == CMD_PRIVATE_EXPEDITED {
+        return barrier_private(state, me, prstate.FLAG_MB_PRIVATE)
+    }
+    if cmd == CMD_REGISTER_PRIVATE_EXPEDITED {
+        return register(state, me, prstate.FLAG_MB_PRIVATE)
+    }
+    if cmd == CMD_PRIVATE_SYNC_CORE {
+        return barrier_private(state, me, prstate.FLAG_MB_SYNC_CORE)
+    }
+    if cmd == CMD_REGISTER_PRIVATE_SYNC_CORE {
+        return register(state, me, prstate.FLAG_MB_SYNC_CORE)
+    }
+    if cmd == CMD_GET_REGISTRATIONS {
+        return registrations(state, me)
+    }
+    return fail(errno.E_INVAL)
+}
