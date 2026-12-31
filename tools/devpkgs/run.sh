@@ -71,9 +71,9 @@ if [ -n "${DEVPKGS_PKGS:-}" ]; then
     cp "$DEVPKGS_PKGS"/dev-*.opk "$DEVPKGS_PKGS"/runtime-*.opk "$T/feed/"
     for archive in "$DEVPKGS_PKGS"/{dev,runtime}-*.tar.part*; do ln -s "$(realpath "$archive")" "$T/feed/"; done
 else
-    python3 -I tools/foreignapps/runtime/mkruntime.py build --out "$T/feed" --launcher "$T/bin/lxapp.elf" \
+    python3 -I tools/foreignapps/runtime/mkruntime.py build --out "$T/feed" \
         > "$T/runtime.log" 2>&1 || die "runtime build" "$T/runtime.log"
-    python3 -I tools/devpkgs/mkdevpkgs.py build --out "$T/feed" --launcher "$T/bin/lxapp.elf" > "$T/pkgs.log" 2>&1 \
+    python3 -I tools/devpkgs/mkdevpkgs.py build --out "$T/feed" > "$T/pkgs.log" 2>&1 \
         || die "package build" "$T/pkgs.log"
 fi
 python3 "$OPK" schluessel "$T/key" > "$T/sign.log" 2>&1

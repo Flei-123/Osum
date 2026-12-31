@@ -57,7 +57,7 @@ python3 "$OPK" schluessel "$TMPD/pk" > "$TMPD/key.log" 2>&1
 cp "$TMPD/pk/oeffentlich.key" "$TMPD/pk/schluessel.pub"
 cp "$TMPD/bin/xfxstub.elf" "$TMPD/fix/xfxstub.elf"
 python3 -I tools/lxapp/mkfixtures.py "$TMPD/fix" || bad "fixtures"
-python3 -I tools/storelx/mkstore.py --fixtures "$TMPD/fix" --launcher "$TMPD/bin/lxapp.elf" --out "$TMPD/srv/good" --key "$TMPD/pk/geheim.key" > "$TMPD/mk.log" 2>&1 \
+python3 -I tools/storelx/mkstore.py --fixtures "$TMPD/fix" --out "$TMPD/srv/good" --key "$TMPD/pk/geheim.key" > "$TMPD/mk.log" 2>&1 \
     && ok "good source built" || { bad "mkstore"; tail -5 "$TMPD/mk.log"; }
 python3 "$OPK" zeigen "$TMPD/srv/good/stubapp-1.opk" > "$TMPD/show.txt" 2>&1
 for f in lx.app lx.manifest lx.files store.meta symbol start; do
@@ -123,7 +123,8 @@ ls /usr/bin
 ls /usr/share/lx
 ls /apps
 /bin/lxapp stubapp status
-/bin/lxapp stubapp start
+cat /apps/stubapp.osp/start
+/apps/stubapp.osp/start
 echo rc=$?
 sleep 3
 echo ==RUNNING==
@@ -147,7 +148,7 @@ sleep 40
 opk list
 ls /usr/lib
 ls /usr/share/lx
-/bin/lxapp needapp start
+/apps/needapp.osp/start /t/s.sh
 echo rc=$?
 sleep 3
 /bin/xfxt procs
@@ -207,6 +208,7 @@ has "$TMPD/p.txt" "stubapp" "the payload binary is under /usr/bin"
 has "$TMPD/p.txt" "stubapp.installed" "install marker written"
 has "$TMPD/p.txt" "linuxrt.installed" "the runtime came with it"
 has "$TMPD/p.txt" "installed=yes" "lxapp says installed"
+has "$TMPD/p.txt" "#!/bin/lxapp" "the package starts through the launcher of the system, it carries no copy"
 part "$G" RUNNING REMOVED > "$TMPD/p.txt"
 has "$TMPD/p.txt" "state=running" "the app is running"
 has "$TMPD/p.txt" "proc stubapp" "the app process exists"

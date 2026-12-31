@@ -79,7 +79,7 @@ open(d + "/passwd", "w").write("root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Te
 open(d + "/group", "w").write("root:x:0:\ntester:x:1000:\nmara:x:1001:\n")
 PY
 KEY="$TMPD/pk/geheim.key"
-python3 tools/xfx/mkstore.py --pack "$TMPD/pack" --xfx-elf "$TMPD/bin/xfx.elf" --user-js assets/xfx/user.js \
+python3 tools/xfx/mkstore.py --pack "$TMPD/pack" --user-js assets/xfx/user.js \
     --key "$KEY" --out "$TMPD/srv/good" --version 1.0.0 > "$TMPD/mk.log" 2>&1 \
     && ok "good source: $(tail -1 "$TMPD/mk.log")" || { bad "mkstore"; tail -5 "$TMPD/mk.log"; }
 python3 tools/k15/bundle.py assets/apps "$TMPD/bl" nur="xfx explorer" > "$TMPD/bl.txt" 2>&1

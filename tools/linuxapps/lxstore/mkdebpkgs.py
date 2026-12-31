@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Store packages of glibc desktop apps on top of runtime-glibc-debian13, from tools/linuxapps/deb-apps.tsv.
 
-  mkdebpkgs.py --out <dir> --launcher <lxapp.elf> [--apps a,b] [--key <k>] [--cache DIR]
+  mkdebpkgs.py --out <dir> [--apps a,b] [--key <k>] [--cache DIR]
 """
 import argparse
 import os
@@ -74,13 +74,11 @@ def build_one(app, args, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--launcher", required=True)
     parser.add_argument("--apps")
     parser.add_argument("--key")
     parser.add_argument("--cache", default=debset.DEFAULT_CACHE)
     parser.add_argument("--limit", type=int, default=packsplit.DEFAULT_LIMIT)
     args = parser.parse_args()
-    args.launcher = os.path.abspath(args.launcher)
     apps = mkpkgs.read_registry(REGISTRY, mkpkgs.DEB_COLUMNS)
     if args.apps:
         apps = [a for a in apps if a["name"] in args.apps.split(",")]

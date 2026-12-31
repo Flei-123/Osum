@@ -22,7 +22,7 @@ Callers: `build.sh` / `intelprobe.sh` via `heavy` (needs network for `apk`). Rel
 ```bash
 heavy bash tools/mesa/build.sh <out>                                   # <out>/mesa-26.1.6
 bash tools/sync/build.sh <bin> 0 lxapp
-python3 -I tools/mesa/mkpkg.py <out>/mesa-26.1.6 --launcher <bin>/lxapp.elf --out <pkgs> --version 26.1.6
+python3 -I tools/mesa/mkpkg.py <out>/mesa-26.1.6 --out <pkgs> --version 26.1.6
 STAGE_OUT=<dir>/feed bash tools/linuxapps/lxstore/stage_feed.sh <pkgs>  # signed copy of the feed, live feed untouched
 ```
 

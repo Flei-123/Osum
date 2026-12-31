@@ -61,7 +61,7 @@ echo "== 2. signed source, $BIG_MIB MiB in $BIG_FILES files =="
 python3 -I tools/storebig/mkpayload.py "$T/pack/firefox.tar" "$T/bin/xfxstub.elf" "$BIG_MIB" "$BIG_FILES" \
     > "$T/payload.log" 2>&1 || die "payload" "$T/payload.log"
 python3 "$OPK" schluessel "$T/key" > "$T/sign.log" 2>&1
-python3 tools/xfx/mkstore.py --pack "$T/pack" --xfx-elf "$T/bin/xfx.elf" --user-js assets/xfx/user.js \
+python3 tools/xfx/mkstore.py --pack "$T/pack" --user-js assets/xfx/user.js \
     --key "$T/key/geheim.key" --out "$T/feed" --version 1.0.0 > "$T/mk.log" 2>&1 || die "store source" "$T/mk.log"
 rm -f "$T/pack/firefox.tar"
 python3 tools/ota/mkcerts.py "$T/certs" ota.test 10.0.2.2 > "$T/certs.log" 2>&1 || die "certificates" "$T/certs.log"

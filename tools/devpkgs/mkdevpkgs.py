@@ -3,7 +3,7 @@
 """Build the developer command line packages of the Store (opk + payload parts).
 
   mkdevpkgs.py lock  [--cache DIR]                  resolve seeds.tsv against the trixie index, write devpkgs.lock
-  mkdevpkgs.py build --out DIR --launcher FILE [--cache DIR] [--key KEY] [--only NAME,NAME]
+  mkdevpkgs.py build --out DIR [--cache DIR] [--key KEY] [--only NAME,NAME]
 """
 import argparse
 import os
@@ -78,7 +78,6 @@ def build(args):
     rows = registry.read_lock()
     wanted = args.only.split(",") if args.only else names + [registry.META]
     os.makedirs(args.out, exist_ok=True)
-    args.launcher = os.path.abspath(args.launcher)
     work = tempfile.mkdtemp(prefix="devpkgs.")
     try:
         for package in packages + [META]:
@@ -94,7 +93,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("lock", "build"))
     parser.add_argument("--out")
-    parser.add_argument("--launcher")
     parser.add_argument("--cache", default=os.path.expanduser("~/.cache/osum-devpkgs"))
     parser.add_argument("--key")
     parser.add_argument("--only")
@@ -102,10 +100,10 @@ def main():
     args = parser.parse_args()
     if args.command == "lock":
         registry.write_lock(args.cache)
-    elif args.out and args.launcher:
+    elif args.out:
         build(args)
     else:
-        parser.error("build needs --out and --launcher")
+        parser.error("build needs --out")
 
 
 if __name__ == "__main__":

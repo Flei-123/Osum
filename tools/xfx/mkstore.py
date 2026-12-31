@@ -13,6 +13,7 @@ PKG_DIR = os.path.join(ROOT, "assets", "apps", "firefox.osp")
 sys.path.insert(0, os.path.join(HERE, "..", "linuxapps"))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 import opkpfad
+import opkstart
 import packsplit
 
 META = {
@@ -94,14 +95,12 @@ def run(cmd):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pack", required=True)
-    parser.add_argument("--xfx-elf", required=True)
     parser.add_argument("--user-js", required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--version", default="1.0.0")
     parser.add_argument("--limit", type=int, default=packsplit.DEFAULT_LIMIT)
     args = parser.parse_args()
-    args.xfx_elf = os.path.abspath(args.xfx_elf)
     args.user_js = os.path.abspath(args.user_js)
     opk = opkpfad.path_2()
     os.makedirs(args.out, exist_ok=True)
@@ -116,9 +115,12 @@ def main():
         info = os.path.join(work, "INFO")
         symbol = os.path.join(work, "symbol")
         write_info(info, args.version)
+        start = os.path.join(work, "start")
+        with open(start, "w") as handle:
+            handle.write(opkstart.system_start("xfx"))
         build_symbol(symbol)
         with open(recipe, "w") as handle:
-            handle.write(RECIPE.format(version=args.version, start=args.xfx_elf,
+            handle.write(RECIPE.format(version=args.version, start=start,
                                        manifest=manifest, userjs=args.user_js, meta=meta,
                                        info=info, symbol=symbol))
         package = os.path.join(args.out, "firefox-%s.opk" % args.version.split(".")[0])

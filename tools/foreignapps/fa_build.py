@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "linuxapps"))
 sys.path.insert(0, os.path.join(ROOT, "tools", "lib"))
 import mkpkgs  # reuse tar/split/manifest/recipe helpers, do not duplicate them
 import opkpfad
+import opkstart
 import packsplit
 
 import fa_plan
@@ -41,7 +42,7 @@ def assoc_text(plan):
     return "".join("mime=%s\n" % m for m in plan["mimes"])
 
 
-def build(plan, stage, out_dir, launcher, work):
+def build(plan, stage, out_dir, work):
     """Write <name>-<major>.opk plus loose payload parts into out_dir; returns the opk path."""
     if not plan["ok"]:
         raise ValueError("plan is blocked: " + "; ".join(plan["blocked"]))
@@ -50,8 +51,9 @@ def build(plan, stage, out_dir, launcher, work):
     mkpkgs.make_tar(stage, plan["files"], tar_path)
     manifest, _count = mkpkgs.split_with_manifest(tar_path, out_dir, packsplit.DEFAULT_LIMIT)
     texts = {"lx.manifest": manifest, "lx.files": mkpkgs.member_list(tar_path), "store.meta": meta_text(plan),
-             "lx.app": app_config(plan), "origin.meta": origin_text(plan), "lx.assoc": assoc_text(plan)}
-    files = [("start", os.path.abspath(launcher))]
+             "lx.app": app_config(plan), "origin.meta": origin_text(plan), "lx.assoc": assoc_text(plan),
+             "start": opkstart.system_start("lxapp")}
+    files = []
     for name, text in texts.items():
         mkpkgs.write(os.path.join(work, name), text)
         files.append((name, os.path.join(work, name)))

@@ -22,8 +22,7 @@ sed -i 's/\tterminal\t/\tno-such-icon\t/' "$T/bad.tsv"
 python3 -I tools/linuxapps/lxstore/check_icons.py "$T/bad.tsv" > "$T/mut.txt" 2>&1 && bad "mutant: unknown icon key not caught" || { grep -q 'not in the icon registry' "$T/mut.txt" && ok "mutant: unknown icon key is caught" || { bad "mutant: wrong message"; cat "$T/mut.txt"; }; }
 
 if [ -f "$LXROOT/lib/apk/db/installed" ]; then
-    echo stub > "$T/launcher"
-    $MK --root "$LXROOT" --launcher "$T/launcher" --out "$T/out" --apps foot,galculator > "$T/build.txt" 2>&1 && ok "foot + galculator + linuxrt build" || { bad "build failed"; tail -5 "$T/build.txt"; }
+    $MK --root "$LXROOT" --out "$T/out" --apps foot,galculator > "$T/build.txt" 2>&1 && ok "foot + galculator + linuxrt build" || { bad "build failed"; tail -5 "$T/build.txt"; }
     for p in linuxrt foot galculator; do [ -s "$T/out/$p-1.opk" ] && ok "$p-1.opk exists" || bad "$p-1.opk missing"; done
     OPK=$(python3 -I -c 'import sys; sys.path.insert(0,"tools/lib"); import opkpfad; print(opkpfad.path_2())')
     python3 -I "$OPK" zeigen "$T/out/foot-1.opk" > "$T/info.txt" 2>&1

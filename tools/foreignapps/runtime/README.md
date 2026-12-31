@@ -5,7 +5,7 @@ Builds `runtime-glibc-debian13`, the shared glibc runtime that converted .deb/Ap
 
 - `seeds.tsv`: seed packages and excluded packages (maintainer-script machinery); `debindex.py`: closure over the
   trixie `Packages` index; `mkruntime.py lock` writes `runtime-glibc-debian13.lock` (name, version, pool file, SHA-256).
-- `mkruntime.py build --out DIR --launcher FILE [--key KEY]`: downloads the locked .debs (hash must match), unpacks them
+- `mkruntime.py build --out DIR [--key KEY]`: downloads the locked .debs (hash must match), unpacks them
   (`stage.py`: usr-merge paths under `usr/`, docs/locales pruned, real loader file at `/lib64/ld-linux-x86-64.so.2`),
   generates glib schemas and the MIME cache (`post.py`), and builds the opk plus payload parts with `mkpkgs`.
 - `etc/`: configuration this repository adds (the system bus of `kernel/user/xdgsession.fi`).

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """The store package runtime-x11: Xwayland, classic X11 client libraries and xwayland-satellite.
 
-  mkx11.py --out <dir> --launcher <lxapp.elf> --binaries <build.sh output> [--key <k>] [--cache DIR]
+  mkx11.py --out <dir> --binaries <build.sh output> [--key <k>] [--cache DIR]
 """
 import argparse
 import os
@@ -63,12 +63,10 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--launcher", required=True)
     parser.add_argument("--binaries", required=True)
     parser.add_argument("--key")
     parser.add_argument("--cache", default=debset.DEFAULT_CACHE)
     args = parser.parse_args()
-    args.launcher = os.path.abspath(args.launcher)
     build(args)
 
 

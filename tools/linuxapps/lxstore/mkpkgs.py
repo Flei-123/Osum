@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "lib"))
 sys.path.insert(0, HERE)
 import apkdb
 import opkpfad
+import opkstart
 import packsplit
 
 RUNTIME = "linuxrt"
@@ -155,8 +156,9 @@ def build_package(fields, config, needs, tar_path, args, work, out_dir):
     pkg_work = os.path.join(work, fields["name"])
     os.makedirs(pkg_work)
     manifest, count = split_with_manifest(tar_path, out_dir, args.limit)
-    texts = {"lx.manifest": manifest, "lx.files": member_list(tar_path), "store.meta": meta_text(fields), "lx.app": config}
-    files = [("start", args.launcher)]
+    texts = {"lx.manifest": manifest, "lx.files": member_list(tar_path), "store.meta": meta_text(fields), "lx.app": config,
+             "start": opkstart.system_start("lxapp")}
+    files = []
     for name, text in texts.items():
         write(os.path.join(pkg_work, name), text)
         files.append((name, os.path.join(pkg_work, name)))
@@ -181,14 +183,12 @@ def sign(out_dir, key):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True)
-    parser.add_argument("--launcher", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--key")
     parser.add_argument("--apps")
     parser.add_argument("--version", default="1.0.0")
     parser.add_argument("--limit", type=int, default=packsplit.DEFAULT_LIMIT)
     args = parser.parse_args()
-    args.launcher = os.path.abspath(args.launcher)
     apps = read_registry()
     if args.apps:
         apps = [a for a in apps if a["name"] in args.apps.split(",")]

@@ -59,9 +59,9 @@ bash tools/build-kernel.sh "$T/k0.img" --stufe 0 > "$T/kernel.log" 2>&1 || die "
 ok "kernel and programs"
 
 echo "== 2. signed package source =="
-python3 -I tools/foreignapps/runtime/mkruntime.py build --out "$T/feed" --launcher "$T/bin/lxapp.elf" \
+python3 -I tools/foreignapps/runtime/mkruntime.py build --out "$T/feed" \
     > "$T/runtime.log" 2>&1 || die "runtime build" "$T/runtime.log"
-python3 -I tools/linuxapps/lxstore/mkdebpkgs.py --out "$T/feed" --launcher "$T/bin/lxapp.elf" \
+python3 -I tools/linuxapps/lxstore/mkdebpkgs.py --out "$T/feed" \
     --apps "$(echo $APPS | tr ' ' ,)" > "$T/pkgs.log" 2>&1 || die "package build" "$T/pkgs.log"
 python3 "$OPK" schluessel "$T/key" > "$T/sign.log" 2>&1
 python3 "$OPK" quelle "$T/feed" --schluessel "$T/key/geheim.key" >> "$T/sign.log" 2>&1 \

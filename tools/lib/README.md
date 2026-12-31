@@ -16,6 +16,7 @@ Shared parts of gates and test beds.  A gate sources these instead of carrying i
 - `kernellink.sh` -- `kernel_link`: the one way to link the kernel image (gate `kernellink`).
 - `oldtree.sh` -- `old_tree`: the one way to unpack an older revision for a counter build.
 - `tmpdir.sh` -- temp folders; `link_tree`: the one way to hard-link a tree into one (copies across file systems).
+- `opkstart.py` -- `system_start`: the `start` line of Linux app packages; it runs the launcher of the system, never a copy.
 - `lock.sh`, `pidkill.sh`, `sched-check.sh` -- locks, process trees, scheduling class.
 
 Gates: `progcache` (compiler cache), `newestsrc` (one shared program build), `unify` (no private copies of these parts).

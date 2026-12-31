@@ -21,7 +21,6 @@ APP_CONFIG = "exec=stubapp one two\nproc=stubapp\ncheck=/usr/bin/stubapp\nenv=ST
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixtures", required=True)
-    parser.add_argument("--launcher", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--key", required=True)
     args = parser.parse_args()

@@ -25,7 +25,6 @@ def main(argv=None):
     parser.add_argument("action", choices=("inspect", "convert"))
     parser.add_argument("file")
     parser.add_argument("--out", help="output dir for convert")
-    parser.add_argument("--launcher", help="start program embedded as 'start' (convert)")
     parser.add_argument("--installed-files", help="list of /-less paths owned by installed apps")
     parser.add_argument("--installed-names", help="list of installed app names")
     args = parser.parse_args(argv)
@@ -39,10 +38,10 @@ def main(argv=None):
         printable["file_count"] = len(plan["files"])
         print(json.dumps(printable, indent=2, sort_keys=True))
         if args.action == "convert" and plan["ok"]:
-            if not (args.out and args.launcher):
-                parser.error("convert needs --out and --launcher")
+            if not args.out:
+                parser.error("convert needs --out")
             import fa_build
-            print("package: " + fa_build.build(plan, stage, args.out, args.launcher, work))
+            print("package: " + fa_build.build(plan, stage, args.out, work))
         return 0 if plan["ok"] else 1
     except (fa_appimage.AppImageError, fa_deb.DebError, fa_safe.UnsafeArchive, ValueError) as err:
         print("foreignapp: %s" % err, file=sys.stderr)

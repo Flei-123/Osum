@@ -31,13 +31,12 @@ def package_files(package_dir):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("package_dir")
-    parser.add_argument("--launcher", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--limit", type=int, default=mkpkgs.packsplit.DEFAULT_LIMIT)
     args = parser.parse_args()
     fields = dict(FIELDS, version=args.version, summary=FIELDS["summary"] % args.version)
-    build_args = types.SimpleNamespace(launcher=os.path.abspath(args.launcher), limit=args.limit)
+    build_args = types.SimpleNamespace(limit=args.limit)
     os.makedirs(args.out, exist_ok=True)
     work = tempfile.mkdtemp(prefix="mesapkg.")
     try:

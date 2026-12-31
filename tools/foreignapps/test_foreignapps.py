@@ -15,7 +15,6 @@ import fa_runtime
 import fa_safe
 import fixtures
 
-LAUNCHER = os.path.join(HERE, "foreignapp.py")  # any file works as the stub 'start' program
 
 
 class Base(unittest.TestCase):
@@ -159,7 +158,7 @@ class ConvertTests(Base):
     def convert(self, file, extra=()):
         out = self.path("out")
         run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "foreignapp.py"), "convert", file,
-                              "--out", out, "--launcher", LAUNCHER, *extra], capture_output=True, text=True)
+                              "--out", out, *extra], capture_output=True, text=True)
         return run, out
 
     def test_deb_package_layout(self):

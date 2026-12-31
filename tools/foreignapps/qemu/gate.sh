@@ -31,11 +31,11 @@ echo "== 1. host: convert + runtime =="
 bash tools/build-kernel.sh "$OUT/k0.img" --stufe 0 > "$OUT/kernel.log" 2>&1 && ok "kernel builds" || { bad "kernel build"; tail -5 "$OUT/kernel.log"; exit 1; }
 mkdir -p "$T/bin"
 bash tools/sync/build.sh "$T/bin" 0 lxapp > "$T/lxapp.log" 2>&1 && ok "lxapp builds" || { bad "lxapp build"; tail -5 "$T/lxapp.log"; exit 1; }
-python3 -I tools/foreignapps/foreignapp.py convert "$DEB" --out "$T/conv" --launcher "$T/bin/lxapp.elf" > "$T/conv.txt" 2>&1 && ok "converter: deb -> opk" || { bad "converter"; tail -8 "$T/conv.txt"; exit 1; }
+python3 -I tools/foreignapps/foreignapp.py convert "$DEB" --out "$T/conv" > "$T/conv.txt" 2>&1 && ok "converter: deb -> opk" || { bad "converter"; tail -8 "$T/conv.txt"; exit 1; }
 grep -q '"runtime-glibc-debian13"' "$T/conv.txt" && ok "plan names runtime-glibc-debian13" || bad "plan has no runtime"
 RTDIR=${FA_RUNTIME_DIR:-$T/rt}
 if [ ! -f "$RTDIR/runtime-glibc-debian13-1.opk" ]; then
-    python3 -I tools/foreignapps/runtime/mkruntime.py build --out "$RTDIR" --launcher "$T/bin/lxapp.elf" --cache "${FA_CACHE:-$HOME/.cache/osum-runtime-glibc/debs}" > "$T/rt.txt" 2>&1 \
+    python3 -I tools/foreignapps/runtime/mkruntime.py build --out "$RTDIR" --cache "${FA_CACHE:-$HOME/.cache/osum-runtime-glibc/debs}" > "$T/rt.txt" 2>&1 \
         && ok "runtime builds: $(grep '^runtime:' "$T/rt.txt")" || { bad "runtime build"; tail -5 "$T/rt.txt"; exit 1; }
 fi
 mkdir "$T/proot"

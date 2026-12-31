@@ -3,7 +3,7 @@
 """Build the runtime-glibc-debian13 store package (opk + payload parts) from pinned Debian 13 packages.
 
   mkruntime.py lock  [--cache DIR]                       resolve seeds.tsv against the trixie index, write the lock file
-  mkruntime.py build --out DIR --launcher FILE [--cache DIR] [--key KEY]
+  mkruntime.py build --out DIR [--cache DIR] [--key KEY]
 """
 import argparse
 import lzma
@@ -94,7 +94,7 @@ def build(args):
         build_stage(args.cache, root)
         tar_path = os.path.join(work, NAME + ".tar")
         mkpkgs.make_tar(root, stage.file_list(root), tar_path)
-        opts = types.SimpleNamespace(launcher=os.path.abspath(args.launcher), limit=packsplit.DEFAULT_LIMIT)
+        opts = types.SimpleNamespace(limit=packsplit.DEFAULT_LIMIT)
         os.makedirs(args.out, exist_ok=True)
         parts = mkpkgs.build_package(FIELDS, CONFIG, [], tar_path, opts, work, args.out)
         if args.key:
@@ -109,13 +109,12 @@ def main():
     parser.add_argument("command", choices=("lock", "build"))
     parser.add_argument("--cache", default=os.path.join(os.path.expanduser("~"), ".cache", "osum-runtime-glibc"))
     parser.add_argument("--out")
-    parser.add_argument("--launcher")
     parser.add_argument("--key")
     args = parser.parse_args()
     if args.command == "lock":
         write_lock(args.cache)
-    elif not args.out or not args.launcher:
-        parser.error("build needs --out and --launcher")
+    elif not args.out:
+        parser.error("build needs --out")
     else:
         build(args)
 

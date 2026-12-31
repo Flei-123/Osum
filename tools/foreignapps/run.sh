@@ -26,8 +26,7 @@ sys.exit(0 if (not plan["ok"] and any("libc6" in b for b in plan["blocked"])) el
 PY
 
 if [ -n "${FA_REAL_DEB:-}" ] && [ -f "$FA_REAL_DEB" ]; then
-    echo stub > "$T/launcher"
-    $FA convert "$FA_REAL_DEB" --out "$T/real" --launcher "$T/launcher" > "$T/real.txt" 2>&1 && ok "real deb converts: $(grep -m1 '"name"' "$T/real.txt" | tr -d ' ,')" || { bad "real deb"; tail -8 "$T/real.txt"; }
+    $FA convert "$FA_REAL_DEB" --out "$T/real" > "$T/real.txt" 2>&1 && ok "real deb converts: $(grep -m1 '"name"' "$T/real.txt" | tr -d ' ,')" || { bad "real deb"; tail -8 "$T/real.txt"; }
 else
     echo "  SKIP  FA_REAL_DEB not set"
 fi
