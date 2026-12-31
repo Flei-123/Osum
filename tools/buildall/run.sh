@@ -22,6 +22,8 @@ one() {
     grep -qa '^profile app' "$f" && flags=--profile=app
     if timeout 300 "$CC" $flags -c "$f" -o "$D/o/$n.o" > "$D/l/$n.log" 2>&1; then
         echo "$f ok"
+    elif ! grep -qE '^(export )?fn main\((\w+: u64)?\) -> i32' "$f"; then
+        echo "$f module"
     else
         echo "$f fail"
     fi
