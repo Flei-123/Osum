@@ -113,7 +113,20 @@ static void upload_frame(int n)
     quad(-1, -1, 2, 2);
 }
 
+/* One quad a frame on top of what is there, nothing but a uniform changes: the frame after a flush must not be lost. */
+static void trail_make(void)
+{
+    many_make();
+    wipe();
+}
+static void trail_frame(int n)
+{
+    glUniform4f(tint, 1, (float)n / 10, 0, 1);
+    quad(-1 + (float)n * 0.2f, -0.5f, 0.1f, 1);
+}
+
 static const Scene SCENES[] = {
-    { "layers", layers_make, layers_frame }, { "many", many_make, many_frame }, { "glyphs", glyphs_make, glyphs_frame },
-    { "mesh", mesh_make, mesh_frame }, { "blur", blur_make, blur_frame }, { "upload", upload_make, upload_frame },
+    { "layers", layers_make, layers_frame, 0 }, { "many", many_make, many_frame, 0 }, { "glyphs", glyphs_make, glyphs_frame, 0 },
+    { "mesh", mesh_make, mesh_frame, 0 }, { "blur", blur_make, blur_frame, 0 }, { "upload", upload_make, upload_frame, 0 },
+    { "trail", trail_make, trail_frame, 1 },
 };

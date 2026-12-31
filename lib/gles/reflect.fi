@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/reflect.fi -- what a linked program tells about itself: the uniforms, blocks and inputs of both shaders by their names.
+import std.rt
+import std.vec
+import glsl.names
+import glsl.packing
+import glsl.types
+import glsl.unit
+import gles.gl
+import gles.names as texts
+import gles.object
+
+export { type_name, add_uniforms, add_block, block_bytes, find_uniform }
+
+fn vector_name(first: u32, scalar: u32, n: u32) -> u32 {
+    if n == 1 { return scalar }
+    return first + n - 2
+}
+
+fn matrix_name(ty: u32) -> u32 {
+    let square: [u32; 3] = [gl.FLOAT_MAT2, gl.FLOAT_MAT3, gl.FLOAT_MAT4]
+    let c: u32 = types.columns(ty)
+    let r: u32 = types.rows(ty)
+    if c == r { return square[(c - 2) as usize] }
+    if c == 2 { return gl.FLOAT_MAT2x3 + r - 3 }
+    if c == 3 { if r == 2 { return gl.FLOAT_MAT3x2 } return gl.FLOAT_MAT3x4 }
+    return gl.FLOAT_MAT4x2 + r - 2
+}
+
+fn sampler_name(ty: u32) -> u32 {
+    let f: u32 = types.flavor(ty)
+    let layers: bool = f & types.ARRAYED != 0
+    var k: u32 = types.dimension(ty) // 2D, 3D, cube
+    if layers { k = 3 }
+    if f & types.EXTERNAL != 0 { return gl.SAMPLER_EXTERNAL_OES }
+    let plain: [u32; 4] = [gl.SAMPLER_2D, gl.SAMPLER_3D, gl.SAMPLER_CUBE, gl.SAMPLER_2D_ARRAY]
+    let whole: [u32; 4] = [gl.INT_SAMPLER_2D, gl.INT_SAMPLER_3D, gl.INT_SAMPLER_CUBE, gl.INT_SAMPLER_2D_ARRAY]
+    let positive: [u32; 4] = [gl.UNSIGNED_INT_SAMPLER_2D, gl.UNSIGNED_INT_SAMPLER_3D, gl.UNSIGNED_INT_SAMPLER_CUBE, gl.UNSIGNED_INT_SAMPLER_2D_ARRAY]
+    let shadow: [u32; 4] = [gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_SHADOW, gl.SAMPLER_CUBE_SHADOW, gl.SAMPLER_2D_ARRAY_SHADOW]
+    if f & types.SHADOW != 0 { return shadow[k as usize] }
+    if f & types.OF_INT != 0 { return whole[k as usize] }
+    if f & types.OF_UINT != 0 { return positive[k as usize] }
+    return plain[k as usize]
+}
+
+// GL_FLOAT_VEC4 and the like
+fn type_name(ty: u32) -> u32 {
+    if types.is_sampler(ty) { return sampler_name(ty) }
+    if types.is_matrix(ty) { return matrix_name(ty) }
+    let n: u32 = types.rows(ty)
+    match types.base(ty) {
+        types.INTS => { return vector_name(gl.INT_VEC2, gl.INT, n) }
+        types.UINTS => { return vector_name(gl.UNSIGNED_INT_VEC2, gl.UNSIGNED_INT, n) }
+        types.BOOLS => { return vector_name(gl.BOOL_VEC2, gl.BOOL, n) }
+        _ => { return vector_name(gl.FLOAT_VEC2, gl.FLOAT, n) }
+    }
+}
+
+// place + 1, 0 = there is none
+fn find_uniform(p: *mut object.Program, text: u64, n: u32) -> u32 {
+    var i: usize = 0
+    while i < (*p).uniforms.len() {
+        let u: *mut object.Uniform = vec_elem_ptr[object.Uniform](&(*p).uniforms, i)
+        if texts.same(&(*p).names, (*u).name, (*u).length, text, n) { return i as u32 + 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+// where the walk through a type is
+struct Walk {
+    p: *mut object.Program,
+    u: *mut unit.Unit,
+    stage: usize,
+    block: i32, // -1 = outside of blocks
+    port: u32, // of the uniform, as samplers know their owner
+    leaf: u32, // samplers passed inside of the type; those of an array count once
+    element: u32, // of all arrays around the place
+}
+
+struct Spot { offset: u32, row_major: bool }
+
+fn put(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
+    let t: *mut types.Types = &(*(*w).u).types
+    var of: u32 = ty
+    let is_array: bool = types.is_array(ty)
+    if is_array {
+        of = types.element(t, ty)
+        texts.append(name, "[0]")
+    }
+    var k: u32 = find_uniform((*w).p, rt.buf_ptr(name), rt.buf_len(name) as u32)
+    if k == 0 {
+        (*(*w).p).uniforms.push(described(w, name, ty, of, s))
+        k = (*(*w).p).uniforms.len() as u32
+    }
+    let u: *mut object.Uniform = vec_elem_ptr[object.Uniform](&(*(*w).p).uniforms, (k - 1) as usize)
+    if types.is_sampler(of) { put_sampler(w, u, of) } else if (*w).block < 0 { (*u).at[(*w).stage] = s.offset }
+}
+
+// the slot of the first element of a sampler, given before in Port.location
+fn slot_of(w: *mut Walk) -> u32 {
+    var i: usize = 0
+    while i < (*(*w).u).ports.len() {
+        let p: unit.Port = (*(*w).u).ports[i]
+        if p.kind == unit.P_SAMPLER && p.owner == (*w).port && p.leaf == (*w).leaf { return p.location }
+        i = i + 1
+    }
+    return object.NOWHERE
+}
+
+fn put_sampler(w: *mut Walk, u: *mut object.Uniform, ty: u32) {
+    let p: *mut object.Program = (*w).p
+    let slot: u32 = slot_of(w)
+    if (*u).unit == object.NOWHERE {
+        (*u).unit = (*p).units.len() as u32
+        while (*p).units.len() < ((*u).unit + (*u).count) as usize { (*p).units.push(0) }
+    }
+    var i: u32 = 0
+    while i < (*u).count && slot != object.NOWHERE {
+        (*p).samplers.push(object.SamplerSlot { stage: (*w).stage as u32, slot: slot + (*w).element * (*u).count + i, unit: (*u).unit + i, kind: (*u).kind })
+        i = i + 1
+    }
+    (*w).leaf = (*w).leaf + 1
+}
+
+fn described(w: *mut Walk, name: *mut rt.Buf, ty: u32, of: u32, s: Spot) -> object.Uniform {
+    let t: *mut types.Types = &(*(*w).u).types
+    let at: u32 = rt.buf_len(&(*(*w).p).names) as u32
+    rt.buf_push_bytes(&(*(*w).p).names, rt.buf_ptr(name), rt.buf_len(name))
+    var u: object.Uniform = object.Uniform {
+        name: at, length: rt.buf_len(name) as u32, kind: type_name(of), count: 1, is_array: ty != of, at: [object.NOWHERE, object.NOWHERE], stride: 0, columns: types.columns(of), rows: types.rows(of),
+        location: -1, unit: object.NOWHERE, block: (*w).block, offset: s.offset, matrix_stride: 0, is_row_major: s.row_major && types.is_matrix(of),
+    }
+    if ty != of { u.count = types.length(t, ty) }
+    if types.is_sampler(of) { return u }
+    if ty != of { u.stride = packing.stride(t, of, s.row_major) }
+    if types.is_matrix(of) { u.matrix_stride = packing.matrix_stride() }
+    return u
+}
+
+fn child(name: *mut rt.Buf) -> rt.Buf {
+    var b: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&b, rt.buf_ptr(name), rt.buf_len(name))
+    return b
+}
+
+fn walk_elements(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
+    let t: *mut types.Types = &(*(*w).u).types
+    let of: u32 = types.element(t, ty)
+    let leaf: u32 = (*w).leaf
+    let element: u32 = (*w).element
+    var i: u32 = 0
+    while i < types.length(t, ty) {
+        (*w).leaf = leaf
+        (*w).element = element * types.length(t, ty) + i
+        var b: rt.Buf = child(name)
+        texts.append(&b, "[")
+        texts.append_number(&b, i)
+        texts.append(&b, "]")
+        walk(w, &b, of, Spot { offset: s.offset + i * packing.stride(t, of, s.row_major), row_major: s.row_major })
+        rt.buf_free(&b)
+        i = i + 1
+    }
+    (*w).element = element
+}
+
+fn walk(w: *mut Walk, name: *mut rt.Buf, ty: u32, s: Spot) {
+    let t: *mut types.Types = &(*(*w).u).types
+    if types.is_array(ty) && types.is_struct(types.element(t, ty)) {
+        walk_elements(w, name, ty, s)
+        return
+    }
+    if !types.is_struct(ty) {
+        put(w, name, ty, s)
+        return
+    }
+    var i: u32 = 0
+    while i < types.struct_of(t, ty).count {
+        let m: types.Member = types.member_at(t, ty, i)
+        var b: rt.Buf = child(name)
+        if rt.buf_len(&b) != 0 { texts.append(&b, ".") }
+        texts.append(&b, names.text(&(*(*w).u).names, m.name))
+        walk(w, &b, m.ty, Spot { offset: s.offset + packing.member_offset(t, ty, i, s.row_major), row_major: s.row_major || m.row_major })
+        rt.buf_free(&b)
+        i = i + 1
+    }
+}
+
+// k: a uniform outside of blocks that the shader uses
+fn add_uniforms(p: *mut object.Program, u: *mut unit.Unit, stage: usize, k: u32) {
+    let port: *mut unit.Port = unit.port(u, k)
+    var w: Walk = Walk { p: p, u: u, stage: stage, block: -1, port: k, leaf: 0, element: 0 }
+    var b: rt.Buf = rt.buf_new()
+    texts.append(&b, names.text(&(*u).names, (*port).name))
+    walk(&w, &b, (*port).ty, Spot { offset: (*port).offset, row_major: false })
+    rt.buf_free(&b)
+}
+
+// the members of a block; index: its place in Program.blocks
+fn add_block(p: *mut object.Program, u: *mut unit.Unit, port: *mut unit.Port, index: i32) {
+    var w: Walk = Walk { p: p, u: u, stage: 0, block: index, port: 0, leaf: 0, element: 0 }
+    var ty: u32 = (*port).ty
+    if types.is_array(ty) { ty = types.element(&(*u).types, ty) }
+    var b: rt.Buf = rt.buf_new()
+    if (*port).instance != 0 { texts.append(&b, names.text(&(*u).names, (*port).name)) }
+    walk(&w, &b, ty, Spot { offset: 0, row_major: false })
+    rt.buf_free(&b)
+}
+
+fn block_bytes(u: *mut unit.Unit, port: *mut unit.Port) -> u32 {
+    var ty: u32 = (*port).ty
+    if types.is_array(ty) { ty = types.element(&(*u).types, ty) }
+    return packing.size(&(*u).types, ty, false)
+}

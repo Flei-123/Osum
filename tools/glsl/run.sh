@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# tools/glsl/run.sh -- gate glsl: lib/glsl turns shaders of OpenGL ES 2 and 3 into SPIR-V that spirv-val and Nunatak's own way to the
+#   GPU take, and refuses each shader in refused/. In exact_* `invariant` must arrive. Then mutants of the translator, each of which must turn the test red.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+. tools/lib/firnenv.sh
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+rc=0
+
+build() { FIRNLIB="$1" "$FIRNC" --profile=app tools/glsl/run.fi -o "$2" > "$2.log" 2>&1; } # <lib> <program>
+
+judge() { # <program> <folder>: every shader by itself
+    local s bad=0
+    mkdir -p "$2"; cp tools/glsl/shaders/* tools/glsl/refused/* "$2/"
+    for s in tools/glsl/shaders/*; do
+        s=$(basename "$s")
+        if ! timeout 20 "$1" "$2/$s" > "$2/log" 2>&1; then echo "FAIL  $s: $(head -1 "$2/log")"; bad=1; continue; fi
+        if command -v spirv-val >/dev/null 2>&1 && ! spirv-val --target-env vulkan1.0 "$2/$s.spv" > "$2/log" 2>&1; then
+            echo "FAIL  $s: $(head -1 "$2/log")"; bad=1; continue
+        fi
+        if [ "$(timeout 20 "$1" "$2/$s" | grep -c '^exact')" != "$(case $s in exact_*) echo 1;; *) echo 0;; esac)" ]; then
+            echo "FAIL  $s: invariant is lost or added"; bad=1; continue
+        fi
+        echo "OK    $s"
+    done
+    for s in tools/glsl/refused/*; do
+        s=$(basename "$s")
+        timeout 20 "$1" "$2/$s" > "$2/log" 2>&1
+        if grep -q "ERROR: 0:" "$2/log"; then echo "OK    refused $s"; else echo "FAIL  not refused: $s"; bad=1; fi
+    done
+    return $bad
+}
+
+command -v spirv-val >/dev/null 2>&1 || echo "SKIP  spirv-val not installed, only our own validator judges"
+build "$PWD/lib" "$T/run" || { echo "FAIL  build"; grep -v '^warning\|^ld:' "$T/run.log" | head -30; exit 1; }
+judge "$T/run" "$T/all" || rc=1
+
+mutant() { # <name> <file below lib/glsl> <sed expression>
+    local d="$T/$1"
+    mkdir -p "$d"; cp -r lib "$d/lib"
+    sed -i "$3" "$d/lib/glsl/$2"
+    if cmp -s "lib/glsl/$2" "$d/lib/glsl/$2"; then echo "FAIL  mutant $1 changed nothing"
+    elif ! build "$d/lib" "$d/run"; then echo "FAIL  mutant $1 does not build"
+    elif judge "$d/run" "$d/all" > /dev/null; then echo "FAIL  mutant $1 not noticed"
+    else echo "OK    mutant $1 is red"; fi
+    rm -rf "$d"
+}
+{
+    mutant colors assemble.fi 's/is_used(u, "gl_FragColor") \&\& /false \&\& /' &
+    mutant order declare.fi 's/if rank <= last {/if false {/' &
+    mutant invariant refer.fi 's/unit.INVARIANT != 0/unit.INVARIANT == 99/' &
+    mutant depth assemble.fi 's/spv.MODE_ORIGINUPPERLEFT/spv.MODE_DEPTHREPLACING/' &
+    wait
+} > "$T/mutants"
+sort "$T/mutants"
+grep -q FAIL "$T/mutants" && rc=1
+exit $rc

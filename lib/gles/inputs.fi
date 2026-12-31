@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/inputs.fi -- the vertex arrays of a draw as the driver wants them: one buffer per input. What lies in the memory of the
+// application, and what the hardware cannot fetch, goes through the stream.
+import std.rt
+import std.vec
+import vulkan.vkpipe
+import vulkan.vkscene
+import vulkan.intel.engine
+import gles.buffer
+import gles.context
+import gles.gl
+import gles.object
+import gles.stream
+
+export { Range, gather, mark, needs_range, is_mapped }
+
+struct Range { first: u64, last: u64, instances: u64 } // vertices a draw reads
+
+const EVERY_VALUE: u32 = 16 // bytes of a value without an array
+const RGBA32_UINT: u32 = 107
+
+fn component_bytes(kind: u32) -> u32 {
+    if kind == gl.BYTE || kind == gl.UNSIGNED_BYTE { return 1 }
+    if kind == gl.SHORT || kind == gl.UNSIGNED_SHORT || kind == gl.HALF_FLOAT || kind == gl.HALF_FLOAT_OES { return 2 }
+    return 4
+}
+
+fn is_packed(kind: u32) -> bool { return kind == gl.INT_2_10_10_10_REV || kind == gl.UNSIGNED_INT_2_10_10_10_REV }
+
+fn element_bytes(a: *mut object.Array) -> u32 {
+    if is_packed((*a).kind) { return 4 }
+    return component_bytes((*a).kind) * (*a).size
+}
+
+fn stride_of(a: *mut object.Array) -> u32 {
+    if (*a).stride != 0 { return (*a).stride }
+    return element_bytes(a)
+}
+
+// numbers of 32 bits that are not floats, but a shader wants them to be
+fn is_converted(a: *mut object.Array) -> bool { return !(*a).is_integer && ((*a).kind == gl.FIXED || (*a).kind == gl.INT || (*a).kind == gl.UNSIGNED_INT) }
+
+// VkFormat of n components; of the hardware's kinds: normalized, scaled to floats, whole
+fn small(first: u32, signed: bool, a: *mut object.Array) -> u32 {
+    if (*a).is_integer { return first + 4 + signed as u32 }
+    if (*a).is_normalized { return first + signed as u32 }
+    return first + 2 + signed as u32
+}
+
+fn format_of(a: *mut object.Array) -> u32 {
+    let bytes: [u32; 4] = [9, 16, 23, 37]
+    let i: usize = ((*a).size - 1) as usize
+    let shorts: u32 = 70 + 7 * i as u32
+    let words: u32 = 98 + 3 * i as u32
+    if is_converted(a) { return words + 2 }
+    match (*a).kind {
+        gl.UNSIGNED_BYTE => { return small(bytes[i], false, a) }
+        gl.BYTE => { return small(bytes[i], true, a) }
+        gl.UNSIGNED_SHORT => { return small(shorts, false, a) }
+        gl.SHORT => { return small(shorts, true, a) }
+        gl.HALF_FLOAT => { return shorts + 6 }
+        gl.HALF_FLOAT_OES => { return shorts + 6 }
+        gl.UNSIGNED_INT => { return words }
+        gl.INT => { return words + 1 }
+        gl.UNSIGNED_INT_2_10_10_10_REV => { return small(64, false, a) }
+        gl.INT_2_10_10_10_REV => { return small(64, true, a) }
+        _ => { return words + 2 }
+    }
+}
+
+fn number(a: *mut object.Array, x: u32) -> f32 {
+    let signed: f64 = (x as% i32) as f64
+    if (*a).kind == gl.FIXED { return (signed / 65536.0) as f32 }
+    if (*a).kind == gl.UNSIGNED_INT {
+        if (*a).is_normalized { return (x as f64 / 4294967295.0) as f32 }
+        return x as f32
+    }
+    if !(*a).is_normalized { return signed as f32 }
+    if x == 0x80000000 { return -1.0f }
+    return (signed / 2147483647.0) as f32
+}
+
+fn copy_element(a: *mut object.Array, from: u64, to: u64) {
+    if !is_converted(a) {
+        rt.mem_copy(to, from, element_bytes(a) as usize)
+        return
+    }
+    var i: usize = 0
+    while i < (*a).size as usize {
+        *((to + (i * 4) as u64) as *mut f32) = number(a, rt.ld32(from, i))
+        i = i + 1
+    }
+}
+
+// address of element 0 and bytes that may be read from there
+fn source_of(a: *mut object.Array, bytes: *mut u64) -> u64 {
+    let b: *mut object.Buffer = (*a).buffer
+    if b as u64 == 0 {
+        *bytes = 0xFFFFFFFFFFFF
+        return (*a).at
+    }
+    buffer.ready_to_read(b)
+    *bytes = 0
+    if (*a).at < (*b).bytes { *bytes = (*b).bytes - (*a).at }
+    return (*b).store.at + (*a).at
+}
+
+fn elements(a: *mut object.Array, r: *mut Range) -> Range {
+    if (*a).divisor == 0 { return *r }
+    var last: u64 = 0
+    if (*r).instances != 0 { last = ((*r).instances - 1) / (*a).divisor as u64 }
+    return Range { first: 0, last: last, instances: 0 }
+}
+
+// The elements a draw needs, at the place where they would lie if all in front of them were there as well.
+fn copied(c: *mut context.Context, a: *mut object.Array, r: *mut Range) -> stream.Place {
+    let e: Range = elements(a, r)
+    var room: u64 = 0
+    let from: u64 = source_of(a, &room)
+    let each: u64 = element_bytes(a) as u64
+    let to: stream.Place = stream.take(&(*c).stream, (e.last + 1) * each, 16)
+    if to.at == 0 { return to }
+    let stride: u64 = stride_of(a) as u64
+    var i: u64 = e.first
+    while i <= e.last {
+        if i * stride + each <= room { copy_element(a, from + i * stride, to.at + i * each) } else { rt.mem_set(to.at + i * each, 0 as u8, each as usize) }
+        i = i + 1
+    }
+    return to
+}
+
+struct Found { input: vkpipe.Input, buffer: u64, offset: u64 }
+
+fn single(c: *mut context.Context, k: usize) -> Found {
+    let p: stream.Place = stream.take(&(*c).stream, EVERY_VALUE as u64, 16)
+    if p.at != 0 { rt.mem_copy(p.at, (&(*c).value[k][0]) as u64, EVERY_VALUE as usize) }
+    var f: u32 = RGBA32_UINT
+    if (*c).value_kind[k] == gl.INT { f = RGBA32_UINT + 1 }
+    if (*c).value_kind[k] == gl.FLOAT { f = RGBA32_UINT + 2 }
+    return Found { input: vkpipe.Input { location: k as u32, format: f, stride: 0, divisor: 0 }, buffer: p.buffer, offset: p.offset }
+}
+
+fn is_copied(a: *mut object.Array) -> bool {
+    let b: *mut object.Buffer = (*a).buffer
+    if b as u64 == 0 || is_converted(a) { return true }
+    return (*b).store.buffer == 0 || (*a).at % component_bytes((*a).kind) as u64 != 0 || stride_of(a) % component_bytes((*a).kind) != 0
+}
+
+fn one(c: *mut context.Context, k: usize, r: *mut Range) -> Found {
+    let a: *mut object.Array = &(*(*c).vertex_array).array[k]
+    if !(*a).is_on { return single(c, k) }
+    var f: Found = Found { input: vkpipe.Input { location: k as u32, format: format_of(a), stride: stride_of(a), divisor: (*a).divisor }, buffer: 0, offset: (*a).at }
+    if is_copied(a) {
+        let p: stream.Place = copied(c, a, r)
+        f.input.stride = element_bytes(a)
+        f.buffer = p.buffer
+        f.offset = p.offset
+        return f
+    }
+    buffer.use((*a).buffer)
+    f.buffer = (*(*a).buffer).store.buffer
+    return f
+}
+
+fn is_streamed(c: *mut context.Context, k: usize) -> bool {
+    let a: *mut object.Array = &(*(*c).vertex_array).array[k]
+    return (*a).is_on && is_copied(a)
+}
+
+// does the program read an array whose elements have to be copied, so that a draw has to know which ones
+fn needs_range(c: *mut context.Context) -> bool {
+    let list: *mut Vec[object.Input] = &(*(*c).program).inputs
+    var i: usize = 0
+    while i < (*list).len() {
+        var k: u32 = 0
+        while k < (*list)[i].count {
+            if is_streamed(c, ((*list)[i].location as u32 + k) as usize) { return true }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Tells the renderer where the inputs of the program lie. false = a format nobody can read
+fn gather(c: *mut context.Context, r: *mut Range) -> bool {
+    var list: [vkpipe.Input; 16] = [vkpipe.Input { location: 0, format: 0, stride: 0, divisor: 0 }; 16]
+    let inputs: *mut Vec[object.Input] = &(*(*c).program).inputs
+    var n: usize = 0
+    var i: usize = 0
+    while i < (*inputs).len() {
+        var k: u32 = 0
+        while k < (*inputs)[i].count && n < object.ATTRIBUTES {
+            let f: Found = one(c, ((*inputs)[i].location as u32 + k) as usize, r)
+            list[n] = f.input
+            (*(*c).state).vertex_buffer[n * 2] = f.buffer
+            (*(*c).state).vertex_buffer[n * 2 + 1] = f.offset
+            n = n + 1
+            k = k + 1
+        }
+        i = i + 1
+    }
+    if !engine.present() { vkscene.finish() } // draws that wait still have the old list
+    let p: *mut vkpipe.Pipe = (*(*c).state).pipe
+    if !vkpipe.set_input(p, &list[0], n) { return false }
+    (*c).fixed.stride = (*p).fixed.stride
+    (*(*c).state).fixed.stride = (*p).fixed.stride
+    (*(*c).state).fetching = false
+    return true
+}
+
+// the job at hand reads the buffers
+fn mark(c: *mut context.Context) {
+    let v: *mut object.VertexArray = (*c).vertex_array
+    var i: usize = 0
+    while i < object.ATTRIBUTES {
+        if (*v).array[i].is_on && (*v).array[i].buffer as u64 != 0 { buffer.use((*v).array[i].buffer) }
+        i = i + 1
+    }
+    if (*v).indices as u64 != 0 { buffer.use((*v).indices) }
+}
+
+// does a draw read a buffer that the application has mapped
+fn is_mapped(c: *mut context.Context) -> bool {
+    let v: *mut object.VertexArray = (*c).vertex_array
+    if (*v).indices as u64 != 0 && (*(*v).indices).is_mapped { return true }
+    var i: usize = 0
+    while i < object.ATTRIBUTES {
+        let b: *mut object.Buffer = (*v).array[i].buffer
+        if (*v).array[i].is_on && b as u64 != 0 && (*b).is_mapped { return true }
+        i = i + 1
+    }
+    return false
+}

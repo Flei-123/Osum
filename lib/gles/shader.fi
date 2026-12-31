@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/shader.fi -- shader objects: the text and what lib/glsl makes of it.
+import std.rt
+import glsl.compile
+import glsl.unit
+import gles.context
+import gles.gl
+import gles.names
+import gles.object
+import gles.table
+
+export { find, translate, internal, let_go, create_shader, delete_shader, is_shader, shader_source, compile_shader, get_shaderiv, get_shader_info_log, get_shader_source, get_shader_precision_format, release_shader_compiler, shader_binary }
+
+// Shaders and programs share their names; a shader has the lowest bit set in the table.
+const SHADER_BIT: u64 = 1
+
+// 0 = the call has failed
+fn find(c: *mut context.Context, name: u32) -> *mut object.Shader {
+    let x: u64 = table.get(&(*(*c).share).programs, name)
+    if x & SHADER_BIT != 0 { return (x - SHADER_BIT) as *mut object.Shader }
+    if x != 0 { context.fail(c, gl.INVALID_OPERATION) } else { context.fail(c, gl.INVALID_VALUE) }
+    return 0 as *mut object.Shader
+}
+
+fn is_shader(c: *mut context.Context, name: u32) -> bool { return table.get(&(*(*c).share).programs, name) & SHADER_BIT != 0 }
+
+fn create_shader(c: *mut context.Context, kind: u32) -> u32 {
+    if kind != gl.VERTEX_SHADER && kind != gl.FRAGMENT_SHADER {
+        context.fail(c, gl.INVALID_ENUM)
+        return 0
+    }
+    let s: *mut object.Shader = object.shader_new()
+    if s as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return 0
+    }
+    let names: *mut table.Table = &(*(*c).share).programs
+    (*s).refs = 1
+    (*s).name = table.fresh(names)
+    (*s).stage = kind
+    (*s).text = rt.buf_new()
+    (*s).log = rt.buf_new()
+    table.put(names, (*s).name, s as u64 + SHADER_BIT)
+    return (*s).name
+}
+
+// a shader of our own, without a name; 0 = no memory
+fn internal(kind: u32, text: str) -> *mut object.Shader {
+    let s: *mut object.Shader = object.shader_new()
+    if s as u64 == 0 { return s }
+    (*s).refs = 1
+    (*s).stage = kind
+    (*s).text = rt.buf_new()
+    (*s).log = rt.buf_new()
+    names.append(&(*s).text, text)
+    translate(s)
+    return s
+}
+
+fn drop_unit(s: *mut object.Shader) {
+    if (*s).has_unit { unit.unit_free(&(*s).unit) }
+    (*s).has_unit = false
+}
+
+// The name stays until no program has the shader any more.
+fn let_go(c: *mut context.Context, s: *mut object.Shader) {
+    if s as u64 == 0 { return }
+    (*s).refs = (*s).refs - 1
+    if (*s).refs != 0 { return }
+    table.remove(&(*(*c).share).programs, (*s).name)
+    drop_unit(s)
+    rt.buf_free(&(*s).text)
+    rt.buf_free(&(*s).log)
+    object.shader_free(s)
+}
+
+fn delete_shader(c: *mut context.Context, name: u32) {
+    if name == 0 { return }
+    let s: *mut object.Shader = find(c, name)
+    if s as u64 == 0 || (*s).is_deleted { return }
+    (*s).is_deleted = true
+    let_go(c, s)
+}
+
+fn shader_source(c: *mut context.Context, name: u32, n: i32, parts: u64, lengths: u64) {
+    let s: *mut object.Shader = find(c, name)
+    if s as u64 == 0 { return }
+    if n < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    rt.buf_clear(&(*s).text)
+    var i: usize = 0
+    while i < n as usize {
+        let part: u64 = rt.ld64(parts, i)
+        var m: i32 = -1
+        if lengths != 0 { m = rt.ld32(lengths, i) as% i32 }
+        if m < 0 { m = names.length(part) as i32 }
+        rt.buf_push_bytes(&(*s).text, part, m as usize)
+        i = i + 1
+    }
+}
+
+fn compile_shader(c: *mut context.Context, name: u32) {
+    let s: *mut object.Shader = find(c, name)
+    if s as u64 != 0 { translate(s) }
+}
+
+fn translate(s: *mut object.Shader) {
+    drop_unit(s)
+    var stage: u32 = unit.VERTEX
+    if (*s).stage == gl.FRAGMENT_SHADER { stage = unit.FRAGMENT }
+    (*s).unit = unit.unit_new(stage)
+    (*s).has_unit = true
+    compile.compile(&(*s).unit, rt.buf_ptr(&(*s).text), rt.buf_len(&(*s).text))
+    (*s).is_compiled = !unit.failed(&(*s).unit)
+    rt.buf_clear(&(*s).log)
+    rt.buf_push_bytes(&(*s).log, rt.buf_ptr(&(*s).unit.log.text), rt.buf_len(&(*s).unit.log.text))
+}
+
+// ---- questions
+
+fn length_with_zero(b: *mut rt.Buf) -> u32 {
+    let n: u32 = rt.buf_len(b) as u32
+    if n == 0 { return 0 }
+    return n + 1
+}
+
+fn get_shaderiv(c: *mut context.Context, name: u32, what: u32, out: u64) {
+    let s: *mut object.Shader = find(c, name)
+    if s as u64 == 0 { return }
+    match what {
+        gl.SHADER_TYPE => { rt.st32(out, 0, (*s).stage) }
+        gl.DELETE_STATUS => { rt.st32(out, 0, (*s).is_deleted as u32) }
+        gl.COMPILE_STATUS => { rt.st32(out, 0, (*s).is_compiled as u32) }
+        gl.INFO_LOG_LENGTH => { rt.st32(out, 0, length_with_zero(&(*s).log)) }
+        gl.SHADER_SOURCE_LENGTH => { rt.st32(out, 0, length_with_zero(&(*s).text)) }
+        _ => { context.fail(c, gl.INVALID_ENUM) }
+    }
+}
+
+fn give_text(c: *mut context.Context, b: *mut rt.Buf, room: i32, written: u64, to: u64) {
+    if room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    names.copy_out(rt.buf_ptr(b), rt.buf_len(b) as u32, room, written, to)
+}
+
+fn get_shader_info_log(c: *mut context.Context, name: u32, room: i32, written: u64, to: u64) {
+    let s: *mut object.Shader = find(c, name)
+    if s as u64 != 0 { give_text(c, &(*s).log, room, written, to) }
+}
+
+fn get_shader_source(c: *mut context.Context, name: u32, room: i32, written: u64, to: u64) {
+    let s: *mut object.Shader = find(c, name)
+    if s as u64 != 0 { give_text(c, &(*s).text, room, written, to) }
+}
+
+// every number has 32 bits, whatever precision a shader asks for
+fn get_shader_precision_format(c: *mut context.Context, stage: u32, kind: u32, range: u64, precision: u64) {
+    if (stage != gl.VERTEX_SHADER && stage != gl.FRAGMENT_SHADER) || kind < gl.LOW_FLOAT || kind > gl.HIGH_INT {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    let is_float: bool = kind <= gl.HIGH_FLOAT
+    var low: u32 = 31
+    var high: u32 = 30
+    var bits: u32 = 0
+    if is_float {
+        low = 127
+        high = 127
+        bits = 23
+    }
+    rt.st32(range, 0, low)
+    rt.st32(range, 1, high)
+    rt.st32(precision, 0, bits)
+}
+
+fn release_shader_compiler(c: *mut context.Context) {}
+
+fn shader_binary(c: *mut context.Context, n: i32, list: u64, kind: u32, data: u64, bytes: i32) { context.fail(c, gl.INVALID_ENUM) }

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/object.fi -- what the names of OpenGL stand for. An object lives as long as its name or anything that is bound refers to it.
+import std.rt
+import std.vec
+import glsl.unit
+import vulkan.vkcapture
+import gles.gpu
+
+export {
+    CAPTURES, Span, Query, Feedback, query_new, query_free, feedback_new, feedback_free,
+    Buffer, Picture, Level, Texture, Look, Sampler, Renderbuffer, Attachment, Framebuffer, Array, VertexArray, Shader, Uniform, SamplerSlot, Block, Input, Program,
+    zeroed, look_new, buffer_new, buffer_free, picture_new, picture_free, texture_new, texture_free, sampler_new, sampler_free, renderbuffer_new, renderbuffer_free, framebuffer_new, framebuffer_free, vertex_array_new, vertex_array_free, shader_new, shader_free, program_new, program_free, level_of, LEVELS, FACES, ATTRIBUTES, COLORS, PLACE_DEPTH, PLACE_STENCIL, PLACES, STAGES, NOWHERE,
+}
+
+const LEVELS: usize = 15
+const FACES: usize = 6
+const ATTRIBUTES: usize = 16
+const COLORS: usize = 8
+const PLACE_DEPTH: usize = 8
+const PLACE_STENCIL: usize = 9
+const PLACES: usize = 10
+const STAGES: usize = 2 // vertices, pixels
+const CAPTURES: usize = 4 // buffers of transform feedback
+const NOWHERE: u32 = 0xFFFFFFFF
+
+// every object starts as zeros; 0 = no memory
+fn zeroed(bytes: usize) -> u64 {
+    let at: u64 = rt.heap_alloc(bytes)
+    if at != 0 { rt.mem_set(at, 0 as u8, bytes) }
+    return at
+}
+
+struct Buffer {
+    refs: u32,
+    name: u32,
+    store: gpu.Store,
+    bytes: u64, // the application asked for
+    usage: u32,
+    job: u64, // the last one that uses the memory
+    is_mapped: bool,
+    map_offset: u64,
+    map_bytes: u64,
+    map_access: u32,
+}
+
+// An image of the driver. Several levels, layers or faces of a texture lie in one.
+struct Picture {
+    refs: u32,
+    image: u64,
+    memory: u64,
+    bytes: u64,
+    stored: u32, // format
+    w: u32,
+    h: u32,
+    slices: u32, // layers, faces or depth
+    levels: u32,
+    is_volume: bool,
+    samples: u32, // per pixel
+}
+
+// what the application said about one level (of one face)
+struct Level { picture: *mut Picture, at: u32, w: u32, h: u32, d: u32, format: u32 } // at: level in the picture, format: see formats.at
+
+// how a texture is read; sampler objects have the same
+struct Look {
+    min: u32,
+    mag: u32,
+    wrap: [u32; 3],
+    min_lod: f32,
+    max_lod: f32,
+    compare_mode: u32,
+    compare: u32,
+    handle: u64, // of the driver, 0 = has to be made
+}
+
+struct Texture {
+    refs: u32,
+    name: u32,
+    kind: u32, // GL_TEXTURE_2D, ...; 0 = not bound so far
+    level: [Level; 90], // face * LEVELS + level
+    look: Look,
+    base: u32,
+    max: u32,
+    swizzle: [u32; 4],
+    fixed_levels: u32, // of glTexStorage, 0 = the levels may change
+    number: u64, // another one whenever something of the above changes
+    view: u64, // handle for shaders, made for view_number
+    view_number: u64,
+    is_complete: bool, // the two of them count for view_number as well
+    has_chain: bool,
+    is_attached: bool, // was attached to a framebuffer once
+}
+
+struct Sampler { refs: u32, name: u32, look: Look }
+
+struct Renderbuffer { refs: u32, name: u32, picture: *mut Picture, format: u32, w: u32, h: u32, samples: u32 }
+
+struct Attachment {
+    kind: u32, // GL_NONE, GL_TEXTURE, GL_RENDERBUFFER or GL_FRAMEBUFFER_DEFAULT
+    texture: *mut Texture,
+    renderbuffer: *mut Renderbuffer,
+    level: u32,
+    face: u32,
+    layer: u32,
+    view: u64, // handle for drawing, made for `picture`
+    picture: *mut Picture,
+}
+
+struct Framebuffer {
+    name: u32,
+    at: [Attachment; 10],
+    draw: [u32; 8], // GL_NONE or GL_COLOR_ATTACHMENTi, of the default framebuffer GL_BACK
+    read: u32,
+    number: u64, // another one whenever something is attached
+}
+
+struct Array {
+    is_on: bool,
+    is_integer: bool,
+    is_normalized: bool,
+    size: u32,
+    kind: u32,
+    stride: u32,
+    divisor: u32,
+    at: u64, // offset in the buffer, or address in the memory of the application
+    buffer: *mut Buffer,
+}
+
+struct VertexArray { name: u32, array: [Array; 16], indices: *mut Buffer }
+
+struct Shader { refs: u32, name: u32, stage: u32, text: rt.Buf, unit: unit.Unit, has_unit: bool, is_compiled: bool, log: rt.Buf, is_deleted: bool }
+
+// One uniform the application can set. Those of the program itself are kept in std140 rows per stage and copied for each draw.
+struct Uniform {
+    name: u32, // place in Program.names
+    length: u32,
+    kind: u32, // GL_FLOAT_VEC4, ...
+    count: u32, // elements
+    is_array: bool,
+    at: [u32; 2], // per stage, NOWHERE = not used there
+    stride: u32, // from element to element
+    columns: u32, // of a matrix, else 1
+    rows: u32, // 32 bit words in a column
+    location: i32, // of the first element, -1 in a block
+    unit: u32, // samplers: place in Program.units
+    block: i32,
+    offset: u32,
+    matrix_stride: u32,
+    is_row_major: bool,
+}
+
+struct SamplerSlot { stage: u32, slot: u32, unit: u32, kind: u32 } // unit: place in Program.units
+
+struct Block { name: u32, length: u32, bytes: u32, binding: u32, slot: [u32; 2] }
+
+struct Input { name: u32, length: u32, kind: u32, count: u32, location: i32, is_whole: bool }
+
+struct Program {
+    refs: u32,
+    name: u32,
+    vertex: *mut Shader,
+    pixel: *mut Shader,
+    is_deleted: bool,
+    is_linked: bool,
+    is_valid: bool,
+    keeps_binary: [bool; 2], // GL_PROGRAM_BINARY_RETRIEVABLE_HINT: of the last linking, of the next one
+    log: rt.Buf,
+    wanted: Vec[u32], // glBindAttribLocation: place of the name, length, location
+    wanted_names: rt.Buf,
+    captured: Vec[u32], // glTransformFeedbackVaryings: place of the name, length
+    captured_names: rt.Buf,
+    capture_mode: u32,
+    // what linking made
+    pipe: u64,
+    names: rt.Buf,
+    uniforms: Vec[Uniform],
+    locations: Vec[u32], // of a location: the uniform
+    blocks: Vec[Block],
+    inputs: Vec[Input],
+    samplers: Vec[SamplerSlot],
+    units: Vec[u32], // texture units the application chose
+    shadow: [u64; 2],
+    bytes: [u32; 2],
+    is_dirty: [bool; 2],
+    depth_range: [u32; 2], // place of gl_DepthRange in there, NOWHERE = not used
+    colors: Vec[Input], // outputs of the pixels
+    outputs: u32, // colors the pixels write, one bit each
+    capture: Vec[Input],
+    active_mode: u32, // of the captured outputs
+}
+
+struct Span { buffer: *mut Buffer, offset: u64, bytes: u64 } // bytes: 0 = the whole buffer
+
+struct Query { name: u32, kind: u32, pool: u64, runs: bool } // kind: 0 = never begun
+
+struct Feedback {
+    name: u32,
+    span: [Span; 4],
+    mode: u32, // GL_POINTS, GL_LINES or GL_TRIANGLES
+    runs: bool,
+    is_paused: bool,
+    program: *mut Program, // it was begun with
+    kept: vkcapture.Feedback, // while it is paused
+}
+
+fn look_new(min: u32, mag: u32, wrap: u32, compare: u32) -> Look {
+    return Look { min: min, mag: mag, wrap: [wrap, wrap, wrap], min_lod: -1000.0f, max_lod: 1000.0f, compare_mode: 0, compare: compare, handle: 0 }
+}
+
+fn level_of(t: *mut Texture, face: u32, level: u32) -> *mut Level { return &(*t).level[(face as usize) * LEVELS + level as usize] }
+
+// ---- memory: all zeros, 0 = there is none
+
+fn buffer_new() -> *mut Buffer { return zeroed(size_of[Buffer]()) as *mut Buffer }
+fn picture_new() -> *mut Picture { return zeroed(size_of[Picture]()) as *mut Picture }
+fn texture_new() -> *mut Texture { return zeroed(size_of[Texture]()) as *mut Texture }
+fn sampler_new() -> *mut Sampler { return zeroed(size_of[Sampler]()) as *mut Sampler }
+fn renderbuffer_new() -> *mut Renderbuffer { return zeroed(size_of[Renderbuffer]()) as *mut Renderbuffer }
+fn framebuffer_new() -> *mut Framebuffer { return zeroed(size_of[Framebuffer]()) as *mut Framebuffer }
+fn vertex_array_new() -> *mut VertexArray { return zeroed(size_of[VertexArray]()) as *mut VertexArray }
+fn shader_new() -> *mut Shader { return zeroed(size_of[Shader]()) as *mut Shader }
+fn query_new() -> *mut Query { return zeroed(size_of[Query]()) as *mut Query }
+fn feedback_new() -> *mut Feedback { return zeroed(size_of[Feedback]()) as *mut Feedback }
+fn program_new() -> *mut Program { return zeroed(size_of[Program]()) as *mut Program }
+
+fn buffer_free(x: *mut Buffer) { rt.heap_free(x as u64, size_of[Buffer]()) }
+fn picture_free(x: *mut Picture) { rt.heap_free(x as u64, size_of[Picture]()) }
+fn texture_free(x: *mut Texture) { rt.heap_free(x as u64, size_of[Texture]()) }
+fn sampler_free(x: *mut Sampler) { rt.heap_free(x as u64, size_of[Sampler]()) }
+fn renderbuffer_free(x: *mut Renderbuffer) { rt.heap_free(x as u64, size_of[Renderbuffer]()) }
+fn framebuffer_free(x: *mut Framebuffer) { rt.heap_free(x as u64, size_of[Framebuffer]()) }
+fn vertex_array_free(x: *mut VertexArray) { rt.heap_free(x as u64, size_of[VertexArray]()) }
+fn shader_free(x: *mut Shader) { rt.heap_free(x as u64, size_of[Shader]()) }
+fn query_free(x: *mut Query) { rt.heap_free(x as u64, size_of[Query]()) }
+fn feedback_free(x: *mut Feedback) { rt.heap_free(x as u64, size_of[Feedback]()) }
+fn program_free(x: *mut Program) { rt.heap_free(x as u64, size_of[Program]()) }

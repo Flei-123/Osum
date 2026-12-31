@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/uniform.fi -- glUniform*: values of uniforms outside of blocks. They are written into a copy of the block of each shader; the
+// next draw takes that copy along (draw.fi).
+import std.vec
+import std.rt
+import gles.context
+import gles.gl
+import gles.object
+import gles.program
+
+export {
+    get_uniformfv, get_uniformiv, get_uniformuiv,
+    uniform_1f, uniform_1fv, uniform_2f, uniform_2fv, uniform_3f, uniform_3fv, uniform_4f, uniform_4fv, uniform_1i, uniform_1iv, uniform_2i, uniform_2iv, uniform_3i,
+    uniform_3iv, uniform_4i, uniform_4iv, uniform_1ui, uniform_1uiv, uniform_2ui, uniform_2uiv, uniform_3ui, uniform_3uiv, uniform_4ui, uniform_4uiv, uniform_matrix_2fv,
+    uniform_matrix_2x3fv, uniform_matrix_2x4fv, uniform_matrix_3x2fv, uniform_matrix_3fv, uniform_matrix_3x4fv, uniform_matrix_4x2fv, uniform_matrix_4x3fv,
+    uniform_matrix_4fv,
+}
+
+const FLOATS: u32 = 0
+const INTS: u32 = 1
+const UINTS: u32 = 2
+const BOOLS: u32 = 3
+const SAMPLER: u32 = 4
+
+fn bits(x: f32) -> u32 {
+    var f: f32 = x
+    return *((&f) as u64 as *mut u32)
+}
+
+struct Located { uniform: *mut object.Uniform, element: u32 } // uniform = 0: there is none
+
+fn located(p: *mut object.Program, location: i32) -> Located {
+    if location < 0 || location as usize >= (*p).locations.len() { return Located { uniform: 0 as *mut object.Uniform, element: 0 } }
+    let u: *mut object.Uniform = vec_elem_ptr[object.Uniform](&(*p).uniforms, (*p).locations[location as usize] as usize)
+    return Located { uniform: u, element: (location - (*u).location) as u32 }
+}
+
+fn class_of(kind: u32) -> u32 {
+    if kind == gl.FLOAT || (kind >= gl.FLOAT_VEC2 && kind <= gl.FLOAT_VEC4) { return FLOATS }
+    if kind >= gl.INT_VEC2 && kind <= gl.INT_VEC4 || kind == gl.INT { return INTS }
+    if kind >= gl.UNSIGNED_INT_VEC2 && kind <= gl.UNSIGNED_INT_VEC4 || kind == gl.UNSIGNED_INT { return UINTS }
+    if kind >= gl.BOOL && kind <= gl.BOOL_VEC4 { return BOOLS }
+    return SAMPLER
+}
+
+// The uniform a call means; uniform = 0: nothing to do, or the call has failed. n: elements that exist
+fn target(c: *mut context.Context, location: i32, count: i32, n: *mut u32) -> Located {
+    let none: Located = Located { uniform: 0 as *mut object.Uniform, element: 0 }
+    let p: *mut object.Program = (*c).program
+    if p as u64 == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return none
+    }
+    if count < 0 { context.fail(c, gl.INVALID_VALUE) }
+    if count < 0 || location == -1 { return none }
+    let l: Located = located(p, location)
+    if l.uniform as u64 == 0 || (count > 1 && !(*l.uniform).is_array) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return none
+    }
+    *n = count as u32
+    if *n > (*l.uniform).count - l.element { *n = (*l.uniform).count - l.element }
+    return l
+}
+
+fn set_units(c: *mut context.Context, l: *mut Located, n: u32, from: u64) {
+    var i: u32 = 0
+    while i < n {
+        let unit: u32 = rt.ld32(from, i as usize)
+        if unit >= context.UNITS as u32 {
+            context.fail(c, gl.INVALID_VALUE)
+            return
+        }
+        (*(*c).program).units[((*(*l).uniform).unit + (*l).element + i) as usize] = unit
+        i = i + 1
+    }
+    context.touch(c, context.TEXTURES)
+}
+
+fn store(p: *mut object.Program, l: *mut Located, n: u32, rows: u32, as_truth: bool, from: u64) {
+    let u: *mut object.Uniform = (*l).uniform
+    var stage: usize = 0
+    while stage < object.STAGES {
+        if (*u).at[stage] != object.NOWHERE {
+            var to: u64 = (*p).shadow[stage] + ((*u).at[stage] + (*l).element * (*u).stride) as u64
+            var i: usize = 0
+            while i < (n * rows) as usize {
+                var x: u32 = rt.ld32(from, i)
+                if as_truth { x = (x != 0 && x != 0x80000000) as u32 }
+                rt.st32(to, i % rows as usize, x)
+                i = i + 1
+                if i % rows as usize == 0 { to = to + (*u).stride as u64 }
+            }
+            (*p).is_dirty[stage] = true
+        }
+        stage = stage + 1
+    }
+}
+
+fn set(c: *mut context.Context, location: i32, count: i32, class: u32, rows: u32, from: u64) {
+    var n: u32 = 0
+    var l: Located = target(c, location, count, &n)
+    if l.uniform as u64 == 0 { return }
+    let kind: u32 = class_of((*l.uniform).kind)
+    if kind == SAMPLER && (*l.uniform).unit != object.NOWHERE && class == INTS && rows == 1 {
+        set_units(c, &l, n, from)
+        return
+    }
+    if (*l.uniform).columns != 1 || (*l.uniform).rows != rows || (kind != class && kind != BOOLS) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    store((*c).program, &l, n, rows, kind == BOOLS, from)
+}
+
+// from: matrices one behind the other, column by column; flip: row by row
+fn set_matrix(c: *mut context.Context, location: i32, count: i32, columns: u32, rows: u32, flip: bool, from: u64) {
+    var n: u32 = 0
+    var l: Located = target(c, location, count, &n)
+    let u: *mut object.Uniform = l.uniform
+    if u as u64 == 0 { return }
+    if (*u).columns != columns || (*u).rows != rows {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if flip && (*c).version < 3 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    let p: *mut object.Program = (*c).program
+    var i: u32 = 0
+    while i < n * columns * rows {
+        let one: u32 = i / (columns * rows)
+        let k: u32 = i % (columns * rows)
+        var column: u32 = k / rows
+        var row: u32 = k % rows
+        if flip {
+            column = k % columns
+            row = k / columns
+        }
+        var stage: usize = 0
+        while stage < object.STAGES {
+            if (*u).at[stage] != object.NOWHERE {
+                rt.st32((*p).shadow[stage] + ((*u).at[stage] + (l.element + one) * (*u).stride + column * 16) as u64, row as usize, rt.ld32(from, i as usize))
+                (*p).is_dirty[stage] = true
+            }
+            stage = stage + 1
+        }
+        i = i + 1
+    }
+}
+
+// ---- reading them back
+
+// word k of the uniform, as it is stored
+fn word(p: *mut object.Program, l: *mut Located, k: u32) -> u32 {
+    let u: *mut object.Uniform = (*l).uniform
+    if (*u).unit != object.NOWHERE { return (*p).units[((*u).unit + (*l).element) as usize] }
+    var stage: usize = 0
+    if (*u).at[0] == object.NOWHERE { stage = 1 }
+    return rt.ld32((*p).shadow[stage] + ((*u).at[stage] + (*l).element * (*u).stride + k / (*u).rows * 16) as u64, (k % (*u).rows) as usize)
+}
+
+fn as_float(x: u32) -> f32 {
+    var y: u32 = x
+    return *((&y) as u64 as *mut f32)
+}
+
+fn converted(x: u32, from: u32, to: u32) -> u32 {
+    if to == FLOATS {
+        if from == FLOATS { return x }
+        if from == INTS { return bits((x as% i32) as f32) }
+        return bits(x as f32)
+    }
+    if from != FLOATS { return x }
+    let f: f32 = as_float(x)
+    if f < 0.0f { return (f - 0.5f) as i32 as% u32 }
+    return (f + 0.5f) as i64 as u32
+}
+
+fn get(c: *mut context.Context, p: *mut object.Program, location: i32, to: u32, out: u64) {
+    if p as u64 == 0 { return }
+    var l: Located = located(p, location)
+    if l.uniform as u64 == 0 {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    var from: u32 = class_of((*l.uniform).kind)
+    if (*l.uniform).columns > 1 { from = FLOATS }
+    var n: u32 = (*l.uniform).columns * (*l.uniform).rows
+    if (*l.uniform).unit != object.NOWHERE { n = 1 }
+    var k: u32 = 0
+    while k < n {
+        rt.st32(out, k as usize, converted(word(p, &l, k), from, to))
+        k = k + 1
+    }
+}
+
+fn get_uniformfv(c: *mut context.Context, name: u32, location: i32, out: u64) { get(c, program.linked(c, name), location, FLOATS, out) }
+fn get_uniformiv(c: *mut context.Context, name: u32, location: i32, out: u64) { get(c, program.linked(c, name), location, INTS, out) }
+fn get_uniformuiv(c: *mut context.Context, name: u32, location: i32, out: u64) { get(c, program.linked(c, name), location, UINTS, out) }
+
+// ---- the calls
+
+fn uniform_1f(c: *mut context.Context, location: i32, x0: f32) {
+    var x: [u32; 4] = [bits(x0), 0, 0, 0]
+    set(c, location, 1, FLOATS, 1, (&x[0]) as u64)
+}
+fn uniform_1fv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, FLOATS, 1, from) }
+fn uniform_2f(c: *mut context.Context, location: i32, x0: f32, x1: f32) {
+    var x: [u32; 4] = [bits(x0), bits(x1), 0, 0]
+    set(c, location, 1, FLOATS, 2, (&x[0]) as u64)
+}
+fn uniform_2fv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, FLOATS, 2, from) }
+fn uniform_3f(c: *mut context.Context, location: i32, x0: f32, x1: f32, x2: f32) {
+    var x: [u32; 4] = [bits(x0), bits(x1), bits(x2), 0]
+    set(c, location, 1, FLOATS, 3, (&x[0]) as u64)
+}
+fn uniform_3fv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, FLOATS, 3, from) }
+fn uniform_4f(c: *mut context.Context, location: i32, x0: f32, x1: f32, x2: f32, x3: f32) {
+    var x: [u32; 4] = [bits(x0), bits(x1), bits(x2), bits(x3)]
+    set(c, location, 1, FLOATS, 4, (&x[0]) as u64)
+}
+fn uniform_4fv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, FLOATS, 4, from) }
+fn uniform_1i(c: *mut context.Context, location: i32, x0: i32) {
+    var x: [u32; 4] = [x0 as% u32, 0, 0, 0]
+    set(c, location, 1, INTS, 1, (&x[0]) as u64)
+}
+fn uniform_1iv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, INTS, 1, from) }
+fn uniform_2i(c: *mut context.Context, location: i32, x0: i32, x1: i32) {
+    var x: [u32; 4] = [x0 as% u32, x1 as% u32, 0, 0]
+    set(c, location, 1, INTS, 2, (&x[0]) as u64)
+}
+fn uniform_2iv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, INTS, 2, from) }
+fn uniform_3i(c: *mut context.Context, location: i32, x0: i32, x1: i32, x2: i32) {
+    var x: [u32; 4] = [x0 as% u32, x1 as% u32, x2 as% u32, 0]
+    set(c, location, 1, INTS, 3, (&x[0]) as u64)
+}
+fn uniform_3iv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, INTS, 3, from) }
+fn uniform_4i(c: *mut context.Context, location: i32, x0: i32, x1: i32, x2: i32, x3: i32) {
+    var x: [u32; 4] = [x0 as% u32, x1 as% u32, x2 as% u32, x3 as% u32]
+    set(c, location, 1, INTS, 4, (&x[0]) as u64)
+}
+fn uniform_4iv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, INTS, 4, from) }
+fn uniform_1ui(c: *mut context.Context, location: i32, x0: u32) {
+    var x: [u32; 4] = [x0, 0, 0, 0]
+    set(c, location, 1, UINTS, 1, (&x[0]) as u64)
+}
+fn uniform_1uiv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, UINTS, 1, from) }
+fn uniform_2ui(c: *mut context.Context, location: i32, x0: u32, x1: u32) {
+    var x: [u32; 4] = [x0, x1, 0, 0]
+    set(c, location, 1, UINTS, 2, (&x[0]) as u64)
+}
+fn uniform_2uiv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, UINTS, 2, from) }
+fn uniform_3ui(c: *mut context.Context, location: i32, x0: u32, x1: u32, x2: u32) {
+    var x: [u32; 4] = [x0, x1, x2, 0]
+    set(c, location, 1, UINTS, 3, (&x[0]) as u64)
+}
+fn uniform_3uiv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, UINTS, 3, from) }
+fn uniform_4ui(c: *mut context.Context, location: i32, x0: u32, x1: u32, x2: u32, x3: u32) {
+    var x: [u32; 4] = [x0, x1, x2, x3]
+    set(c, location, 1, UINTS, 4, (&x[0]) as u64)
+}
+fn uniform_4uiv(c: *mut context.Context, location: i32, count: i32, from: u64) { set(c, location, count, UINTS, 4, from) }
+fn uniform_matrix_2fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 2, 2, flip, from) }
+fn uniform_matrix_2x3fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 2, 3, flip, from) }
+fn uniform_matrix_2x4fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 2, 4, flip, from) }
+fn uniform_matrix_3x2fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 3, 2, flip, from) }
+fn uniform_matrix_3fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 3, 3, flip, from) }
+fn uniform_matrix_3x4fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 3, 4, flip, from) }
+fn uniform_matrix_4x2fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 4, 2, flip, from) }
+fn uniform_matrix_4x3fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 4, 3, flip, from) }
+fn uniform_matrix_4fv(c: *mut context.Context, location: i32, count: i32, flip: bool, from: u64) { set_matrix(c, location, count, 4, 4, flip, from) }

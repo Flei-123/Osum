@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/bindings.fi -- what the shaders of a program read: uniforms, blocks and textures as descriptors of the driver (vulkan/vkslots.fi).
+import std.rt
+import std.vec
+import vulkan.vkbind
+import vulkan.vkcpudraw
+import vulkan.vkdesc
+import gles.buffer
+import gles.context
+import gles.formats
+import gles.gl
+import gles.look
+import gles.object
+import gles.stream
+import gles.texture
+
+export { uniforms, blocks, textures, show, mark, SLOTS }
+
+const SLOTS: usize = 32 // of one stage
+const WORDS: usize = 4 // of a slot
+const ALIGNMENT: u64 = 64
+
+fn put(c: *mut context.Context, stage: usize, slot: u32, kind: u64, a: u64, b: u64, rest: u64) {
+    let at: usize = (stage * SLOTS + slot as usize) * WORDS
+    (*c).descriptors[at] = kind
+    (*c).descriptors[at + 1] = a
+    (*c).descriptors[at + 2] = b
+    (*c).descriptors[at + 3] = rest
+}
+
+// The descriptors are others now.
+fn show(c: *mut context.Context) {
+    let b: *mut vkbind.Bindings = &(*(*c).state).bindings
+    var stage: usize = 0
+    while stage < object.STAGES {
+        vkbind.show(b, stage, (&(*c).descriptors[stage * SLOTS * WORDS]) as u64, SLOTS)
+        stage = stage + 1
+    }
+    vkcpudraw.forget(&(*(*c).state).last)
+}
+
+// ---- uniforms outside of blocks
+
+// Copies those that have changed. moves: tell the renderer at once, because nothing else changes. false = no memory
+fn uniforms(c: *mut context.Context, all: bool, moves: bool) -> bool {
+    let p: *mut object.Program = (*c).program
+    var stage: usize = 0
+    while stage < object.STAGES {
+        let bytes: u64 = (*p).bytes[stage] as u64
+        if bytes != 0 && (all || (*p).is_dirty[stage]) {
+            let to: stream.Place = stream.take(&(*c).stream, bytes, ALIGNMENT)
+            if to.at == 0 { return false }
+            rt.mem_copy(to.at, (*p).shadow[stage], bytes as usize)
+            (*p).is_dirty[stage] = false
+            if moves { vkbind.move_uniform(&(*(*c).state).bindings, stage, 0, to.at) } else { put(c, stage, 0, vkdesc.T_UNIFORM, to.at, bytes, bytes) }
+        }
+        stage = stage + 1
+    }
+    return true
+}
+
+// ---- blocks
+
+struct Memory { at: u64, bytes: u64 }
+
+fn zeros(c: *mut context.Context, bytes: u64) -> Memory {
+    let p: stream.Place = stream.take(&(*c).stream, bytes, ALIGNMENT)
+    if p.at != 0 { rt.mem_set(p.at, 0 as u8, bytes as usize) }
+    return Memory { at: p.at, bytes: bytes }
+}
+
+fn memory_of(c: *mut context.Context, x: *mut object.Block) -> Memory {
+    let s: *mut object.Span = &(*c).uniform_span[(*x).binding as usize]
+    let b: *mut object.Buffer = (*s).buffer
+    if b as u64 == 0 || (*b).store.buffer == 0 || (*s).offset >= (*b).bytes { return zeros(c, (*x).bytes as u64) }
+    var bytes: u64 = (*b).bytes - (*s).offset
+    if (*s).bytes != 0 && (*s).bytes < bytes { bytes = (*s).bytes }
+    return Memory { at: (*b).store.at + (*s).offset, bytes: bytes }
+}
+
+fn blocks(c: *mut context.Context) {
+    let p: *mut object.Program = (*c).program
+    var i: usize = 0
+    while i < (*p).blocks.len() {
+        let x: *mut object.Block = vec_elem_ptr[object.Block](&(*p).blocks, i)
+        let m: Memory = memory_of(c, x)
+        var stage: usize = 0
+        while stage < object.STAGES {
+            if (*x).slot[stage] != object.NOWHERE { put(c, stage, (*x).slot[stage], vkdesc.T_UNIFORM, m.at, m.bytes, m.bytes) }
+            stage = stage + 1
+        }
+        i = i + 1
+    }
+}
+
+// the job at hand reads the buffers
+fn mark(c: *mut context.Context) {
+    let p: *mut object.Program = (*c).program
+    var i: usize = 0
+    while i < (*p).blocks.len() {
+        let b: *mut object.Buffer = (*c).uniform_span[(*p).blocks[i].binding as usize].buffer
+        if b as u64 != 0 { buffer.use(b) }
+        i = i + 1
+    }
+}
+
+// ---- textures
+
+// place in Unit.bound for the type of a sampler
+fn index_of(kind: u32) -> usize {
+    match kind {
+        gl.SAMPLER_CUBE => { return 1 }
+        gl.SAMPLER_CUBE_SHADOW => { return 1 }
+        gl.INT_SAMPLER_CUBE => { return 1 }
+        gl.UNSIGNED_INT_SAMPLER_CUBE => { return 1 }
+        gl.SAMPLER_3D => { return 2 }
+        gl.INT_SAMPLER_3D => { return 2 }
+        gl.UNSIGNED_INT_SAMPLER_3D => { return 2 }
+        gl.SAMPLER_2D_ARRAY => { return 3 }
+        gl.SAMPLER_2D_ARRAY_SHADOW => { return 3 }
+        gl.INT_SAMPLER_2D_ARRAY => { return 3 }
+        gl.UNSIGNED_INT_SAMPLER_2D_ARRAY => { return 3 }
+        _ => { return 0 }
+    }
+}
+
+fn may_be_read(t: *mut object.Texture, l: *mut object.Look) -> bool {
+    if !(*t).is_complete || (look.needs_chain(l) && !(*t).has_chain) { return false }
+    if !look.is_linear(l) || (*l).compare_mode == gl.COMPARE_REF_TO_TEXTURE { return true }
+    return (*formats.at((*object.level_of(t, 0, (*t).base)).format)).filters
+}
+
+fn give(c: *mut context.Context, s: *mut object.SamplerSlot, unit: *mut context.Unit) {
+    let k: usize = index_of((*s).kind)
+    var t: *mut object.Texture = (*unit).bound[k]
+    if t as u64 == 0 { t = (*c).nothing[k] }
+    texture.settle(t)
+    var l: *mut object.Look = &(*t).look
+    if (*unit).sampler as u64 != 0 { l = &(*(*unit).sampler).look }
+    if !may_be_read(t, l) {
+        t = (*c).blank[k]
+        texture.settle(t)
+        l = &(*t).look
+    }
+    put(c, (*s).stage as usize, (*s).slot, vkdesc.T_COMBINED, (*t).view, look.handle(l), 0)
+}
+
+// false = samplers of several types share a unit
+fn textures(c: *mut context.Context) -> bool {
+    let p: *mut object.Program = (*c).program
+    var kinds: [u32; 32] = [0; 32]
+    var i: usize = 0
+    while i < (*p).samplers.len() {
+        let s: *mut object.SamplerSlot = vec_elem_ptr[object.SamplerSlot](&(*p).samplers, i)
+        let unit: usize = (*p).units[(*s).unit as usize] as usize
+        if kinds[unit] != 0 && kinds[unit] != (*s).kind { return false }
+        kinds[unit] = (*s).kind
+        give(c, s, &(*c).unit[unit])
+        i = i + 1
+    }
+    return true
+}

@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/types.fi -- types as numbers. Equal types have equal numbers.
+//
+// Scalars, vectors and matrices: base | rows << 4 | columns << 8. Samplers: SAMPLER | flavor << 4. Arrays and structures: place in a table.
+import std.vec
+
+export {
+    Types, Member, Struct, Array, types_new, types_free, VOID, FLOATS, INTS, UINTS, BOOLS, SAMPLERS, FLOAT, INT, UINT, BOOL, VEC2, VEC3, VEC4, IVEC2, IVEC3, IVEC4, UVEC2, UVEC3, UVEC4,
+    vector, matrix, sampler, base, rows, columns, is_scalar, is_vector, is_matrix, is_plain, is_number, is_whole, is_sampler, is_array, is_struct, component, column, array_of, element, length,
+    struct_new, struct_of, member_at, find_member, scalars, has_opaque, has_plain, has_array, has_base, opaques, D2, D3, CUBE, ARRAYED, SHADOW, EXTERNAL, OF_INT, OF_UINT, dimension, flavor, sampled, step_into,
+}
+
+// bases
+const VOID: u32 = 1
+const FLOATS: u32 = 2
+const INTS: u32 = 3
+const UINTS: u32 = 4
+const BOOLS: u32 = 5
+const SAMPLERS: u32 = 6
+
+const fn vector(b: u32, n: u32) -> u32 { return b | n << 4 | 1 << 8 }
+const fn matrix(c: u32, r: u32) -> u32 { return FLOATS | r << 4 | c << 8 }
+const fn sampler(f: u32) -> u32 { return SAMPLERS | f << 4 }
+
+const FLOAT: u32 = vector(FLOATS, 1)
+const VEC2: u32 = vector(FLOATS, 2)
+const VEC3: u32 = vector(FLOATS, 3)
+const VEC4: u32 = vector(FLOATS, 4)
+const INT: u32 = vector(INTS, 1)
+const IVEC2: u32 = vector(INTS, 2)
+const IVEC3: u32 = vector(INTS, 3)
+const IVEC4: u32 = vector(INTS, 4)
+const UINT: u32 = vector(UINTS, 1)
+const UVEC2: u32 = vector(UINTS, 2)
+const UVEC3: u32 = vector(UINTS, 3)
+const UVEC4: u32 = vector(UINTS, 4)
+const BOOL: u32 = vector(BOOLS, 1)
+
+// flavor of a sampler: one of the first three, then bits
+const D2: u32 = 0
+const D3: u32 = 1
+const CUBE: u32 = 2
+const ARRAYED: u32 = 4
+const SHADOW: u32 = 8
+const OF_INT: u32 = 16
+const OF_UINT: u32 = 32
+const EXTERNAL: u32 = 64
+
+const FIRST_ARRAY: u32 = 0x10000
+const FIRST_STRUCT: u32 = 0x20000
+
+struct Array { of: u32, length: u32 } // length 0 = not known yet
+
+struct Member { name: u32, ty: u32, precision: u32, row_major: bool }
+
+struct Struct { name: u32, first: u32, count: u32 }
+
+struct Types { arrays: Vec[Array], structs: Vec[Struct], members: Vec[Member] }
+
+fn types_new() -> Types { return Types { arrays: Vec[Array].new(), structs: Vec[Struct].new(), members: Vec[Member].new() } }
+
+fn types_free(t: *mut Types) {
+    vec_free[Array](&(*t).arrays)
+    vec_free[Struct](&(*t).structs)
+    vec_free[Member](&(*t).members)
+}
+
+fn is_plain(ty: u32) -> bool { return ty != 0 && ty < FIRST_ARRAY && ty & 15 != SAMPLERS && ty & 15 != VOID }
+fn is_array(ty: u32) -> bool { return ty >= FIRST_ARRAY && ty < FIRST_STRUCT }
+fn is_struct(ty: u32) -> bool { return ty >= FIRST_STRUCT }
+fn is_sampler(ty: u32) -> bool { return ty < FIRST_ARRAY && ty & 15 == SAMPLERS }
+
+fn base(ty: u32) -> u32 { if ty >= FIRST_ARRAY { return 0 } return ty & 15 }
+fn rows(ty: u32) -> u32 { if !is_plain(ty) { return 0 } return (ty >> 4) & 15 }
+fn columns(ty: u32) -> u32 { if !is_plain(ty) { return 0 } return ty >> 8 }
+
+fn is_scalar(ty: u32) -> bool { return is_plain(ty) && rows(ty) == 1 }
+fn is_vector(ty: u32) -> bool { return is_plain(ty) && rows(ty) > 1 && columns(ty) == 1 }
+fn is_matrix(ty: u32) -> bool { return is_plain(ty) && columns(ty) > 1 }
+fn is_whole(ty: u32) -> bool { return base(ty) == INTS || base(ty) == UINTS }
+fn is_number(ty: u32) -> bool { return is_whole(ty) || base(ty) == FLOATS }
+
+fn component(ty: u32) -> u32 { return vector(base(ty), 1) }
+fn column(ty: u32) -> u32 { return vector(base(ty), rows(ty)) }
+
+fn flavor(ty: u32) -> u32 { return ty >> 4 }
+fn dimension(ty: u32) -> u32 { return flavor(ty) & 3 }
+
+// base of what a sampler gives
+fn sampled(ty: u32) -> u32 {
+    if flavor(ty) & OF_INT != 0 { return INTS }
+    if flavor(ty) & OF_UINT != 0 { return UINTS }
+    return FLOATS
+}
+
+fn array_of(t: *mut Types, of: u32, n: u32) -> u32 {
+    var i: usize = 0
+    while i < (*t).arrays.len() {
+        if (*t).arrays[i].of == of && (*t).arrays[i].length == n { return FIRST_ARRAY + i as u32 }
+        i = i + 1
+    }
+    (*t).arrays.push(Array { of: of, length: n })
+    return FIRST_ARRAY + i as u32
+}
+
+fn element(t: *mut Types, ty: u32) -> u32 { return (*t).arrays[(ty - FIRST_ARRAY) as usize].of }
+
+fn length(t: *mut Types, ty: u32) -> u32 { return (*t).arrays[(ty - FIRST_ARRAY) as usize].length }
+
+// its members are the last `count` ones of the table
+fn struct_new(t: *mut Types, name: u32, count: u32) -> u32 {
+    (*t).structs.push(Struct { name: name, first: (*t).members.len() as u32 - count, count: count })
+    return FIRST_STRUCT + (*t).structs.len() as u32 - 1
+}
+
+fn struct_of(t: *mut Types, ty: u32) -> Struct { return (*t).structs[(ty - FIRST_STRUCT) as usize] }
+
+fn member_at(t: *mut Types, ty: u32, i: u32) -> Member { return (*t).members[(struct_of(t, ty).first + i) as usize] }
+
+// number of members = there is none
+fn find_member(t: *mut Types, ty: u32, name: u32) -> u32 {
+    let n: u32 = struct_of(t, ty).count
+    var i: u32 = 0
+    while i < n && member_at(t, ty, i).name != name { i = i + 1 }
+    return i
+}
+
+// type behind an index: element, column or component
+fn step_into(t: *mut Types, ty: u32) -> u32 {
+    if is_array(ty) { return element(t, ty) }
+    if is_matrix(ty) { return column(ty) }
+    return component(ty)
+}
+
+fn scalars(t: *mut Types, ty: u32) -> u32 {
+    if is_array(ty) { return length(t, ty) *% scalars(t, element(t, ty)) }
+    if !is_struct(ty) { return rows(ty) * columns(ty) }
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < struct_of(t, ty).count {
+        n = n +% scalars(t, member_at(t, ty, i).ty)
+        i = i + 1
+    }
+    return n
+}
+
+// different samplers inside of a type, those of an array count once
+fn opaques(t: *mut Types, ty: u32) -> u32 {
+    if is_sampler(ty) { return 1 }
+    if is_array(ty) { return opaques(t, element(t, ty)) }
+    if !is_struct(ty) { return 0 }
+    var n: u32 = 0
+    var i: u32 = 0
+    while i < struct_of(t, ty).count {
+        n = n + opaques(t, member_at(t, ty, i).ty)
+        i = i + 1
+    }
+    return n
+}
+
+fn has_opaque(t: *mut Types, ty: u32) -> bool { return opaques(t, ty) != 0 }
+
+// is there anything besides samplers
+fn has_plain(t: *mut Types, ty: u32) -> bool {
+    if is_array(ty) { return has_plain(t, element(t, ty)) }
+    if !is_struct(ty) { return is_plain(ty) }
+    var i: u32 = 0
+    while i < struct_of(t, ty).count {
+        if has_plain(t, member_at(t, ty, i).ty) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn has_array(t: *mut Types, ty: u32) -> bool {
+    if is_array(ty) { return true }
+    if !is_struct(ty) { return false }
+    var i: u32 = 0
+    while i < struct_of(t, ty).count {
+        if has_array(t, member_at(t, ty, i).ty) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn has_base(t: *mut Types, ty: u32, b: u32) -> bool {
+    if is_array(ty) { return has_base(t, element(t, ty), b) }
+    if !is_struct(ty) { return base(ty) == b }
+    var i: u32 = 0
+    while i < struct_of(t, ty).count {
+        if has_base(t, member_at(t, ty, i).ty, b) { return true }
+        i = i + 1
+    }
+    return false
+}

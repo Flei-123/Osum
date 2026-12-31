@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/typing.fi -- types as a shader writes them, among them the definition of structures.
+import std.vec
+import glsl.expr
+import glsl.scan
+import glsl.types
+import glsl.unit
+import glsl.words
+
+export { is_type, specifier, precision, brackets, members, check_precision }
+
+// does a type begin here
+fn is_type(u: *mut unit.Unit) -> bool {
+    let k: u32 = unit.kind(u)
+    if k == words.TYPE || k == words.STRUCT { return true }
+    if k != words.NAME { return false }
+    let s: u32 = unit.find(u, unit.token(u).value)
+    return s != 0 && (*unit.symbol(u, s)).kind == unit.V_TYPE
+}
+
+fn precision(u: *mut unit.Unit) -> u32 {
+    if unit.kind(u) != words.PRECISE { return 0 }
+    return unit.next(u).value
+}
+
+// A float without a precision is an error in a fragment shader that has not set one.
+fn check_precision(u: *mut unit.Unit, ty0: u32, said: u32) -> u32 {
+    var ty: u32 = ty0
+    while types.is_array(ty) { ty = types.element(&(*u).types, ty) }
+    if said != 0 {
+        if types.is_struct(ty) || types.base(ty) == types.BOOLS || ty == types.VOID { unit.fail(u, "this type has no precision") }
+        return said
+    }
+    if types.is_struct(ty) || types.base(ty) == types.BOOLS { return 0 }
+    if types.is_sampler(ty) {
+        // only the two old ones have a precision by themselves
+        if types.flavor(ty) & types.EXTERNAL != 0 || types.flavor(ty) == types.D2 || types.flavor(ty) == types.CUBE { return unit.LOW }
+        return (*u).precision[types.SAMPLERS as usize]
+    }
+    let p: u32 = (*u).precision[types.base(ty) as usize]
+    if p == 0 && ty != types.VOID { unit.fail(u, "no precision is set for float") }
+    return p
+}
+
+// [n] behind a name or type; [] only if the values that follow tell the length: 0
+fn brackets(u: *mut unit.Unit, ty: u32, may_be_open: bool) -> u32 {
+    if !unit.accept(u, b'[') { return ty }
+    var n: u32 = 0
+    if unit.kind(u) != b']' || !may_be_open { n = expr.length_of(u) }
+    unit.expect(u, b']', "']' is missing")
+    if types.is_array(ty) || unit.kind(u) == b'[' { unit.fail(u, "arrays of arrays came with version 3.10") }
+    if ty == types.VOID { unit.fail(u, "void has no values") }
+    return types.array_of(&(*u).types, ty, n)
+}
+
+fn add_member(u: *mut unit.Unit, list: *mut Vec[types.Member], m: types.Member) {
+    var i: usize = 0
+    while i < (*list).len() {
+        if (*list)[i].name == m.name { unit.fail_at(u, m.name, "is there twice") }
+        i = i + 1
+    }
+    (*list).push(m)
+}
+
+// one line of a structure or block, behind its qualifiers, of which only a precision counts
+fn members(u: *mut unit.Unit, row_major: bool, list: *mut Vec[types.Member]) {
+    if (*u).said == 0 { (*u).said = precision(u) }
+    let said: u32 = (*u).said
+    (*u).said = 0
+    if unit.kind(u) == words.STRUCT { unit.fail(u, "a structure cannot be defined inside of another one") }
+    if !is_type(u) { unit.fail(u, "a type is missing") }
+    var of: u32 = specifier(u)
+    if (*u).version >= 300 { of = brackets(u, of, false) }
+    if of == types.VOID { unit.fail(u, "void has no values") }
+    let p: u32 = check_precision(u, of, said)
+    while !unit.failed(u) {
+        let name: u32 = unit.name(u)
+        add_member(u, list, types.Member { name: name, ty: brackets(u, of, false), precision: p, row_major: row_major })
+        if !unit.accept(u, b',') { break }
+    }
+    unit.expect(u, b';', "';' is missing")
+}
+
+fn structure(u: *mut unit.Unit) -> u32 {
+    var name: u32 = 0
+    if unit.kind(u) == words.NAME { name = unit.name(u) }
+    unit.expect(u, b'{', "'{' is missing")
+    var list: Vec[types.Member] = Vec[types.Member].new()
+    unit.open_scope(u)
+    while unit.kind(u) != b'}' && !unit.failed(u) { members(u, false, &list) }
+    unit.close_scope(u)
+    unit.expect(u, b'}', "'}' is missing")
+    if list.len() == 0 { unit.fail(u, "a structure without members") }
+    if unit.failed(u) { return types.INT }
+    var i: usize = 0
+    while i < list.len() {
+        (*u).types.members.push(list[i])
+        i = i + 1
+    }
+    let ty: u32 = types.struct_new(&(*u).types, name, list.len() as u32)
+    vec_free[types.Member](&list)
+    if name != 0 {
+        if !unit.is_new(u, name) { unit.fail_at(u, name, "is declared twice") }
+        unit.declare(u, unit.new_symbol(name, unit.V_TYPE, ty))
+    }
+    return ty
+}
+
+fn specifier(u: *mut unit.Unit) -> u32 {
+    if unit.accept(u, words.STRUCT) { return structure(u) }
+    let t: scan.Token = unit.next(u)
+    if t.kind == words.TYPE { return t.value }
+    if !unit.failed(u) { return (*unit.symbol(u, unit.find(u, t.value))).ty }
+    return types.INT
+}

@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/operate.fi -- operators.
+//
+// GLSL ES converts nothing by itself: both sides are of the same base. One side may be a single number where the other has many.
+import std.vec
+import glsl.fold
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import glsl.words
+import spirv.spv
+
+export { binary, negate, complement, invert, equal, both, spread, one_by_one, join }
+
+fn arithmetic_code(op: u32, base: u32) -> u32 {
+    let is_float: bool = base == types.FLOATS
+    let signed: bool = base == types.INTS
+    match op {
+        b'+' => { if is_float { return spv.OP_FADD } return spv.OP_IADD }
+        b'-' => { if is_float { return spv.OP_FSUB } return spv.OP_ISUB }
+        b'*' => { if is_float { return spv.OP_FMUL } return spv.OP_IMUL }
+        b'/' => { if is_float { return spv.OP_FDIV } if signed { return spv.OP_SDIV } return spv.OP_UDIV }
+        b'%' => { if signed { return spv.OP_SREM } return spv.OP_UMOD }
+        b'&' => { return spv.OP_BITWISEAND }
+        b'|' => { return spv.OP_BITWISEOR }
+        b'^' => { return spv.OP_BITWISEXOR }
+        words.SHL => { return spv.OP_SHIFTLEFTLOGICAL }
+        _ => { if signed { return spv.OP_SHIFTRIGHTARITHMETIC } return spv.OP_SHIFTRIGHTLOGICAL }
+    }
+}
+
+fn compare_code(op: u32, base: u32) -> u32 {
+    let is_float: bool = base == types.FLOATS
+    let signed: bool = base == types.INTS
+    match op {
+        b'<' => { if is_float { return spv.OP_FORDLESSTHAN } if signed { return spv.OP_SLESSTHAN } return spv.OP_ULESSTHAN }
+        b'>' => { if is_float { return spv.OP_FORDGREATERTHAN } if signed { return spv.OP_SGREATERTHAN } return spv.OP_UGREATERTHAN }
+        words.LE => { if is_float { return spv.OP_FORDLESSTHANEQUAL } if signed { return spv.OP_SLESSTHANEQUAL } return spv.OP_ULESSTHANEQUAL }
+        words.GE => { if is_float { return spv.OP_FORDGREATERTHANEQUAL } if signed { return spv.OP_SGREATERTHANEQUAL } return spv.OP_UGREATERTHANEQUAL }
+        words.EQ => { if is_float { return spv.OP_FORDEQUAL } if base == types.BOOLS { return spv.OP_LOGICALEQUAL } return spv.OP_IEQUAL }
+        _ => { if is_float { return spv.OP_FUNORDNOTEQUAL } if base == types.BOOLS { return spv.OP_LOGICALNOTEQUAL } return spv.OP_INOTEQUAL }
+    }
+}
+
+fn is_comparison(op: u32) -> bool { return op == b'<' || op == b'>' || op == words.LE || op == words.GE || op == words.EQ || op == words.NE }
+
+fn is_bitwise(op: u32) -> bool { return op == b'&' || op == b'|' || op == b'^' || op == b'%' || op == words.SHL || op == words.SHR }
+
+fn wrong(u: *mut unit.Unit) -> value.Val {
+    unit.fail(u, "the operands do not fit the operator")
+    return value.nothing()
+}
+
+fn emit(u: *mut unit.Unit, code: u32, ty: u32, a: u32, b: u32) -> u32 { return module.value2(&(*u).m, code, shape.type_id(u, ty, shape.PLAIN), a, b) }
+
+// One number for every component of a vector. It keeps its own type: a shift may count in the other kind of whole number.
+fn spread(u: *mut unit.Unit, v: *mut value.Val, like: u32) -> u32 {
+    let id: u32 = value.load(u, v)
+    if !types.is_scalar((*v).ty) || types.is_scalar(like) { return id }
+    let ty: u32 = types.vector(types.base((*v).ty), types.rows(like))
+    if (*v).known != 0 { return shape.splat_constant(u, ty, id) }
+    let from: usize = module.args(&(*u).m)
+    var i: u32 = 0
+    while i < types.rows(ty) {
+        module.arg(&(*u).m, id)
+        i = i + 1
+    }
+    return value.compose(u, ty, from)
+}
+
+// ---- known numbers
+
+fn component(u: *mut unit.Unit, v: *mut value.Val, i: u32) -> u32 {
+    if types.is_scalar((*v).ty) { return value.pool_at(u, v, 0) }
+    return value.pool_at(u, v, i)
+}
+
+fn fold_arithmetic(u: *mut unit.Unit, op: u32, ty: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    let at: usize = (*u).pool.len()
+    var i: u32 = 0
+    while i < types.rows(ty) * types.columns(ty) {
+        let x: u32 = fold.arithmetic(op, types.base(ty), component(u, a, i), component(u, b, i))
+        (*u).pool.push(x)
+        i = i + 1
+    }
+    return value.known_value(ty, at)
+}
+
+// ---- matrices
+
+// column by column, where a single number may stand on either side
+fn by_columns(u: *mut unit.Unit, code: u32, ty: u32, a: *mut value.Val, b: *mut value.Val) -> u32 {
+    let column: u32 = types.column(ty)
+    var x: u32 = spread(u, a, column)
+    var y: u32 = spread(u, b, column)
+    let a_whole: u32 = x
+    let b_whole: u32 = y
+    let from: usize = module.args(&(*u).m)
+    var i: u32 = 0
+    while i < types.columns(ty) {
+        if types.is_matrix((*a).ty) { x = value.extract(u, a_whole, column, i) }
+        if types.is_matrix((*b).ty) { y = value.extract(u, b_whole, column, i) }
+        module.arg(&(*u).m, emit(u, code, column, x, y))
+        i = i + 1
+    }
+    return value.compose(u, ty, from)
+}
+
+fn scaled(u: *mut unit.Unit, code: u32, big: *mut value.Val, factor: *mut value.Val) -> value.Val {
+    let id: u32 = value.load(u, big)
+    return value.result((*big).ty, emit(u, code, (*big).ty, id, value.load(u, factor)))
+}
+
+fn product(u: *mut unit.Unit, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    let x: u32 = value.load(u, a)
+    let y: u32 = value.load(u, b)
+    if types.is_vector((*a).ty) {
+        if types.rows((*a).ty) != types.rows((*b).ty) { return wrong(u) }
+        let ty: u32 = types.vector(types.FLOATS, types.columns((*b).ty))
+        return value.result(ty, emit(u, spv.OP_VECTORTIMESMATRIX, ty, x, y))
+    }
+    if types.columns((*a).ty) != types.rows((*b).ty) { return wrong(u) }
+    if types.is_vector((*b).ty) {
+        let ty: u32 = types.column((*a).ty)
+        return value.result(ty, emit(u, spv.OP_MATRIXTIMESVECTOR, ty, x, y))
+    }
+    let ty: u32 = types.matrix(types.columns((*b).ty), types.rows((*a).ty))
+    return value.result(ty, emit(u, spv.OP_MATRIXTIMESMATRIX, ty, x, y))
+}
+
+// ---- arithmetic
+
+fn multiply(u: *mut unit.Unit, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    if types.is_scalar((*a).ty) && types.is_matrix((*b).ty) { return scaled(u, spv.OP_MATRIXTIMESSCALAR, b, a) }
+    if types.is_scalar((*b).ty) && types.is_matrix((*a).ty) { return scaled(u, spv.OP_MATRIXTIMESSCALAR, a, b) }
+    return product(u, a, b)
+}
+
+fn one_by_one(u: *mut unit.Unit, op: u32, ty: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    let code: u32 = arithmetic_code(op, types.base(ty))
+    if types.is_matrix(ty) { return value.result(ty, by_columns(u, code, ty, a, b)) }
+    if code == spv.OP_FMUL && types.is_vector(ty) && types.is_scalar((*a).ty) { return scaled(u, spv.OP_VECTORTIMESSCALAR, b, a) }
+    if code == spv.OP_FMUL && types.is_vector(ty) && types.is_scalar((*b).ty) { return scaled(u, spv.OP_VECTORTIMESSCALAR, a, b) }
+    let x: u32 = spread(u, a, ty)
+    return value.result(ty, emit(u, code, ty, x, spread(u, b, ty)))
+}
+
+// A shift takes its type from the left side and may count with either kind of whole number.
+fn fits(op: u32, a: u32, b: u32) -> bool {
+    if !types.is_number(a) || !types.is_number(b) { return false }
+    if is_bitwise(op) && (!types.is_whole(a) || !types.is_whole(b)) { return false }
+    if op == words.SHL || op == words.SHR { return types.is_scalar(b) || types.rows(a) == types.rows(b) }
+    return types.base(a) == types.base(b)
+}
+
+fn arithmetic(u: *mut unit.Unit, op: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    if !fits(op, (*a).ty, (*b).ty) { return wrong(u) }
+    var ty: u32 = (*a).ty
+    if types.is_scalar(ty) { ty = (*b).ty }
+    if op == words.SHL || op == words.SHR { ty = (*a).ty }
+    let same: bool = (*a).ty == (*b).ty || types.is_scalar((*a).ty) || types.is_scalar((*b).ty)
+    let has_matrix: bool = types.is_matrix((*a).ty) || types.is_matrix((*b).ty)
+    if op == b'*' && has_matrix && !(types.is_scalar((*a).ty) || types.is_scalar((*b).ty)) { return product(u, a, b) }
+    if !same && types.rows((*a).ty) * types.columns((*a).ty) != types.rows((*b).ty) * types.columns((*b).ty) { return wrong(u) }
+    if !same && has_matrix { return wrong(u) }
+    if (*a).known != 0 && (*b).known != 0 { return fold_arithmetic(u, op, ty, a, b) }
+    if op == b'*' && has_matrix { return multiply(u, a, b) }
+    return one_by_one(u, op, ty, a, b)
+}
+
+// ---- comparison
+
+fn both(u: *mut unit.Unit, a: u32, b: u32) -> u32 { return emit(u, spv.OP_LOGICALAND, types.BOOL, a, b) }
+
+fn parts(u: *mut unit.Unit, ty: u32) -> u32 {
+    if types.is_array(ty) { return types.length(&(*u).types, ty) }
+    if types.is_struct(ty) { return types.struct_of(&(*u).types, ty).count }
+    return types.columns(ty)
+}
+
+fn part_type(u: *mut unit.Unit, ty: u32, i: u32) -> u32 {
+    if types.is_struct(ty) { return types.member_at(&(*u).types, ty, i).ty }
+    return types.step_into(&(*u).types, ty)
+}
+
+// are two values of any type the same
+fn equal(u: *mut unit.Unit, ty: u32, a: u32, b: u32) -> u32 {
+    let code: u32 = compare_code(words.EQ, types.base(ty))
+    if types.is_scalar(ty) { return emit(u, code, types.BOOL, a, b) }
+    if types.is_vector(ty) {
+        let each: u32 = emit(u, code, types.vector(types.BOOLS, types.rows(ty)), a, b)
+        return module.value(&(*u).m, spv.OP_ALL, shape.type_id(u, types.BOOL, shape.PLAIN), each)
+    }
+    var r: u32 = 0
+    var i: u32 = 0
+    while i < parts(u, ty) {
+        let of: u32 = part_type(u, ty, i)
+        let x: u32 = value.extract(u, a, of, i)
+        let same: u32 = equal(u, of, x, value.extract(u, b, of, i))
+        if r == 0 { r = same } else { r = both(u, r, same) }
+        i = i + 1
+    }
+    return r
+}
+
+fn fold_equal(u: *mut unit.Unit, op: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    var same: bool = true
+    var i: u32 = 0
+    while i < types.scalars(&(*u).types, (*a).ty) {
+        // the base only matters for floats, whose zeros are equal though their bits are not
+        let x: u32 = value.pool_at(u, a, i)
+        let y: u32 = value.pool_at(u, b, i)
+        same = same && (x == y || (types.base((*a).ty) == types.FLOATS && fold.compare(words.EQ, types.FLOATS, x, y)))
+        i = i + 1
+    }
+    return value.of_uint(u, types.BOOL, (same == (op == words.EQ)) as u32)
+}
+
+fn compare(u: *mut unit.Unit, op: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    let ty: u32 = (*a).ty
+    if ty != (*b).ty || types.has_opaque(&(*u).types, ty) || ty == types.VOID { return wrong(u) }
+    if (*u).version < 300 && types.has_array(&(*u).types, ty) { return wrong(u) }
+    let known: bool = (*a).known != 0 && (*b).known != 0
+    if op == words.EQ || op == words.NE {
+        if known { return fold_equal(u, op, a, b) }
+        let x: u32 = value.load(u, a)
+        let y: u32 = value.load(u, b)
+        if op == words.NE && types.is_scalar(ty) { return value.result(types.BOOL, emit(u, compare_code(op, types.base(ty)), types.BOOL, x, y)) }
+        let same: u32 = equal(u, ty, x, y)
+        if op == words.EQ { return value.result(types.BOOL, same) }
+        return value.result(types.BOOL, module.value(&(*u).m, spv.OP_LOGICALNOT, shape.type_id(u, types.BOOL, shape.PLAIN), same))
+    }
+    if !types.is_scalar(ty) || !types.is_number(ty) { return wrong(u) }
+    if known { return value.of_uint(u, types.BOOL, fold.compare(op, types.base(ty), value.pool_at(u, a, 0), value.pool_at(u, b, 0)) as u32) }
+    let x: u32 = value.load(u, a)
+    return value.result(types.BOOL, emit(u, compare_code(op, types.base(ty)), types.BOOL, x, value.load(u, b)))
+}
+
+// ---- entry points
+
+fn binary(u: *mut unit.Unit, op: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    if unit.failed(u) { return value.nothing() }
+    var r: value.Val = value.nothing()
+    if is_comparison(op) { r = compare(u, op, a, b) } else { r = arithmetic(u, op, a, b) }
+    r.fixed = (*a).fixed && (*b).fixed
+    return r
+}
+
+// && || ^^ of two numbers that are there already
+fn join(u: *mut unit.Unit, op: u32, a: *mut value.Val, b: *mut value.Val) -> value.Val {
+    if (*a).known != 0 && (*b).known != 0 {
+        let x: bool = value.pool_at(u, a, 0) != 0
+        let y: bool = value.pool_at(u, b, 0) != 0
+        if op == words.AND { return value.of_uint(u, types.BOOL, (x && y) as u32) }
+        if op == words.OR { return value.of_uint(u, types.BOOL, (x || y) as u32) }
+        return value.of_uint(u, types.BOOL, (x != y) as u32)
+    }
+    var code: u32 = spv.OP_LOGICALNOTEQUAL
+    if op == words.AND { code = spv.OP_LOGICALAND }
+    if op == words.OR { code = spv.OP_LOGICALOR }
+    let x: u32 = value.load(u, a)
+    var r: value.Val = value.result(types.BOOL, emit(u, code, types.BOOL, x, value.load(u, b)))
+    r.fixed = (*a).fixed && (*b).fixed
+    return r
+}
+
+fn negate(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
+    if !types.is_number((*v).ty) { return wrong(u) }
+    let base: u32 = types.base((*v).ty)
+    if (*v).known != 0 {
+        let at: usize = (*u).pool.len()
+        var i: u32 = 0
+        while i < types.rows((*v).ty) * types.columns((*v).ty) {
+            (*u).pool.push(fold.negated(base, value.pool_at(u, v, i)))
+            i = i + 1
+        }
+        return value.known_value((*v).ty, at)
+    }
+    if types.is_matrix((*v).ty) {
+        var minus: value.Val = value.of_uint(u, types.FLOAT, 0xBF800000)
+        return scaled(u, spv.OP_MATRIXTIMESSCALAR, v, &minus)
+    }
+    var code: u32 = spv.OP_SNEGATE
+    if base == types.FLOATS { code = spv.OP_FNEGATE }
+    return value.result((*v).ty, module.value(&(*u).m, code, shape.type_id(u, (*v).ty, shape.PLAIN), value.load(u, v)))
+}
+
+// ~v
+fn complement(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
+    if !types.is_whole((*v).ty) { return wrong(u) }
+    var ones: value.Val = value.of_uint(u, types.component((*v).ty), 0xFFFFFFFF)
+    return binary(u, b'^', v, &ones)
+}
+
+// !v
+fn invert(u: *mut unit.Unit, v: *mut value.Val) -> value.Val {
+    if (*v).ty != types.BOOL { return wrong(u) }
+    if (*v).known != 0 { return value.of_uint(u, types.BOOL, 1 - value.pool_at(u, v, 0)) }
+    var r: value.Val = value.result(types.BOOL, module.value(&(*u).m, spv.OP_LOGICALNOT, shape.type_id(u, types.BOOL, shape.PLAIN), value.load(u, v)))
+    r.fixed = (*v).fixed
+    return r
+}
