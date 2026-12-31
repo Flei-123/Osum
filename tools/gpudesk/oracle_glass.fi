@@ -7,10 +7,12 @@ import cursor
 import fui.comp
 import gpu.vk_mem
 import pipeline
-import frost
+import blurpass
 import oracle_rig
 import pixmath
 import pointer
+import rect
+import winglass
 import wmd.wmd_blurmath
 
 export { scenario }
@@ -63,7 +65,7 @@ fn picture(x: *mut vk_mem.X, pixels: u64, plate: bool) -> vk_mem.Buf {
 fn clear_table() {
     unsafe {
         var i: usize = 0
-        while i < 432 {
+        while i < 464 {
             oracle_rig.g_table[i] = 0
             i = i + 1
         }
@@ -277,6 +279,57 @@ fn pointer_case(r: *mut oracle_rig.Rig) {
     }
 }
 
+// A glass window: an empty (alpha 0) client shows exactly what lib frost makes of the frame below it.
+fn window_case(r: *mut oracle_rig.Rig) {
+    clear_table()
+    unsafe {
+        oracle_rig.g_table[2] = 1
+    }
+    oracle_rig.put_row(0, 0, 0, 0, oracle_rig.W, oracle_rig.H, 1, 0)
+    let bytes: usize = PIXELS as usize * 4
+    let behind: u64 = rt.heap_alloc(bytes)
+    let want: u64 = rt.heap_alloc(bytes)
+    let work: u64 = rt.heap_alloc(winglass.WORK_BYTES as usize)
+    unsafe {
+        var clear: vk_mem.Buf = oracle_rig.solid((*r).x, PANEL_W * PANEL_H, 0)
+        var out: vk_mem.Buf = vk_mem.buf_make((*r).x, oracle_rig.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+        pipeline.bind_buffers((*r).x, (*r).p, 2, clear.buf, (*r).target.frame)
+        pipeline.bind_buffers((*r).x, (*r).p, pipeline.FROSTED_SET, out.buf, (*r).target.frame)
+        (*r).scene.started = false
+        oracle_rig.check(oracle_rig.take(r), "frame below the glass window")
+        rt.mem_copy(behind, (*r).out, bytes)
+        (*r).target.glazier = winglass.Glazier { frame: (*r).out, out: out.ptr, work: work }
+        let area: rect.Rect = rect.make(PANEL_X as i64, PANEL_Y as i64, PANEL_W as i64, PANEL_H as i64)
+        let look: winglass.Look = winglass.look_of(VALID | 12 | (150 << 8))
+        let made: winglass.Glazier = winglass.Glazier { frame: behind, out: want, work: work }
+        oracle_rig.check(winglass.frosted(made, look, area, oracle_rig.PITCH), "lib frost takes the window")
+        oracle_rig.g_table[2] = 2
+        oracle_rig.g_table[432 + 2] = VALID | 12 | (150 << 8)
+        oracle_rig.put_row(1, 2, PANEL_X, PANEL_Y, PANEL_W, PANEL_H, 2, BLUR_BIT)
+        oracle_rig.check(oracle_rig.take(r), "frame with a glass window")
+        var wrong: u64 = 0
+        var changed: u64 = 0
+        var i: u64 = 0
+        while i < PANEL_W * PANEL_H {
+            let x: u64 = PANEL_X + i % PANEL_W
+            let y: u64 = PANEL_Y + i / PANEL_W
+            let got: u64 = oracle_rig.pixel((*r).out, x, y) & 0xFFFFFF
+            if got != (rd(want, i) & 0xFFFFFF) {
+                wrong = wrong + 1
+            }
+            if got != (oracle_rig.pixel(behind, x, y) & 0xFFFFFF) {
+                changed = changed + 1
+            }
+            i = i + 1
+        }
+        oracle_rig.check(wrong == 0 && changed > 1000, "glass window shows the frost of lib fui.frost")
+        (*r).target.glazier = winglass.none()
+    }
+    rt.heap_free(behind, bytes)
+    rt.heap_free(want, bytes)
+    rt.heap_free(work, winglass.WORK_BYTES as usize)
+}
+
 // `r.scene` must have the frame of the rig as its target.
 fn scenario(r: *mut oracle_rig.Rig) {
     let _t: u64 = wmd_blurmath.recip_table()
@@ -291,11 +344,12 @@ fn scenario(r: *mut oracle_rig.Rig) {
         }
         pipeline.bind_buffers((*r).x, (*r).p, 0, back.buf, (*r).target.frame)
         pipeline.bind_buffers((*r).x, (*r).p, 1, bar.buf, (*r).target.frame)
-        frost.bind((*r).x, (*r).p, (*r).target.frame, a.buf, b.buf)
+        blurpass.bind((*r).x, (*r).p, (*r).target.frame, a.buf, b.buf)
     }
     panel_case(r, PANEL_X as i64, "glass panel equals the CPU path")
     damage_case(r)
     panel_case(r, -12, "a blurred window cut off at the screen edge equals the CPU path")
     desk_case(r)
     pointer_case(r)
+    window_case(r)
 }

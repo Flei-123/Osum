@@ -4,19 +4,22 @@
 
 import gpu.vk
 import gpu.vk_mem
-import frost
+import blurpass
 import glass
 import pass
 import pipeline
 import pointer
 import rect
 import scene
+import winglass
 import wmd.wmd_blurmath
 
 export { Target, frame, submit_and_wait }
 
 const TRANSFER_STAGE: u64 = 0x1000
 const TRANSFER_READ: u64 = 0x800
+const HOST_STAGE: u64 = 0x4000
+const HOST_READ: u64 = 0x2000
 const HANG_TIMEOUT_NS: u64 = 1000000000
 
 struct Target {
@@ -24,6 +27,7 @@ struct Target {
     scanout: u64, // 0 = keep the result in `frame` only (host test)
     pitch: u64, // bytes, the same for both
     screen: rect.Rect,
+    glazier: winglass.Glazier,
 }
 
 fn shadow_pass(l: &scene.Layer, damage: rect.Rect) -> pass.Pass {
@@ -75,13 +79,20 @@ fn glass_pass(l: &scene.Layer, damage: rect.Rect, g: glass.Glass) -> pass.Pass {
 }
 
 fn record_window(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, l: scene.Layer, damage: rect.Rect, g: glass.Glass,
-    screen: rect.Rect, pitch: u64) {
+    screen: rect.Rect, pitch: u64, frosted: bool) {
     // a changed part of a blurred window implies all of it (scene.fi), so the whole backdrop is there
-    if l.blur && !rect.empty(rect.clip(l.frame, damage)) {
-        frost.record(x, p, cmd, &l, g, screen, pitch)
+    if l.blur && l.look.sigma == 0 && !rect.empty(rect.clip(l.frame, damage)) {
+        blurpass.record(x, p, cmd, &l, g, screen, pitch)
     }
     if l.shadow_reach != 0 {
         pass.dispatch(x, p, cmd, shadow_pass(&l, damage), pitch)
+    }
+    if frosted {
+        let area: rect.Rect = rect.clip(l.frame, screen)
+        var lay: pass.Pass = pass.over(pipeline.FROSTED_SET, rect.clip(area, damage), l.frame, pass.MODE_LAY)
+        lay.body = area
+        lay.radius = l.look.radius
+        pass.dispatch(x, p, cmd, lay, pitch)
     }
     if l.chrome == scene.CHROME_FRAME {
         pass.dispatch(x, p, cmd, frame_pass(&l, damage, pass.MODE_OPAQUE), pitch)
@@ -89,29 +100,22 @@ fn record_window(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, l: scene
     if l.chrome == scene.CHROME_CAPTION {
         pass.dispatch(x, p, cmd, frame_pass(&l, damage, pass.MODE_SOLID), pitch)
     }
-    if l.blur {
+    if l.look.sigma != 0 {
+        // the client is premultiplied and owns its corners; `frost_window` has laid the backdrop
+        var q: pass.Pass = client_pass(&l, damage)
+        q.mode = pass.MODE_ALPHA
+        q.radius = 0
+        pass.dispatch(x, p, cmd, q, pitch)
+        if l.chrome == scene.CHROME_BUTTONS {
+            pass.dispatch(x, p, cmd, frame_pass(&l, damage, pass.MODE_ALPHA), pitch)
+        }
+    } else if l.blur {
         pass.dispatch(x, p, cmd, glass_pass(&l, damage, g), pitch)
     } else {
         pass.dispatch(x, p, cmd, client_pass(&l, damage), pitch)
     }
     if l.chrome == scene.CHROME_CAPTION {
         pass.dispatch(x, p, cmd, frame_pass(&l, damage, pass.MODE_ALPHA), pitch)
-    }
-}
-
-fn record_layers(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, s: *mut scene.Scene, screen: rect.Rect,
-    pitch: u64) {
-    unsafe {
-        let damage: rect.Rect = (*s).damage
-        var fill: pass.Pass = pass.over(pipeline.BACKDROP_SET, damage, damage, pass.MODE_FILL)
-        fill.tint = (*s).desk
-        pass.dispatch(x, p, cmd, fill, pitch)
-        var i: usize = 0
-        while i < (*s).count {
-            record_window(x, p, cmd, (*s).layers[i], damage, (*s).glass, screen, pitch)
-            i = i + 1
-        }
-        pointer.record(x, p, cmd, (*s).pointer, (*s).pointer_area, damage, pitch)
     }
 }
 
@@ -127,22 +131,27 @@ fn record_copy(x: *mut vk_mem.X, cmd: u64, t: Target, damage: rect.Rect) {
     vk_mem.cx(x, vk_mem.X_CMD_COPY_BUF, cmd, t.frame, t.scanout, 1, region, 0, 0, 0, 0, 0)
 }
 
-fn record(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, t: Target, s: *mut scene.Scene) -> bool {
+fn begin(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64) -> bool {
     unsafe {
         (*x).top = 0
-        let begin: u64 = vk_mem.xsa(x, 32)
-        vk_mem.w32(begin, 0, 42) // COMMAND_BUFFER_BEGIN_INFO
-        vk_mem.w32(begin, 16, 1) // ONE_TIME_SUBMIT
-        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_BEGIN_CMD, cmd, begin, 0, 0, 0, 0, 0, 0, 0, 0)) {
+        let info: u64 = vk_mem.xsa(x, 32)
+        vk_mem.w32(info, 0, 42) // COMMAND_BUFFER_BEGIN_INFO
+        vk_mem.w32(info, 16, 1) // ONE_TIME_SUBMIT
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_BEGIN_CMD, cmd, info, 0, 0, 0, 0, 0, 0, 0, 0)) {
             return false
         }
         vk_mem.cx(x, vk_mem.X_CMD_BIND_PIPE, cmd, 1, (*p).pipe, 0, 0, 0, 0, 0, 0, 0)
-        record_layers(x, p, cmd, s, t.screen, t.pitch)
-        if t.scanout != 0 {
-            record_copy(x, cmd, t, (*s).damage)
-        }
-        return vk_mem.good(vk_mem.cx(x, vk_mem.X_END_CMD, cmd, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     }
+    return true
+}
+
+fn finish(x: *mut vk_mem.X, v: *mut vk.Vk) -> bool {
+    unsafe {
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_END_CMD, (*v).cmd, 0, 0, 0, 0, 0, 0, 0, 0, 0)) {
+            return false
+        }
+    }
+    return submit_and_wait(x, v)
 }
 
 fn submit_and_wait(x: *mut vk_mem.X, v: *mut vk.Vk) -> bool {
@@ -165,14 +174,58 @@ fn submit_and_wait(x: *mut vk_mem.X, v: *mut vk.Vk) -> bool {
     }
 }
 
+// The frosted backdrop of a glass window is computed on the CPU (winglass.fi): what lies below the window has to be in
+// the frame first, so the recording is submitted and started again.
+fn frost_window(x: *mut vk_mem.X, v: *mut vk.Vk, p: *mut pipeline.Pipeline, t: Target, l: &scene.Layer,
+    damage: rect.Rect, frosted: inout bool) -> bool {
+    frosted = false
+    if l.look.sigma == 0 || rect.empty(rect.clip(l.frame, damage)) {
+        return true
+    }
+    unsafe {
+        pass.barrier(x, (*v).cmd, pass.SHADER_ACCESS, HOST_STAGE, HOST_READ)
+    }
+    if !finish(x, v) {
+        return false
+    }
+    frosted = winglass.frosted(t.glazier, l.look, rect.clip(l.frame, t.screen), t.pitch)
+    unsafe {
+        return begin(x, p, (*v).cmd)
+    }
+}
+
+fn record(x: *mut vk_mem.X, v: *mut vk.Vk, p: *mut pipeline.Pipeline, t: Target, s: *mut scene.Scene) -> bool {
+    unsafe {
+        let cmd: u64 = (*v).cmd
+        let damage: rect.Rect = (*s).damage
+        if !begin(x, p, cmd) {
+            return false
+        }
+        var fill: pass.Pass = pass.over(pipeline.BACKDROP_SET, damage, damage, pass.MODE_FILL)
+        fill.tint = (*s).desk
+        pass.dispatch(x, p, cmd, fill, t.pitch)
+        var i: usize = 0
+        while i < (*s).count {
+            var frosted: bool = false
+            if !frost_window(x, v, p, t, &(*s).layers[i], damage, inout frosted) {
+                return false
+            }
+            record_window(x, p, cmd, (*s).layers[i], damage, (*s).glass, t.screen, t.pitch, frosted)
+            i = i + 1
+        }
+        pointer.record(x, p, cmd, (*s).pointer, (*s).pointer_area, damage, t.pitch)
+        if t.scanout != 0 {
+            record_copy(x, cmd, t, damage)
+        }
+    }
+    return true
+}
+
 fn frame(x: *mut vk_mem.X, v: *mut vk.Vk, p: *mut pipeline.Pipeline, t: Target, s: *mut scene.Scene) -> bool {
     unsafe {
         if rect.empty((*s).damage) {
             return true
         }
-        if !record(x, p, (*v).cmd, t, s) {
-            return false
-        }
-        return submit_and_wait(x, v)
     }
+    return record(x, v, p, t, s) && finish(x, v)
 }
