@@ -27,6 +27,15 @@ Open:
 - Missing optional protocols (logged as `err:waylanddrv`): `zwp_pointer_constraints_v1`, `zwp_relative_pointer_manager_v1` (games), `zwp_text_input_manager_v3`, `zwlr_data_control_manager_v1`, `xdg_toplevel_icon_manager_v1`. `libvulkan.so.1` is missing in the guest (Vulkan clients only).
 - Store package: the launcher exists (`tools/linuxapps/winerun.sh`: copies a prefix template when the prefix is missing, syncs the `wine.inf` stamp, starts `explorer /desktop` once, polls its log for `winewayland`, settles, then execs `wine64 <program>`; the Notepad gate runs through it). Not built yet: the package itself (Alpine `wine` closure is ~700 MB), the prefix template (`mkprefix.sh` output) and a registry row.
 
+## Re-measured 31.12.2026 (QEMU KVM AHCI, branch staff/orientos-mybkavxt)
+
+- On main f95fb92eb the gate was red (3 of 5): `unlink` of an open file made its size 0, so wineserver died with SIGBUS on its first shared mapping. Fixed in the kernel by a718b3ed1 (gate `unterbau`, `t_unlinked`).
+- With the fix `wine-gate.sh` is 9/9 as expected: prefix (36 s), 64-bit console and mingw program, 32-bit program, `msiexec /i` of a 32-bit installer and running the installed program. `fixed-base32` stays expected red: a 32-bit EXE without relocations needs 0x400000, process memory starts at 1 GiB (`status c0000018`).
+- Notepad: window, typed text and saved file are right; Alt+F4 no longer ends it (rc=143 by timeout), cause unknown.
+- Store package `wine` (`store-apps.tsv` + `store-extra/wine.sh`): 809 MB unpacked in 76 parts. From exactly its content a 32-bit program ran and `uninstaller` (the start entry) opened its install file dialog. `winefile` crashes on real Linux too, so it is not the entry. Not published, installation through the store not tested.
+- Windows programs using Vulkan need `libvulkan.so.1`; the package has no loader. The Daidalos test ground with loader and lavapipe added stayed without a window for 400 s.
+- CODESYS: not tried (no installer at hand).
+
 ## What Wine needs (source-verified unless marked)
 
 | area | Wine uses | Osum |

@@ -93,7 +93,7 @@ What this means for our packages: they carry the unmodified official `.deb` payl
 |---|---|---|
 | Firefox | QEMU green (F3-F8); HP start hangs the device (r4) | gate.sh, reports 22.11. |
 | GTK4 hello / glib | 16/3 | tools/gtk/run.sh |
-| Wine notepad | red (E2) | r15, wine-gate.sh |
+| Wine notepad | works except Alt+F4 (31.12.) | r60, wine-notepad.sh |
 | CLI tools (busybox, bash, python, git, gcc, node, perl, ruby, php, nginx, redis, ffmpeg, vim, htop, ...) | 134 probes, 3 expected red (ip-link, unshare-user, bwrap-run) | apps-gate.sh, apps-expected-red.txt |
 
 ## Store packages
