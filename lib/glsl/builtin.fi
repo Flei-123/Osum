@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/builtin.fi -- a call to a function of the language: finds the form that fits and writes the instruction.
+import std.vec
+import glsl.expr
+import glsl.foldmath
+import glsl.library
+import glsl.module
+import glsl.operate
+import glsl.shape
+import glsl.texture
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { call }
+
+// what the letters of a form stand for in one call
+struct Bound { n: u32, matrix: u32 }
+
+const MODF: u32 = 1
+const PRODUCT: u32 = 2
+const OUTER: u32 = 3
+const SELECT: u32 = 4
+const TRANSPOSE: u32 = 5
+const GL_MODF: u32 = 35
+
+fn base_of(letter: u32) -> u32 {
+    match letter {
+        b'I' => { return types.INTS }
+        b'J' => { return types.INTS }
+        b'i' => { return types.INTS }
+        b'k' => { return types.INTS }
+        b'U' => { return types.UINTS }
+        b'W' => { return types.UINTS }
+        b'u' => { return types.UINTS }
+        b'B' => { return types.BOOLS }
+        b'C' => { return types.BOOLS }
+        b'b' => { return types.BOOLS }
+        _ => { return types.FLOATS }
+    }
+}
+
+fn is_sized(letter: u32) -> bool { return letter == b'G' || letter == b'I' || letter == b'U' || letter == b'B' || is_vector(letter) }
+fn is_vector(letter: u32) -> bool { return letter == b'V' || letter == b'J' || letter == b'W' || letter == b'C' }
+fn is_spread(letter: u32) -> bool { return letter == b'g' || letter == b'i' || letter == b'u' }
+
+fn fits(letter: u32, ty: u32, x: *mut Bound) -> bool {
+    if letter == b'M' {
+        if (*x).matrix == 0 { (*x).matrix = ty }
+        return types.is_matrix(ty) && (*x).matrix == ty
+    }
+    if types.base(ty) != base_of(letter) || types.is_matrix(ty) { return false }
+    let n: u32 = types.rows(ty)
+    if letter == b'2' || letter == b'3' { return n == letter - b'0' }
+    if !is_sized(letter) { return n == 1 }
+    if (*x).n == 0 { (*x).n = n }
+    return (*x).n == n && (n > 1 || !is_vector(letter))
+}
+
+fn type_of(letter: u32, x: *mut Bound) -> u32 {
+    if letter == b'M' { return (*x).matrix }
+    if letter == b'2' || letter == b'3' { return types.vector(types.FLOATS, letter - b'0') }
+    if is_sized(letter) { return types.vector(base_of(letter), (*x).n) }
+    return types.vector(base_of(letter), 1)
+}
+
+// do the arguments fit this form
+fn matches(s: str, f: *mut library.Form, list: *mut Vec[value.Val], x: *mut Bound) -> bool {
+    if (*f).count != (*list).len() { return false }
+    var i: usize = 0
+    while i < (*f).count {
+        if !fits(s[(*f).first + i] as u32, (*list)[i].ty, x) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// ---- writing it
+
+struct Call { u: *mut unit.Unit, list: *mut Vec[value.Val], ty: u32, n: usize, number: u32, args: [u32; 3] }
+
+fn id_of(c: *mut Call) -> u32 { return shape.type_id((*c).u, (*c).ty, shape.PLAIN) }
+
+fn at(c: *mut Call, i: usize) -> *mut value.Val { return vec_elem_ptr[value.Val]((*c).list, i) }
+
+fn instruction(c: *mut Call) -> u32 {
+    let m: *mut module.Module = &(*(*c).u).m
+    // a dot product of single numbers is no instruction
+    if (*c).number == spv.OP_DOT && types.is_scalar((*at(c, 0)).ty) { return module.value2(m, spv.OP_FMUL, id_of(c), (*c).args[0], (*c).args[1]) }
+    if (*c).n == 1 { return module.value(m, (*c).number, id_of(c), (*c).args[0]) }
+    return module.value2(m, (*c).number, id_of(c), (*c).args[0], (*c).args[1])
+}
+
+// The second result lands in a variable of its own first: where it goes to may be one component of something in a block's way.
+fn modf(c: *mut Call) -> u32 {
+    let u: *mut unit.Unit = (*c).u
+    let t: u32 = value.temporary(u, (*c).ty)
+    (*c).args[1] = t
+    let r: u32 = module.extended(&(*u).m, GL_MODF, id_of(c), 2, &(*c).args)
+    var whole: value.Val = value.result((*c).ty, module.value(&(*u).m, spv.OP_LOAD, id_of(c), t))
+    expr.put(u, at(c, 1), &whole)
+    return r
+}
+
+// column by column
+fn matrix_product(c: *mut Call) -> u32 {
+    let u: *mut unit.Unit = (*c).u
+    let column: u32 = types.column((*c).ty)
+    let from: usize = module.args(&(*u).m)
+    var i: u32 = 0
+    while i < types.columns((*c).ty) {
+        let a: u32 = value.extract(u, (*c).args[0], column, i)
+        let b: u32 = value.extract(u, (*c).args[1], column, i)
+        module.arg(&(*u).m, module.value2(&(*u).m, spv.OP_FMUL, shape.type_id(u, column, shape.PLAIN), a, b))
+        i = i + 1
+    }
+    return value.compose(u, (*c).ty, from)
+}
+
+fn special(c: *mut Call) -> u32 {
+    let m: *mut module.Module = &(*(*c).u).m
+    match (*c).number {
+        MODF => { return modf(c) }
+        PRODUCT => { return matrix_product(c) }
+        OUTER => { return module.value2(m, spv.OP_OUTERPRODUCT, id_of(c), (*c).args[0], (*c).args[1]) }
+        TRANSPOSE => { return module.value(m, spv.OP_TRANSPOSE, id_of(c), (*c).args[0]) }
+        _ => { return module.value3(m, spv.OP_SELECT, id_of(c), (*c).args[2], (*c).args[1], (*c).args[0]) }
+    }
+}
+
+fn special_type(c: *mut Call) {
+    let ty: u32 = (*at(c, 0)).ty
+    if (*c).number == OUTER { (*c).ty = types.matrix(types.rows((*at(c, 1)).ty), types.rows(ty)) }
+    if (*c).number == TRANSPOSE { (*c).ty = types.matrix(types.rows(ty), types.columns(ty)) }
+}
+
+// ---- known arguments
+
+fn known_at(c: *mut Call, i: usize, k: u32) -> u32 {
+    if i >= (*c).n { return 0 }
+    let v: *mut value.Val = at(c, i)
+    if types.is_scalar((*v).ty) { return value.pool_at((*c).u, v, 0) }
+    return value.pool_at((*c).u, v, k)
+}
+
+fn folded(c: *mut Call) -> value.Val {
+    let u: *mut unit.Unit = (*c).u
+    let from: usize = (*u).pool.len()
+    var k: u32 = 0
+    while k < types.rows((*c).ty) {
+        var r: foldmath.Folded = foldmath.Folded { bits: 0, there: false }
+        let a: u32 = known_at(c, 0, k)
+        let b: u32 = known_at(c, 1, k)
+        if types.base((*c).ty) == types.FLOATS { r = foldmath.float_call((*c).number, a, b, known_at(c, 2, k)) }
+        else { r = foldmath.whole_call((*c).number, a, b, known_at(c, 2, k)) }
+        if !r.there { return value.nothing() }
+        (*u).pool.push(r.bits)
+        k = k + 1
+    }
+    return value.known_value((*c).ty, from)
+}
+
+fn same_size(c: *mut Call) -> bool {
+    var i: usize = 0
+    while i < (*c).n {
+        let v: *mut value.Val = at(c, i)
+        if (*v).known == 0 || !(types.is_scalar((*v).ty) || types.rows((*v).ty) == types.rows((*c).ty)) { return false }
+        i = i + 1
+    }
+    return !types.is_matrix((*c).ty) && types.base((*c).ty) != types.BOOLS && (*c).number < 66
+}
+
+// ---- entry point
+
+fn load_arguments(c: *mut Call, s: str, f: *mut library.Form, size: u32) {
+    var i: usize = 0
+    while i < (*c).n && !((*f).how == b's' && (*f).number == MODF && i == 1) {
+        let letter: u32 = s[(*f).first + i] as u32
+        var ty: u32 = (*at(c, i)).ty
+        if is_spread(letter) && size != 0 { ty = types.vector(base_of(letter), size) }
+        (*c).args[i] = operate.spread((*c).u, at(c, i), ty)
+        i = i + 1
+    }
+}
+
+fn is_fixed(c: *mut Call) -> bool {
+    var i: usize = 0
+    while i < (*c).n {
+        if !(*at(c, i)).fixed { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn write(u: *mut unit.Unit, s: str, f: *mut library.Form, x: *mut Bound, list: *mut Vec[value.Val]) -> value.Val {
+    var c: Call = Call { u: u, list: list, ty: type_of((*f).result, x), n: (*list).len(), number: (*f).number, args: [0; 3] }
+    if (*f).how == b's' { special_type(&c) }
+    if (*f).how == b'x' && same_size(&c) {
+        let known: value.Val = folded(&c)
+        if known.known != 0 { return known }
+    }
+    load_arguments(&c, s, f, (*x).n)
+    var id: u32 = 0
+    if (*f).how == b's' { id = special(&c) }
+    else if (*f).how == b'x' { id = module.extended(&(*u).m, c.number, id_of(&c), c.n, &c.args) }
+    else { id = instruction(&c) }
+    var r: value.Val = value.result(c.ty, id)
+    r.fixed = is_fixed(&c)
+    return r
+}
+
+// line: from library.find()
+fn call(u: *mut unit.Unit, line: u32, list: *mut Vec[value.Val]) -> value.Val {
+    let s: str = library.line_at(line - 1)
+    var k: u32 = 0
+    while !unit.failed(u) {
+        var f: library.Form = library.form_at(s, k)
+        if f.how == 0 { break }
+        if f.how == b't' { return texture.call(u, f.number, list) }
+        var x: Bound = Bound { n: 0, matrix: 0 }
+        if matches(s, &f, list, &x) { return write(u, s, &f, &x, list) }
+        k = k + 1
+    }
+    unit.fail(u, "no function of that name takes these arguments")
+    return value.nothing()
+}

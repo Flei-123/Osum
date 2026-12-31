@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/pre.fi -- the preprocessor: tokens of the source -> tokens of the program.
+import std.rt
+import std.vec
+import glsl.condition
+import glsl.extensions
+import glsl.log
+import glsl.macros
+import glsl.names
+import glsl.scan
+import glsl.words
+
+export { Result, run }
+
+struct Result { version: u32, extensions: u32 }
+
+struct Condition { outside: bool, taken: bool, last: bool } // may its lines count at all, has one part been used, was #else seen
+
+struct Pre {
+    log: *mut log.Log,
+    names: *mut names.Names,
+    source: Vec[scan.Token],
+    at: usize,
+    line: Vec[scan.Token], // of the directive at hand
+    m: macros.Macros,
+    conditions: Vec[Condition],
+    active: bool,
+    shift: u32, // what #line adds
+    begun: bool, // something came by, so it is too late for #version
+    tokens: bool, // and for #extension
+    r: Result,
+}
+
+fn is(p: *mut Pre, t: *mut scan.Token, s: str) -> bool { return (*t).kind == words.NAME && names.is((*p).names, (*t).value, s) }
+
+fn fail(p: *mut Pre, what: str) { log.fail((*p).log, (*p).line[0].line, what) }
+
+// everything behind "#", with an END
+fn read_line(p: *mut Pre) {
+    vec_clear[scan.Token](&(*p).line)
+    var line: u32 = (*p).source[(*p).at - 1].line +% (*p).shift
+    while (*p).source[(*p).at].flags & scan.FIRST == 0 {
+        var t: scan.Token = (*p).source[(*p).at]
+        t.line = t.line +% (*p).shift
+        (*p).line.push(t)
+        (*p).at = (*p).at + 1
+    }
+    (*p).line.push(scan.end_token(line))
+}
+
+// ---- conditions
+
+fn is_true(p: *mut Pre) -> bool {
+    var plain: Vec[scan.Token] = Vec[scan.Token].new()
+    var i: usize = 1
+    while (*p).line[i].kind != words.END {
+        var t: scan.Token = (*p).line[i]
+        i = i + 1
+        if is(p, &t, "defined") {
+            let brackets: bool = (*p).line[i].kind == b'('
+            i = i + brackets as usize
+            if (*p).line[i].kind != words.NAME { fail(p, "'defined' without a name") }
+            else {
+                t.kind = words.INT
+                t.value = macros.is_macro(&(*p).m, (*p).line[i].value) as u32
+                i = i + 1
+                if brackets && (*p).line[i].kind != b')' { fail(p, "')' is missing") } else { i = i + brackets as usize }
+            }
+            if (*(*p).log).failed { break }
+        }
+        plain.push(t)
+    }
+    var list: Vec[scan.Token] = Vec[scan.Token].new()
+    macros.expand_list(&(*p).m, &plain, 0, plain.len(), &list)
+    list.push(scan.end_token((*p).line[0].line))
+    let yes: bool = condition.value(&list, (*p).log)
+    vec_free[scan.Token](&plain)
+    vec_free[scan.Token](&list)
+    return yes
+}
+
+fn is_defined(p: *mut Pre) -> bool {
+    if (*p).line[1].kind != words.NAME || (*p).line[2].kind != words.END { fail(p, "#ifdef and #ifndef need one name") }
+    return macros.is_macro(&(*p).m, (*p).line[1].value)
+}
+
+fn open(p: *mut Pre) {
+    let outside: bool = (*p).active
+    if outside {
+        if is(p, &(*p).line[0], "if") { (*p).active = is_true(p) }
+        else { (*p).active = is_defined(p) == is(p, &(*p).line[0], "ifdef") }
+    }
+    (*p).conditions.push(Condition { outside: outside, taken: (*p).active, last: false })
+}
+
+fn go_on(p: *mut Pre, is_else: bool) {
+    let n: usize = (*p).conditions.len()
+    if n == 0 || (*p).conditions[n - 1].last {
+        fail(p, "#else or #elif without #if")
+        return
+    }
+    let c: Condition = (*p).conditions[n - 1]
+    if is_else && (*p).line[1].kind != words.END { fail(p, "something stands behind #else") }
+    (*p).active = c.outside && !c.taken && (is_else || is_true(p))
+    (*p).conditions[n - 1] = Condition { outside: c.outside, taken: c.taken || (*p).active, last: is_else }
+}
+
+fn close(p: *mut Pre) {
+    let n: usize = (*p).conditions.len()
+    if n == 0 || (*p).line[1].kind != words.END {
+        fail(p, "#endif without #if")
+        return
+    }
+    (*p).active = (*p).conditions[n - 1].outside
+    vec_shorten[Condition](&(*p).conditions, n - 1)
+}
+
+// ---- the other directives
+
+fn is_reserved(p: *mut Pre, name: u32) -> bool { return names.starts_with((*p).names, name, "GL_") || is_double(p, name) || names.is((*p).names, name, "defined") }
+
+fn is_double(p: *mut Pre, name: u32) -> bool {
+    let at: u64 = names.text_at((*p).names, name)
+    var i: usize = 1
+    while i < names.text_length((*p).names, name) {
+        if rt.ld8(at, i) == b'_' && rt.ld8(at, i - 1) == b'_' { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn define(p: *mut Pre) {
+    if (*p).line[1].kind != words.NAME { fail(p, "#define needs a name") }
+    else if is_reserved(p, (*p).line[1].value) { log.fail_at((*p).log, (*p).line[1].line, (*p).line[1].value, (*p).names, "this name belongs to the language") }
+    else { macros.define(&(*p).m, &(*p).line, 1, 0) }
+}
+
+fn undefine(p: *mut Pre) {
+    if (*p).line[1].kind != words.NAME || (*p).line[2].kind != words.END { fail(p, "#undef needs one name") }
+    else if is_reserved(p, (*p).line[1].value) { log.fail_at((*p).log, (*p).line[1].line, (*p).line[1].value, (*p).names, "this name belongs to the language") }
+    else { macros.undefine(&(*p).m, (*p).line[1].line, (*p).line[1].value) }
+}
+
+fn version(p: *mut Pre) {
+    if (*p).begun { fail(p, "#version must come first") }
+    let n: u32 = (*p).line[1].value
+    if (*p).line[1].kind != words.INT { fail(p, "#version needs a number") }
+    else if n == 100 && (*p).line[2].kind == words.END { (*p).r.version = 100 }
+    else if n == 300 && is(p, &(*p).line[2], "es") && (*p).line[3].kind == words.END { (*p).r.version = n }
+    else { fail(p, "this version of the language is not there") }
+}
+
+fn all_extensions(p: *mut Pre) {
+    if is(p, &(*p).line[3], "disable") { (*p).r.extensions = 0 }
+    else if !is(p, &(*p).line[3], "warn") { fail(p, "'all' can only be warned about or disabled") }
+}
+
+fn extension(p: *mut Pre) {
+    if (*p).tokens && (*p).r.version >= 300 { fail(p, "#extension must come before the program") }
+    if (*p).line[1].kind != words.NAME || (*p).line[2].kind != b':' || (*p).line[3].kind != words.NAME || (*p).line[4].kind != words.END {
+        fail(p, "#extension needs a name and a behaviour")
+        return
+    }
+    if is(p, &(*p).line[1], "all") {
+        all_extensions(p)
+        return
+    }
+    let bit: u32 = extensions.bit_of((*p).names, (*p).line[1].value, (*p).r.version)
+    if is(p, &(*p).line[3], "require") || is(p, &(*p).line[3], "enable") || is(p, &(*p).line[3], "warn") {
+        if bit == 0 && is(p, &(*p).line[3], "require") { log.fail_at((*p).log, (*p).line[1].line, (*p).line[1].value, (*p).names, "this extension is not there") }
+        (*p).r.extensions = (*p).r.extensions | bit
+    }
+    else if is(p, &(*p).line[3], "disable") { (*p).r.extensions = (*p).r.extensions & ~bit }
+    else { fail(p, "unknown behaviour of an extension") }
+}
+
+fn set_line(p: *mut Pre) {
+    var list: Vec[scan.Token] = Vec[scan.Token].new()
+    macros.expand_list(&(*p).m, &(*p).line, 1, (*p).line.len() - 1, &list)
+    let ok: bool = (list.len() == 1 || (list.len() == 2 && list[1].kind == words.INT)) && list[0].kind == words.INT
+    if ok { (*p).shift = list[0].value -% (*p).source[(*p).at - 1].line -% 1 } else { fail(p, "#line needs a number") }
+    if ok && (*p).r.version < 300 { (*p).shift = (*p).shift +% 1 }
+    vec_free[scan.Token](&list)
+}
+
+fn is_condition(p: *mut Pre) -> bool {
+    let t: *mut scan.Token = &(*p).line[0]
+    if is(p, t, "if") || is(p, t, "ifdef") || is(p, t, "ifndef") { open(p) }
+    else if is(p, t, "elif") { go_on(p, false) }
+    else if is(p, t, "else") { go_on(p, true) }
+    else if is(p, t, "endif") { close(p) }
+    else { return false }
+    return true
+}
+
+fn directive(p: *mut Pre) {
+    read_line(p)
+    let t: *mut scan.Token = &(*p).line[0]
+    if (*t).kind != words.END && !is_condition(p) && (*p).active {
+        if is(p, t, "define") { define(p) }
+        else if is(p, t, "undef") { undefine(p) }
+        else if is(p, t, "version") { version(p) }
+        else if is(p, t, "extension") { extension(p) }
+        else if is(p, t, "line") { set_line(p) }
+        else if is(p, t, "error") { fail(p, "#error") }
+        else if !is(p, t, "pragma") { fail(p, "unknown directive") }
+    }
+    (*p).begun = true
+}
+
+// the next token outside of directives and of parts that are left out
+fn take(of: u64) -> scan.Token {
+    let p: *mut Pre = of as *mut Pre
+    while !(*(*p).log).failed {
+        var t: scan.Token = (*p).source[(*p).at]
+        if t.kind == words.END { return scan.end_token(t.line +% (*p).shift) }
+        (*p).at = (*p).at + 1
+        if t.kind == b'#' && t.flags & scan.FIRST != 0 { directive(p) }
+        else if (*p).active {
+            t.line = t.line +% (*p).shift
+            (*p).begun = true
+            (*p).tokens = true
+            return t
+        }
+    }
+    return scan.end_token(0)
+}
+
+// ---- macros of the language
+
+fn give(p: *mut Pre, name: str, kind: u32, value: u32) {
+    vec_clear[scan.Token](&(*p).line)
+    (*p).line.push(scan.Token { kind: words.NAME, value: names.known((*p).names, name), line: 0, flags: 0 })
+    (*p).line.push(scan.Token { kind: words.INT, value: value, line: 0, flags: 0 })
+    (*p).line.push(scan.end_token(0))
+    macros.define(&(*p).m, &(*p).line, 0, kind)
+}
+
+fn give_all(p: *mut Pre, is_fragment: bool) {
+    give(p, "__LINE__", macros.LINE_MACRO, 0)
+    give(p, "__FILE__", macros.FILE_MACRO, 0)
+    give(p, "GL_ES", macros.TOKENS, 1)
+    give(p, "GL_FRAGMENT_PRECISION_HIGH", macros.TOKENS, 1)
+}
+
+// these depend on the version, which is the first thing a source may say
+fn give_versioned(p: *mut Pre) {
+    give(p, "__VERSION__", macros.TOKENS, (*p).r.version)
+    var i: u32 = 0
+    while i < extensions.COUNT {
+        let name: str = extensions.name_of(i)
+        if extensions.bit_of((*p).names, names.known((*p).names, name), (*p).r.version) != 0 { give(p, name, macros.TOKENS, 1) }
+        i = i + 1
+    }
+}
+
+fn read_version(p: *mut Pre) {
+    if (*p).source[0].kind == b'#' && (*p).source[1].kind == words.NAME && names.is((*p).names, (*p).source[1].value, "version") {
+        (*p).at = 1
+        directive(p)
+    }
+}
+
+// out: ends with END
+fn run(at: u64, n: usize, known: *mut names.Names, l: *mut log.Log, is_fragment: bool, out: *mut Vec[scan.Token]) -> Result {
+    var p: Pre = Pre {
+        log: l, names: known, source: Vec[scan.Token].new(), at: 0, line: Vec[scan.Token].new(), m: macros.macros_new(l, known), conditions: Vec[Condition].new(), active: true, shift: 0,
+        begun: false, tokens: false, r: Result { version: 100, extensions: 0 },
+    }
+    scan.scan(at, n, known, &p.source)
+    read_version(&p)
+    give_all(&p, is_fragment)
+    give_versioned(&p)
+    while !(*l).failed {
+        var t: scan.Token = scan.end_token(0)
+        if !macros.pop(&p.m, &t) { t = take((&p) as u64) }
+        if t.kind == words.END { break }
+        if macros.replace(&p.m, &t, take, (&p) as u64) { continue }
+        if t.kind == scan.BAD || t.kind == b'#' { log.fail(l, t.line, "a character that is no part of the language") }
+        (*out).push(t)
+    }
+    let last: u32 = p.source[p.source.len() - 1].line +% p.shift
+    if p.conditions.len() != 0 { log.fail(l, last, "#if without #endif") }
+    (*out).push(scan.end_token(last))
+    let r: Result = p.r
+    vec_free[scan.Token](&p.source)
+    vec_free[scan.Token](&p.line)
+    vec_free[Condition](&p.conditions)
+    macros.macros_free(&p.m)
+    return r
+}

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/foldmath.fi -- functions of the language on numbers the translator knows. Those not listed are left to the shader.
+import std.math
+
+export { Folded, float_call, whole_call }
+
+struct Folded { bits: u32, there: bool }
+
+fn yes(x: f64) -> Folded { return Folded { bits: math.math_bits32(x as f32), there: true } }
+fn whole(x: u32) -> Folded { return Folded { bits: x, there: true } }
+
+fn power(a: f64, b: f64) -> f64 {
+    if b == 0.0 { return 1.0 }
+    if a <= 0.0 { return 0.0 }
+    return math.powf(a, b)
+}
+
+fn round_even(x: f64) -> f64 {
+    let down: f64 = math.floor(x)
+    let left: f64 = x - down
+    if left < 0.5 { return down }
+    if left > 0.5 { return down + 1.0 }
+    return 2.0 * math.floor((down + 1.0) / 2.0)
+}
+
+fn sign(x: f64) -> f64 {
+    if x > 0.0 { return 1.0 }
+    if x < 0.0 { return -1.0 }
+    return x
+}
+
+fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t: f64 = math.fclamp((x - a) / (b - a), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+fn one(inst: u32, x: f64) -> Folded {
+    match inst {
+        2 => { return yes(round_even(x)) }
+        3 => { return yes(math.trunc(x)) }
+        4 => { return yes(math.fabs(x)) }
+        6 => { return yes(sign(x)) }
+        8 => { return yes(math.floor(x)) }
+        9 => { return yes(math.ceil(x)) }
+        10 => { return yes(x - math.floor(x)) }
+        11 => { return yes(x * math.PI() / 180.0) }
+        12 => { return yes(x * 180.0 / math.PI()) }
+        13 => { return yes(math.sin(x)) }
+        14 => { return yes(math.cos(x)) }
+        15 => { return yes(math.tan(x)) }
+        16 => { return yes(math.atan2(x, math.sqrt(math.fmax(1.0 - x * x, 0.0)))) }
+        17 => { return yes(math.atan2(math.sqrt(math.fmax(1.0 - x * x, 0.0)), x)) }
+        18 => { return yes(math.atan(x)) }
+        27 => { return yes(math.exp(x)) }
+        29 => { return yes(math.powf(2.0, x)) }
+        _ => { return positive(inst, x) }
+    }
+}
+
+fn positive(inst: u32, x: f64) -> Folded {
+    if x <= 0.0 { return Folded { bits: 0, there: inst == 31 } }
+    match inst {
+        28 => { return yes(math.ln(x)) }
+        30 => { return yes(math.log2(x)) }
+        31 => { return yes(math.sqrt(x)) }
+        32 => { return yes(1.0 / math.sqrt(x)) }
+        _ => { return Folded { bits: 0, there: false } }
+    }
+}
+
+// inst: of GLSL.std.450; what is left over in the arguments is not read
+fn float_call(inst: u32, a: u32, b: u32, c: u32) -> Folded {
+    let x: f64 = math.math_f32(a) as f64
+    let y: f64 = math.math_f32(b) as f64
+    let z: f64 = math.math_f32(c) as f64
+    match inst {
+        25 => { return yes(math.atan2(x, y)) }
+        26 => { return yes(power(x, y)) }
+        37 => { return yes(math.fmin(x, y)) }
+        40 => { return yes(math.fmax(x, y)) }
+        43 => { return yes(math.fmin(math.fmax(x, y), z)) }
+        46 => { return yes(x * (1.0 - z) + y * z) }
+        48 => { return yes((y >= x) as u32 as f64) }
+        49 => { return yes(smooth(x, y, z)) }
+        _ => { return one(inst, x) }
+    }
+}
+
+fn less(a: u32, b: u32) -> bool { return (a as% i32) < (b as% i32) }
+fn low(a: u32, b: u32) -> u32 { if less(b, a) { return b } return a }
+fn high(a: u32, b: u32) -> u32 { if less(a, b) { return b } return a }
+fn low_u(a: u32, b: u32) -> u32 { if b < a { return b } return a }
+fn high_u(a: u32, b: u32) -> u32 { if a < b { return b } return a }
+
+fn whole_call(inst: u32, a: u32, b: u32, c: u32) -> Folded {
+    match inst {
+        5 => { return whole(high(a, 0 -% a)) }
+        7 => { return whole(high(low(a, 1), 0xFFFFFFFF)) }
+        38 => { return whole(low_u(a, b)) }
+        39 => { return whole(low(a, b)) }
+        41 => { return whole(high_u(a, b)) }
+        42 => { return whole(high(a, b)) }
+        44 => { return whole(low_u(high_u(a, b), c)) }
+        45 => { return whole(low(high(a, b), c)) }
+        _ => { return Folded { bits: 0, there: false } }
+    }
+}

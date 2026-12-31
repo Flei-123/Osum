@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/call.fi -- functions the shader defines: which one is meant, and the call.
+//
+// Values go in as they are. What comes out goes through a variable of its own, because the language copies: the function must not see
+// changes to its arguments made elsewhere.
+import std.vec
+import glsl.expr
+import glsl.module
+import glsl.shape
+import glsl.texture
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { find, find_exact, call, by_reference }
+
+fn function(u: *mut unit.Unit, i: usize) -> *mut unit.Function { return vec_elem_ptr[unit.Function](&(*u).functions, i) }
+
+fn takes(u: *mut unit.Unit, f: *mut unit.Function, list: *mut Vec[value.Val]) -> bool {
+    if (*f).count != (*list).len() as u32 { return false }
+    var i: usize = 0
+    while i < (*list).len() {
+        if (*u).params[(*f).first as usize + i].ty != (*list)[i].ty { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// place in the list + 1, 0 = there is none
+fn find(u: *mut unit.Unit, name: u32, list: *mut Vec[value.Val]) -> u32 {
+    var i: usize = 0
+    while i < (*u).functions.len() {
+        if (*function(u, i)).name == name && takes(u, function(u, i), list) { return i as u32 + 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+// the same for a declaration, whose parameters are the last `count` ones
+fn find_exact(u: *mut unit.Unit, name: u32, first: u32, count: u32) -> u32 {
+    var i: usize = 0
+    while i < (*u).functions.len() {
+        let f: *mut unit.Function = function(u, i)
+        if (*f).name == name && (*f).count == count {
+            var k: u32 = 0
+            while k < count && (*u).params[((*f).first + k) as usize].ty == (*u).params[(first + k) as usize].ty { k = k + 1 }
+            if k == count { return i as u32 + 1 }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn by_reference(p: *mut unit.Param) -> bool { return (*p).direction != unit.D_IN }
+
+// samplers: a pointer for each one in the type
+fn push_samplers(u: *mut unit.Unit, v: *mut value.Val) {
+    let t: *mut types.Types = &(*u).types
+    if types.is_sampler((*v).ty) {
+        module.arg(&(*u).m, texture.pointer_to(u, v))
+        return
+    }
+    if types.is_array((*v).ty) {
+        // only a variable as a whole has a pointer that covers all elements
+        if (*v).place.symbol == 0 || (*unit.symbol(u, (*v).place.symbol)).ty != (*v).ty || !types.is_sampler(types.element(t, (*v).ty)) {
+            unit.fail(u, "this array of samplers cannot be passed on")
+            return
+        }
+        module.arg(&(*u).m, (*unit.symbol(u, (*v).place.symbol)).leaves)
+        return
+    }
+    var i: u32 = 0
+    while i < types.struct_of(t, (*v).ty).count {
+        if types.has_opaque(t, types.member_at(t, (*v).ty, i).ty) {
+            var m: value.Val = value.member(u, v, i)
+            push_samplers(u, &m)
+        }
+        i = i + 1
+    }
+}
+
+fn push_argument(u: *mut unit.Unit, p: *mut unit.Param, v: *mut value.Val) -> u32 {
+    if types.has_opaque(&(*u).types, (*p).ty) {
+        if types.has_plain(&(*u).types, (*p).ty) { unit.fail(u, "a structure with samplers and numbers cannot be passed on") }
+        push_samplers(u, v)
+        return 0
+    }
+    if !by_reference(p) {
+        module.arg(&(*u).m, value.load(u, v))
+        return 0
+    }
+    let t: u32 = value.temporary(u, (*p).ty)
+    if (*p).direction == unit.D_INOUT { module.two(&(*u).m, spv.OP_STORE, t, value.load(u, v)) }
+    module.arg(&(*u).m, t)
+    return t
+}
+
+fn copy_back(u: *mut unit.Unit, f: *mut unit.Function, list: *mut Vec[value.Val], variables: *mut Vec[u32]) {
+    var i: usize = 0
+    while i < (*list).len() && !unit.failed(u) {
+        if (*variables)[i] != 0 {
+            let ty: u32 = (*list)[i].ty
+            var v: value.Val = value.result(ty, module.value(&(*u).m, spv.OP_LOAD, shape.type_id(u, ty, shape.PLAIN), (*variables)[i]))
+            expr.put(u, vec_elem_ptr[value.Val](list, i), &v)
+        }
+        i = i + 1
+    }
+}
+
+fn call(u: *mut unit.Unit, k: u32, list: *mut Vec[value.Val]) -> value.Val {
+    let f: *mut unit.Function = function(u, k as usize)
+    if (*u).function == 0 { unit.fail(u, "functions of the shader cannot be called here") }
+    var variables: Vec[u32] = Vec[u32].new()
+    let from: usize = module.args(&(*u).m)
+    module.arg(&(*u).m, (*f).id)
+    var i: usize = 0
+    while i < (*list).len() && !unit.failed(u) {
+        var p: unit.Param = (*u).params[(*f).first as usize + i]
+        variables.push(push_argument(u, &p, vec_elem_ptr[value.Val](list, i)))
+        i = i + 1
+    }
+    if unit.failed(u) { return value.nothing() }
+    unit.effect(u)
+    (*f).called = true
+    (*u).calls.push((*u).function - 1)
+    (*u).calls.push(k)
+    let r: u32 = module.with_args(&(*u).m, spv.OP_FUNCTIONCALL, shape.type_id(u, (*f).result, shape.PLAIN), from)
+    copy_back(u, f, list, &variables)
+    vec_free[u32](&variables)
+    if (*f).result == types.VOID { return value.nothing() }
+    return value.result((*f).result, r)
+}

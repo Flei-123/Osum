@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/refer.fi -- from a name to its value. What the outside world connects to gets its variable here, when it is used for the first
+// time: what a shader only declares costs nothing.
+import std.vec
+import glsl.module
+import glsl.packing
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { refer, sampler_count }
+
+fn has_whole(u: *mut unit.Unit, ty: u32) -> bool { return types.has_base(&(*u).types, ty, types.INTS) || types.has_base(&(*u).types, ty, types.UINTS) }
+
+fn decorate_interface(u: *mut unit.Unit, id: u32, s: *mut unit.Symbol) {
+    let m: *mut module.Module = &(*u).m
+    if (*s).flags & unit.BUILT_IN != 0 {
+        if (*s).member != unit.NO_LOCATION { module.decorate_value(m, id, spv.DEC_BUILTIN, (*s).member) }
+        if (*s).member == spv.BI_FRAGDEPTH { (*u).sets_depth = true }
+        return
+    }
+    let into_pixel: bool = (*u).stage == unit.FRAGMENT && (*s).kind == unit.V_INPUT
+    if (*s).flags & unit.FLAT != 0 || (into_pixel && has_whole(u, (*s).ty)) { module.decorate(m, id, spv.DEC_FLAT) }
+    if (*s).flags & unit.CENTROID != 0 { module.decorate(m, id, spv.DEC_CENTROID) }
+}
+
+fn interface(u: *mut unit.Unit, k: u32) -> value.Val {
+    let s: *mut unit.Symbol = unit.symbol(u, k)
+    if (*s).id == 0 {
+        let id: u32 = module.variable(&(*u).m, shape.pointer(u, (*s).ty, (*s).class, shape.PLAIN), (*s).class)
+        (*s).id = id
+        if (*s).port != 0 { (*unit.port(u, (*s).port)).id = id }
+        if (*s).class != spv.SC_PRIVATE {
+            (*u).interface.push(id)
+            decorate_interface(u, id, s)
+        }
+        else if (*u).stage == unit.VERTEX { (*u).position = id }
+        else { (*u).point = id }
+    }
+    return value.as_place((*s).ty, k, (*s).id, (*s).class)
+}
+
+// ---- uniforms outside of blocks
+
+// elements of all arrays around the samplers at place `leaf`
+struct Leaf { ty: u32, count: u32 }
+
+fn leaf_at(t: *mut types.Types, ty: u32, leaf: u32) -> Leaf {
+    if types.is_array(ty) {
+        var l: Leaf = leaf_at(t, types.element(t, ty), leaf)
+        l.count = l.count * types.length(t, ty)
+        return l
+    }
+    if !types.is_struct(ty) { return Leaf { ty: ty, count: 1 } }
+    var i: u32 = 0
+    var left: u32 = leaf
+    while true {
+        let of: u32 = types.member_at(t, ty, i).ty
+        let n: u32 = types.opaques(t, of)
+        if left < n { return leaf_at(t, of, left) }
+        left = left - n
+        i = i + 1
+    }
+    return Leaf { ty: ty, count: 0 }
+}
+
+fn sampler_count(t: *mut types.Types, ty: u32, leaf: u32) -> u32 { return leaf_at(t, ty, leaf).count }
+
+// one variable per sampler of the type; their ids follow each other
+fn samplers(u: *mut unit.Unit, s: *mut unit.Symbol) {
+    let t: *mut types.Types = &(*u).types
+    let n: u32 = types.opaques(t, (*s).ty)
+    var pointers: Vec[u32] = Vec[u32].new()
+    var i: u32 = 0
+    while i < n {
+        let l: Leaf = leaf_at(t, (*s).ty, i)
+        var ty: u32 = l.ty
+        if l.count != 1 { ty = types.array_of(t, l.ty, l.count) }
+        pointers.push(shape.pointer(u, ty, spv.SC_UNIFORMCONSTANT, shape.PLAIN))
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        let l: Leaf = leaf_at(t, (*s).ty, i)
+        var p: unit.Port = unit.port_new(unit.P_SAMPLER, (*s).name, l.ty)
+        p.id = module.variable(&(*u).m, pointers[i as usize], spv.SC_UNIFORMCONSTANT)
+        p.owner = (*s).port
+        p.leaf = i
+        p.count = l.count
+        if i == 0 { (*s).leaves = p.id }
+        (*u).ports.push(p)
+        i = i + 1
+    }
+    vec_free[u32](&pointers)
+}
+
+fn uniform(u: *mut unit.Unit, k: u32) -> value.Val {
+    let s: *mut unit.Symbol = unit.symbol(u, k)
+    let t: *mut types.Types = &(*u).types
+    let plain: bool = types.has_plain(t, (*s).ty)
+    if (*s).id == 0 {
+        (*s).id = 1 // used
+        (*unit.port(u, (*s).port)).id = 1
+        if plain {
+            if (*u).default_block == 0 { (*u).default_block = module.fresh(&(*u).m) }
+            let at: u32 = packing.round_up((*u).default_bytes, packing.alignment(t, (*s).ty))
+            (*s).member = (*u).default_members.len() as u32 / 2
+            (*u).default_members.push((*s).ty)
+            (*u).default_members.push(at)
+            (*unit.port(u, (*s).port)).offset = at
+            (*u).default_bytes = at + packing.size(t, (*s).ty, false)
+        }
+        if types.has_opaque(t, (*s).ty) { samplers(u, s) }
+    }
+    if !plain { return value.as_place((*s).ty, k, 0, spv.SC_UNIFORM) }
+    var v: value.Val = value.as_place((*s).ty, k, (*u).default_block, spv.SC_UNIFORM)
+    v.place.form = shape.BY_COLUMNS
+    value.deeper(u, &v.place, shape.int_constant(u, (*s).member as i32))
+    return v
+}
+
+// ---- uniform blocks
+
+fn block(u: *mut unit.Unit, k: u32) -> value.Val {
+    let s: *mut unit.Symbol = unit.symbol(u, k)
+    let p: *mut unit.Port = unit.port(u, (*s).port)
+    if (*p).id == 0 {
+        shape.block_type(u, (*p).ty)
+        (*p).id = module.variable(&(*u).m, shape.pointer(u, (*p).ty, spv.SC_UNIFORM, shape.BY_COLUMNS), spv.SC_UNIFORM)
+    }
+    var v: value.Val = value.as_place((*p).ty, k, (*p).id, spv.SC_UNIFORM)
+    v.place.form = shape.BY_COLUMNS
+    if (*s).kind == unit.V_MEMBER { return value.member(u, &v, (*s).member) }
+    return v
+}
+
+fn refer(u: *mut unit.Unit, k: u32) -> value.Val {
+    let s: *mut unit.Symbol = unit.symbol(u, k)
+    match (*s).kind {
+        unit.V_CONST => { return value.known_value((*s).ty, (*s).known as usize - 1) }
+        unit.V_LOCAL => {
+            var v: value.Val = value.as_place((*s).ty, k, (*s).id, (*s).class)
+            v.fixed = (*s).flags & unit.FIXED != 0
+            return v
+        }
+        unit.V_INPUT => { return interface(u, k) }
+        unit.V_OUTPUT => { return interface(u, k) }
+        unit.V_UNIFORM => { return uniform(u, k) }
+        unit.V_BLOCK => { return block(u, k) }
+        unit.V_MEMBER => { return block(u, k) }
+        _ => {
+            unit.fail_at(u, (*s).name, "is no value")
+            return value.nothing()
+        }
+    }
+}

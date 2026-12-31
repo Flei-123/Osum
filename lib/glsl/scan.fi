@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/scan.fi -- characters -> tokens. Comments and joined lines disappear here, directives do not.
+import std.rt
+import std.vec
+import glsl.names
+import glsl.words
+
+export { Token, FIRST, SPACED, PAINTED, BAD, scan, end_token, float_bits }
+
+struct Token { kind: u32, value: u32, line: u32, flags: u32 }
+
+const FIRST: u32 = 1 // of its line
+const SPACED: u32 = 2 // behind a space
+const PAINTED: u32 = 4 // the name of a macro that must not be replaced any more
+const BAD: u32 = 0x1000004 // no token of the language, an error once somebody uses it
+
+struct Source { at: u64, n: usize, i: usize, line: u32, flags: u32 }
+
+fn end_token(line: u32) -> Token { return Token { kind: words.END, value: 0, line: line, flags: FIRST } }
+
+// 0 behind the end; joins lines that end with a backslash
+fn peek(s: *mut Source, ahead: usize) -> u32 {
+    if (*s).i + ahead >= (*s).n { return 0 }
+    return rt.ld8((*s).at, (*s).i + ahead) as u32
+}
+
+fn joined(s: *mut Source) -> usize {
+    if peek(s, 0) != b'\\' { return 0 }
+    if peek(s, 1) == b'\n' { return 2 }
+    if peek(s, 1) == b'\r' && peek(s, 2) == b'\n' { return 3 }
+    return 0
+}
+
+// the character at hand, behind any joined lines
+fn here(s: *mut Source) -> u32 {
+    var skip: usize = joined(s)
+    while skip != 0 {
+        (*s).i = (*s).i + skip
+        (*s).line = (*s).line + 1
+        skip = joined(s)
+    }
+    return peek(s, 0)
+}
+
+fn step(s: *mut Source) -> u32 {
+    if here(s) == b'\n' {
+        (*s).line = (*s).line + 1
+        (*s).flags = FIRST
+    }
+    (*s).i = (*s).i + 1
+    return here(s)
+}
+
+fn is_digit(c: u32) -> bool { return c >= b'0' && c <= b'9' }
+fn is_letter(c: u32) -> bool { return (c | 32 >= b'a' && c | 32 <= b'z') || c == b'_' }
+
+fn digit_of(c: u32) -> u32 {
+    if is_digit(c) { return c - b'0' }
+    if c | 32 >= b'a' && c | 32 <= b'z' { return (c | 32) - b'a' + 10 }
+    return 99
+}
+
+fn skip_comment(s: *mut Source) {
+    let line_only: bool = peek(s, 1) == b'/'
+    let was: u32 = (*s).flags
+    step(s)
+    var before: u32 = 0
+    var c: u32 = step(s)
+    while c != 0 {
+        if line_only && c == b'\n' { break }
+        if !line_only && before == b'*' && c == b'/' {
+            step(s)
+            break
+        }
+        before = c
+        c = step(s)
+    }
+    (*s).flags = was | SPACED
+}
+
+fn skip_space(s: *mut Source) {
+    while true {
+        let c: u32 = here(s)
+        if c == b'/' && (peek(s, 1) == b'/' || peek(s, 1) == b'*') { skip_comment(s) }
+        else if c == b' ' || c == b'\t' || c == b'\r' || c == b'\n' || c == 11 || c == 12 {
+            step(s)
+            (*s).flags = (*s).flags | SPACED
+        }
+        else { return }
+    }
+}
+
+fn float_bits(v: f32) -> u32 {
+    var x: f32 = v
+    return rt.ld32((&x) as u64, 0)
+}
+
+fn power(e: i32) -> f64 {
+    var r: f64 = 1.0
+    var f: f64 = 10.0
+    var n: i32 = e
+    while n > 0 {
+        if n & 1 != 0 { r = r * f }
+        f = f * f
+        n = n >> 1
+    }
+    return r
+}
+
+struct Number { whole: u64, exponent: i32, digits: u32, is_float: bool }
+
+fn take_digits(s: *mut Source, x: *mut Number, behind_point: bool) {
+    while is_digit(here(s)) {
+        if (*x).whole < 100000000000000000 {
+            (*x).whole = (*x).whole * 10 + (here(s) - b'0') as u64
+            if behind_point { (*x).exponent = (*x).exponent - 1 }
+        } else if !behind_point { (*x).exponent = (*x).exponent + 1 }
+        (*x).digits = (*x).digits + 1
+        step(s)
+    }
+}
+
+fn take_exponent(s: *mut Source, x: *mut Number) -> bool {
+    if here(s) | 32 != b'e' { return true }
+    (*x).is_float = true
+    var negative: bool = false
+    var c: u32 = step(s)
+    if c == b'+' || c == b'-' {
+        negative = c == b'-'
+        c = step(s)
+    }
+    if !is_digit(c) { return false }
+    var e: i32 = 0
+    while is_digit(here(s)) {
+        if e < 10000 { e = e * 10 + (here(s) - b'0') as i32 }
+        step(s)
+    }
+    if negative { e = -e }
+    (*x).exponent = (*x).exponent + e
+    return true
+}
+
+fn value_of(x: *mut Number) -> u32 {
+    let m: f64 = (*x).whole as f64
+    if (*x).whole == 0 || (*x).exponent < -80 { return 0 }
+    if (*x).exponent > 60 { return 0x7F800000 }
+    if (*x).exponent < 0 { return float_bits((m / power(-(*x).exponent)) as f32) }
+    return float_bits((m * power((*x).exponent)) as f32)
+}
+
+// the letters behind a number; false = they belong to no number
+fn take_suffix(s: *mut Source, t: *mut Token) -> bool {
+    let c: u32 = here(s) | 32
+    if c == b'u' && (*t).kind == words.INT { (*t).kind = words.UINT } else if c != b'f' || (*t).kind != words.FLOAT { return !is_letter(here(s)) && !is_digit(here(s)) }
+    step(s)
+    return !is_letter(here(s)) && !is_digit(here(s))
+}
+
+fn based_number(s: *mut Source, t: *mut Token, radix: u32) -> bool {
+    var v: u64 = 0
+    while digit_of(here(s)) < 16 && (radix == 16 || is_digit(here(s))) {
+        let d: u32 = digit_of(here(s))
+        if d >= radix || v >> 32 != 0 { return false }
+        v = v * radix as u64 + d as u64
+        step(s)
+    }
+    (*t).value = (v & 0xFFFFFFFF) as u32
+    return v >> 32 == 0
+}
+
+fn number(s: *mut Source, t: *mut Token) -> bool {
+    (*t).kind = words.INT
+    if here(s) == b'0' && peek(s, 1) | 32 == b'x' {
+        step(s)
+        step(s)
+        return digit_of(here(s)) < 16 && based_number(s, t, 16) && take_suffix(s, t)
+    }
+    var start: Source = *s
+    var x: Number = Number { whole: 0, exponent: 0, digits: 0, is_float: false }
+    take_digits(s, &x, false)
+    if here(s) == b'.' {
+        x.is_float = true
+        step(s)
+        take_digits(s, &x, true)
+    }
+    if !take_exponent(s, &x) { return false }
+    if x.is_float {
+        (*t).kind = words.FLOAT
+        (*t).value = value_of(&x)
+        return take_suffix(s, t)
+    }
+    *s = start
+    if here(s) == b'0' { return based_number(s, t, 8) && take_suffix(s, t) }
+    return based_number(s, t, 10) && take_suffix(s, t)
+}
+
+fn name(s: *mut Source, n: *mut names.Names, t: *mut Token) {
+    var text: rt.Buf = rt.buf_new()
+    while is_letter(here(s)) || is_digit(here(s)) {
+        rt.buf_push(&text, here(s) as u8)
+        step(s)
+    }
+    (*t).kind = words.NAME
+    (*t).value = names.number(n, rt.buf_ptr(&text), rt.buf_len(&text))
+    rt.buf_free(&text)
+}
+
+fn is_pair(c: u32, d: u32) -> bool {
+    if d == b'=' { return c == b'<' || c == b'>' || c == b'=' || c == b'!' || c == b'+' || c == b'-' || c == b'*' || c == b'/' || c == b'%' || c == b'&' || c == b'|' || c == b'^' }
+    return c == d && (c == b'&' || c == b'|' || c == b'^' || c == b'<' || c == b'>' || c == b'+' || c == b'-' || c == b'#')
+}
+
+fn is_sign(c: u32) -> bool {
+    return (c >= b'(' && c <= b'/') || (c >= b':' && c <= b'?') || c == b'[' || c == b']' || c == b'{' || c == b'}' || c == b'^' || c == b'|' || c == b'~' || c == b'!' || c == b'%' || c == b'&' || c == b'#'
+}
+
+fn sign(s: *mut Source, t: *mut Token) {
+    let c: u32 = here(s)
+    if !is_sign(c) {
+        (*t).kind = BAD
+        (*t).value = c
+        step(s)
+        return
+    }
+    let d: u32 = step(s)
+    (*t).kind = c
+    if !is_pair(c, d) { return }
+    (*t).kind = words.two(c, d)
+    let e: u32 = step(s)
+    if ((*t).kind == words.SHL || (*t).kind == words.SHR) && e == b'=' {
+        (*t).kind = words.three(c, d, e)
+        step(s)
+    }
+}
+
+// the last one is END
+fn scan(at: u64, n: usize, known: *mut names.Names, out: *mut Vec[Token]) {
+    var s: Source = Source { at: at, n: n, i: 0, line: 1, flags: FIRST }
+    while true {
+        skip_space(&s)
+        let c: u32 = here(&s)
+        var t: Token = Token { kind: words.END, value: 0, line: s.line, flags: s.flags }
+        s.flags = 0
+        if c == 0 && s.i >= n {
+            t.flags = FIRST
+            (*out).push(t)
+            return
+        }
+        if is_letter(c) { name(&s, known, &t) }
+        else if is_digit(c) || (c == b'.' && is_digit(peek(&s, 1))) { if !number(&s, &t) { t.kind = BAD } }
+        else { sign(&s, &t) }
+        (*out).push(t)
+    }
+}

@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/compile.fi -- entry point: one shader of GLSL ES 1.00 or 3.00.
+import std.vec
+import glsl.assemble
+import glsl.declare
+import glsl.library
+import glsl.log
+import glsl.module
+import glsl.pre
+import glsl.predefined
+import glsl.scan
+import glsl.types
+import glsl.unit
+import glsl.words
+import spirv.spv
+
+export { compile }
+
+// Names that are keywords in this version become so. This comes after the macros, which may use the same names.
+fn mark_keywords(u: *mut unit.Unit) {
+    var i: usize = 0
+    while i < (*u).tokens.len() {
+        let t: *mut scan.Token = vec_elem_ptr[scan.Token](&(*u).tokens, i)
+        if (*t).kind == words.NAME && (*u).names.kind[(*t).value as usize] != 0 {
+            let name: usize = (*t).value as usize
+            (*t).kind = (*u).names.kind[name]
+            (*t).value = (*u).names.value[name]
+            if (*t).kind == words.RESERVED { log.fail_at(&(*u).log, (*t).line, name as u32, &(*u).names, "is a reserved word") }
+        }
+        i = i + 1
+    }
+}
+
+fn default_precisions(u: *mut unit.Unit) {
+    if (*u).stage == unit.VERTEX { (*u).precision[types.FLOATS as usize] = unit.HIGH }
+    var whole: u32 = unit.MEDIUM
+    if (*u).stage == unit.VERTEX { whole = unit.HIGH }
+    (*u).precision[types.INTS as usize] = whole
+    (*u).precision[types.UINTS as usize] = whole
+}
+
+fn begin(u: *mut unit.Unit) {
+    let g: *mut Vec[u32] = &(*u).m.globals
+    let at: usize = module.start(g, spv.OP_TYPEVOID)
+    (*g).push(module.VOID_ID)
+    module.finish(g, at)
+    default_precisions(u)
+    predefined.keywords(u)
+    mark_keywords(u)
+    library.prepare(u)
+    predefined.variables(u)
+}
+
+// at, n: the text. The result is in the unit: failed() and the log, or the ports and assemble.words(). The caller frees the unit.
+fn compile(u: *mut unit.Unit, at: u64, n: usize) {
+    let r: pre.Result = pre.run(at, n, &(*u).names, &(*u).log, (*u).stage == unit.FRAGMENT, &(*u).tokens)
+    (*u).version = r.version
+    (*u).extensions = r.extensions
+    begin(u)
+    while unit.kind(u) != words.END { declare.global(u) }
+    if !unit.failed(u) { assemble.finish(u) }
+}

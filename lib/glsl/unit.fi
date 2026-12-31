@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/unit.fi -- everything known about the shader that is being translated: tokens, names in sight, and what other stages and the
+// application will ask for.
+import std.rt
+import std.vec
+import glsl.log
+import glsl.module
+import glsl.names
+import glsl.scan
+import glsl.types
+import glsl.words
+
+export {
+    Unit, unit_new, unit_free, new_symbol, port_new, port, Symbol, Function, Param, Port, Exits, VERTEX, FRAGMENT, V_LOCAL, V_CONST, V_TYPE, V_FUNCTION, V_UNIFORM, V_BLOCK, V_MEMBER, V_INPUT, V_OUTPUT, V_BLOCK_NAME, P_INPUT, P_OUTPUT, P_UNIFORM,
+    P_SAMPLER, P_BLOCK, READ_ONLY, FLAT, CENTROID, INVARIANT, BUILT_IN, WRITTEN, ROWS, FIXED, NO_LOCATION, LOW, MEDIUM, HIGH, kind, ahead, next, accept, expect, failed, fail, fail_at, line, name, token, before, effect, is_named, open_scope, close_scope, declare,
+    find, symbol, is_new, D_IN, D_OUT, D_INOUT,
+}
+
+const VERTEX: u32 = 0
+const FRAGMENT: u32 = 4
+
+// what a name means
+const V_LOCAL: u32 = 1
+const V_CONST: u32 = 2 // a number the translator knows
+const V_TYPE: u32 = 3
+const V_FUNCTION: u32 = 4
+const V_UNIFORM: u32 = 5
+const V_BLOCK: u32 = 6 // name of a block's instance
+const V_MEMBER: u32 = 7 // of a block without one
+const V_INPUT: u32 = 8
+const V_OUTPUT: u32 = 9
+const V_BLOCK_NAME: u32 = 10
+
+const P_INPUT: u32 = 1
+const P_OUTPUT: u32 = 2
+const P_UNIFORM: u32 = 3
+const P_SAMPLER: u32 = 4
+const P_BLOCK: u32 = 5
+
+const READ_ONLY: u32 = 1
+const FLAT: u32 = 2
+const CENTROID: u32 = 4
+const INVARIANT: u32 = 8
+const BUILT_IN: u32 = 16
+const WRITTEN: u32 = 32
+const ROWS: u32 = 64 // matrices lie row by row
+const FIXED: u32 = 128 // a constant expression whose value is only known at run time
+
+const NO_LOCATION: u32 = 0xFFFFFFFF
+
+const LOW: u32 = 1
+const MEDIUM: u32 = 2
+const HIGH: u32 = 3
+
+const D_IN: u32 = 0
+const D_OUT: u32 = 1
+const D_INOUT: u32 = 2
+
+struct Symbol {
+    name: u32,
+    kind: u32,
+    ty: u32,
+    precision: u32,
+    flags: u32,
+    id: u32, // of the variable; 0 = not used so far
+    class: u32, // where the variable lies
+    known: u32, // V_CONST: place of its value + 1
+    port: u32, // place in the list + 1
+    member: u32, // of its block; BUILT_IN: which one
+    leaves: u32, // V_UNIFORM: id of the variable with its first sampler, the others follow
+    hidden: u32, // the symbol of the same name outside + 1
+    open: bool, // its scope has not ended
+}
+
+struct Param { ty: u32, direction: u32, precision: u32, read_only: bool }
+
+struct Function { name: u32, result: u32, precision: u32, first: u32, count: u32, id: u32, defined: bool, called: bool, line: u32 }
+
+// What another stage or the application connects to. Uniforms outside of blocks lie in one block of their own.
+struct Port {
+    kind: u32,
+    name: u32, // of a block: the one before the brackets
+    ty: u32,
+    precision: u32,
+    flags: u32,
+    id: u32, // 0 = declared, but not used
+    location: u32, // as the shader says it
+    offset: u32, // P_UNIFORM: in the block
+    owner: u32, // P_SAMPLER: the P_UNIFORM it belongs to
+    leaf: u32, // and which of its samplers
+    count: u32, // elements; P_BLOCK: of the array of blocks, 0 = it is none
+    instance: u32, // P_BLOCK: name of the instance, 0 = none
+}
+
+struct Precisions { of: [u32; 8] }
+
+// where break and continue lead
+struct Exits { on_break: u32, on_continue: u32 }
+
+struct Unit {
+    stage: u32,
+    version: u32,
+    extensions: u32,
+    names: names.Names,
+    log: log.Log,
+    tokens: Vec[scan.Token],
+    at: usize,
+    types: types.Types,
+    m: module.Module,
+    pool: Vec[u32], // values the translator knows, scalar by scalar
+    symbols: Vec[Symbol],
+    top: Vec[u32], // by name: the symbol in sight + 1
+    scopes: Vec[u32], // number of symbols when each one began
+    functions: Vec[Function],
+    params: Vec[Param],
+    calls: Vec[u32], // pairs of functions: who, whom
+    ports: Vec[Port],
+    precision: [u32; 8], // in force, by base of the type
+    outer: Vec[Precisions], // those outside of the scopes around here
+    said: u32, // precision in front of the declaration at hand
+    block_rows: bool, // layout(row_major) for all blocks
+    default_type: u32, // ids of the block with the uniforms outside of blocks
+    default_block: u32,
+    default_bytes: u32,
+    default_members: Vec[u32], // pairs of type and place
+    interface: Vec[u32], // ids of inputs and outputs
+    queries: bool, // asks for the size of a texture
+    sampler_arrays: bool, // indexes samplers at run time
+    sets_depth: bool,
+    entry: u32,
+    position: u32, // variables behind gl_Position and gl_PointCoord, 0 = not used
+    point: u32,
+    builtins: Vec[u32], // by name: the first function of the language with that name + 1
+    initial: Vec[u32], // code that gives variables outside of functions their first value
+    initial_locals: Vec[u32],
+    effects: u32, // counts what must not happen when its operand is not evaluated
+    // of the function at hand
+    function: u32, // + 1, 0 = outside
+    returned: bool,
+    exits: Exits,
+    in_switch: bool,
+}
+
+fn unit_new(stage: u32) -> Unit {
+    return Unit {
+        stage: stage, version: 100, extensions: 0, names: names.names_new(), log: log.log_new(), tokens: Vec[scan.Token].new(), at: 0, types: types.types_new(), m: module.module_new(), pool: Vec[u32].new(),
+        symbols: Vec[Symbol].new(), top: Vec[u32].new(), scopes: Vec[u32].new(), functions: Vec[Function].new(), params: Vec[Param].new(), calls: Vec[u32].new(), ports: Vec[Port].new(), precision: [0; 8], outer: Vec[Precisions].new(), said: 0,
+        block_rows: false, default_type: 0, default_block: 0, default_bytes: 0, default_members: Vec[u32].new(), interface: Vec[u32].new(), queries: false, sampler_arrays: false, sets_depth: false, entry: 0, position: 0, point: 0, builtins: Vec[u32].new(), initial: Vec[u32].new(), initial_locals: Vec[u32].new(), effects: 0, function: 0, returned: false, exits: Exits { on_break: 0, on_continue: 0 }, in_switch: false,
+    }
+}
+
+fn unit_free(u: *mut Unit) {
+    names.names_free(&(*u).names)
+    log.log_free(&(*u).log)
+    vec_free[scan.Token](&(*u).tokens)
+    types.types_free(&(*u).types)
+    module.module_free(&(*u).m)
+    vec_free[u32](&(*u).pool)
+    vec_free[Symbol](&(*u).symbols)
+    vec_free[u32](&(*u).top)
+    vec_free[u32](&(*u).scopes)
+    vec_free[Precisions](&(*u).outer)
+    vec_free[Function](&(*u).functions)
+    vec_free[Param](&(*u).params)
+    vec_free[u32](&(*u).calls)
+    vec_free[Port](&(*u).ports)
+    vec_free[u32](&(*u).default_members)
+    vec_free[u32](&(*u).interface)
+    vec_free[u32](&(*u).builtins)
+    vec_free[u32](&(*u).initial)
+    vec_free[u32](&(*u).initial_locals)
+}
+
+// ---- tokens. After an error there is only END, so that every loop comes to its end.
+
+fn failed(u: *mut Unit) -> bool { return (*u).log.failed }
+
+fn kind(u: *mut Unit) -> u32 {
+    if (*u).log.failed { return words.END }
+    return (*u).tokens[(*u).at].kind
+}
+
+fn ahead(u: *mut Unit, n: usize) -> u32 {
+    if (*u).log.failed || (*u).at + n >= (*u).tokens.len() { return words.END }
+    return (*u).tokens[(*u).at + n].kind
+}
+
+fn token(u: *mut Unit) -> scan.Token { return (*u).tokens[(*u).at] }
+
+// kind of the token that was read last
+fn before(u: *mut Unit) -> u32 {
+    if (*u).at == 0 { return words.END }
+    return (*u).tokens[(*u).at - 1].kind
+}
+
+fn effect(u: *mut Unit) { (*u).effects = (*u).effects + 1 }
+
+fn line(u: *mut Unit) -> u32 { return (*u).tokens[(*u).at].line }
+
+fn next(u: *mut Unit) -> scan.Token {
+    let t: scan.Token = (*u).tokens[(*u).at]
+    if t.kind != words.END { (*u).at = (*u).at + 1 }
+    return t
+}
+
+fn accept(u: *mut Unit, k: u32) -> bool {
+    if kind(u) != k { return false }
+    next(u)
+    return true
+}
+
+fn expect(u: *mut Unit, k: u32, what: str) { if !accept(u, k) { fail(u, what) } }
+
+fn name(u: *mut Unit) -> u32 {
+    if kind(u) == words.NAME { return next(u).value }
+    fail(u, "a name is missing")
+    return 0
+}
+
+fn is_named(u: *mut Unit, n: u32, s: str) -> bool { return names.is(&(*u).names, n, s) }
+
+fn fail(u: *mut Unit, what: str) { log.fail(&(*u).log, line(u), what) }
+
+fn fail_at(u: *mut Unit, n: u32, what: str) { log.fail_at(&(*u).log, line(u), n, &(*u).names, what) }
+
+// ---- names in sight
+
+fn open_scope(u: *mut Unit) {
+    (*u).scopes.push((*u).symbols.len() as u32)
+    (*u).outer.push(Precisions { of: (*u).precision })
+}
+
+// Symbols stay in the list, because places and ports go on using their numbers. They only lose their name.
+fn close_scope(u: *mut Unit) {
+    let last: usize = (*u).scopes.len() - 1
+    let first: usize = (*u).scopes[last] as usize
+    var i: usize = (*u).symbols.len()
+    while i > first {
+        i = i - 1
+        if (*u).symbols[i].open {
+            (*u).symbols[i].open = false
+            (*u).top[(*u).symbols[i].name as usize] = (*u).symbols[i].hidden
+        }
+    }
+    (*u).precision = (*u).outer[last].of
+    vec_shorten[u32](&(*u).scopes, last)
+    vec_shorten[Precisions](&(*u).outer, last)
+}
+
+fn find(u: *mut Unit, n: u32) -> u32 {
+    if n as usize >= (*u).top.len() { return 0 }
+    return (*u).top[n as usize]
+}
+
+// k: from find()
+fn symbol(u: *mut Unit, k: u32) -> *mut Symbol { return vec_elem_ptr[Symbol](&(*u).symbols, k as usize - 1) }
+
+// may this scope declare the name
+fn is_new(u: *mut Unit, n: u32) -> bool {
+    let k: u32 = find(u, n)
+    if k == 0 || (*u).scopes.len() == 0 { return k == 0 }
+    return k - 1 < (*u).scopes[(*u).scopes.len() - 1]
+}
+
+fn new_symbol(name: u32, k: u32, ty: u32) -> Symbol {
+    return Symbol { name: name, kind: k, ty: ty, precision: 0, flags: 0, id: 0, class: 0, known: 0, port: 0, member: 0, leaves: 0, hidden: 0, open: true }
+}
+
+fn port_new(k: u32, name: u32, ty: u32) -> Port {
+    return Port { kind: k, name: name, ty: ty, precision: 0, flags: 0, id: 0, location: NO_LOCATION, offset: 0, owner: 0, leaf: 0, count: 0, instance: 0 }
+}
+
+// k: as symbols keep it
+fn port(u: *mut Unit, k: u32) -> *mut Port { return vec_elem_ptr[Port](&(*u).ports, k as usize - 1) }
+
+// number of the symbol, for symbol()
+fn declare(u: *mut Unit, s: Symbol) -> u32 {
+    while (*u).top.len() <= s.name as usize { (*u).top.push(0) }
+    (*u).symbols.push(s)
+    let k: u32 = (*u).symbols.len() as u32
+    (*symbol(u, k)).hidden = (*u).top[s.name as usize]
+    (*u).top[s.name as usize] = k
+    return k
+}

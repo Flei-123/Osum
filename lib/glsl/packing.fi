@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/packing.fi -- where the members of a uniform block lie: the rules std140, which every block follows here.
+import glsl.types
+
+export { alignment, size, stride, member_offset, matrix_stride, round_up }
+
+const LINE: u32 = 16
+
+fn round_up(x: u32, to: u32) -> u32 { return (x + to - 1) / to * to }
+
+fn matrix_stride() -> u32 { return LINE }
+
+fn alignment(t: *mut types.Types, ty: u32) -> u32 {
+    if !types.is_scalar(ty) && !types.is_vector(ty) { return LINE }
+    match types.rows(ty) {
+        1 => { return 4 }
+        2 => { return 8 }
+        _ => { return LINE }
+    }
+}
+
+// from one element of an array to the next
+fn stride(t: *mut types.Types, of: u32, row_major: bool) -> u32 { return round_up(size(t, of, row_major), LINE) }
+
+fn size(t: *mut types.Types, ty: u32, row_major: bool) -> u32 {
+    if types.is_array(ty) { return types.length(t, ty) * stride(t, types.element(t, ty), row_major) }
+    if types.is_struct(ty) { return round_up(member_offset(t, ty, types.struct_of(t, ty).count, row_major), LINE) }
+    if !types.is_matrix(ty) { return types.rows(ty) * 4 }
+    if row_major { return types.rows(ty) * LINE }
+    return types.columns(ty) * LINE
+}
+
+// Samplers take no room. n = number of members: the end of the last one
+fn member_offset(t: *mut types.Types, ty: u32, n: u32, row_major: bool) -> u32 {
+    var at: u32 = 0
+    var i: u32 = 0
+    while i < types.struct_of(t, ty).count {
+        let m: types.Member = types.member_at(t, ty, i)
+        if types.has_plain(t, m.ty) {
+            if i <= n { at = round_up(at, alignment(t, m.ty)) }
+            if i >= n { return at }
+            at = at + size(t, m.ty, row_major || m.row_major)
+        }
+        i = i + 1
+    }
+    return at
+}

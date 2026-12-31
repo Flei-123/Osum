@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/assemble.fi -- the parts of a finished shader become one SPIR-V module.
+import std.vec
+import glsl.function
+import glsl.module
+import glsl.names
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { finish, words }
+
+const VERSION: u32 = 0x00010000
+const CAP_IMAGE_QUERY: u32 = 50
+const CAP_SAMPLED_ARRAYS: u32 = 29 // of images, indexed at run time
+const HALF: u32 = 0x3F000000
+const ONE: u32 = 0x3F800000
+
+// ---- what stands around main()
+
+fn append(to: *mut Vec[u32], from: *mut Vec[u32]) {
+    var i: usize = 0
+    while i < (*from).len() {
+        (*to).push((*from)[i])
+        i = i + 1
+    }
+}
+
+fn end_function(u: *mut unit.Unit) {
+    let m: *mut module.Module = &(*u).m
+    module.plain_args(m, spv.OP_RETURN, module.args(m))
+    append(&(*m).functions, &(*m).code)
+    let at: usize = module.start(&(*m).functions, spv.OP_FUNCTIONEND)
+    module.finish(&(*m).functions, at)
+    vec_clear[u32](&(*m).code)
+}
+
+fn built_in(u: *mut unit.Unit, ty: u32, class: u32, which: u32) -> u32 {
+    let id: u32 = module.variable(&(*u).m, shape.pointer(u, ty, class, shape.PLAIN), class)
+    module.decorate_value(&(*u).m, id, spv.DEC_BUILTIN, which)
+    (*u).interface.push(id)
+    return id
+}
+
+fn load(u: *mut unit.Unit, ty: u32, id: u32) -> u32 { return module.value(&(*u).m, spv.OP_LOAD, shape.type_id(u, ty, shape.PLAIN), id) }
+
+const BI_POINTCOORD: u32 = 16
+
+// Row 0 of a picture is its lowest one in OpenGL, but points are counted from the top.
+fn turn_point(u: *mut unit.Unit) {
+    if (*u).point == 0 { return }
+    let m: *mut module.Module = &(*u).m
+    let raw: u32 = load(u, types.VEC2, built_in(u, types.VEC2, spv.SC_INPUT, BI_POINTCOORD))
+    let float: u32 = shape.type_id(u, types.FLOAT, shape.PLAIN)
+    let x: u32 = value.extract(u, raw, types.FLOAT, 0)
+    let y: u32 = module.value2(m, spv.OP_FSUB, float, shape.float_constant(u, ONE), value.extract(u, raw, types.FLOAT, 1))
+    module.two(m, spv.OP_STORE, (*u).point, module.value2(m, spv.OP_COMPOSITECONSTRUCT, shape.type_id(u, types.VEC2, shape.PLAIN), x, y))
+}
+
+// The depth runs from -w to w in OpenGL, from 0 to w below.
+fn place_vertex(u: *mut unit.Unit) {
+    if (*u).position == 0 { return }
+    let m: *mut module.Module = &(*u).m
+    let out: u32 = built_in(u, types.VEC4, spv.SC_OUTPUT, spv.BI_POSITION)
+    let float: u32 = shape.type_id(u, types.FLOAT, shape.PLAIN)
+    let p: u32 = load(u, types.VEC4, (*u).position)
+    let sum: u32 = module.value2(m, spv.OP_FADD, float, value.extract(u, p, types.FLOAT, 2), value.extract(u, p, types.FLOAT, 3))
+    let z: u32 = module.value2(m, spv.OP_FMUL, float, sum, shape.float_constant(u, HALF))
+    module.two(m, spv.OP_STORE, out, module.value3(m, spv.OP_COMPOSITEINSERT, shape.type_id(u, types.VEC4, shape.PLAIN), z, p, 2))
+}
+
+fn entry(u: *mut unit.Unit, main: u32) {
+    let m: *mut module.Module = &(*u).m
+    var none: Vec[u32] = Vec[u32].new()
+    let ty: u32 = function.function_type(u, module.VOID_ID, &none)
+    (*u).entry = module.fresh(m)
+    let at: usize = module.start(&(*m).functions, spv.OP_FUNCTION)
+    (*m).functions.push(module.VOID_ID)
+    (*m).functions.push((*u).entry)
+    (*m).functions.push(0)
+    (*m).functions.push(ty)
+    module.finish(&(*m).functions, at)
+    (*m).dead = false
+    module.one(m, spv.OP_LABEL, module.fresh(m))
+    append(&(*m).code, &(*u).initial_locals)
+    append(&(*m).code, &(*u).initial)
+    turn_point(u)
+    module.value(m, spv.OP_FUNCTIONCALL, module.VOID_ID, main)
+    place_vertex(u)
+    end_function(u)
+}
+
+// ---- checks over the whole shader
+
+fn function_at(u: *mut unit.Unit, i: usize) -> *mut unit.Function { return vec_elem_ptr[unit.Function](&(*u).functions, i) }
+
+// can `from` come back to itself; color: 0 = not seen, 1 = on the way, 2 = done
+fn returns(u: *mut unit.Unit, from: u32, color: *mut Vec[u32]) -> bool {
+    if (*color)[from as usize] != 0 { return (*color)[from as usize] == 1 }
+    (*color)[from as usize] = 1
+    var i: usize = 0
+    while i < (*u).calls.len() {
+        if (*u).calls[i] == from && returns(u, (*u).calls[i + 1], color) { return true }
+        i = i + 2
+    }
+    (*color)[from as usize] = 2
+    return false
+}
+
+// id of main()
+fn check_functions(u: *mut unit.Unit) -> u32 {
+    var main: u32 = 0
+    var color: Vec[u32] = Vec[u32].new()
+    var i: usize = 0
+    while i < (*u).functions.len() {
+        color.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < (*u).functions.len() {
+        let f: *mut unit.Function = function_at(u, i)
+        if (*f).called && !(*f).defined { unit.fail_at(u, (*f).name, "is called, but not defined") }
+        if (*f).defined && unit.is_named(u, (*f).name, "main") { main = (*f).id }
+        if returns(u, i as u32, &color) { unit.fail_at(u, (*f).name, "calls itself") }
+        i = i + 1
+    }
+    vec_free[u32](&color)
+    if main == 0 { unit.fail(u, "main is missing") }
+    return main
+}
+
+// after the last line of the shader
+fn is_used(u: *mut unit.Unit, name: str) -> bool {
+    let k: u32 = unit.find(u, names.known(&(*u).names, name))
+    return k != 0 && (*unit.symbol(u, k)).id != 0
+}
+
+fn finish(u: *mut unit.Unit) {
+    let main: u32 = check_functions(u)
+    if is_used(u, "gl_FragColor") && is_used(u, "gl_FragData") { unit.fail(u, "gl_FragColor and gl_FragData exclude each other") }
+    if unit.failed(u) { return }
+    function.keep_initial(u)
+    entry(u, main)
+    if (*u).default_block != 0 { shape.default_block(u) }
+}
+
+// ---- the module
+
+fn capability(to: *mut Vec[u32], which: u32) {
+    let at: usize = module.start(to, spv.OP_CAPABILITY)
+    (*to).push(which)
+    module.finish(to, at)
+}
+
+// four letters per word and a zero behind the last one
+fn push_text(to: *mut Vec[u32], s: str) {
+    var i: usize = 0
+    while i <= s.n {
+        var word: u32 = 0
+        var k: usize = 0
+        while k < 4 && i + k < s.n {
+            word = word | (s[i + k] as u32) << (8 * k as u32)
+            k = k + 1
+        }
+        (*to).push(word)
+        i = i + 4
+    }
+}
+
+fn head(u: *mut unit.Unit, to: *mut Vec[u32]) {
+    capability(to, spv.CAP_SHADER)
+    if (*u).queries { capability(to, CAP_IMAGE_QUERY) }
+    if (*u).sampler_arrays { capability(to, CAP_SAMPLED_ARRAYS) }
+    var at: usize = module.start(to, spv.OP_EXTINSTIMPORT)
+    (*to).push(module.GLSL_ID)
+    push_text(to, "GLSL.std.450")
+    module.finish(to, at)
+    at = module.start(to, spv.OP_MEMORYMODEL)
+    (*to).push(0)
+    (*to).push(1)
+    module.finish(to, at)
+    at = module.start(to, spv.OP_ENTRYPOINT)
+    (*to).push((*u).stage)
+    (*to).push((*u).entry)
+    push_text(to, "main")
+    append(to, &(*u).interface)
+    module.finish(to, at)
+    if (*u).stage == unit.FRAGMENT { mode(u, to, spv.MODE_ORIGINUPPERLEFT) }
+    if (*u).sets_depth { mode(u, to, spv.MODE_DEPTHREPLACING) }
+}
+
+fn mode(u: *mut unit.Unit, to: *mut Vec[u32], which: u32) {
+    let at: usize = module.start(to, spv.OP_EXECUTIONMODE)
+    (*to).push((*u).entry)
+    (*to).push(which)
+    module.finish(to, at)
+}
+
+// links: decorations that only the program with both stages can give
+fn words(u: *mut unit.Unit, links: *mut Vec[u32], to: *mut Vec[u32]) {
+    (*to).push(spv.SPV_MAGIC)
+    (*to).push(VERSION)
+    (*to).push(0)
+    (*to).push((*u).m.next)
+    (*to).push(0)
+    head(u, to)
+    append(to, &(*u).m.decorations)
+    append(to, links)
+    append(to, &(*u).m.globals)
+    append(to, &(*u).m.functions)
+}
