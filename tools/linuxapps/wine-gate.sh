@@ -22,6 +22,7 @@ while read -r name verdict _; do
     else fail=$((fail + 1)); printf '  FAIL  %s is %s, expected %s\n' "$name" "$verdict" "$want"; fi
 done < <(grep -a '^WINE-RESULT ' "$OUT/run/ser.clean" | awk '{print $2, $3}')
 total=$((pass + fail))
-[ "$total" -ge 3 ] || { fail=$((fail + 1)); echo "  FAIL  only $total results, guest script incomplete"; }
+MIN_RESULTS=9
+[ "$total" -ge "$MIN_RESULTS" ] || { fail=$((fail + 1)); echo "  FAIL  only $total results, guest script incomplete"; }
 echo "LINUXAPPS-WINE-GATE: $pass matched, $fail differ"
 [ "$fail" -eq 0 ]
