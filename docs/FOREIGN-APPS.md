@@ -112,6 +112,15 @@ for any app yet (S-010), so "same rules" includes that gap.
    (`std.safefs` refuses them: the converter must rewrite them).
 3. `.exe` through `wine`.
 
+### On-device install, current state (31.12.2026)
+
+`kernel/user/foreigninst.fi` + `lib/foreignpkg` (gate `tools/foreignpkg/run.sh`, host) inspect a `.deb` or
+type 2 AppImage, ask with name, origin and size, install below `~/apps/<name>/` for that user only, and
+uninstall. Set-id files, devices, `..`/absolute paths and escaping links refuse the whole package.
+It is not yet in the image and has no file-type handler: starting an installed program as the session
+user is open (`lxapp start` is root only, and only root creates `/run/xfx-<uid>`). This per-user layout
+differs from section 2 (system-wide `/apps`); start must still go through `lxrun`, not a second launcher.
+
 ## 8. Electron apps (VSCodium)
 
 VSCodium 1.143.17232 runs for a normal user in QEMU (gate `tools/vscodium/run.sh`: terminal pty, shell

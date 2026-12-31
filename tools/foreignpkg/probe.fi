@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host driver of lib/foreignpkg for run.sh.
+//   probe inspect <file> <stem>        verdict, name, version, origin, bytes
+//   probe install <file> <stem> <base> install result
+//   probe remove <base> <name>         remove result
+
+import std.rt
+import std.io
+import std.fs
+import foreignpkg.judge
+import foreignpkg.package
+import foreignpkg.userdir
+
+fn arg(start: u64, i: usize) -> str {
+    unsafe {
+        let p: u64 = rt.arg_ptr(start, i)
+        return str { p: rt.ptr_of(p), n: rt.c_length(p) }
+    }
+}
+
+fn note_read(ok: *mut bool) -> usize {
+    unsafe {
+        *ok = false
+    }
+    return 0
+}
+
+fn say(key: str, value: str) {
+    io.print(key)
+    io.print_line(value)
+}
+
+fn say_number(key: str, value: u64) {
+    var f = io.fmt_text(io.fmt_new(), key.p as u64, key.n)
+    f = io.fmt_number(f, value as i64)
+    io.fmt_print(f)
+    io.print_line("")
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 4 {
+        return 2
+    }
+    let command: str = arg(start, 1)
+    if command == "remove" {
+        let r: u32 = userdir.remove_installed(arg(start, 2), arg(start, 3))
+        say_number("result=", r as u64)
+        return r as i32
+    }
+    var data: rt.Buf = rt.buf_new()
+    var ok: bool = true
+    fs.read_file(arg(start, 2), &data) catch | e | (note_read(&ok))
+    if !ok {
+        return 2
+    }
+    var p: package.Package = package.inspect(rt.buf_ptr(&data), rt.buf_len(&data), arg(start, 3))
+    say("verdict=", judge.verdict_text(p.verdict))
+    say("name=", p.name)
+    say("version=", p.version)
+    say("origin=", p.origin)
+    say_number("bytes=", p.bytes)
+    if command == "install" && rt.arg_count(start) >= 5 {
+        let r: u32 = userdir.install(arg(start, 4), rt.buf_ptr(&data), rt.buf_len(&data), &p, arg(start, 2))
+        say_number("result=", r as u64)
+        return r as i32
+    }
+    return p.verdict as i32
+}
