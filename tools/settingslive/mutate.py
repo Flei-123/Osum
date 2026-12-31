@@ -12,7 +12,7 @@ MUTATIONS = [
     # the icon layer is an opaque window again
     ("kernel/user/deskicons.fi", "fuiapp.see_through(fuiscene.handle())", ""),
     # the desktop never notices another picture
-    ("kernel/user/desktop.fi", "&& deskwall.changed() {", "&& false {"),
+    ("kernel/user/desktop.fi", "if deskwall.changed() {", "if false {"),
 ]
 
 
