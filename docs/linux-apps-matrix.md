@@ -68,6 +68,8 @@ Measured 31.12.2026 in QEMU (`lxstore/gate` with `LXDEB_APPS=libreoffice` 10/0: 
 * Debian 13 `blender` is built for X11 only (`GHOST: failed to initialize display for back-end(s): ['X11']` without Xwayland). Its set also needs `libavcodec61` and `libjack-jackd2-0` (excluded from the glibc runtime) and the `libblas`/`liblapack` alternatives links.
 * The official blender.org 4.3.2 build is refused by the ELF loader: `elf: refused, reason 15 outside the user region`. It is a non-PIE binary at 0x400000 with about 180 MiB in memory; the low window ends at 0x4000000 at most (`kernel/sched/proc/proclow.fi`).
 
+* Missing before Blender can be tried for real: an X server for the session (Xwayland) wired into `runtime-x11`, or the kernel change for large non-PIE binaries.
+
 Harness notes: on a loaded host the LibreOffice window can take longer than the probe waits, so keys are lost (raise the wait column, here 420 s) and the boot self-tests may end the run early (`GUIAPPS_KARGS="nosched noproc nofs"`).
 
 Messages in Firefox's log that are harmless: `CanCreateUserNamespace() clone() failure: EINVAL` (same answer as a Linux kernel without user namespaces, Firefox then runs without that sandbox layer) and dbus-daemon `Failed to set fd limit to 65536` (the hard limit here is 4096, `ksproc.MAX_FD`).
@@ -85,6 +87,8 @@ Measured 23.12.2026 on the same runtime, on a heavily loaded host (start times a
 Start is not reliable: in a third run at a host load above 150, Writer aborted with an uncaught `RuntimeException` before its window and Calc showed no window within 220 s. Writer started in the two other runs, Calc in one of two.
 
 Update 28.12.2026 (main 47f078ec4, one run each): Writer saved `/root/probe1.docx` after "Confirm File Format" without a crash, and Impress reached its window. The cause of the earlier crashes was never identified, so treat this as "not seen again", not as fixed; the start under load has not been re-measured.
+
+Update 31.12.2026 (`tools/linuxapps/deskapps/gate.sh`, one run): Writer saved a `.docx` through its dialog that the host reads back (5043 bytes, contains the typed sentence) and Impress was running with its window. This used the Debian set, not the Store package; `lxdebstore` (`LXDEB_APPS=libreoffice`) proves that the Store package installs and starts.
 
 The crashes of 23.12.: both SEGV crashes are in `libuno_cppuhelpergcc3.so.3` (NULL or garbage pointer in a multithreaded process). The same guest root on a Linux kernel (chroot under Xvfb) saves `.docx` and opens Impress, so this is a kernel-side gap, not a packaging gap.
 

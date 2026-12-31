@@ -42,7 +42,8 @@ def main(out, tree, program_path):
     with open(marker, "w", encoding="utf-8") as handle:
         handle.write("gate\n")
     specs = list(tree_specs(tree))
-    for parent in ("/usr/", "/usr/share/", "/usr/share/lx/"):
+    # /run and /var/log are part of a real image; sign-in creates the session directory and server log there
+    for parent in ("/run/", "/var/", "/var/log/", "/usr/", "/usr/share/", "/usr/share/lx/"):
         if parent not in specs:
             specs.insert(0, parent)
     specs.append("%s=%s@644" % (RUNTIME_MARKER, marker))

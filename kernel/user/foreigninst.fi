@@ -10,9 +10,7 @@ import std.fs
 import ulib
 import xfxio
 import libc.octets
-import services.svcosum
-import services.svcrules
-import services.dlgproto
+import askwindow
 import foreigntext
 import userdata.udpath
 import foreignpkg.judge
@@ -47,7 +45,7 @@ fn append_number(out: *mut rt.Buf, value: u64) {
     rt.buf_push(out, 48 as u8 + (value % 10) as u8)
 }
 
-// The session's dialog service, not the kernel's trusted dialog: that one answers root only.
+// Not the kernel's trusted dialog: that one answers root only.
 fn show(confirm: bool, title: str, text: str) -> bool {
     var t: rt.Buf = rt.buf_new()
     var b: rt.Buf = rt.buf_new()
@@ -55,15 +53,17 @@ fn show(confirm: bool, title: str, text: str) -> bool {
     rt.buf_push(&t, 0 as u8)
     append(&b, text)
     rt.buf_push(&b, 0 as u8)
-    var answer: [u8; 8] = [0 as u8; 8]
-    let out: u64 = (&answer[0 as usize]) as u64
-    var status: u64 = 0
-    if confirm {
-        status = svcosum.confirm(rt.buf_ptr(&t), rt.buf_ptr(&b), out)
-    } else {
-        status = svcosum.message(0, rt.buf_ptr(&t), rt.buf_ptr(&b), 0, out)
+    if !askwindow.open(rt.buf_ptr(&t)) {
+        return false
     }
-    return status == svcrules.OK && octets.le32(out) == dlgproto.ANSWER_OK
+    var yes: bool = false
+    if confirm {
+        yes = askwindow.confirm(rt.buf_ptr(&t), rt.buf_ptr(&b))
+    } else {
+        askwindow.message(rt.buf_ptr(&t), rt.buf_ptr(&b))
+    }
+    askwindow.close()
+    return yes
 }
 
 fn note(title: str, text: str) {
@@ -82,19 +82,15 @@ fn asked(text: str) -> bool {
 fn confirmed(p: *mut package.Package, path: str) -> bool {
     unsafe {
         var b: rt.Buf = rt.buf_new()
-        append(&b, foreigntext.name_label())
         append(&b, (*p).name)
-        append(&b, " ")
-        append(&b, (*p).version)
-        append(&b, foreigntext.origin_label())
-        append(&b, path)
-        if (*p).origin.length() > 0 {
-            append(&b, " (")
-            append(&b, (*p).origin)
-            append(&b, ")")
+        if (*p).version.length() > 0 {
+            append(&b, " ")
+            append(&b, (*p).version)
         }
-        append(&b, foreigntext.size_label())
+        append(&b, ", ")
         append_number(&b, ((*p).bytes + MIB - 1) / MIB)
+        append(&b, foreigntext.origin_label())
+        append(&b, fs.path_name(path))
         append(&b, foreigntext.question())
         let text: str = str { p: rt.ptr_of(rt.buf_ptr(&b)), n: rt.buf_len(&b) }
         return asked(text)
@@ -132,10 +128,21 @@ fn base_text() -> str {
     return text_of((&base_dir[0 as usize]) as u64)
 }
 
+// One line per change on the system log: what a person installed or removed.
+fn log_change(what: str, name: str) {
+    var b: rt.Buf = rt.buf_new()
+    append(&b, what)
+    append(&b, name)
+    rt.buf_push(&b, 0 as u8)
+    ulib.say(rt.buf_ptr(&b))
+    ulib.nl()
+}
+
 fn uninstall(name: str) -> u64 {
     if userdir.remove_installed(base_text(), name) != userdir.DONE {
         return fail(foreigntext.not_removed())
     }
+    log_change("foreigninst: removed ", name)
     note(foreigntext.removed(), name)
     return EXIT_OK
 }
@@ -146,6 +153,7 @@ fn system_has(name: str) -> bool {
 
 // Says so right away when the program could be installed but would not start.
 fn report_installed(name: str) {
+    log_change("foreigninst: installed ", name)
     var b: rt.Buf = rt.buf_new()
     append(&b, name)
     if !fs.exists(fs.path_join("/usr/share/lx", "runtime-glibc-debian13.installed")) {
@@ -201,8 +209,6 @@ fn remove(name: str) -> u64 {
 }
 
 fn u_start(args: u64) -> u64 {
-    var app: [u8; 12] = "foreigninst\0"
-    let _bound: u64 = svcosum.set_app((&app[0 as usize]) as u64, 11)
     var usage: [u8; 51] = "usage: foreigninst <file> | foreigninst remove <n>\0"
     var verb: [u8; 7] = "remove\0"
     let count: u64 = ulib.arg_count(args)
