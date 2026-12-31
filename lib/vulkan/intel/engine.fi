@@ -20,9 +20,11 @@ import gpu.gfx.draw.copy
 import gpu.gfx.draw.fast
 import gpu.i915.chip
 
-export { present, node_number, chip_id, generation, device_of, code_of, compute_stream, pen_of, clear_images, fast_passes, copy_shaders, count_pixels, barrier, note_write, see_writes, finish, complete, last_job, job_at_hand, wait, cpu_may_draw }
+export { present, node_number, chip_id, generation, device_of, code_of, compute_stream, pen_of, pen_at_hand, goes_on, clear_images, fast_passes, copy_shaders, count_pixels, barrier, note_write, has_writes, see_writes, finish, complete, last_job, job_at_hand, wait, cpu_may_draw }
 
 const PATIENCE: i64 = 5000000000 // ns
+const PIECE: u64 = 32768 // bytes of commands that are worth a job of their own
+const SUPPLY: u64 = 2 // jobs that keep the GPU busy while the next piece is written
 const MOST_BUFFERS: usize = 200 // of a job, below the limit of gfx.stream
 
 // who may draw
@@ -37,6 +39,7 @@ struct Engine {
     s: *mut stream.Stream, // of the job at hand
     p: pen.Pen,
     drawing: bool,
+    ask_at: u64, // length of the job
     clearing: program.Set,
     fast: fast.Shaders,
     copying: program.Set,
@@ -81,6 +84,7 @@ fn open() -> u64 {
     (*e).code = pool.pool_new(&(*e).d, memory.CODE)
     ring.fill(&(*e).jobs, &(*e).d)
     (*e).drawing = false
+    (*e).ask_at = 0
     clear.shaders_build(&(*e).code, d.chip.gen, &(*e).clearing)
     (*e).fast.ready = false
     (*e).can_copy = false
@@ -109,10 +113,30 @@ fn generation() -> u32 { return (*get()).d.chip.gen }
 fn device_of() -> *mut device.Device { return &(*get()).d }
 fn code_of() -> *mut pool.Pool { return &(*get()).code }
 
+// A long job goes out in pieces, but only when the GPU runs short: every piece costs a system call and sets up its state again. A GPU that has
+// run dry already would stand still for as long as that call takes.
+fn is_due(e: *mut Engine) -> bool {
+    let length: u64 = stream.length((*e).s)
+    if length < (*e).ask_at { return false }
+    if (*(*e).s).used > MOST_BUFFERS { return true }
+    if ring.pending(&(*e).jobs) < SUPPLY { return true }
+    (*e).ask_at = length + PIECE
+    return false
+}
+
+// the pen of the open job, 0 = there is none
+fn pen_at_hand() -> *mut pen.Pen {
+    if ENGINE == 0 || !(*get()).drawing || (*(*get()).s).computes { return 0 as *mut pen.Pen }
+    return &(*get()).p
+}
+
+// for pen_at_hand(): may another draw without tables and state of its own go into the job
+fn goes_on() -> bool { return !is_due(get()) }
+
 // the open job with room for another draw; 0 = the GPU cannot take it
 fn job() -> *mut pen.Pen {
     let e: *mut Engine = get()
-    if (*e).drawing && (*(*e).s).used > MOST_BUFFERS { send() }
+    if (*e).drawing && is_due(e) { send() }
     if !(*e).drawing {
         (*e).s = ring.open(&(*e).jobs, PATIENCE)
         if (*e).s as u64 == 0 {
@@ -121,6 +145,7 @@ fn job() -> *mut pen.Pen {
         }
         (*e).p = pen.start((*e).s)
         (*e).drawing = true
+        (*e).ask_at = stream.length((*e).s) + PIECE
     }
     pen.prepare(&(*e).p)
     return &(*e).p
@@ -236,6 +261,8 @@ fn wait(job: u64, nanoseconds: i64) -> u32 {
 
 // a draw, a dispatch or a copy of the job at hand writes to a buffer
 fn note_write() { WROTE = true }
+
+fn has_writes() -> bool { return WROTE }
 
 // what the GPU wrote to buffers is there afterwards
 fn see_writes() { if WROTE { finish() } }

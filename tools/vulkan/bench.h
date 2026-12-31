@@ -10,6 +10,12 @@ static int by_value(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+static void report(const char *name, double *ms)
+{
+    qsort(ms, FRAMES, sizeof ms[0], by_value);
+    printf("VK bench %s %.3f\n", name, ms[FRAMES / 2]);
+}
+
 static VkDescriptorSet bench_texture(VkDescriptorSetLayout dsl, VkFilter filter)
 {
     enum { N = 256 };
@@ -54,9 +60,11 @@ static void bench_scene(const BenchScene *s)
         if (!submit_wait()) { printf("VK lost %s\n", s->name); return; }
         if (f >= 0) ms[f] = now_ms() - t0;
     }
-    qsort(ms, FRAMES, sizeof ms[0], by_value);
-    printf("VK bench %s %.3f\n", s->name, ms[FRAMES / 2]);
+    report(s->name, ms);
 }
+
+#include "boxes.h"
+#include "bench_pushes.h"
 
 static void run_bench(void)
 {
@@ -85,4 +93,5 @@ static void run_bench(void)
         { "small", "tri.vert", "tri.frag", color, 0, 0, 0, 1, small, SPRITES * 3 },
     };
     for (size_t i = 0; i < sizeof scenes / sizeof scenes[0]; i++) bench_scene(&scenes[i]);
+    bench_pushes();
 }

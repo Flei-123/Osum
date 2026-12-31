@@ -23,6 +23,7 @@ const FLOOR: u32 = 9
 const CEIL: u32 = 10
 const TRUNC: u32 = 11
 const NEAREST: u32 = 8
+const ODD_LANES: u32 = 0xAA
 
 // one AVX instruction with the same operand order
 fn direct(code: u32) -> u32 {
@@ -197,6 +198,20 @@ fn derivative(x: *mut Ins) {
     enc.vex((*g).a, ins.SUBPS, (*x).d, gen.S0, enc.reg(gen.S1))
 }
 
+// The odd lanes are moved to even places and back, each product leaves its upper half behind.
+fn multiply_high(x: *mut Ins) {
+    let g: *mut gen.Gen = (*x).g
+    let a: *mut enc.Asm = (*g).a
+    let ra: u32 = gen.in_reg(g, (*x).a, gen.S1)
+    let rb: u32 = gen.in_reg(g, (*x).b, gen.S2)
+    enc.vex(a, ins.PMULUDQ, gen.S0, ra, enc.reg(rb))
+    enc.vex_imm(a, ins.SHIFT_64_IMM, 2, gen.S1, enc.reg(ra), 32)
+    enc.vex_imm(a, ins.SHIFT_64_IMM, 2, gen.S2, enc.reg(rb), 32)
+    enc.vex(a, ins.PMULUDQ, gen.S1, gen.S1, enc.reg(gen.S2))
+    enc.vex_imm(a, ins.SHIFT_64_IMM, 2, gen.S0, enc.reg(gen.S0), 32)
+    enc.vex_imm(a, ins.BLENDD, (*x).d, gen.S0, enc.reg(gen.S1), ODD_LANES)
+}
+
 // AVX2 has no integer division
 fn divide(x: *mut Ins, i: u32) {
     let g: *mut gen.Gen = (*x).g
@@ -280,6 +295,7 @@ fn emit(g: *mut gen.Gen, i: u32) -> bool {
         order(&x)
         two(&x, direct(code))
     }
+    else if code == op.OP_UMULH { multiply_high(&x) }
     else if code >= op.OP_SDIV && code <= op.OP_UREM { divide(&x, i) }
     else if code >= op.OP_SHL && code <= op.OP_SAR { shift(&x) }
     else if code >= op.OP_ILT && code <= op.OP_INE {

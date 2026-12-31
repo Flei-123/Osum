@@ -57,6 +57,9 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random pushedplanes pixel.fi 's/(\*o).payload + (\*o).pushed + (n as u32)/(*o).payload + (n as u32)/' &
     mutant random flatplace pixel.fi 's/(slot \& 1) \* 16 + 12/(slot \& 1) * 16 + 8/' &
     wait
+    mutant random aimedearly aim.fi 's/v >= behind_messages((\*g).p) \&\& //' &
+    mutant random aimedcast gen.fi 's/let u: u32 = alloc.unit_of((\*g).r, v)$/let u: u32 = v/' &
+    mutant random plane pixel.fi 's/inst.PLN, d, across/inst.PLN, d, start/' &
     mutant random unsure lower.fi 's/(depth != 0 || returned)/returned/' &
     mutant random weights16 pixel.fi 's/weights + k \* 2 + 1/weights + 1/' &
     mutant random quads16 arith.fi 's/(\*x).first = quad \* 4/(*x).first = (quad % 2) * 4/' &

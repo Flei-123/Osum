@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/ir/opt/fuse.fi -- a product that only one sum reads becomes one FMAD with it. The product is not rounded any more, so the last
+// bits of the result change: only for programs that do not insist on them (Prog.exact).
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+
+export { run }
+
+const ONCE: u32 = 1
+
+fn count_readers(src: *mut prog.Prog, readers: u64) {
+    var n: u32 = 0
+    while n < (*src).n {
+        var k: u32 = 0
+        while k < 4 {
+            let a: u32 = prog.ins_arg(src, n, k)
+            if a != op.NONE { rt.st32(readers, a as usize, rt.ld32(readers, a as usize) + 1) }
+            k = k + 1
+        }
+        n = n + 1
+    }
+}
+
+fn is_const(p: *mut prog.Prog, v: u32) -> bool { return prog.ins_op(p, v) == op.OP_CONST }
+
+// Constants in an FMAD need registers. With two of them the pair of instructions is no longer than what loads them.
+fn is_worth(src: *mut prog.Prog, product: u32, other: u32) -> bool {
+    return !is_const(src, other) || !(is_const(src, prog.ins_arg(src, product, 0)) || is_const(src, prog.ins_arg(src, product, 1)))
+}
+
+// the operand of sum n that can be fused, or 2
+fn product_of(src: *mut prog.Prog, n: u32, readers: u64) -> u32 {
+    if prog.ins_op(src, n) != op.OP_FADD { return 2 }
+    var k: u32 = 0
+    while k < 2 {
+        let a: u32 = prog.ins_arg(src, n, k)
+        if prog.ins_op(src, a) == op.OP_FMUL && rt.ld32(readers, a as usize) == ONCE && is_worth(src, a, prog.ins_arg(src, n, 1 - k)) { return k }
+        k = k + 1
+    }
+    return 2
+}
+
+fn fused(dst: *mut prog.Prog, src: *mut prog.Prog, n: u32, k: u32, map: u64) -> u32 {
+    let product: u32 = prog.ins_arg(src, n, k)
+    let a: u32 = rt.ld32(map, prog.ins_arg(src, product, 0) as usize)
+    let b: u32 = rt.ld32(map, prog.ins_arg(src, product, 1) as usize)
+    return prog.tri(dst, op.OP_FMAD, a, b, rt.ld32(map, prog.ins_arg(src, n, 1 - k) as usize))
+}
+
+// true = something changed; the products are still there without a reader
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, map: u64) -> bool {
+    let bytes: usize = ((*src).n as usize) * 4
+    let readers: u64 = rt.heap_alloc(bytes)
+    if readers == 0 {
+        (*dst).full = true
+        return false
+    }
+    rt.mem_set(readers, 0 as u8, bytes)
+    count_readers(src, readers)
+    var changed: bool = false
+    var n: u32 = 0
+    while n < (*src).n {
+        let k: u32 = product_of(src, n, readers)
+        if k < 2 {
+            changed = true
+            rt.st32(map, n as usize, fused(dst, src, n, k, map))
+        } else { rt.st32(map, n as usize, prog.copy_ins(dst, src, n, map)) }
+        n = n + 1
+    }
+    rt.heap_free(readers, bytes)
+    return changed
+}

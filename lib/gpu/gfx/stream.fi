@@ -16,13 +16,15 @@ import gpu.i915.memory
 import gpu.i915.signal
 import gpu.i915.submit
 
-export { Stream, State, stream_new, stream_free, rewind, command, word, state, table, room_for_draw, base_of, submit, wait, ok }
+export { Stream, State, stream_new, stream_free, rewind, command, word, length, state, table, room_for_draw, base_of, submit, wait, ok }
 
 const BUFFER_BYTES: u64 = 65536
 const BUFFERS: usize = 256
 const CHAIN_WORDS: u32 = 4 // jump to the next buffer, or end of the batch
 const JUMP: u32 = 0x18800101 // MI_BATCH_BUFFER_START in the address space of the context
 const END: u32 = 0x05000000 // MI_BATCH_BUFFER_END
+
+const CLEAN_WORDS: u32 = 1024 // zeroed at once, a part of a buffer
 
 const BLOCK_BYTES: u64 = 1048576
 const TABLE_BYTES: u32 = 65536
@@ -41,6 +43,7 @@ struct Stream {
     commands: usize, // index of the current ones
     block: usize,
     words: u32,
+    clean: u32, // words up to which the buffer is zero
     tables: u32, // bytes in use
     states: u32,
     first_bytes: u32, // length of the first command buffer
@@ -50,7 +53,7 @@ struct Stream {
 
 fn stream_new(d: *mut device.Device) -> Stream {
     return Stream {
-        d: d, done: 0, sent: 0, buffer: [memory.nothing(); 256], used: 0, count: 0, commands: 0, block: 0, words: 0, tables: 0, states: 0, first_bytes: 0,
+        d: d, done: 0, sent: 0, buffer: [memory.nothing(); 256], used: 0, count: 0, commands: 0, block: 0, words: 0, clean: 0, tables: 0, states: 0, first_bytes: 0,
         computes: false, full: true,
     }
 }
@@ -103,6 +106,7 @@ fn rewind(s: *mut Stream) -> bool {
     (*s).full = (*(*s).d).lost
     (*s).used = 0
     (*s).words = 0
+    (*s).clean = 0
     (*s).first_bytes = 0
     (*s).computes = false
     (*s).commands = next_buffer(s, BUFFER_BYTES, (*s).commands)
@@ -122,14 +126,33 @@ fn chain(s: *mut Stream) {
     if (*s).first_bytes == 0 { (*s).first_bytes = ((*s).words + CHAIN_WORDS) * 4 }
     (*s).commands = next
     (*s).words = 0
+    (*s).clean = 0
 }
 
-fn take_words(s: *mut Stream, n: u32) -> u64 {
+// Behind the commands everything is zero for a while: one large mem_set costs less than one for each of many short commands.
+fn make_room(s: *mut Stream, n: u32) {
     if (((*s).words + n + CHAIN_WORDS) as u64) * 4 > BUFFER_BYTES { chain(s) }
+    while (*s).clean < (*s).words + n + CHAIN_WORDS {
+        rt.mem_set((*s).buffer[(*s).commands].map + (((*s).clean * 4) as u64), 0, (CLEAN_WORDS * 4) as usize)
+        (*s).clean = (*s).clean + CLEAN_WORDS
+    }
+}
+
+fn take_clean(s: *mut Stream, n: u32) -> u64 {
     let at: u64 = (*s).buffer[(*s).commands].map + (((*s).words * 4) as u64)
     (*s).words = (*s).words + n
-    rt.mem_set(at, 0, (n * 4) as usize)
     return at
+}
+
+fn take_more(s: *mut Stream, n: u32) -> u64 {
+    make_room(s, n)
+    return take_clean(s, n)
+}
+
+// the words are zero
+fn take_words(s: *mut Stream, n: u32) -> u64 {
+    if (*s).words + n + CHAIN_WORDS > (*s).clean { return take_more(s, n) }
+    return take_clean(s, n)
 }
 
 // the low byte of a header is the length of the command without its first two words
@@ -138,6 +161,9 @@ fn command(s: *mut Stream, header: u32) -> u64 {
     rt.st32(at, 0, header)
     return at
 }
+
+// grows with everything that is written, commands and state blocks
+fn length(s: *mut Stream) -> u64 { return (*s).used as u64 * BUFFER_BYTES + ((*s).words as u64) * 4 }
 
 fn word(s: *mut Stream, x: u32) { rt.st32(take_words(s, 1), 0, x) }
 

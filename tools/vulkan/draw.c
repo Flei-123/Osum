@@ -828,6 +828,8 @@ static void case_wsi(void)
 #include "legacy.h"
 #include "cleared.h"
 #include "pushed.h"
+#include "boxes.h"
+#include "repeats.h"
 #endif
 
 int main(int argc, char **argv)
@@ -938,6 +940,7 @@ int main(int argc, char **argv)
     case_legacy();
     case_cleared();
     case_pushed();
+    case_repeats();
 #endif
     printf("VK DONE bad=%d\n", bad);
     return bad ? 1 : 0;

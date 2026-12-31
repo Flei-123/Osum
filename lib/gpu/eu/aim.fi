@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/aim.fi -- results that are computed right in the registers of the message they leave the thread with, instead of being copied
+// there at the end. The stage says which register an output slot has in its message, see vertex.seat and pixel.seat.
+//
+// Every message on the way is built in the same registers, so only values behind the last one can stay there.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.gen
+
+export { at_result }
+
+fn sends_message(c: u32) -> bool {
+    return c == op.OP_LDBUF || c == op.OP_STBUF || c == op.OP_LDSHR || c == op.OP_STSHR || c == op.OP_TEX || c == op.OP_TEXC || c == op.OP_STTEX
+        || c == op.OP_ATOMIC || c == op.OP_ATTEX || c == op.OP_BARRIER
+}
+
+// index of the first instruction with no message behind it
+fn behind_messages(p: *mut prog.Prog) -> u32 {
+    var n: u32 = (*p).n
+    while n > 0 && !sends_message(prog.ins_op(p, n - 1)) { n = n - 1 }
+    return n
+}
+
+// the value whose register a cast shares
+fn root(p: *mut prog.Prog, v0: u32) -> u32 {
+    var v: u32 = v0
+    while prog.ins_op(p, v) == op.OP_BITF || prog.ins_op(p, v) == op.OP_BITI { v = prog.ins_arg(p, v, 0) }
+    return v
+}
+
+// Two slots with the same value: the message of the first one may be overwritten when the second one reads it.
+fn leaves_once(g: *mut gen.Gen, v: u32) -> bool {
+    var n: u32 = 0
+    var s: usize = 0
+    while s < gen.SLOTS {
+        if (*g).result[s] != op.NONE && root((*g).p, (*g).result[s]) == v { n = n + 1 }
+        s = s + 1
+    }
+    return n == 1
+}
+
+fn has_own_register(g: *mut gen.Gen, v: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, v)
+    return c != op.OP_CONST && c != op.OP_VGET && rt.ld32((*g).fixed, v as usize) == 0
+}
+
+// lets the value of an output slot live in register `to`; behind uniform.plan() and in front of the registers
+fn at_result(g: *mut gen.Gen, slot: u32, to: u32) {
+    if (*g).result[slot as usize] == op.NONE { return }
+    let v: u32 = root((*g).p, (*g).result[slot as usize])
+    if v >= behind_messages((*g).p) && has_own_register(g, v) && leaves_once(g, v) { gen.aim(g, v, to) }
+}

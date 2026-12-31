@@ -5,6 +5,11 @@ import vulkan.vkobj
 
 export { vkCreateBuffer, vkDestroyBuffer, vkGetBufferMemoryRequirements, vkBindBufferMemory, buffer_at, Range, range, whole, part }
 
+// fields of the object
+const ADDRESS: usize = 0 // 0 = no memory yet; looked up once, because every draw with a buffer asks for it
+const SIZE: usize = 2
+const USAGE: usize = 3
+
 fn align16(n: u64) -> u64 {
     return (n + 15 as u64) & (0xFFFFFFFFFFFFFFF0 as u64)
 }
@@ -15,8 +20,8 @@ fn vkCreateBuffer(dev: u64, info: u64, alloc: u64, out: u64) -> i32 {
     let usage: u32 = rt.ld32(info + 32 as u64, 0)
     let h: u64 = vkobj.obj_new(vkobj.K_BUFFER)
     if h == 0 as u64 { return -1 }
-    vkobj.obj_set(h, vkobj.K_BUFFER, 2, size)
-    vkobj.obj_set(h, vkobj.K_BUFFER, 3, usage as u64)
+    vkobj.obj_set(h, vkobj.K_BUFFER, SIZE, size)
+    vkobj.obj_set(h, vkobj.K_BUFFER, USAGE, usage as u64)
     rt.st64(out, 0, h)
     return 0
 }
@@ -28,7 +33,7 @@ fn vkDestroyBuffer(dev: u64, buf: u64, alloc: u64) {
 
 #[export_c]
 fn vkGetBufferMemoryRequirements(dev: u64, buf: u64, out: u64) {
-    let size: u64 = vkobj.obj_get(buf, vkobj.K_BUFFER, 2)
+    let size: u64 = vkobj.obj_get(buf, vkobj.K_BUFFER, SIZE)
     rt.st64(out, 0, align16(size))
     rt.st64(out, 1, 16 as u64)
     rt.st32(out + 16 as u64, 0, 1 as u32)
@@ -37,20 +42,15 @@ fn vkGetBufferMemoryRequirements(dev: u64, buf: u64, out: u64) {
 #[export_c]
 fn vkBindBufferMemory(dev: u64, buf: u64, mem: u64, offset: u64) -> i32 {
     let n: u64 = vkobj.obj_get(mem, vkobj.K_MEMORY, 1)
-    let size: u64 = vkobj.obj_get(buf, vkobj.K_BUFFER, 2)
+    let size: u64 = vkobj.obj_get(buf, vkobj.K_BUFFER, SIZE)
     if n == 0 as u64 { return -1 }
     if offset + size > n { return -1 }
-    vkobj.obj_set(buf, vkobj.K_BUFFER, 0, mem)
-    vkobj.obj_set(buf, vkobj.K_BUFFER, 1, offset)
+    vkobj.obj_set(buf, vkobj.K_BUFFER, ADDRESS, vkobj.obj_get(mem, vkobj.K_MEMORY, 0) + offset)
     return 0
 }
 
 // 0 = no memory
-fn buffer_at(h: u64) -> u64 {
-    let p: u64 = vkobj.obj_get(vkobj.obj_get(h, vkobj.K_BUFFER, 0), vkobj.K_MEMORY, 0)
-    if p == 0 { return 0 }
-    return p + vkobj.obj_get(h, vkobj.K_BUFFER, 1)
-}
+fn buffer_at(h: u64) -> u64 { return vkobj.obj_get(h, vkobj.K_BUFFER, ADDRESS) }
 
 struct Range { at: u64, bytes: u64 }
 
@@ -61,11 +61,9 @@ fn range(buffer: u64, start: u64, bytes: u64) -> Range {
 }
 
 fn whole(buffer: u64) -> Range {
-    let own: u64 = vkobj.fields(buffer, vkobj.K_BUFFER)
-    if own == 0 { return Range { at: 0, bytes: 0 } }
-    let memory: u64 = vkobj.obj_get(rt.ld64(own, 0), vkobj.K_MEMORY, 0)
-    if memory == 0 { return Range { at: 0, bytes: 0 } }
-    return Range { at: memory + rt.ld64(own, 1), bytes: rt.ld64(own, 2) }
+    let own: u64 = vkobj.fields_known(buffer)
+    if own == 0 || rt.ld64(own, ADDRESS) == 0 { return Range { at: 0, bytes: 0 } }
+    return Range { at: rt.ld64(own, ADDRESS), bytes: rt.ld64(own, SIZE) }
 }
 
 fn part(all: *mut Range, start: u64, bytes: u64) -> Range {

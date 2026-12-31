@@ -23,6 +23,8 @@ fn set_flag(m: *mut ports.Machine, which: u32, v: u32) {
 fn is_flag(r: inst.Reg) -> bool { return r.file == inst.ARF && r.nr >= 0x30 && r.nr < 0x32 }
 fn flag_number(r: inst.Reg) -> u32 { return (r.nr - 0x30) * 2 + r.sub / 2 }
 
+fn is_accumulator(r: inst.Reg) -> bool { return r.file == inst.ARF && r.nr == 0x20 }
+
 fn extend(v: u32, ty: u32) -> u32 {
     if ty == inst.UW { return v & 0xFFFF }
     if ty == inst.W && (v & 0x8000) != 0 { return v | 0xFFFF0000 }
@@ -84,6 +86,7 @@ fn put(m: *mut ports.Machine, x: *mut inst.Inst, k: u32, v: u32) {
     let r: inst.Reg = (*x).dst
     if r.file == inst.ARF {
         if is_flag(r) { set_flag(m, flag_number(r), v) }
+        if is_accumulator(r) { (*m).accumulator[k as usize] = v }
         return
     }
     let w: u32 = inst.type_bytes(r.ty)
@@ -177,6 +180,28 @@ fn one(x: *mut inst.Inst, a: u32) -> u32 {
     return convert(a, (*x).a.ty, (*x).dst.ty)
 }
 
+// MACH only adds the upper half of b to what MUL left in the accumulator
+fn multiply_high(m: *mut ports.Machine, k: u32, runs: bool, a: u32, b: u32) -> u32 {
+    if runs && (*m).accumulator[k as usize] != a *% (b & 0xFFFF) { (*m).fault = ports.E_ILLEGAL }
+    return scalar.arith(op.OP_UMULH, a, b, 0)
+}
+
+// b: a register with u and one with v for each eight lanes
+fn plane(m: *mut ports.Machine, x: *mut inst.Inst, k: u32) -> u32 {
+    var weight: inst.Reg = (*x).b
+    weight.nr = weight.nr + k / 8 * 2
+    let term: inst.Reg = (*x).a
+    let u: u32 = scalar.arith_gpu(op.OP_FMAD, fetch(m, x, term, 0), fetch(m, x, weight, k % 8), fetch(m, x, element(term, 3), 0))
+    weight.nr = weight.nr + 1
+    return scalar.arith_gpu(op.OP_FMAD, fetch(m, x, element(term, 1), 0), fetch(m, x, weight, k % 8), u)
+}
+
+fn element(r: inst.Reg, k: u32) -> inst.Reg {
+    var x: inst.Reg = r
+    x.sub = r.sub + k * 4
+    return x
+}
+
 fn lane_of(x: *mut inst.Inst, k: u32) -> u32 { return (*x).first + k }
 
 fn is_division(x: *mut inst.Inst) -> bool { return (*x).op == inst.MATH && ((*x).cond == inst.M_IQUOT || (*x).cond == inst.M_IREM) }
@@ -188,7 +213,9 @@ fn is_legal(m: *mut ports.Machine, x: *mut inst.Inst) -> bool {
     let n: u32 = inst.sources((*x).op)
     if n >= 2 && (*x).a.file == inst.IMM { return false }
     if (*x).op == inst.MATH && ((*x).b.file == inst.IMM || (*x).size < 8) { return false }
+    if (*x).op == inst.PLN && ((*m).gen != enc.GEN9 || (*x).a.vstride != 0 || (*x).a.sub % 16 != 0 || (*x).b.sub != 0) { return false }
     if is_division(x) && (*x).size != 8 { return false }
+    if ((*x).op == inst.MACH || is_accumulator((*x).dst)) && ((*x).size != 8 || (*m).gen != enc.GEN9) { return false }
     if !is_short(x, (*x).dst) || !is_short(x, (*x).a) || !is_short(x, (*x).b) || !is_short(x, (*x).c) { return false }
     if (*x).op == inst.MUL && (*x).a.ty != inst.F && (*m).gen == enc.GEN12 && inst.type_bytes((*x).b.ty) != 2 { return false }
     if n == 2 && ((*x).a.ty == inst.F) != ((*x).b.ty == inst.F) { return false }
@@ -214,7 +241,9 @@ fn run(m: *mut ports.Machine, x: *mut inst.Inst, mask: u32) {
             }
         }
         else if (*x).op == inst.MAD { v[k as usize] = scalar.arith_gpu(op.OP_FMAD, b, fetch(m, x, (*x).c, k), a) }
+        else if (*x).op == inst.PLN { v[k as usize] = plane(m, x, k) }
         else if (*x).op == inst.MATH { v[k as usize] = math(x, a, b) }
+        else if (*x).op == inst.MACH { v[k as usize] = multiply_high(m, k, (mask >> lane_of(x, k)) & 1 != 0, a, b) }
         else if inst.sources((*x).op) == 1 { v[k as usize] = one(x, a) }
         else { v[k as usize] = two(x, a, b) }
         k = k + 1

@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/repeats.fi -- draws that repeat the one before with other uniform buffers or other numbers. OpenGL programs send thousands
+// of them in a row, so whatever such a draw has in common with the one before is looked at once per run. Everything else goes through draws.fi.
+import std.rt
+import gpu.eu.gen
+import gpu.gfx.program
+import gpu.gfx.draw.pen
+import gpu.gfx.draw.types
+import vulkan.vkbind
+import vulkan.intel.draws
+import vulkan.intel.engine
+import vulkan.intel.pushes
+
+export { Run, start, draw }
+
+struct Run {
+    r: *mut draws.Request,
+    p: *mut pen.Pen, // 0 = there is nothing to repeat
+    fixed: u32, // pushed descriptors that stand in a binding table, one bit each: the table would have to be another one
+}
+
+fn in_tables(b: *mut vkbind.Bindings, p: *mut program.Program) -> u32 {
+    var places: u32 = 0
+    var i: usize = 0
+    while i < (*p).shader.nsurfaces {
+        if (*p).shader.surface[i] & gen.TARGET == 0 { places = places | vkbind.own_places(b, (*p).shader.surface[i] & ~gen.TEXTURE) }
+        i = i + 1
+    }
+    return places
+}
+
+// r: the draw that has just been carried out
+fn start(r: *mut draws.Request) -> Run {
+    var run: Run = Run { r: r, p: 0 as *mut pen.Pen, fixed: 0 }
+    let k: *mut draws.Kept = (*r).kept
+    let p: *mut pen.Pen = engine.pen_at_hand()
+    let is_kept: bool = (*k).look == (*r).look && (*k).input == (*r).input && (*k).version == (*(*r).bindings).version
+    if p as u64 == 0 || !is_kept || !pen.stands(p, (*k).look) || (*(*k).draw.pixel).shader.writes_memory { return run }
+    run.p = p
+    run.fixed = in_tables((*r).bindings, (*k).draw.vertex) | in_tables((*r).bindings, (*k).draw.pixel)
+    return run
+}
+
+fn numbers(d: *mut types.Draw, rec: u64) {
+    (*d).count = rt.ld64(rec, 1) as u32
+    (*d).instances = rt.ld64(rec, 2) as u32
+    (*d).first = rt.ld64(rec, 3) as u32
+    if (*d).indexed {
+        (*d).base = (rt.ld64(rec, 4) & 0xFFFFFFFF) as u32
+        (*d).first_instance = rt.ld64(rec, 5) as u32
+    } else { (*d).first_instance = rt.ld64(rec, 4) as u32 }
+}
+
+// record: see vkrender.draw. false = it is none of the run and nothing has been drawn
+fn draw(run: *mut Run, rec: u64, indexed: bool) -> bool {
+    let k: *mut draws.Kept = (*(*run).r).kept
+    let b: *mut vkbind.Bindings = (*(*run).r).bindings
+    let d: *mut types.Draw = &(*k).draw
+    if (*d).indexed != indexed || !engine.goes_on() { return false }
+    numbers(d, rec)
+    if (*d).count == 0 || (*d).instances == 0 || !pen.has_numbers((*run).p, d) { return false }
+    if (*k).version != (*b).version {
+        if !pushes.find_in_place(b, (*d).vertex, &(*d).vertex_reads.push) || !pushes.find_in_place(b, (*d).pixel, &(*d).pixel_reads.push) { return false }
+        (*k).version = (*b).version
+    }
+    pen.repeat((*run).p, d)
+    return true
+}
