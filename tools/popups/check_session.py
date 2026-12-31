@@ -25,10 +25,26 @@ def checks(serial):
     ]
 
 
+def second_window_checks(serial):
+    start = serial.find("popupsecond: rect")
+    later = serial[start:] if start >= 0 else ""
+    own_menu = later[:later.find("popup: closed")]
+    picked = re.findall(r"popupdemo: pick=\d+ win=(\d+)", later)
+    second = re.search(r"popupdemo: second=(\d+)", serial)
+    want = [second.group(1) if second else "?", "0"]
+    return [
+        ("the server raised the menu of the second window", 
+         bool(re.search(r"wm: popup id=\d+ kind=1", own_menu))),
+        ("the server raised the tooltip of the second window", bool(re.search(r"wm: popup id=\d+ kind=2", later))),
+        (f"keys pick in the menu of the second window, then of the first again {picked}",
+         picked == want),
+    ]
+
+
 def main():
     try:
         serial = open(f"{sys.argv[1]}/serial.txt", errors="replace").read()
-        results = checks(serial)
+        results = checks(serial) + second_window_checks(serial)
     except (OSError, IndexError) as error:
         results = [(f"evidence missing: {error}", False)]
     for name, ok in results:

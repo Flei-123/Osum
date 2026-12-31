@@ -14,6 +14,8 @@ import uikit.uisys
 import ulib
 import fuiscene.fsrunbase
 import fuiscene.fsrun
+import fuiscene.fstip
+import fuiscene.uipopmenu
 
 fn open_plain(x: u64, y: u64, w: u64, h: u64, title: u64, layer: u64,
     build: fn()) -> bool {
@@ -40,6 +42,13 @@ const MAXWIN: u64 = 11
 
 const BADWIN: u64 = 4294967295
 
+// Popup and tooltip windows are driven by their owner (uipopmenu, fstipout): their keys are not the program's.
+static mut popup_window: [bool; 11] = [false; 11]
+
+fn is_popup(i: u64) -> bool {
+    return i < MAXWIN && popup_window[i as usize]
+}
+
 fn win_open(x: u64, y: u64, w: u64, h: u64, title: u64, build: fn()) -> u64 {
     return win_make(x, y, w, h, title, 0, build, false)
 }
@@ -52,7 +61,17 @@ fn win_open_popup(w: u64, h: u64, title: u64, build: fn()) -> u64 {
         return BADWIN
     }
     fuiapp.owned_next(owner_id)
-    return win_make(0, 0, w, h, title, hostwinp.L_NORMAL, build, true)
+    let made: u64 = win_make(0, 0, w, h, title, hostwinp.L_NORMAL, build, true)
+    if made != BADWIN {
+        popup_window[made as usize] = true
+    }
+    return made
+}
+
+// One popup window serves every window of a program: it is handed to the current window before it is shown.
+fn win_own_popup(handle: u64) -> bool {
+    let owner_id: u64 = hostwin.win_info(hwcore.handle(fuiapp.win()), hostwinp.WI_ID)
+    return !ulib.bad(owner_id) && !ulib.bad(hostwin.win_state(handle, hostwinp.WS_OWNER, owner_id))
 }
 
 fn win_open_plain(x: u64, y: u64, w: u64, h: u64, title: u64, layer: u64,
@@ -140,7 +159,7 @@ fn win_busy(i: u64) -> bool {
     if (*c).s_quit != 0 {
         return false
     }
-    if (*c).s_paints == 0 || (*c).s_stale {
+    if (*c).s_paints == 0 || (*c).s_stale || fstip.tip_pending(i) {
         return true
     }
     if (*c).s_en > 0 || (*c).s_mnode != fsbase.NONE || (*c).s_dlg_open || (*c).s_pop_open {
@@ -174,10 +193,11 @@ fn pump_all() -> u64 {
     var from: u64 = entry
     var i: u64 = 0
     while i < fsrunbase.w_n {
-        if win_busy(i) {
+        if !is_popup(i) && win_busy(i) {
             let _s: bool = fsrun.win_select(i)
 
-            if hwcore.win_focused(fuiapp.win()) && hwmetric.focus_id() != fuiapp.cv() {
+            // an open popup menu borrows the keys: its canvas keeps the focus although this window holds it
+            if !uipopmenu.is_open() && hwcore.win_focused(fuiapp.win()) && hwmetric.focus_id() != fuiapp.cv() {
                 hwmetric.set_focus(fuiapp.cv())
             }
             let k: u64 = fsrun.pump()
