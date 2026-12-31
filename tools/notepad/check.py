@@ -18,7 +18,6 @@ def has(evs, prefix, *needles):
 def main():
     serial = open(sys.argv[1], "rb").read().decode("latin-1")
     evs = events(serial)
-    readies = [i for i, e in enumerate(evs) if e.startswith("ready")]
     verdict("ready_first", has(evs, "ready", "rows=1"))
     verdict("typed_dirty", has(evs, "state", "len=1", "dirty=1"))
     verdict("shortcut_save", has(evs, "shortcut", "key=19"))
@@ -32,8 +31,10 @@ def main():
     verdict("select_second", has(evs, "select", "row=1", "id=2", "len=4"))
     verdict("delete_cancel", has(evs, "delete", "status=0", "answer=0", "rows=2"))
     verdict("delete_accept", has(evs, "delete", "status=0", "answer=1", "rows=1"))
-    again = evs[readies[1]:] if len(readies) > 1 else []
-    verdict("persisted_rows", len(readies) > 1 and "ready rows=1" in again[0])
+    # The reopened program writes into the terminal, so its lines arrive with the row dumps: order them by the delete.
+    deleted = [i for i, e in enumerate(evs) if e.startswith("delete") and "answer=1" in e.split()]
+    again = evs[deleted[-1] + 1:] if deleted else []
+    verdict("persisted_rows", has(again, "ready", "rows=1"))
     verdict("persisted_note", has(again, "select", "row=0", "id=2", "len=4"))
     rows = re.findall(r"notepad: list rowh=(\d+) scale=(\d+)", serial)
     scaled = bool(rows) and int(rows[-1][0]) == (28 * int(rows[-1][1]) + 500) // 1000

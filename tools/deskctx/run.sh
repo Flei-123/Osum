@@ -79,7 +79,7 @@ PY
 
 mkdir -p "$TMPD/new" "$TMPD/old"
 git worktree add --detach "$BT" "${BASE:-HEAD}" >/dev/null 2>&1 || { echo "base worktree failed"; exit 1; }
-cp -f tools/design/drive.py "$BT/tools/design/drive.py"
+cp -f tools/design/drive.py tools/design/guestwait.py "$BT/tools/design/"
 sed -i 's/open_plain(0, 0, 64, 32, (&k_host/open_plain(0, 0, 1, 1, (\&k_host/' "$BT/kernel/user/desktop.fi"
 grep -q 'open_plain(0, 0, 1, 1, (&k_host' "$BT/kernel/user/desktop.fi" || { echo "mutant not applied"; exit 1; }
 run_tree "$ROOT" "$TMPD/new" &

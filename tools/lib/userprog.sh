@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+. "$(dirname "${BASH_SOURCE[0]}")/jobs.sh"
+
 # up_profile <wurzeldatei> -> druckt "app" oder "kernel"
 up_profile() {
     if grep -qa '^profile app' "$1" 2>/dev/null; then
@@ -70,7 +72,7 @@ up_build_bed() {
     for program in "$@"; do
         rm -f "$dir/failed-$program"
         [ -z "$rebuild" ] && up_is_current "$dir/$program.elf" "$newest" && continue
-        while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+        job_slot "$jobs"
         up_build_bed_program "$dir" "$program" &
         pids+=($!)
     done

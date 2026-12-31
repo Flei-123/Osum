@@ -5,6 +5,7 @@ Shared parts of gates and test beds.  A gate sources these instead of carrying i
 - `firnenv.sh` / `firnenv.py` -- the pinned compiler: `$FIRNC` (with the object cache in front), `$FIRNC_REAL` (without),
   `firnenv_prepare_old_tree` for counter runs in an old tree.
 - `userprog.sh` -- `up_build_bed`: the programs of a test bed, several at once, only what is out of date.
+- `jobs.sh` -- `job_slot` (cap for background jobs) and `guest_start` (independent guests of a gate, at most 3).
 - `vmstop.sh` -- `osum_vm_stop`: ends the machine when its driving script is done.
 - `guestpointer.py` -- where the mouse pointer of a running guest is (used by `tools/design/drive.py`).
 - `summary.sh` -- counts and prints the verdict of a gate.

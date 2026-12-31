@@ -3,6 +3,7 @@
 """Usage:
     drive.py <monitor-socket> <serial.txt> <ausgabeverzeichnis> <drehbuch>
     warte <secs> [reason]  sleep; from 3 s on say why time itself has to pass, otherwise wait for the event (warteauf / warteneu)
+    settle <max secs>           wait until screen and serial line stand still, at most that long (guestwait.py)
     mark <regex>               remember how often the regex is on the serial line now
     warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `mark`
     doppelauf <name>            dasselbe, zweimal
@@ -34,6 +35,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import guestwait
 import keymap
 import shapechrome
 
@@ -458,24 +460,33 @@ class Fahrer:
         if os.path.exists(target):
             os.unlink(target)
         self.cmd("screendump %s" % target)
-        last_2, ruhig = -1, 0
         bis = time.time() + deadline
         while time.time() < bis:
-            time.sleep(0.15)
-            try:
-                now = os.path.getsize(target)
-            except OSError:
-                continue
-            if now == last_2 and now > 0:
-                ruhig += 1
-                if ruhig >= 3:
-                    print("foto %s %d Oktette" % (name, now))
-                    self.last_photo = target
-                    return True
-            else:
-                ruhig, last_2 = 0, now
+            if guestwait.ppm_complete(target):
+                print("foto %s %d Oktette" % (name, os.path.getsize(target)))
+                self.last_photo = target
+                return True
+            time.sleep(0.05)
         print("foto %s FAILED" % name)
         return False
+
+    def settle(self, cap):
+        """Waits until the guest has finished reacting, at most cap seconds."""
+        target = os.path.join(self.out, ".settle.ppm")
+
+        def frame():
+            if os.path.exists(target):
+                os.unlink(target)
+            self.cmd("screendump %s" % target)
+            if not guestwait.ppm_complete(target):
+                return None
+            with open(target, "rb") as f:
+                return f.read()
+
+        took = guestwait.wait_quiet(frame, self.serial, cap)
+        if os.path.exists(target):
+            os.unlink(target)
+        return took
 
     def photo_change(self, name, rect, deadline):
         """A busy guest draws seconds after it has logged the event, so the picture itself says when it is ready."""
@@ -1126,6 +1137,8 @@ def main():
             tippe_gap = 0.4
         if b == "warte":
             time.sleep(float(arg.split()[0]))
+        elif b == "settle":
+            print("settle %s -> %.2f s" % (arg, f.settle(float(arg))))
         elif b == "marke":
             f.brand(arg.strip().strip("'\""))
         elif b == "schnell":

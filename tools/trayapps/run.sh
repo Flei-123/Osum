@@ -90,7 +90,7 @@ boot a "$TMPD/dreh_a.txt" 1 "$BASE" yes &
 boot s "$TMPD/dreh_s.txt" 2 "$BASE" yes &
 boot c "$TMPD/dreh_s.txt" 1 "$BASE" no &
 if [ "${TRAYAPPS_OLD:-1}" = 1 ]; then
-    git worktree add --detach "$OLD" "${TRAYAPPS_OLD_REF:-8ae3d0be9}" > /dev/null 2>&1 && cp tools/design/drive.py "$OLD/tools/design/drive.py" \
+    git worktree add --detach "$OLD" "${TRAYAPPS_OLD_REF:-8ae3d0be9}" > /dev/null 2>&1 && cp tools/design/drive.py tools/design/guestwait.py "$OLD/tools/design/" \
         && boot o "$TMPD/dreh_s.txt" 1 "$BASE" yes "$OLD" &
 fi
 wait

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Installed driver packages that do not match the running stand are fetched again.
+// A client older than the `sysfile driver` lines installs a new stand without them; afterwards
+// the stand count says "current", so only comparing the files themselves can notice it.
+
+import ota.otabase
+import ota.otacmd
+import libc.text
+import ulib
+import ota.apply.oabase
+import ota.apply.oafetch
+import ota.apply.oaoverlay
+
+static mut S_MISMATCH: [u8; 52] = "system: driver files that do not match this stand: \0"
+
+static mut S_RENEWED: [u8; 48] = "system: drivers renewed, restart to load them: \0"
+
+static mut S_NOTICE: [u8; 41] = "Drivers updated. Restart to finish setup\0"
+
+static mut E_REPAIR: [u8; 38] = "ota: could not renew the driver files\0"
+
+// Needs the signed list of a finished su_check. Another stand's drivers never fit this kernel.
+fn mismatched() -> u64 {
+    if otabase.su_count != otacmd.num9_read((&otabase.P_SU_VER[0 as usize]) as u64)
+        || !oafetch.su_running_is((&otabase.SU_COMMIT[0 as usize]) as u64) {
+        return 0
+    }
+    oabase.su_repair_mode = true
+    var n: u64 = 0
+    while oaoverlay.su_ovl_line(n) != 0 {
+        n = n + 1
+    }
+    oabase.su_repair_mode = false
+    return n
+}
+
+fn report() -> u64 {
+    let n: u64 = mismatched()
+    if n > 0 {
+        otacmd.sagn((&S_MISMATCH[0 as usize]) as u64, n)
+    }
+    return n
+}
+
+// All or nothing through the overlay journal, so a failed fetch or swap keeps the old files.
+fn replace_files() -> bool {
+    if !oaoverlay.su_ovl_stage() {
+        return false
+    }
+    if !oaoverlay.su_ovl_swap() {
+        oaoverlay.su_ovl_restore()
+        return false
+    }
+    oaoverlay.su_ovl_drop()
+    return true
+}
+
+// True when files were renewed. The loaded modules stay until the next boot.
+fn run() -> bool {
+    let n: u64 = report()
+    if n == 0 {
+        return false
+    }
+    let quiet: bool = otabase.su_quiet
+    otabase.su_quiet = true
+    oafetch.su_fetch_wait()
+    oafetch.su_fetch_lock()
+    oabase.su_repair_mode = true
+    let good: bool = replace_files()
+    oabase.su_repair_mode = false
+    oafetch.su_fetch_unlock()
+    otabase.su_quiet = quiet
+    if !good {
+        otacmd.err((&E_REPAIR[0 as usize]) as u64, 0)
+        return false
+    }
+    otacmd.sagn((&S_RENEWED[0 as usize]) as u64, n)
+    let notice: u64 = (&S_NOTICE[0 as usize]) as u64
+    let _id: u64 = ulib.noti_post(1, notice, text.length(notice))
+    return true
+}

@@ -3,13 +3,10 @@
 # tools/kernel/buildcache.sh -- content-addressed cache for the two Firn compile steps of
 # tools/build-kernel.sh (k.o from kmain.fi, uprog.o from uprog.fi).  ACCEL phase 1, B-01/B-02.
 #
-# WHY WHOLE-TREE KEYS: firnc compiles the whole kernel as ONE unit per root (kmain.fi / uprog.fi);
-# there is no per-module object to cache.  So the key is the hash of EVERYTHING the compiler can
-# read for that root, and a hit skips the compile completely (typically 40 s of the 44-58 s build):
-#
-#   key = sha256( firnc binary, the toolchain COMMIT, the prepared kernel copy (after brand/version
-#                 substitution and stub swaps), lib/ (FIRNLIB), toolchain version, stage, root path,
-#                 FORMAT )
+# WHY KEYED BY WHAT WAS READ: firnc compiles the kernel as ONE unit per root (kmain.fi / uprog.fi), so there is no
+# per-module object.  The kernel uses the same dependency manifest as the programs (bc_cc below): only a change in a
+# file the compiler read misses.  A key over the whole kernel/ tree recompiled the kernel for every mutant of a
+# program under kernel/user/, which the kernel never reads (~250 CPU s each).
 #
 # The commit hash and the image id are NOT part of the key: tools/build-kernel.sh compiles with fixed
 # placeholders in kernel/lib/version.fi and tools/kernel/stampobj.py swaps in the real values after
@@ -27,8 +24,6 @@
 #      OSUM_BUILD_CACHE_VERIFY=1 on a hit ALSO compile and compare (paranoid mode, costs the time)
 # Log lines (stderr): "buildcache: hit|miss <root> key=<12 hex> (<n> ms)".
 
-BC_FORMAT=1
-
 bc_dir() {
     case "${OSUM_BUILD_CACHE:-}" in
         off) return 1 ;;
@@ -42,69 +37,19 @@ bc_tree_hash() {
     find "$@" -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -c1-64
 }
 
-# bc_common_key FIRNC ROOT_DIR(kernel copy parent) STUFE [FLAGS...]
-bc_common_key() {
-    local firnc=$1 work=$2 stufe=$3
-    shift 3
-    {
-        echo "format=$BC_FORMAT stufe=$stufe flags=$*"
-        sha256sum "$firnc" | cut -d' ' -f1
-        cat "${FIRN_TOOLCHAIN:-/nonexistent}/COMMIT" 2>/dev/null
-        (cd "$work" && bc_tree_hash kernel)
-        (cd "$ROOT" && bc_tree_hash lib)
-        if [[ -n ${FIRNLIB:-} && $FIRNLIB != "$ROOT/lib" && -d $FIRNLIB ]]; then
-            (cd "$FIRNLIB" && bc_tree_hash .)
-        fi
-    } | sha256sum | cut -c1-64
-}
-
-# bc_compile FIRNC WORK COMMONKEY ROOT_REL OUT [FLAGS...]   (the flags belong into COMMONKEY too)
-#   compiles WORK/ROOT_REL into OUT with cwd=WORK (relative path), or copies the cached object.
+# bc_compile FIRNC WORK ROOT_REL OUT [FLAGS...]
+#   compiles WORK/ROOT_REL into OUT with cwd=WORK (relative path), or copies the cached object.  FIRNLIB as the caller set it.
 bc_compile() {
-    local firnc=$1 work=$2 ck=$3 rel=$4 out=$5 dir key t0 lock rc
-    shift 5
-    t0=$(date +%s%N)
-    if ! dir=$(bc_dir) || [[ -z $ck ]] || ! mkdir -p "$dir/lock"; then
-        (cd "$work" && "$firnc" "$@" -o "$out" "$rel"); return
-    fi
-    key=$(printf '%s %s' "$ck" "$rel" | sha256sum | cut -c1-64)
-    if ! bc_kernel_hit "$dir/$key.o" "$out"; then
-        # Gates of one tree start together: without the lock each of them compiled the same kernel (2 GB of RAM each).
-        exec {lock}> "$dir/lock/$key"
-        flock -w 900 "$lock"
-        if ! bc_kernel_hit "$dir/$key.o" "$out"; then
-            (cd "$work" && "$firnc" "$@" -o "$out" "$rel") && bc_kernel_store "$dir" "$key" "$out"
-            rc=$?
-            exec {lock}>&-
-            [[ $rc -eq 0 ]] || return 1
-            bc_kernel_say miss "$rel" "$key" "$t0"
-            bc_prune "$dir"
-            return 0
-        fi
-        exec {lock}>&-
-    fi
-    if [[ ${OSUM_BUILD_CACHE_VERIFY:-0} == 1 ]]; then
-        (cd "$work" && "$firnc" "$@" -o "$out.verify" "$rel") || return 1
-        cmp -s "$out" "$out.verify" || { echo "buildcache: VERIFY FAILED for $rel (cached object differs from fresh compile)" >&2; return 1; }
-        rm -f "$out.verify"
-    fi
-    bc_kernel_say "hit " "$rel" "$key" "$t0"
-}
-
-bc_kernel_hit() { # OBJECT OUT
-    [[ -f $1 ]] && cp -f "$1" "$2" 2>/dev/null && touch -c "$1"
-}
-
-# A full disk must not fail the build: OUT is there already, only the copy for the others is missing.
-bc_kernel_store() { # DIR KEY OUT
-    local tmp
-    tmp=$(mktemp "$1/.put.XXXXXX") && cp -f "$3" "$tmp" && mv -f "$tmp" "$1/$2.o" && return 0
-    rm -f "$tmp"
-    echo "buildcache: could not store ${2:0:12}" >&2
-}
-
-bc_kernel_say() { # hit|miss ROOT_REL KEY START_NS
-    echo "buildcache: $1 $2 key=${3:0:12} ($(( ($(date +%s%N) - $4) / 1000000 )) ms)" >&2
+    local firnc=$1 work=$2 rel=$3 out=$4 lib=${FIRNLIB:?} tree=$ROOT
+    shift 4
+    (
+        cd "$work" || exit 1
+        # The manifest names lib files "lib/..": the same key and list in every worker dir.  -n because k.o and uprog.o
+        # start at once: without it the loser's ln follows the winner's link and writes into the real lib/.
+        [[ -e lib ]] || ln -sn "$lib" lib 2>/dev/null || [[ -L lib ]] || exit 1
+        ROOT=$work BC_LIB_DIR=$lib BC_LIST_HASH="" BC_KIND="" BC_LOCK_SCOPE=$tree OSUM_PROG_CACHE=1
+        bc_cc "$out" "$rel" "$firnc" "$@"
+    )
 }
 
 # bc_prune DIR: drop the least recently used objects above the size limit.  One pruner at a time and at most every ten
@@ -148,12 +93,17 @@ bc_prune() {
 
 bc_list_hash() { # once per process: names of all .fi files (no contents)
     [[ -n ${BC_LIST_HASH:-} ]] && return 0
-    BC_LIST_HASH=$( (cd "$ROOT" && find lib kernel "${FIRN_TOOLCHAIN:-/nonexistent}/lib" -type f -name '*.fi' 2>/dev/null | LC_ALL=C sort | sha256sum | cut -c1-64) )
+    BC_LIST_HASH=$( (cd "$ROOT" && find -H lib kernel "${FIRN_TOOLCHAIN:-/nonexistent}/lib" -type f -name '*.fi' 2>/dev/null | LC_ALL=C sort | sha256sum | cut -c1-64) )
     export BC_LIST_HASH
 }
 
-bc_rel() { local rp r; rp=$(cd "$ROOT" && pwd -P); r=${1//$ROOT/@}; printf '%s' "${r//$rp/@}"; }
-bc_norm() { local rp; rp=$(cd "$ROOT" && pwd -P); sed -e "s|^$rp/||" -e "s|^$ROOT/||"; }
+bc_rel() { local rp r=$1; rp=$(cd "$ROOT" && pwd -P); [[ -z ${BC_LIB_DIR:-} ]] || r=${r//$BC_LIB_DIR/@\/lib}; r=${r//$ROOT/@}; printf '%s' "${r//$rp/@}"; }
+bc_norm() {
+    local rp lib=()
+    rp=$(cd "$ROOT" && pwd -P)
+    [[ -z ${BC_LIB_DIR:-} ]] || lib=(-e "s|^$BC_LIB_DIR/|lib/|" -e "s|^$(realpath -m "$BC_LIB_DIR")/|lib/|")
+    sed "${lib[@]}" -e "s|^$rp/||" -e "s|^$ROOT/||"
+}
 
 # $FIRNC of firnenv.sh is the caching wrapper itself; hashing or running it here would cache twice.
 bc_real_firnc() { case $1 in */firnc-cached.sh) printf '%s' "${FIRNC_REAL:?FIRNC_REAL is not set}" ;; *) printf '%s' "$1" ;; esac; }
@@ -201,7 +151,7 @@ bc_prog_key() { # SRC FLAGS...  (needs BC_FIRNC_SUM and BC_LIST_HASH)
 
 bc_prog_say() { # phit|pmiss SRC KEY1 START_NS
     local ms=$(( ($(date +%s%N) - $4) / 1000000 ))
-    [[ -n ${BC_QUIET:-} ]] || printf 'buildcache: %-5s %s key=%s (%s ms)\n' "$1" "$2" "${3:0:12}" "$ms" >&2
+    [[ -n ${BC_QUIET:-} ]] || printf 'buildcache: %-5s %s key=%s (%s ms)\n' "${BC_KIND-p}$1" "$2" "${3:0:12}" "$ms" >&2
     [[ -z ${BC_STATS:-} ]] || echo "$1 $2 $ms" >> "$BC_STATS"
 }
 
@@ -231,7 +181,13 @@ bc_prog_compile() { # DIR KEY1 OUT SRC FIRNC FLAGS...
     local dir=$1 key1=$2 out=$3 src=$4 firnc=$5 tmp rc
     shift 5
     tmp=$(mktemp "$dir/.put.XXXXXX") || { "$firnc" "$@" -c "$src" -o "$out"; return; }
-    "$firnc" "$@" --deps-out="$tmp.deps" -c "$src" -o "$out" 2> "$tmp.log"
+    # firnc1 has no --deps-out: its manifest is the whole tree
+    if [[ $firnc == *firnc1 ]]; then
+        find -H kernel lib -type f > "$tmp.deps"
+        "$firnc" "$@" -c "$src" -o "$out" 2> "$tmp.log"
+    else
+        "$firnc" "$@" --deps-out="$tmp.deps" -c "$src" -o "$out" 2> "$tmp.log"
+    fi
     rc=$?
     cat "$tmp.log" >&2
     [[ $rc -eq 0 ]] && bc_prog_store "$dir" "$key1" "$out" "$tmp"
@@ -253,14 +209,14 @@ bc_cc() {
     [[ -n ${BC_FIRNC_SUM:-} && ${BC_FIRNC_PATH:-} == "$firnc" ]] || { BC_FIRNC_SUM=$(sha256sum "$firnc" | cut -c1-64); BC_FIRNC_PATH=$firnc; }
     key1=$(bc_prog_key "$src" "$@")
     if ! bc_prog_hit "$dir" "$key1" "$out"; then
-        exec {lock}> "$dir/lock/$(printf '%s %s' "$key1" "$(pwd -P)" | sha256sum | cut -c1-32)"
+        exec {lock}> "$dir/lock/$(printf '%s %s' "$key1" "${BC_LOCK_SCOPE:-$(pwd -P)}" | sha256sum | cut -c1-32)"
         flock -w 900 "$lock"
         if ! bc_prog_hit "$dir" "$key1" "$out"; then
             bc_prog_compile "$dir" "$key1" "$out" "$src" "$firnc" "$@"
             rc=$?
             exec {lock}>&-
             [[ $rc -eq 0 ]] || return $rc
-            bc_prog_say pmiss "$src" "$key1" "$t0"
+            bc_prog_say miss "$src" "$key1" "$t0"
             bc_prune "$dir"
             return 0
         fi
@@ -271,7 +227,7 @@ bc_cc() {
         cmp -s "$out" "$out.verify" || { echo "buildcache: VERIFY FAILED for $src" >&2; return 1; }
         rm -f "$out.verify"
     fi
-    bc_prog_say phit "$src" "$key1" "$t0"
+    bc_prog_say hit "$src" "$key1" "$t0"
 }
 
 # bc_jobs  -> number of parallel compile jobs (OSUM_BUILD_JOBS, default 6; ONE heavy slot, never nested heavy)
