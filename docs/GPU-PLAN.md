@@ -590,7 +590,7 @@ Proposal: move composition into one user process
   framebuffer would keep the screen on a hang, and the kernel's repaint would stay invisible. Rendering into the lit
   scan-out buffer (17.1) avoids that; a page flip needs the kernel to take the CRTC back first.
 - Screenshots read the kernel's back buffer, which is stale in this mode.
-- `gpu.vk_dmabuf` is on Firn main (266f931dd); the pinned toolchain (0.1.6161) has neither it nor Vulkan compute.
+- `gpu.vk_dmabuf` is on Firn main (266f931dd); the pinned toolchain has it since 0.1.6271.
 
 ### 17.5 The compositor program (30.12., `tools/gpudesk`)
 
