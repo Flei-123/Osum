@@ -42,7 +42,7 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant random token swsb.fi 's/if (\*b).writer\[k\] != NEVER .*$//' &
     mutant random payload swsb.fi 's/if writes { (\*n).read = .*$//' &
     mutant random distance swsb.fi 's/^const MAX_DISTANCE: u32 = 7/const MAX_DISTANCE: u32 = 9/' &
-    mutant random coverage pixel.fi 's/ || c == op.OP_STSHR//' &
+    mutant random coverage storage.fi 's/ || c == op.OP_STSHR//' &
     wait
     mutant random wide arith.fi 's/inst.SHL, high, high/inst.SHR, high, high/' &
     mutant stages overlap memory.fi 's/if v.nr == at.nr {/if false {/' &

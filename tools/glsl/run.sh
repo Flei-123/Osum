@@ -11,7 +11,7 @@ rc=0
 
 build() { FIRNLIB="$1" "$FIRNC" --profile=app tools/glsl/run.fi -o "$2" > "$2.log" 2>&1; } # <lib> <program>
 
-# Vulkan wants the format of an image with atomic functions in its type; Nunatak takes it from the view, which spares functions a type per format.
+# Vulkan wants the format of an image in its type; lib/spirv/imageformat.fi says why it stands elsewhere here.
 rules_for() { case $1 in images.*) echo spv1.0;; *) echo vulkan1.0;; esac; } # <shader>
 
 judge() { # <program> <folder>: every shader by itself
@@ -58,6 +58,7 @@ mutant() { # <name> <file below lib/glsl> <sed expression>
     mutant shared atomic.fi 's/!expr.is_writable(u, to)/false/' &
     mutant counters counter.fi 's/unit.fail(u, "another counter lies there")//' &
     mutant pictures image.fi 's/access \& types.READ_ONLY != 0/false/' &
+    mutant formats refer.fi 's/if p.format != 0 {/if false {/' &
     mutant depth assemble.fi 's/spv.MODE_ORIGINUPPERLEFT/spv.MODE_DEPTHREPLACING/' &
     wait
 } > "$T/mutants"

@@ -1,13 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// tools/glsl/accept.fi -- does the rest of the way to the GPU take the module? "exact" on the standard output: it must not fuse products and sums.
+// tools/glsl/accept.fi -- does the rest of the way to the GPU take the module, up to machine code for both generations? "exact" on the standard output: it must not fuse products and sums.
 import std.io
 import std.rt
+import glsl.unit
+import gpu.eu.compile
+import gpu.eu.enc
+import gpu.eu.gen
 import gpu.ir.prog
 import spirv.parse
 import spirv.validate
 import spirv.ir.translate
 
 export { accept }
+
+fn stage_of(model: u32) -> u32 {
+    if model == unit.VERTEX { return gen.VERTEX }
+    if model == unit.FRAGMENT { return gen.PIXEL }
+    return gen.COMPUTE
+}
+
+fn compiles(p: *mut prog.Prog, stage: u32, generation: u32) -> bool {
+    let options: gen.Options = gen.Options { gen: generation, stage: stage, modes: 0, local: [1, 1, 1], lanes: 8, pushes: false, runs: gen.PER_PIXEL }
+    var copy: prog.Prog = prog.prog_copy(p)
+    var s: gen.Shader = compile.compile(&copy, options)
+    compile.release(&s)
+    prog.prog_free(&copy)
+    if s.fault != 0 { io.fmt_print(f"fault {s.fault} for generation {generation}: ") }
+    return s.fault == 0
+}
 
 fn problem(m: *mut parse.Module, model: u32) -> str {
     let rule: u32 = validate.validate(m)
@@ -18,7 +38,9 @@ fn problem(m: *mut parse.Module, model: u32) -> str {
     var p: prog.Prog = prog.prog_new()
     let r: translate.Result = translate.translate(m, model, 0, &p)
     let exact: bool = p.exact
+    let fits: bool = r.code != 0 || compiles(&p, stage_of(model), enc.GEN9) && compiles(&p, stage_of(model), enc.GEN12)
     prog.prog_free(&p)
+    if !fits { return "no machine code" }
     if r.code == 0 {
         if exact { io.fmt_print(f"exact\n") }
         return ""
@@ -27,7 +49,7 @@ fn problem(m: *mut parse.Module, model: u32) -> str {
     return "no program for the GPU"
 }
 
-// at: the words of the module, model: vertex or fragment
+// at: the words of the module, model: the stage as in glsl.unit
 fn accept(at: u64, words: usize, model: u32) -> bool {
     var m: parse.Module = parse.module_zero()
     var what: str = "no module"
