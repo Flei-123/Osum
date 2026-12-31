@@ -62,6 +62,7 @@ for a in "$@"; do
         scheme=*) scheme=${a#*=} ;;
         startstyle=*) startstyle=${a#*=} ;;
         shadow=*) shadow=${a#*=} ;;
+        autologin=*) autologin=${a#*=} ;;
         mode=*) mode=${a#*=} ;;
         res=*) res=${a#*=} ;;
         accel=*) accel=${a#*=} ;;
@@ -177,6 +178,13 @@ if [ "${fps:-off}" = on ] || [ "${mon:-off}" = on ]; then
     [ "${fps:-off}" = on ] && printf 'fps=true\n' >> "$OUT/mouse.conf"
     [ "${mon:-off}" = on ] && printf 'mon=true\n' >> "$OUT/mouse.conf"
     ARGS+=("/etc/mouse.conf=$OUT/mouse.conf@0644")
+fi
+# `autologin=tester`: a signed-in session (glogin without a password, everything runs as uid 1000);
+# the caller adds glogin to progs= and passes the kernel word for sign-in in extra=
+if [ -n "${autologin:-}" ]; then
+    printf '%s\n' "$autologin" > "$OUT/autologin"
+    printf '%s:x:0:0:99999:7:::\n' "$autologin" > "$OUT/shadow"
+    ARGS+=("/etc/autologin=$OUT/autologin@0644" "/etc/shadow=$OUT/shadow@0600")
 fi
 if [ "$startstyle" = list ]; then
     printf 'style=list\n' > "$OUT/startmenu.conf"

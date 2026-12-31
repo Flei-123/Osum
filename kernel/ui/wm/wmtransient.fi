@@ -1,43 +1,80 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Transient windows: a popup menu or a tooltip that belongs to what the user is doing right now.
+// Transient windows: a popup menu, popup panel or tooltip that belongs to what the user is doing right now.
 // A menu BORROWS the keyboard: keys go to it while S_FOCUS stays where it was, so the program's title bar stays
 // active. The borrow ends with the next focus change or when the window is hidden; a tooltip is hidden with it.
+// It lies above the task bar only while the program window it hangs on (wmpopup.root_of) is the one in use, and it
+// is dismissed when the user turns to another window or that owner is hidden.
 import lib.kstate
+import serial
 import ui.wm.wmbase
 import ui.wm.wmdamage
 import ui.wm.wmevent
 import ui.wm.wmgate
 import ui.wm.wmlayout
+import ui.wm.wmpopup
 
-export { NONE, MENU, TIP, may_attach, attach, detach, focus_moved, pointer_moved }
+export { NONE, MENU, TIP, PANEL, may_attach, layer_of, attach, detach, focus_moved, pointer_moved, owner_hidden,
+    pressed_on }
 
 const NONE: u64 = 0
 const MENU: u64 = 1
 const TIP: u64 = 2
+const PANEL: u64 = 3
 
 fn owns(state: u64, i: u64, me: u64) -> bool {
     return i < wmbase.MAX_WIN && wmbase.valid(state, i) && wmlayout.wg(state, i, wmlayout.W_OWNER) == me
 }
 
-// The unprivileged rule: these layers lie above every program and a menu takes keystrokes, so only the program the
-// user is working with may ask. The desktop never holds the focus of a menu click, hence the pointer exception.
-fn may_attach(state: u64, me: u64, kind: u64) -> bool {
-    if owns(state, wmbase.focus(state), me) {
-        return true
-    }
-    let under: u64 = wmgate.hit(state, wmlayout.gs(state, wmlayout.S_CURX) as i64,
+fn under_cursor(state: u64) -> u64 {
+    return wmgate.hit(state, wmlayout.gs(state, wmlayout.S_CURX) as i64,
         wmlayout.gs(state, wmlayout.S_CURY) as i64)
-    if !owns(state, under, me) {
+}
+
+// The unprivileged rule: these layers lie above every program and a menu takes keystrokes, so only the popups of
+// the window the user is working with may rise. The desktop never holds the focus of a menu click, hence the
+// pointer exception.
+fn may_attach(state: u64, me: u64, i: u64, kind: u64) -> bool {
+    let root: u64 = wmpopup.root_of(state, i)
+    if root >= wmbase.MAX_WIN {
         return false
     }
-    return kind == TIP || wmlayout.wg(state, under, wmlayout.W_LAYER) == wmlayout.L_DESK
+    if wmbase.focus(state) == root {
+        return true
+    }
+    let under: u64 = under_cursor(state)
+    if kind == TIP {
+        return wmpopup.root_of(state, under) == root
+    }
+    return owns(state, under, me) && wmlayout.wg(state, under, wmlayout.W_LAYER) == wmlayout.L_DESK
+        && wmlayout.wg(state, root, wmlayout.W_LAYER) == wmlayout.L_DESK
+}
+
+fn layer_of(kind: u64) -> u64 {
+    if kind == TIP {
+        return wmlayout.L_TIP
+    }
+    return wmlayout.L_MENU
 }
 
 fn set_flags(state: u64, i: u64, on: u64, off: u64) {
     wmlayout.wsv(state, i, wmlayout.W_FLAGS, (wmlayout.wg(state, i, wmlayout.W_FLAGS) & ~off) | on)
 }
 
+// Gates read these lines: which popup rose as what (1 menu, 2 tooltip, 3 panel) and which the server took down.
+fn print_popup_event(state: u64, what: u64, i: u64, kind: u64) {
+    serial.puts(what)
+    serial.dec(wmlayout.wg(state, i, wmlayout.W_ID))
+    if kind != NONE {
+        var s_kind: [u8; 7] = " kind=\0"
+        serial.puts((&s_kind[0]) as u64)
+        serial.dec(kind)
+    }
+    serial.nl()
+}
+
 fn attach(state: u64, i: u64, kind: u64) {
+    var s_up: [u8; 14] = "wm: popup id=\0"
+    print_popup_event(state, (&s_up[0]) as u64, i, kind)
     if kind == MENU {
         set_flags(state, i, wmlayout.F_TRANSIENT | wmlayout.F_BORROW, 0)
         wmevent.ev_push(state, i, wmlayout.E_FOCUS, 0, 0, 1)
@@ -53,26 +90,63 @@ fn detach(state: u64, i: u64) {
     set_flags(state, i, 0, wmlayout.F_TRANSIENT | wmlayout.F_BORROW)
 }
 
-// A tooltip goes; the event wakes its program, which then finds the window hidden.
-fn hide_tip(state: u64, i: u64) {
+// The popup goes; the event wakes its program, which then finds the window hidden (wayd sends popup_done).
+// Submenus go first: xdg_popup wants the topmost one closed before its parent.
+fn dismiss(state: u64, i: u64) {
+    owner_hidden(state, wmlayout.wg(state, i, wmlayout.W_ID))
+    var s_gone: [u8; 24] = "wm: popup dismissed id=\0"
+    print_popup_event(state, (&s_gone[0]) as u64, i, NONE)
     set_flags(state, i, wmlayout.F_HIDDEN, 0)
     wmdamage.damage_win(state, i)
     detach(state, i)
     wmevent.ev_push(state, i, wmlayout.E_FOCUS, 0, 0, 0)
 }
 
-fn is_tip(state: u64, i: u64) -> bool {
-    let kind_bits: u64 = wmlayout.F_TRANSIENT | wmlayout.F_BORROW | wmlayout.F_HIDDEN
-    return wmbase.valid(state, i) && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & kind_bits) == wmlayout.F_TRANSIENT
+fn is_shown(state: u64, i: u64) -> bool {
+    return wmbase.valid(state, i) && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_HIDDEN) == 0
 }
 
-fn focus_moved(state: u64) {
+fn is_transient(state: u64, i: u64) -> bool {
+    return is_shown(state, i) && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_TRANSIENT) != 0
+}
+
+fn is_tip(state: u64, i: u64) -> bool {
+    return is_transient(state, i) && wmlayout.wg(state, i, wmlayout.W_LAYER) == wmlayout.L_TIP
+}
+
+// `target` is the window that gets the focus next, MAX_WIN when none does.
+fn focus_moved(state: u64, target: u64) {
+    let now: u64 = wmpopup.root_of(state, target)
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
-        if is_tip(state, i) {
-            hide_tip(state, i)
+        if is_tip(state, i) || (is_transient(state, i) && wmpopup.root_of(state, i) != now) {
+            dismiss(state, i)
         } else if wmbase.valid(state, i) {
             detach(state, i)
+        }
+        i = i + 1
+    }
+}
+
+// Every popup of a hidden window goes with it, submenus included, whatever layer it reached.
+fn owner_hidden(state: u64, owner_id: u64) {
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        if wmpopup.owned_by(state, i, owner_id) && is_shown(state, i) {
+            dismiss(state, i)
+        }
+        i = i + 1
+    }
+}
+
+// A press on another program closes a menu, also on surfaces that never take the focus (task bar). Presses on the
+// menu's own program are that program's business (wayd: wd_popup.dismiss_for_press).
+fn pressed_on(state: u64, hit_win: u64) {
+    var i: u64 = 0
+    while i < wmbase.MAX_WIN {
+        if is_transient(state, i) && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_BORROW) != 0
+            && !owns(state, hit_win, wmlayout.wg(state, i, wmlayout.W_OWNER)) {
+            dismiss(state, i)
         }
         i = i + 1
     }
@@ -82,12 +156,8 @@ fn focus_moved(state: u64) {
 fn pointer_moved(state: u64) {
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
-        if is_tip(state, i) {
-            let under: u64 = wmgate.hit(state, wmlayout.gs(state, wmlayout.S_CURX) as i64,
-                wmlayout.gs(state, wmlayout.S_CURY) as i64)
-            if !owns(state, under, wmlayout.wg(state, i, wmlayout.W_OWNER)) {
-                hide_tip(state, i)
-            }
+        if is_tip(state, i) && wmpopup.root_of(state, under_cursor(state)) != wmpopup.root_of(state, i) {
+            dismiss(state, i)
         }
         i = i + 1
     }

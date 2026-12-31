@@ -15,6 +15,7 @@ import sys.sysuser
 import fs.unixsock
 import gfx.bootsplash
 import ui.wm.wmlayout
+import ui.wm.wmpopup
 import ui.wm
 import ui.wm.wmwinglass
 import ui.wm.wmbase
@@ -37,7 +38,9 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
         return cap.err(cap.E_UNSUPPORTED)
     }
     if number == sxnumwm.WM_CREATE {
-        if (a3 & ~sxnumwinfo.WO_KNOWN) != 0 {
+        let owner_id: u64 = a3 >> sxnumwinfo.WO_OWNER_SHIFT
+        let popup: bool = (a3 & sxnumwinfo.WO_POPUP) != 0
+        if (a3 & 0xFFFFFFFF & ~sxnumwinfo.WO_KNOWN) != 0 || !sysguiwm.owner_ok(state, me, popup, owner_id) {
             return cap.err(cap.E_INVALID)
         }
         let x: u64 = (a0 >> 16) & 0xFFFF
@@ -74,7 +77,7 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
             }
         }
         let i: u64 = wm.create_ex(state, me, x as i64, y as i64, w, h,
-            a3 & 1, title, sbase, sbytes, sidx, (a3 & sxnumwinfo.WO_NOFOCUS) == 0)
+            a3 & 1, title, sbase, sbytes, sidx, (a3 & sxnumwinfo.WO_NOFOCUS) == 0 && !popup, owner_id)
         if i >= wm.MAX_WIN {
             return cap.err(cap.E_EXHAUSTED)
         }
@@ -522,10 +525,16 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
             return 0
         }
         if a1 == sxnumwinfo.WS_TRANSIENT {
-            if a2 > wm.TRANSIENT_TIP {
+            if a2 > wm.TRANSIENT_PANEL {
                 return cap.err(cap.E_INVALID)
             }
-            if a2 != wm.TRANSIENT_NONE && !perm.is_root(state, me) && !wm.may_attach(state, me, a2) {
+            if a2 != wm.TRANSIENT_NONE && !wmpopup.is_owned(state, i) {
+                return cap.err(cap.E_INVALID)
+            }
+            // Root shell surfaces (task bar, tray) open menus without the focus. Popups of a program window follow
+            // the rule whoever asks: without a sign-in wayd is root and speaks for background clients too.
+            if a2 != wm.TRANSIENT_NONE && !wm.may_attach(state, me, i, a2)
+                && (!perm.is_root(state, me) || wm.on_program_window(state, i)) {
                 return cap.err(cap.E_RIGHTS)
             }
             wm.set_transient(state, i, a2)
@@ -576,7 +585,8 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
         }
         if a1 == sxnumwinfo.WS_PIXEL_ALPHA {
             let layer: u64 = wm.win_layer(state, i)
-            if layer != wm.L_DESK && layer != wmlayout.L_POPUP && layer != wm.L_TIP {
+            // A popup may stay on the normal layer (refused WS_TRANSIENT): its kind allows the alpha.
+            if layer != wm.L_DESK && layer != wm.L_TIP && !wmpopup.is_owned(state, i) {
                 return cap.err(cap.E_RIGHTS)
             }
             wm.set_pixel_alpha(state, i, a2 != 0)

@@ -13,12 +13,63 @@ import wayd.wd_xdgnav
 import wayd.wd_scale
 import wayd.wd_seat
 
-export { popup_create, popup_window_xy, popup_done, dismiss_for_press, on_positioner, on_xdg_popup }
+export { popup_create, parent_window, popup_window_xy, popup_done, dismiss_for_press, raise_window, key_surface, dismissed,
+    on_positioner, on_xdg_popup }
 
 static mut popup_seq: u64 = 0
 
 fn parent_window(c: u64, pop: u64) -> u64 {
     return wd_xdgnav.window_of_surface(c, wd_xdgnav.surface_of_xdg(c, wd_objtab.obj_get(c, pop, wd_state.O_B)))
+}
+
+// A grabbing popup is a menu and takes the keys, any other one only rises. The server refuses both unless the
+// popup's toplevel is the window in use; the popup then stays on the normal layer.
+fn raise_window(c: u64, pop: u64, win: u64) {
+    var kind: u64 = wd_wmcall.TRANSIENT_PANEL
+    if wd_objtab.obj_get(c, pop, wd_state.O_D) == 1 {
+        kind = wd_wmcall.TRANSIENT_MENU
+    }
+    // The client draws its own menu: the server must not lay glass under its clear pixels.
+    ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_NOBLUR, 1)
+    ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_TRANSIENT, kind)
+}
+
+// Keys borrowed by a popup window go to the toplevel surface: Firefox rolls its popups up on a toplevel focus-out,
+// so the client keeps wl_keyboard there and its grab routes them into the menu.
+fn key_surface(c: u64, sid: u64) -> u64 {
+    var at: u64 = sid
+    var pop: u64 = wd_xdgnav.popup_of(c, at)
+    while pop != 0 {
+        let under: u64 = wd_xdgnav.surface_of_xdg(c, wd_objtab.obj_get(c, pop, wd_state.O_B))
+        if under == 0 || under == at {
+            return at
+        }
+        at = under
+        pop = wd_xdgnav.popup_of(c, at)
+    }
+    return at
+}
+
+// The window server took the popup away (focus moved on, owner hidden): tell the client once.
+fn dismissed(c: u64, pop: u64) {
+    if wd_objtab.obj_get(c, pop, wd_state.O_F) != 0 {
+        return
+    }
+    dismiss_children(c, wd_objtab.obj_get(c, pop, wd_state.O_A))
+    popup_done(c, pop)
+}
+
+// xdg_popup wants the topmost popup closed first.
+fn dismiss_children(c: u64, xs: u64) {
+    var o: u64 = 0
+    while o < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, o)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_XDG_POPUP
+            && wd_state.objs[(b + wd_state.O_B) as usize] == xs {
+            dismissed(c, wd_state.objs[(b + wd_state.O_ID) as usize])
+        }
+        o = o + 1
+    }
 }
 
 // The popup's position and size are logical units of its parent surface.
@@ -138,19 +189,19 @@ fn dismiss_for_press(c: u64, sid: u64) -> bool {
     if clicked != 0 {
         floor = wd_objtab.obj_get(c, clicked, wd_state.O_E)
     }
-    var dismissed: bool = false
+    var any_gone: bool = false
     var o: u64 = 0
     while o < wd_state.MAX_OBJ {
         let b: u64 = wd_objtab.obj_base(c, o)
         if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_XDG_POPUP
             && wd_state.objs[(b + wd_state.O_D) as usize] == 1 && wd_state.objs[(b + wd_state.O_F) as usize] == 0
             && wd_state.objs[(b + wd_state.O_E) as usize] > floor {
-            popup_done(c, wd_state.objs[(b + wd_state.O_ID) as usize])
-            dismissed = true
+            dismissed(c, wd_state.objs[(b + wd_state.O_ID) as usize])
+            any_gone = true
         }
         o = o + 1
     }
-    return dismissed
+    return any_gone
 }
 
 fn on_positioner(c: u64, id: u64, op: u64, argp: u64) {
