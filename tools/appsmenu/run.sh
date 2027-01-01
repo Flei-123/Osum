@@ -46,7 +46,7 @@ for a in $PROCESS_ALIASES; do
     [ -s "$d/symbol" ] && [ -s "$d/title" ] && ok "process $a resolves to a symbol and a title ($(head -1 "$d/title"))" || bad "process $a has no symbol or title"
 done
 [ "$(head -1 "$T/reg/usr/share/appreg/xfx/title")" = Firefox ] && ok "xfx is shown as Firefox" || bad "xfx title"
-[ "$(head -1 "$T/reg/usr/share/appreg/freeviewer-host/title")" = "Remote control" ] && ok "freeviewer-host is shown as Remote control" || bad "freeviewer-host title"
+[ "$(head -1 "$T/reg/usr/share/appreg/freeviewer-host/title")" = "X-Remote" ] && ok "freeviewer-host is shown as X-Remote" || bad "freeviewer-host title"
 
 mkdir -p "$T/c"; cp -a tools assets pakete "$T/c/"; sed -i '/^xfx\t/d' "$T/c/tools/appreg/alias.tsv"
 python3 -I tools/appreg/build.py "$T/c" "$T/creg" > /dev/null 2>&1

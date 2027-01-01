@@ -16,7 +16,7 @@ finish() { echo "CERTUSPKG: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit $
 [ "$(grep -x 'version=.*' assets/apps/certus.osp/INFO)" = "$(grep -x 'version=.*' pakete/certus/INFO)" ] && ok "image bundle and package name the same version (no older package offered as update)" || bad "image bundle version differs from the package"
 [ ! -e assets/apps/certus.osp/STORE_ONLY ] && ok "bundle ships with the image" || bad "bundle is STORE_ONLY: the image would have no browser"
 grep -q 'apps/certus.osp/start' etc/handlers.conf && ! grep -q '/bin/certus' etc/handlers.conf && ok "handlers.conf points at the bundle path" || bad "handlers.conf still names /bin/certus"
-grep -E '^ *.* pdfview open certus store ' tools/usbimg/build.sh > /dev/null && ok "base image PROGS holds certus" || bad "base image PROGS has no certus"
+grep -E '^ *.* viewer open certus store ' tools/usbimg/build.sh > /dev/null && ok "base image PROGS holds certus" || bad "base image PROGS has no certus"
 
 . tools/lib/firnenv.sh
 mkdir -p "$T/bin" "$T/src"

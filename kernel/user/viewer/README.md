@@ -19,7 +19,7 @@ The old names `pdfview` and `vplay` are second names of the program (`kernel/use
 
 ## Modules
 
-`image/` pictures, `pdf/` documents, `media/` video and music (engine and player parts in `../vplay/`).
+`image/` pictures, `pdf/` documents, `playback/` video and music (engine and player parts in `../vplay/`).
 
 A new type: one line per format in `vwkind.fi`; a new kind gets a folder exporting `module() -> vwapi.Module`
 and one line in `vwreg.fi`. Modules never import the shell.

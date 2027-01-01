@@ -1,6 +1,6 @@
 # Video and music player parts (module of `/bin/viewer`)
 
-The module that drives these parts is `kernel/user/viewer/media/`; window, opening and recent files belong to
+The module that drives these parts is `kernel/user/viewer/playback/`; window, opening and recent files belong to
 the viewer shell (`kernel/user/viewer/README.md`).
 
 ## Media engine

@@ -34,7 +34,8 @@ OLD="$TMPD/oldtree"
 mkdir -p "$OLD"
 for e in $(ls -A | grep -v '^\.git$'); do link_tree "$e" "$OLD/"; done
 cut=0
-for f in ext4 ntfs exfat; do
+# NTFS has no recycle case: a node is the MFT record number, there is no table to recycle (kernel/fs/ntfs/).
+for f in ext4 exfat; do
     before=$(grep -cF "$DROP" "$OLD/kernel/fs/$f.fi")
     grep -vF "$DROP" "$OLD/kernel/fs/$f.fi" > "$TMPD/$f.patched"
     rm -f "$OLD/kernel/fs/$f.fi"
@@ -51,8 +52,8 @@ if grep -qF "$VICTIM" "$OLD/kernel/fs/fat.fi"; then
     cp "$TMPD/fat.patched" "$OLD/kernel/fs/fat.fi"
     grep -qF "&& k == 0" "$OLD/kernel/fs/fat.fi" && cut=$((cut + 1))
 fi
-[ "$cut" = 4 ] && ok "old-kernel variant: 3 recycle-time page-cache drops removed, FAT slot recycling disabled" \
-    || bad "old-kernel variant: patched $cut of 4 places"
+[ "$cut" = 3 ] && ok "old-kernel variant: 2 recycle-time page-cache drops removed, FAT slot recycling disabled" \
+    || bad "old-kernel variant: patched $cut of 3 places"
 ( cd "$OLD" && bash tools/build-kernel.sh "$TMPD/old.mb" > "$TMPD/oldbuild.log" 2>&1 ) \
     && ok "old-kernel variant builds" || { bad "old-kernel variant build"; tail -8 "$TMPD/oldbuild.log"; }
 
@@ -395,7 +396,7 @@ echo "== 3. fixed kernel: reads beyond the node table, every file SHA-checked ==
 for k in ${FSSLOTS_KINDS:-ofs fat ext4 ntfs exfat}; do check_kind "$TMPD/new.mb" "$k" new green; done
 
 echo "== 4. negative controls: kernel without the recycle-time drop =="
-for k in ${FSSLOTS_OLD_KINDS:-fat ext4 ntfs exfat}; do check_kind "$TMPD/old.mb" "$k" old red; done
+for k in ${FSSLOTS_OLD_KINDS:-fat ext4 exfat}; do check_kind "$TMPD/old.mb" "$k" old red; done
 
 echo "== 5. open FAT files: unlink keeps slot + data, rename keeps the descriptor =="
 check_held "$TMPD/new.mb" new green keep keep
