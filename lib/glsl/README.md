@@ -1,6 +1,6 @@
 # lib/glsl
 
-Translates shaders of OpenGL ES 2.0 to 3.2 (GLSL ES 1.00 to 3.20) and of OpenGL 2.1 to 3.3 (GLSL 1.20 to 3.30) into SPIR-V, which then takes the way of every other shader
+Translates shaders of OpenGL ES 2.0 to 3.2 (GLSL ES 1.00 to 3.20) and of OpenGL up to 3.3 (GLSL 1.10 to 3.30) into SPIR-V, which then takes the way of every other shader
 (`lib/spirv`, `lib/spirv/ir`, `lib/gpu/ir`). One pass over the text, no syntax tree: every expression writes its instructions at once.
 
     var u: unit.Unit = unit.unit_new(unit.VERTEX)
