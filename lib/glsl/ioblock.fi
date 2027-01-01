@@ -4,7 +4,9 @@ import std.vec
 import glsl.crossing
 import glsl.extensions
 import glsl.link
+import glsl.pervertex
 import glsl.qualifier
+import glsl.stagelayout
 import glsl.types
 import glsl.typing
 import glsl.unit
@@ -13,7 +15,7 @@ import glsl.words
 export { block }
 
 fn is_about_crossing(q: *mut qualifier.Qualifiers) -> bool {
-    return (*q).binding == unit.NO_LOCATION && (*q).offset == unit.NO_LOCATION && (*q).format == 0 && (*q).packing == 0 && (*q).rows == 0 && (*q).access == 0 && (*q).size[0] == 0 && !(*q).early_tests
+    return (*q).binding == unit.NO_LOCATION && (*q).offset == unit.NO_LOCATION && (*q).format == 0 && (*q).packing == 0 && (*q).rows == 0 && (*q).access == 0 && (*q).size[0] == 0 && !(*q).early_tests && stagelayout.is_empty(&(*q).stage)
 }
 
 // one line; around: what stands in front of the block
@@ -58,24 +60,44 @@ fn give_locations(u: *mut unit.Unit, first: u32, list: *mut Vec[types.Member]) {
     }
 }
 
-// gl_PerVertex: names those of the predefined outputs the program uses, which are there anyway
+// gl_PerVertex: names those of the predefined inputs or outputs the program uses, which are there anyway
 fn per_vertex(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) {
     var list: Vec[types.Member] = Vec[types.Member].new()
     members(u, q, &list)
     var i: usize = 0
     while i < list.len() {
-        let k: u32 = unit.find(u, list[i].name)
-        if k == 0 || (*unit.symbol(u, k)).flags & unit.BUILT_IN == 0 || (*unit.symbol(u, k)).ty != list[i].ty { unit.fail_at(u, list[i].name, "is no member of gl_PerVertex") }
+        if !is_given(u, &list[i]) { unit.fail_at(u, list[i].name, "is no member of gl_PerVertex") }
         i = i + 1
     }
     vec_free[types.Member](&list)
+    if unit.kind(u) == words.NAME { given_array(u, unit.name(u), (*q).storage == words.IN) }
     unit.expect(u, b';', "';' is missing")
+}
+
+fn is_given(u: *mut unit.Unit, m: *mut types.Member) -> bool {
+    if unit.is_named(u, (*m).name, "gl_Position") { return (*m).ty == types.VEC4 }
+    let sizes_points: bool = (*u).stage == unit.VERTEX || (*u).needed & (unit.SIZES_GEOMETRY | unit.SIZES_TESSELLATION) != 0
+    return sizes_points && unit.is_named(u, (*m).name, "gl_PointSize") && (*m).ty == types.FLOAT
+}
+
+// gl_in[] or gl_out[] behind it
+fn given_array(u: *mut unit.Unit, n: u32, input: bool) {
+    let k: u32 = unit.find(u, n)
+    let is_known: bool = (input && unit.is_named(u, n, "gl_in")) || (!input && unit.is_named(u, n, "gl_out"))
+    if k == 0 || !is_known {
+        unit.fail_at(u, n, "is no instance of gl_PerVertex here")
+        return
+    }
+    let of: u32 = types.element(&(*u).types, (*unit.symbol(u, k)).ty)
+    pervertex.whole(u, n, typing.brackets(u, of, true), input)
 }
 
 fn check_block(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32) {
     if !unit.has(u, extensions.IO_BLOCKS) { unit.fail_at(u, n, "blocks of inputs and outputs came with version 3.20") }
     if !is_about_crossing(q) || (*q).flags & (unit.INVARIANT | unit.FLAT) != 0 { unit.fail_at(u, n, "this does not go with a block") }
-    if ((*q).storage == words.IN) != ((*u).stage == unit.FRAGMENT) || (*u).stage == unit.COMPUTE { unit.fail_at(u, n, "no block can stand here") }
+    let input: bool = (*q).storage == words.IN
+    if (input && (*u).stage == unit.VERTEX) || (!input && (*u).stage == unit.FRAGMENT) || (*u).stage == unit.COMPUTE { unit.fail_at(u, n, "no block can stand here") }
+    pervertex.check_patch(u, n, input, (*q).flags)
 }
 
 fn block(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) {
@@ -106,21 +128,28 @@ fn place(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty: u32) {
         p.kind = unit.P_INPUT
         p.flags = unit.GROUPED | unit.READ_ONLY
     }
+    p.flags = p.flags | (*q).flags & unit.PATCH
     p.said_location = (*q).location
     let port: u32 = (*u).ports.len() as u32 + 1
     // no other block may have the name, but it is not one that expressions know
     var named: unit.Symbol = unit.new_symbol(n, unit.V_BLOCK_NAME, ty)
     named.port = port
     unit.declare(u, named)
+    let of_vertices: bool = pervertex.is_one(u, p.kind == unit.P_INPUT, p.flags)
     if unit.kind(u) != words.NAME {
+        if of_vertices { unit.fail_at(u, n, "needs an array with an element for each vertex") }
         (*u).ports.push(p)
         member_names(u, ty, port, p.flags)
         return
     }
     p.instance = unit.name(u)
-    p.ty = typing.brackets(u, ty, false)
+    p.ty = typing.brackets(u, ty, of_vertices)
     if types.is_array(p.ty) && types.is_array(types.element(&(*u).types, p.ty)) { unit.fail_at(u, p.instance, "blocks have only one length") }
     unit.name_is_free(u, p.instance)
+    if of_vertices {
+        p.ty = pervertex.whole(u, p.instance, p.ty, p.kind == unit.P_INPUT)
+        p.flags = p.flags | unit.PER_VERTEX
+    }
     var s: unit.Symbol = unit.new_symbol(p.instance, unit.V_BLOCK, p.ty)
     s.port = port
     s.flags = p.flags

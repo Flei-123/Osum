@@ -5,6 +5,7 @@ import glsl.expr
 import glsl.extensions
 import glsl.imageformat
 import glsl.scan
+import glsl.stagelayout
 import glsl.types
 import glsl.unit
 import glsl.value
@@ -25,6 +26,7 @@ struct Qualifiers {
     has_layout: bool,
     packing: u32, // of a block, 0 = not said
     size: [u32; 3], // local_size, 0 = not said
+    stage: [u32; 8], // as Unit.layout has it
     early_tests: bool,
     mixes: u32, // see blendmode.fi
     is_exact: bool, // precise
@@ -32,13 +34,13 @@ struct Qualifiers {
 
 fn none() -> Qualifiers {
     return Qualifiers {
-        storage: 0, flags: 0, precision: 0, access: 0, location: unit.NO_LOCATION, binding: unit.NO_LOCATION, offset: unit.NO_LOCATION, format: 0, rows: 0, has_layout: false, packing: 0, size: [0; 3], early_tests: false, mixes: 0, is_exact: false,
+        storage: 0, flags: 0, precision: 0, access: 0, location: unit.NO_LOCATION, binding: unit.NO_LOCATION, offset: unit.NO_LOCATION, format: 0, rows: 0, has_layout: false, packing: 0, size: [0; 3], stage: [0; 8], early_tests: false, mixes: 0, is_exact: false,
     }
 }
 
 // Is there nothing but a precision and what says how matrices lie? Then it goes with a member of a block.
 fn is_bare(q: *mut Qualifiers) -> bool {
-    return (*q).flags == 0 && (*q).location == unit.NO_LOCATION && (*q).binding == unit.NO_LOCATION && (*q).offset == unit.NO_LOCATION && (*q).format == 0 && (*q).packing == 0 && (*q).size[0] == 0 && !(*q).early_tests && (*q).mixes == 0
+    return (*q).flags == 0 && (*q).location == unit.NO_LOCATION && (*q).binding == unit.NO_LOCATION && (*q).offset == unit.NO_LOCATION && (*q).format == 0 && (*q).packing == 0 && (*q).size[0] == 0 && !(*q).early_tests && (*q).mixes == 0 && stagelayout.is_empty(&(*q).stage)
 }
 
 // ---- layout
@@ -62,6 +64,14 @@ fn number(u: *mut unit.Unit) -> u32 {
 fn local_size(u: *mut unit.Unit, q: *mut Qualifiers, axis: usize) {
     (*q).size[axis] = number(u)
     if (*q).size[axis] == 0 { unit.fail(u, "a local size cannot be zero") }
+}
+
+// a word about a whole tessellation or geometry shader
+fn stage_word(u: *mut unit.Unit, q: *mut Qualifiers, n: u32) -> bool {
+    let k: usize = stagelayout.find(u, n)
+    if k == 0 { return false }
+    if stagelayout.has_number(k) { stagelayout.take_number(u, &(*q).stage, k, number(u)) } else { stagelayout.take(&(*q).stage, k) }
+    return true
 }
 
 fn modern_word(u: *mut unit.Unit, q: *mut Qualifiers, n: u32) -> bool {
@@ -92,7 +102,7 @@ fn layout_word(u: *mut unit.Unit, q: *mut Qualifiers) {
     else if unit.is_named(u, n, "std140") { (*q).packing = unit.STD140 }
     else if unit.has(u, extensions.FETCH) && unit.is_named(u, n, "noncoherent") {} // the order is kept anyway
     else if unit.has(u, extensions.MIXING) && blendmode.bits_of(&(*u).names, n) != 0 { (*q).mixes = (*q).mixes | blendmode.bits_of(&(*u).names, n) }
-    else if !modern_word(u, q, n) { unit.fail_at(u, n, "is no layout") }
+    else if !modern_word(u, q, n) && !stage_word(u, q, n) { unit.fail_at(u, n, "is no layout") }
 }
 
 fn layout(u: *mut unit.Unit, q: *mut Qualifiers) {
@@ -116,6 +126,7 @@ fn rank_of(k: u32) -> u32 {
         words.SMOOTH => { return 3 }
         words.CENTROID => { return 4 }
         words.SAMPLE => { return 4 }
+        words.PATCH => { return 4 }
         words.EXACT => { return 7 }
         words.PRECISE => { return 6 }
         _ => { return 5 }
@@ -147,6 +158,7 @@ fn take(u: *mut unit.Unit, q: *mut Qualifiers, t: scan.Token) -> bool {
         words.PRECISE => { (*q).precision = t.value }
         words.CENTROID => { (*q).flags = (*q).flags | unit.CENTROID }
         words.SAMPLE => { (*q).flags = (*q).flags | unit.SAMPLE }
+        words.PATCH => { (*q).flags = (*q).flags | unit.PATCH }
         words.EXACT => {
             (*q).is_exact = true
             (*u).is_exact = true

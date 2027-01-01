@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/pervertex.fi -- inputs and outputs of which the shader sees those of all vertices of a primitive, as an array around the value.
+import std.vec
+import glsl.stagelayout
+import glsl.types
+import glsl.unit
+import glsl.value
+
+export { is_one, whole, inner, check_patch, guard }
+
+fn is_one(u: *mut unit.Unit, input: bool, flags: u32) -> bool {
+    if flags & unit.PATCH != 0 { return false }
+    if input { return (*u).stage == unit.CONTROL || (*u).stage == unit.EVALUATION || (*u).stage == unit.GEOMETRY }
+    return (*u).stage == unit.CONTROL
+}
+
+// the type with the length of the outer array, which the shader may leave out
+fn whole(u: *mut unit.Unit, n: u32, ty: u32, input: bool) -> u32 {
+    if !types.is_array(ty) {
+        unit.fail_at(u, n, "needs an array with an element for each vertex")
+        return ty
+    }
+    let t: *mut types.Types = &(*u).types
+    var length: u32 = stagelayout.output_length(u)
+    if input { length = stagelayout.input_length(u) }
+    if types.length(t, ty) != 0 && types.length(t, ty) != length { unit.fail_at(u, n, "has another length than the layout says") }
+    return types.array_of(t, types.element(t, ty), length)
+}
+
+// what one vertex has; flags: of a port or a symbol
+fn inner(t: *mut types.Types, flags: u32, ty: u32) -> u32 {
+    if flags & unit.PER_VERTEX == 0 { return ty }
+    return types.element(t, ty)
+}
+
+// patch goes with what leaves a control shader and what enters an evaluation shader
+fn check_patch(u: *mut unit.Unit, n: u32, input: bool, flags: u32) {
+    if flags & unit.PATCH == 0 { return }
+    if (*u).stage != patch_stage(input) { unit.fail_at(u, n, "no value of a patch can stand here") }
+}
+
+fn patch_stage(input: bool) -> u32 {
+    if input { return unit.EVALUATION }
+    return unit.CONTROL
+}
+
+// An invocation of a control shader writes to its own vertex only. v: an element, i: the index, whole: the array
+fn guard(u: *mut unit.Unit, array: *mut value.Val, i: *mut value.Val, v: *mut value.Val) {
+    let k: u32 = (*array).place.symbol
+    if (*u).stage != unit.CONTROL || k == 0 || (*array).place.n != 0 { return }
+    if (*unit.symbol(u, k)).flags & (unit.PER_VERTEX | unit.READ_ONLY) != unit.PER_VERTEX { return }
+    let by: u32 = (*i).place.symbol
+    if by == 0 || !unit.is_named(u, (*unit.symbol(u, by)).name, "gl_InvocationID") { (*v).place.access = (*v).place.access | types.READ_ONLY }
+}

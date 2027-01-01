@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/stagelayout.fi -- what layout(...) in and layout(...) out say about a whole tessellation or geometry shader.
+//
+// Most words are execution modes of SPIR-V and are kept by their number there, so assemble.fi hands them on as they are.
+import std.vec
+import glsl.limits
+import glsl.names
+import glsl.scan
+import glsl.unit
+import glsl.words
+
+export { find, has_number, take, take_number, is_empty, apply, look_ahead, input_length, output_length, made }
+
+const POINTS_IN: u32 = 19
+const LINES: u32 = 20
+const LINES_AROUND: u32 = 21
+const TRIANGLES: u32 = 22
+const TRIANGLES_AROUND: u32 = 23
+const QUADS: u32 = 24
+const ISOLINES: u32 = 25
+const POINTS_OUT: u32 = 27
+
+struct Word { name: str, group: usize, mode: u32 } // mode 0 = a number follows
+
+const COUNT: usize = 18
+static WORDS: [Word; 18] = [
+    Word { name: "points", group: unit.L_KIND, mode: POINTS_IN },
+    Word { name: "lines", group: unit.L_KIND, mode: LINES },
+    Word { name: "lines_adjacency", group: unit.L_KIND, mode: LINES_AROUND },
+    Word { name: "triangles", group: unit.L_KIND, mode: TRIANGLES },
+    Word { name: "triangles_adjacency", group: unit.L_KIND, mode: TRIANGLES_AROUND },
+    Word { name: "quads", group: unit.L_KIND, mode: QUADS },
+    Word { name: "isolines", group: unit.L_KIND, mode: ISOLINES },
+    Word { name: "equal_spacing", group: unit.L_SPACING, mode: 1 },
+    Word { name: "fractional_even_spacing", group: unit.L_SPACING, mode: 2 },
+    Word { name: "fractional_odd_spacing", group: unit.L_SPACING, mode: 3 },
+    Word { name: "cw", group: unit.L_ORDER, mode: 4 },
+    Word { name: "ccw", group: unit.L_ORDER, mode: 5 },
+    Word { name: "point_mode", group: unit.L_POINTS, mode: 10 },
+    Word { name: "line_strip", group: unit.L_MADE, mode: 28 },
+    Word { name: "triangle_strip", group: unit.L_MADE, mode: 29 },
+    Word { name: "vertices", group: unit.L_VERTICES, mode: 0 },
+    Word { name: "max_vertices", group: unit.L_MOST, mode: 0 },
+    Word { name: "invocations", group: unit.L_INVOCATIONS, mode: 0 },
+]
+
+// place in the list + 1, 0 = a word of another kind
+fn find(u: *mut unit.Unit, name: u32) -> usize {
+    var i: usize = 0
+    while i < COUNT && is_between((*u).stage) {
+        if unit.is_named(u, name, WORDS[i].name) { return i + 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+fn is_between(stage: u32) -> bool { return stage == unit.CONTROL || stage == unit.EVALUATION || stage == unit.GEOMETRY }
+
+fn has_number(k: usize) -> bool { return WORDS[k - 1].mode == 0 }
+
+fn take(said: *mut [u32; 8], k: usize) { (*said)[WORDS[k - 1].group] = WORDS[k - 1].mode }
+
+// kept + 1, because 0 means that nothing was said
+fn take_number(u: *mut unit.Unit, said: *mut [u32; 8], k: usize, x: u32) {
+    let g: usize = WORDS[k - 1].group
+    if x == 0 && g != unit.L_MOST { unit.fail(u, "the number cannot be zero") }
+    if x > most_of(g) { unit.fail(u, "the number is too large") }
+    if !unit.failed(u) { (*said)[g] = x + 1 }
+}
+
+fn most_of(group: usize) -> u32 {
+    match group {
+        unit.L_VERTICES => { return limits.PATCH_VERTICES }
+        unit.L_MOST => { return limits.GEOMETRY_VERTICES }
+        _ => { return limits.GEOMETRY_INVOCATIONS }
+    }
+}
+
+fn is_empty(said: *mut [u32; 8]) -> bool {
+    var i: usize = 0
+    while i < 8 {
+        if (*said)[i] != 0 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// does the word go with the stage, and with the side it stands on
+fn fits(stage: u32, out: bool, group: usize, x: u32) -> bool {
+    match stage {
+        unit.CONTROL => { return out && group == unit.L_VERTICES }
+        unit.EVALUATION => { return !out && ((group == unit.L_KIND && (x == TRIANGLES || x > TRIANGLES_AROUND)) || group == unit.L_SPACING || group == unit.L_ORDER || group == unit.L_POINTS) }
+        _ => {
+            if out { return group == unit.L_MADE || group == unit.L_MOST }
+            return (group == unit.L_KIND && x < QUADS) || group == unit.L_INVOCATIONS
+        }
+    }
+}
+
+fn apply(u: *mut unit.Unit, said: *mut [u32; 8], out: bool) {
+    if out && (*said)[unit.L_KIND] == POINTS_IN {
+        (*said)[unit.L_KIND] = 0
+        (*said)[unit.L_MADE] = POINTS_OUT
+    }
+    var i: usize = 0
+    while i < 8 {
+        let x: u32 = (*said)[i]
+        if x != 0 && !fits((*u).stage, out, i, x) { unit.fail(u, "this layout does not go with the shader") }
+        if x != 0 && (*u).layout[i] != 0 && (*u).layout[i] != x { unit.fail(u, "the layout was another one before") }
+        if x != 0 { (*u).layout[i] = x }
+        i = i + 1
+    }
+}
+
+// ---- how long the arrays with one element per vertex are
+
+// Inputs and outputs may stand in front of the layout that says how many vertices there are, so it is looked for before the first line.
+fn look_ahead(u: *mut unit.Unit) {
+    var i: usize = 0
+    while is_between((*u).stage) && i + 2 < (*u).tokens.len() {
+        if (*u).tokens[i].kind == words.LAYOUT { i = look_into(u, i + 2) } else { i = i + 1 }
+    }
+}
+
+// i: behind the bracket. Returns the place behind the layout.
+fn look_into(u: *mut unit.Unit, from: usize) -> usize {
+    var i: usize = from
+    var said: [u32; 8] = [0; 8]
+    while i + 2 < (*u).tokens.len() && (*u).tokens[i].kind != b')' {
+        let t: scan.Token = (*u).tokens[i]
+        var k: usize = 0
+        if t.kind == words.NAME { k = find(u, t.value) }
+        if k != 0 && !has_number(k) { take(&said, k) }
+        if k != 0 && has_number(k) && (*u).tokens[i + 2].kind == words.INT { said[WORDS[k - 1].group] = (*u).tokens[i + 2].value + 1 }
+        i = i + 1
+    }
+    let side: u32 = (*u).tokens[i + 1].kind
+    if side == words.IN && said[unit.L_KIND] != 0 { (*u).ahead[unit.L_KIND] = said[unit.L_KIND] }
+    if side == words.OUT && said[unit.L_VERTICES] != 0 { (*u).ahead[unit.L_VERTICES] = said[unit.L_VERTICES] }
+    return i + 1
+}
+
+fn said_so_far(u: *mut unit.Unit, group: usize) -> u32 {
+    if (*u).layout[group] != 0 { return (*u).layout[group] }
+    return (*u).ahead[group]
+}
+
+// Without a layout the program does not link, so any length does.
+fn input_length(u: *mut unit.Unit) -> u32 {
+    if (*u).stage != unit.GEOMETRY { return limits.PATCH_VERTICES }
+    match said_so_far(u, unit.L_KIND) {
+        POINTS_IN => { return 1 }
+        LINES => { return 2 }
+        LINES_AROUND => { return 4 }
+        TRIANGLES => { return 3 }
+        _ => { return 6 }
+    }
+}
+
+fn output_length(u: *mut unit.Unit) -> u32 {
+    let n: u32 = said_so_far(u, unit.L_VERTICES)
+    if n == 0 || n > limits.PATCH_VERTICES + 1 { return limits.PATCH_VERTICES }
+    return n - 1
+}
+
+// corners of the primitives an evaluation shader makes
+fn made(u: *mut unit.Unit) -> u32 {
+    if (*u).layout[unit.L_POINTS] != 0 { return 1 }
+    if (*u).layout[unit.L_KIND] == ISOLINES { return 2 }
+    return 3
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// tools/glsl/run.fi -- run <file.vert|file.frag|file.comp> ...: translates each file with lib/glsl into <file>.spv; what is wrong with it goes to
+// tools/glsl/run.fi -- run <file.vert|.tesc|.tese|.geom|.frag|.comp> ...: translates each file with lib/glsl into <file>.spv; what is wrong with it goes to
 // the standard output. The exit code is 1 if one of them was refused.
 import std.io
 import std.rt
@@ -8,6 +8,7 @@ import accept
 import glsl.assemble
 import glsl.compile
 import glsl.link
+import glsl.pervertex
 import glsl.unit
 import spirv.spv
 
@@ -17,7 +18,13 @@ fn length(at: u64) -> usize {
     return n
 }
 
-// the letter behind the last dot
+// tesc, tese
+fn tessellation_of(last: u32) -> u32 {
+    if last == b'c' { return unit.CONTROL }
+    return unit.EVALUATION
+}
+
+// by what is behind the last dot
 fn stage_of(path: u64) -> u32 {
     var stage: u32 = unit.VERTEX
     var i: usize = 0
@@ -26,6 +33,8 @@ fn stage_of(path: u64) -> u32 {
             match rt.ld8(path, i + 1) as u32 {
                 b'f' => { stage = unit.FRAGMENT }
                 b'c' => { stage = unit.COMPUTE }
+                b'g' => { stage = unit.GEOMETRY }
+                b't' => { stage = tessellation_of(rt.ld8(path, i + 4) as u32) }
                 _ => { stage = unit.VERTEX }
             }
         }
@@ -45,9 +54,9 @@ fn place(u: *mut unit.Unit, link_words: *mut Vec[u32]) {
     var i: usize = 0
     while i < (*u).ports.len() {
         let p: unit.Port = (*u).ports[i]
-        if p.id != 0 && (p.kind == unit.P_INPUT || p.kind == unit.P_OUTPUT) {
+        if p.id != 0 && p.flags & (unit.BUILT_IN | unit.GROUPED) != unit.BUILT_IN | unit.GROUPED && (p.kind == unit.P_INPUT || p.kind == unit.P_OUTPUT) {
             link.decorate(link_words, p.id, spv.DEC_LOCATION, location)
-            location = location + link.slots(&(*u).types, p.ty)
+            location = location + link.slots(&(*u).types, pervertex.inner(&(*u).types, p.flags, p.ty))
         }
         if p.id != 0 && p.kind >= unit.P_SAMPLER {
             link.decorate(link_words, p.id, spv.DEC_DESCRIPTORSET, 0)

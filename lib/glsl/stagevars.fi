@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/stagevars.fi -- gl_ variables and constants of the stages between the vertices and the pixels.
+import std.vec
+import glsl.extensions
+import glsl.given
+import glsl.limits
+import glsl.names
+import glsl.stagelayout
+import glsl.types
+import glsl.unit
+import spirv.spv
+
+export { of_control, of_evaluation, of_geometry, of_pixels, numbers, PRIMITIVE_ID, LAYER }
+
+const PRIMITIVE_ID: u32 = 7
+const INVOCATION_ID: u32 = 8
+const LAYER: u32 = 9
+const LEVEL_OUTER: u32 = 11
+const LEVEL_INNER: u32 = 12
+const PLACE_IN_PATCH: u32 = 13
+const PATCH_VERTICES: u32 = 14
+
+// ---- gl_in and gl_out
+
+fn add_member(u: *mut unit.Unit, name: str, ty: u32) {
+    (*u).types.members.push(types.Member { name: names.known(&(*u).names, name), ty: ty, precision: unit.HIGH, row_major: false, access: 0, flags: 0, location: unit.NO_LOCATION })
+}
+
+// what the stage before or this one says about each vertex; points: a bit of extensions.fi, which brings gl_PointSize along
+fn vertices(u: *mut unit.Unit, name: str, input: bool, points: u64) {
+    let block: u32 = names.known(&(*u).names, "gl_PerVertex")
+    add_member(u, "gl_Position", types.VEC4)
+    if unit.has(u, points) { add_member(u, "gl_PointSize", types.FLOAT) }
+    let ty: u32 = types.struct_new(&(*u).types, block, 1 + unit.has(u, points) as u32)
+    var kind: u32 = unit.P_OUTPUT
+    var flags: u32 = unit.GROUPED | unit.BUILT_IN | unit.PER_VERTEX
+    var length: u32 = stagelayout.output_length(u)
+    if input {
+        kind = unit.P_INPUT
+        flags = flags | unit.READ_ONLY
+        length = stagelayout.input_length(u)
+    }
+    var p: unit.Port = unit.port_new(kind, block, types.array_of(&(*u).types, ty, length))
+    p.flags = flags
+    p.instance = names.known(&(*u).names, name)
+    (*u).ports.push(p)
+    var s: unit.Symbol = unit.new_symbol(p.instance, unit.V_BLOCK, p.ty)
+    s.port = (*u).ports.len() as u32
+    s.flags = flags
+    unit.declare(u, s)
+}
+
+fn number_in(u: *mut unit.Unit, name: str, which: u32) { given.variable(u, name, unit.V_INPUT, types.INT, spv.SC_INPUT, which) }
+
+// ---- the stages
+
+fn levels(u: *mut unit.Unit, class: u32) {
+    given.patch_variable(u, "gl_TessLevelOuter", types.array_of(&(*u).types, types.FLOAT, 4), class, LEVEL_OUTER)
+    given.patch_variable(u, "gl_TessLevelInner", types.array_of(&(*u).types, types.FLOAT, 2), class, LEVEL_INNER)
+}
+
+fn of_control(u: *mut unit.Unit) {
+    vertices(u, "gl_in", true, extensions.TESSELLATION_POINTS)
+    vertices(u, "gl_out", false, extensions.TESSELLATION_POINTS)
+    number_in(u, "gl_PatchVerticesIn", PATCH_VERTICES)
+    number_in(u, "gl_PrimitiveID", PRIMITIVE_ID)
+    number_in(u, "gl_InvocationID", INVOCATION_ID)
+    levels(u, spv.SC_OUTPUT)
+    if unit.has(u, extensions.BOUNDS) { given.patch_variable(u, "gl_BoundingBox", types.array_of(&(*u).types, types.VEC4, 2), spv.SC_PRIVATE, unit.BI_BOUNDS) }
+}
+
+// Like that of a vertex shader the position goes through a variable, because its depth is still to be changed.
+fn outputs(u: *mut unit.Unit, points: u64) {
+    given.variable(u, "gl_Position", unit.V_OUTPUT, types.VEC4, spv.SC_PRIVATE, spv.BI_POSITION)
+    if unit.has(u, points) { given.variable(u, "gl_PointSize", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_POINTSIZE) }
+}
+
+fn of_evaluation(u: *mut unit.Unit) {
+    vertices(u, "gl_in", true, extensions.TESSELLATION_POINTS)
+    number_in(u, "gl_PatchVerticesIn", PATCH_VERTICES)
+    number_in(u, "gl_PrimitiveID", PRIMITIVE_ID)
+    given.variable(u, "gl_TessCoord", unit.V_INPUT, types.VEC3, spv.SC_INPUT, PLACE_IN_PATCH)
+    levels(u, spv.SC_INPUT)
+    outputs(u, extensions.TESSELLATION_POINTS)
+}
+
+fn of_geometry(u: *mut unit.Unit) {
+    vertices(u, "gl_in", true, extensions.GEOMETRY_POINTS)
+    number_in(u, "gl_PrimitiveIDIn", PRIMITIVE_ID)
+    number_in(u, "gl_InvocationID", INVOCATION_ID)
+    outputs(u, extensions.GEOMETRY_POINTS)
+    given.variable(u, "gl_PrimitiveID", unit.V_OUTPUT, types.INT, spv.SC_OUTPUT, PRIMITIVE_ID)
+    given.variable(u, "gl_Layer", unit.V_OUTPUT, types.INT, spv.SC_OUTPUT, LAYER)
+}
+
+fn of_pixels(u: *mut unit.Unit) {
+    number_in(u, "gl_PrimitiveID", PRIMITIVE_ID)
+    number_in(u, "gl_Layer", LAYER)
+}
+
+// ---- constants
+
+fn numbers(u: *mut unit.Unit) {
+    if unit.has(u, extensions.TESSELLATION) { tessellation_numbers(u) }
+    if unit.has(u, extensions.GEOMETRY) { geometry_numbers(u) }
+}
+
+fn tessellation_numbers(u: *mut unit.Unit) {
+    given.number(u, "gl_MaxPatchVertices", limits.PATCH_VERTICES)
+    given.number(u, "gl_MaxTessGenLevel", limits.TESSELLATION_LEVEL)
+    given.number(u, "gl_MaxTessPatchComponents", limits.PATCH_COMPONENTS)
+    given.number(u, "gl_MaxTessControlInputComponents", limits.STAGE_COMPONENTS)
+    given.number(u, "gl_MaxTessControlOutputComponents", limits.STAGE_COMPONENTS)
+    given.number(u, "gl_MaxTessControlTotalOutputComponents", limits.CONTROL_COMPONENTS)
+    given.number(u, "gl_MaxTessControlTextureImageUnits", limits.STAGE_TEXTURES)
+    given.number(u, "gl_MaxTessControlUniformComponents", limits.UNIFORM_VECTORS * 4)
+    given.number(u, "gl_MaxTessControlImageUniforms", limits.STAGE_IMAGES)
+    given.number(u, "gl_MaxTessControlAtomicCounters", limits.COUNTERS)
+    given.number(u, "gl_MaxTessControlAtomicCounterBuffers", limits.COUNTER_BUFFERS)
+    given.number(u, "gl_MaxTessEvaluationInputComponents", limits.STAGE_COMPONENTS)
+    given.number(u, "gl_MaxTessEvaluationOutputComponents", limits.STAGE_COMPONENTS)
+    given.number(u, "gl_MaxTessEvaluationTextureImageUnits", limits.STAGE_TEXTURES)
+    given.number(u, "gl_MaxTessEvaluationUniformComponents", limits.UNIFORM_VECTORS * 4)
+    given.number(u, "gl_MaxTessEvaluationImageUniforms", limits.STAGE_IMAGES)
+    given.number(u, "gl_MaxTessEvaluationAtomicCounters", limits.COUNTERS)
+    given.number(u, "gl_MaxTessEvaluationAtomicCounterBuffers", limits.COUNTER_BUFFERS)
+}
+
+fn geometry_numbers(u: *mut unit.Unit) {
+    given.number(u, "gl_MaxGeometryInputComponents", limits.STAGE_COMPONENTS)
+    given.number(u, "gl_MaxGeometryOutputComponents", limits.STAGE_COMPONENTS)
+    given.number(u, "gl_MaxGeometryOutputVertices", limits.GEOMETRY_VERTICES)
+    given.number(u, "gl_MaxGeometryTotalOutputComponents", limits.ALL_COMPONENTS)
+    given.number(u, "gl_MaxGeometryTextureImageUnits", limits.STAGE_TEXTURES)
+    given.number(u, "gl_MaxGeometryUniformComponents", limits.UNIFORM_VECTORS * 4)
+    given.number(u, "gl_MaxGeometryImageUniforms", limits.STAGE_IMAGES)
+    given.number(u, "gl_MaxGeometryAtomicCounters", limits.COUNTERS)
+    given.number(u, "gl_MaxGeometryAtomicCounterBuffers", limits.COUNTER_BUFFERS)
+}
