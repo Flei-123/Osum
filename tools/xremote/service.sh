@@ -172,6 +172,8 @@ L=$(line 'SV-B ')
 chk "$(has "$L" 'service=running pwlen=8 samepw=1')" "phase B: enabled -> running, 8-char password, info equals password file ($L)"
 ID=$(grep -a '^SV-ID ' "$C" | head -1 | cut -d' ' -f2)
 PW=$(grep -a '^SV-PW ' "$C" | head -1 | cut -d' ' -f2)
+L=$(line 'SV-UI-WHO'); chk "$(has "$L" 'app:xremote')" "a program of the bundle is labelled app:xremote ($L)"
+L=$(line 'SV-UI-STATUS'); chk "$(has "$L" "password=$PW.*id=$ID")" "the window's own label may read ID and password (xremote.status)"
 L=$(line 'SV-BUS-GET1'); chk "$(has "$L" "value=$ID")" "bus: settings.get remote.id returns the ID of the state file ($L)"
 L=$(line 'SV-BUS-GET2'); chk "$(has "$L" "value=$PW")" "bus: settings.get remote.password returns the password ($L)"
 L=$(line 'SV-BUS-GET3'); chk "$(has "$L" 'value=')" "bus: settings.get remote.status answers ($L)"
