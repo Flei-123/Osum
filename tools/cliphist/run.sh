@@ -26,7 +26,7 @@ fact() { [ "$(grep -a "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2)" = 1 ] &&
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "CLIPHIST: skipped, no qemu"; exit 0; }
 
 python3 tools/cliphist/fixtures.py "$OUT" || exit 1
-PICS="xfile=/red.png=$OUT/red.png xfile=/green.png=$OUT/green.png xfile=/bad.png=$OUT/bad.png"
+PICS="xdir=/tmp xfile=/red.png=$OUT/red.png xfile=/green.png=$OUT/green.png xfile=/bad.png=$OUT/bad.png"
 
 run_tree() { # tree out progs timeout
     mkdir -p "$2"
