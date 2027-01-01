@@ -42,9 +42,6 @@ ffmpeg -y -v error -f lavfi -i sine=frequency=330 -c:a libmp3lame -t 30 "$T/data
 
 FILES=()
 for f in "$T/data"/*; do FILES+=("xfile=/data/${f##*/}=$f" "xfile=/users/tester/${f##*/}=$f"); done
-for f in bold:osum-sans-bold serif:osum-serif serifb:osum-serif-bold; do
-    FILES+=("xfile=/lib/${f%%:*}.ttf=$ROOT/assets/${f##*:}.ttf")
-done
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify orientbus act mediad viewer"
 export DESIGNBUILD="$T/build"
 bash tools/design/eh6.sh "$T/o" res=1280x800 accel=kvm ton=ja usb=nein mode=light progs="$PROGS" lang=en tafel=nein uiscale=1 \
