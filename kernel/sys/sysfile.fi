@@ -894,18 +894,18 @@ fn source_dev(state: u64, p: u64, out_part: u64) -> u64 {
 }
 
 // Windows volumes hold another system's files: only root mounts them (/bin/winvol asks for a password first).
-// `data` is a winvol.mountdata record and holds the BitLocker key, hence the wipe of the kernel copy.
-fn pass_mount_data(state: u64, me: u64, data: u64) -> u64 {
+// `data` counts only when it is a winvol.mountdata record: mount callers pass all kinds of things there. The record
+// holds the BitLocker key, hence the wipe of the kernel copy.
+fn pass_mount_data(state: u64, me: u64, data: u64) {
+    volio.forget_pending() // left over from a mount that failed before its probe
     if data == 0 {
-        return 0
+        return
     }
     let buf: u64 = sysuser.blockb(state)
-    if !sysuser.copy_in(state, me, buf, data, mountdata.BYTES) {
-        return sysuser.neg(errno.E_FAULT)
+    if sysuser.copy_in(state, me, buf, data, mountdata.BYTES) && mountdata.is_record(buf) {
+        volio.set_pending(buf)
     }
-    volio.set_pending(buf)
     octets.zero(buf, mountdata.BYTES)
-    return 0
 }
 
 fn do_vfs_mount(state: u64, me: u64, src: u64, target: u64, kind: u64,
@@ -937,10 +937,7 @@ fn do_vfs_mount(state: u64, me: u64, src: u64, target: u64, kind: u64,
         if perm.euid(state, me) != 0 {
             return sysuser.neg(errno.E_PERM)
         }
-        let bad: u64 = pass_mount_data(state, me, data)
-        if bad != 0 {
-            return bad
-        }
+        pass_mount_data(state, me, data)
     }
     var mflags: u64 = 0
     if (flags & MNT_RDONLY) != 0 {

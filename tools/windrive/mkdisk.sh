@@ -18,6 +18,7 @@ for t in mkntfs sfdisk curl gcc python3; do command -v "$t" >/dev/null 2>&1 || d
 python3 -c 'import cryptography' 2>/dev/null || die "python cryptography missing" 2
 curl -sS -m 60 -o "$W/images.tar.xz" "$IMAGES_URL" || die "test images not reachable" 2
 mkdir -p "$W/bitlk" && tar -xJf "$W/images.tar.xz" -C "$W/bitlk"
+I="$W/bitlk/bitlk-images"
 "$FIRNC" --profile=app tools/windrive/bitlk_oracle.fi -o "$W/oracle" || die "oracle does not compile"
 gcc -O2 -w tools/windrive/mkvol.c -lntfs-3g -o "$W/mkvol" || die "mkvol does not compile"
 blank() { dd if=/dev/zero of="$1" bs=1M count=0 seek="$2" status=none; }
