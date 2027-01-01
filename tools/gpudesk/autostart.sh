@@ -12,7 +12,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 D=$(mktemp -d)
 . tools/lib/summary.sh; summary_begin AUTOSTART
-trap 'summary_guard; [ -z "${QEMU_PID:-}" ] || kill "$QEMU_PID" 2>/dev/null; rm -rf "$D"; summary_exit_status || exit 1' EXIT
+trap 'summary_guard; [ -z "${AUTOSTART_KEEP:-}" ] || cp "$D"/off "$D"/set "$D"/on "$AUTOSTART_KEEP"/ 2>/dev/null; [ -z "${QEMU_PID:-}" ] || kill "$QEMU_PID" 2>/dev/null; rm -rf "$D"; summary_exit_status || exit 1' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -52,7 +52,13 @@ grep -aq 'gpudesk' "$D/off" && bad "switch off: gpudesk was started" || ok "swit
 
 boot "$D/set" "osum nokbd vfs nopart script=echo on > /etc/gpudesk.on;sync;exit" 'osum: script done'
 boot "$D/on" "$DESKTOP" 'glogin: guard pid='
-grep -aqE 'glogin: gpudesk pid=[0-9]+' "$D/on" && ok "switch on: sign-in starts /bin/gpudesk" || bad "switch on: gpudesk was not started"
+if grep -aqE 'glogin: gpudesk pid=[0-9]+' "$D/on"; then
+    ok "switch on: sign-in starts /bin/gpudesk"
+else
+    bad "switch on: gpudesk was not started"
+    grep -a 'gpudesk' "$D/set" "$D/on" | head -8
+    tail -8 "$D/set"
+fi
 grep -aq 'glogin: desktop pid=' "$D/on" && ok "switch on, no usable GPU: the desktop still comes up" || bad "switch on: no desktop"
 grep -a '^gpudesk:\|glogin: gpudesk' "$D/on" | sed 's/^/        /' | head -5
 finish
