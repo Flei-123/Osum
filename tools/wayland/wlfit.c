@@ -2,6 +2,7 @@
 // wlfit -- test client of tools/wayland/fit.sh: a toplevel whose first buffer is larger than the work area.
 //   wlfit <socket> keep     like winewayland with a Vulkan child surface: answers the size request with empty commits
 //   wlfit <socket> shrink   like GTK: attaches a buffer of the requested size
+//   wlfit <socket> full     like a browser video: shrinks, goes fullscreen, comes back
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,7 +22,7 @@
 static struct wl_compositor *comp;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wmbase;
-static int asked_w, asked_h, configured, first_released;
+static int asked_w, asked_h, configured, first_released, fullscreen;
 
 static void b_release(void *d, struct wl_buffer *b) { if (d) first_released = 1; }
 static const struct wl_buffer_listener buffer_events = { b_release };
@@ -50,6 +51,10 @@ static void t_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, s
         asked_w = w;
         asked_h = h;
     }
+    fullscreen = 0;
+    uint32_t *state;
+    wl_array_for_each(state, states)
+        fullscreen |= *state == XDG_TOPLEVEL_STATE_FULLSCREEN;
 }
 // Only reports: the window must survive the request, like an application that asks about unsaved work.
 static void t_close(void *d, struct xdg_toplevel *t)
@@ -87,9 +92,38 @@ static void show(struct wl_surface *s, struct wl_buffer *b, int w, int h)
     wl_surface_commit(s);
 }
 
+// Answers the configure events of a state change with buffers of the requested size, like a client that redraws itself.
+static void follow_fullscreen(struct wl_display *dpy, struct wl_surface *surface, int wanted)
+{
+    struct timespec pause = { 0, FRAME_MS * 1000000L };
+    int shown_w = 0, shown_h = 0;
+    for (int i = 0; i < FRAMES && wl_display_roundtrip(dpy) >= 0; i++) {
+        if (fullscreen == wanted && (asked_w != shown_w || asked_h != shown_h)) {
+            shown_w = asked_w;
+            shown_h = asked_h;
+            show(surface, make_buffer(shown_w, shown_h, 0), shown_w, shown_h);
+        }
+        nanosleep(&pause, NULL);
+    }
+    printf("wlfit: fullscreen=%d size=%dx%d\n", fullscreen, asked_w, asked_h);
+    fflush(stdout);
+}
+
+static void visit_fullscreen(struct wl_display *dpy, struct wl_surface *surface, struct xdg_toplevel *toplevel)
+{
+    printf("wlfit: before size=%dx%d\n", asked_w, asked_h);
+    xdg_toplevel_set_fullscreen(toplevel, NULL);
+    follow_fullscreen(dpy, surface, 1);
+    xdg_toplevel_unset_fullscreen(toplevel);
+    follow_fullscreen(dpy, surface, 0);
+    printf("wlfit: full done\n");
+    fflush(stdout);
+}
+
 int main(int argc, char **argv)
 {
-    int shrink = argc > 2 && !strcmp(argv[2], "shrink"), shrunk = 0;
+    const char *mode = argc > 2 ? argv[2] : "keep";
+    int full = !strcmp(mode, "full"), shrink = full || !strcmp(mode, "shrink"), shrunk = 0;
     struct wl_display *dpy = wl_display_connect(argc > 1 ? argv[1] : "/tmp/wayland-0");
     if (!dpy)
         return 1;
@@ -101,7 +135,8 @@ int main(int argc, char **argv)
     struct wl_surface *surface = wl_compositor_create_surface(comp);
     struct xdg_surface *xs = xdg_wm_base_get_xdg_surface(wmbase, surface);
     xdg_surface_add_listener(xs, &xdg_events, NULL);
-    xdg_toplevel_add_listener(xdg_surface_get_toplevel(xs), &toplevel_events, NULL);
+    struct xdg_toplevel *toplevel = xdg_surface_get_toplevel(xs);
+    xdg_toplevel_add_listener(toplevel, &toplevel_events, NULL);
     wl_surface_commit(surface);
     while (!configured && wl_display_dispatch(dpy) != -1)
         ;
@@ -118,8 +153,10 @@ int main(int argc, char **argv)
         }
         nanosleep(&pause, NULL);
     }
-    printf("wlfit: %s asked=%dx%d released=%d\n", shrink ? "shrink" : "keep", asked_w, asked_h, first_released);
+    printf("wlfit: %s asked=%dx%d released=%d\n", mode, asked_w, asked_h, first_released);
     fflush(stdout);
+    if (full)
+        visit_fullscreen(dpy, surface, toplevel);
     for (;;)
         if (wl_display_dispatch(dpy) == -1)
             return 0;

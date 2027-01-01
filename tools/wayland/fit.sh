@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/wayland/fit.sh -- a toplevel larger than the work area gets a window, whether the client obeys the size
-# request or keeps its buffer (gate `wayfit`).
+# request or keeps its buffer, and a frameless client goes fullscreen and back (gate `wayfit`).
 #
 #   bash tools/wayland/fit.sh [<work dir>]        (start it through /root/jarvis/bin/heavy)
 #
@@ -45,6 +45,8 @@ sleep 2
 wlfit /tmp/wayland-0 keep &
 sleep 40
 wlfit /tmp/wayland-0 shrink &
+sleep 120
+wlfit /tmp/wayland-0 full &
 sleep 600
 EOS
 A=(build "$TMPD/disk.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
@@ -96,5 +98,19 @@ press
 waitfor "wlfit: close asked 1" 60 && ok "the client is asked to close" || bad "no close request reached the client"
 press
 waitfor "wlfit: close asked 2" 60 && ok "its window survived and can be asked again" || bad "the window did not survive the request"
+echo "== 5. fullscreen and back =="
+waitfor "wlfit: full done" 240 || bad "the fullscreen client did not finish"
+before=$(clean | grep -ao "wlfit: before size=.*" | tail -1)
+inside=$(clean | grep -ao "wlfit: fullscreen=.*" | sed -n 1p)
+after=$(clean | grep -ao "wlfit: fullscreen=.*" | sed -n 2p)
+screen=$(clean | sed -nE 's/.*wm: voll id=[0-9]+ an=1 x=0 y=0 w=([0-9]+) h=([0-9]+).*/\1x\2/p' | tail -1)
+[ -n "$screen" ] && [ "$inside" = "wlfit: fullscreen=1 size=$screen" ] \
+    && ok "set_fullscreen: the client is told the state and the whole screen ($screen)" || bad "fullscreen: '$inside', screen '$screen'"
+[ -n "$before" ] && [ "$after" = "wlfit: fullscreen=0 size=${before#*size=}" ] \
+    && ok "unset_fullscreen: the old size is back (${before#*size=})" || bad "after fullscreen: '$after', before '$before'"
+FRAMELESS=2 # wmlayout.F_NODECO
+flags=$(clean | sed -nE 's/.*wm: voll id=[0-9]+ an=0 .* fl=([0-9]+).*/\1/p' | tail -1)
+[ -n "$flags" ] && [ $((flags & FRAMELESS)) -ne 0 ] \
+    && ok "a window with its own frame gets no title bar afterwards" || bad "flags after fullscreen: '$flags', expected bit $FRAMELESS"
 [ "$fail" -eq 0 ] || clean | grep -a "wlfit\|wayd: " | grep -av wayd-trace | tail -20 | sed 's/^/        /'
 summary_emit "$pass" "$fail" 10

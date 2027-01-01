@@ -26,6 +26,7 @@ INPUT_SETTLE_S = 1.5
 LAUNCH_POLLS = 20
 HIGHLIGHT_MIN_PIXELS = 40
 PIXEL_TOLERANCE = 12
+SCREEN_PX = (1024, 768)
 LOG = "/tmp/wd.txt"
 
 
@@ -83,7 +84,8 @@ class Demo:
     def shot(self):
         out = os.path.join(tempfile.mkdtemp(dir=self.vm.dir), "s.png")
         self.vm.odbc("shot", out, "--scale", "100")
-        return Image.open(out).convert("RGB")
+        # odbd halves a picture that does not fit its buffer (photographic wallpaper); boxes are in screen pixels.
+        return Image.open(out).convert("RGB").resize(SCREEN_PX, Image.NEAREST)
 
 
 def changed_pixels(before, after, box):
@@ -98,12 +100,10 @@ def changed_pixels(before, after, box):
 
 
 def scenarios(demo):
-    results = []
-
     def case(name, run, expect):
         demo.launch()
         got = run()
-        results.append((name, got == expect, "got %r want %r" % (got, expect)))
+        return name, got == expect, "got %r want %r" % (got, expect)
 
     def double_click_word():
         demo.click(demo.point(ENTRY_ONE_ID, PAST_TEXT_PX))
@@ -119,13 +119,21 @@ def scenarios(demo):
         demo.mouse(demo.point(ENTRY_ONE_ID, TEXT_INSET_PX + DRAG_SPAN_PX), "up")
         demo.text("Q")
         first = demo.fields()[0]
-        return first.startswith("Q") and 1 < len(first) < len("CopyMe") + 1 and first.endswith("Me")
+        rest = first[1:]  # how many letters the drag covers depends on the font
+        cut = first.startswith("Q") and 0 < len(rest) < len("CopyMe") and "CopyMe".endswith(rest)
+        return True if cut else first
 
     def shift_arrows():
         demo.click(demo.point(ENTRY_ONE_ID, PAST_TEXT_PX))
         demo.key("Left", "shift")
         demo.key("Left", "shift")
         demo.key("Backspace")
+        return demo.fields()[0]
+
+    def delete_word():
+        demo.click(demo.point(ENTRY_ONE_ID, PAST_TEXT_PX))
+        demo.text(" two")
+        demo.key("Backspace", "ctrl")
         return demo.fields()[0]
 
     def copy_paste():
@@ -142,13 +150,13 @@ def scenarios(demo):
         demo.key("x", "ctrl")
         return demo.fields()[0]
 
-    case("double click selects the word, typing replaces it", double_click_word, "X")
-    case("drag selects, typing replaces the selection", drag_select, True)
-    case("Shift+Left x2 selects, Backspace deletes it", shift_arrows, "Copy")
-    case("Ctrl+A, Ctrl+C, Ctrl+V into the second entry", copy_paste, "CopyMe")
-    case("Ctrl+A, Ctrl+X empties the entry", cut_all, "")
-    results.append(highlight_case(demo))
-    return results
+    yield case("double click selects the word, typing replaces it", double_click_word, "X")
+    yield case("drag selects, typing replaces the selection", drag_select, True)
+    yield case("Shift+Left x2 selects, Backspace deletes it", shift_arrows, "Copy")
+    yield case("Ctrl+Backspace deletes the word before the cursor", delete_word, "CopyMe ")
+    yield case("Ctrl+A, Ctrl+C, Ctrl+V into the second entry", copy_paste, "CopyMe")
+    yield case("Ctrl+A, Ctrl+X empties the entry", cut_all, "")
+    yield highlight_case(demo)
 
 
 def highlight_case(demo):

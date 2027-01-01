@@ -399,6 +399,15 @@ note "$syms2"
     || bad "devtools keys: '$syms2', expected 'F12 Ctrl+I Ctrl+Tab'"
 has "$(grep -a 'depressed=5' "$TMPD/keys2.txt")" "depressed=5" "Ctrl+Shift+I carries Shift (xkb mask 1) and Ctrl (4)"
 
+# Ctrl+Backspace: the plain octet 8 lost its Ctrl, so browsers deleted one character instead of the word
+mark
+keys ctrl-backspace backspace
+since A ${M[A]} | grep -aE "^wlin\[A\]: (mods|key) " > "$TMPD/keysbs.txt"
+symsbs=$(python3 tools/wayland/keycheck.py us < "$TMPD/keysbs.txt")
+[ "$symsbs" = "syms: Ctrl+BackSpace BackSpace" ] \
+    && ok "Ctrl+Backspace keeps its Ctrl, plain Backspace stays plain" \
+    || bad "backspace: '$symsbs', expected 'Ctrl+BackSpace BackSpace'"
+
 # Enter with a modifier: the plain octet 13 lost it, so Shift+Enter sent the message instead of breaking the line
 mark
 keys shift-ret ctrl-ret ctrl-shift-ret shift-kp_enter ret
