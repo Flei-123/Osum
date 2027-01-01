@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gles/copytex.fi -- glCopyTexImage2D, glCopyTexSubImage*: from the framebuffer into a texture.
 import gpu.pixel.format
+import vulkan.vkimage
 import gles.attach
 import gles.context
+import gles.cpucopy
+import gles.formatname
 import gles.formats
 import gles.gl
 import gles.object
 import gles.quad
+import gles.rows
 import gles.single
 import gles.teximage
 import gles.texture
 import gles.transfer
 
-export { copy_tex_image_2d, copy_tex_sub_image_2d, copy_tex_sub_image_3d }
+export { define, part, copy_tex_image_2d, copy_tex_sub_image_2d, copy_tex_sub_image_3d }
 
 fn has(from: *mut formats.Row, to: *mut formats.Row) -> bool {
     var k: usize = 0
@@ -24,9 +28,16 @@ fn has(from: *mut formats.Row, to: *mut formats.Row) -> bool {
     return (*from).bits[0] != 0 || !is_luminance
 }
 
-fn fits(from: u32, to: u32) -> bool {
+// OpenGL without ES turns everything into everything, as long as no component has to be made up.
+fn fits_desktop(a: *mut formats.Row, b: *mut formats.Row) -> bool {
+    if !formats.is_color(b) { return (*a).bits[4] != 0 && ((*a).bits[5] != 0 || (*b).bits[5] == 0) }
+    return formats.is_color(a) && has(a, b) && transfer.class_of((*a).stored) == transfer.class_of((*b).stored)
+}
+
+fn fits(c: *mut context.Context, from: u32, to: u32) -> bool {
     let a: *mut formats.Row = formats.at(from)
     let b: *mut formats.Row = formats.at(to)
+    if (*c).desktop != 0 { return fits_desktop(a, b) }
     let same_class: bool = transfer.class_of((*a).stored) == transfer.class_of((*b).stored)
     let same_curve: bool = format.is_srgb((*a).stored) == format.is_srgb((*b).stored)
     return formats.is_color(b) && !formats.is_blocks(to) && has(a, b) && same_class && same_curve && (*b).name != gl.RGB9_E5
@@ -43,6 +54,12 @@ fn order_for(from: *mut formats.Row, to: *mut formats.Row) -> [u32; 4] {
 fn low(a: i32, b: i32) -> i32 { if a < b { return a } return b }
 
 struct Rect { x: i32, y: i32, w: i32, h: i32 }
+
+fn by_cpu(c: *mut context.Context, from: *mut attach.Image, r: *mut Rect, l: *mut object.Level, slice: u32, x: u32, y: u32) {
+    var a: cpucopy.Side = cpucopy.Side { picture: (*from).picture, number: (*from).format, level: (*from).level, slice: (*from).slice, x: (*r).x as u32, y: rows.stored((*c).reading, (*r).y, (*r).h) as u32 }
+    var b: cpucopy.Side = cpucopy.Side { picture: (*l).picture, number: (*l).format, level: (*l).at, slice: (*l).slice + slice, x: x, y: y }
+    if !cpucopy.run(c, &a, &b, (*r).w as u32, (*r).h as u32, (*(*c).reading).rows != 0) { context.fail(c, gl.OUT_OF_MEMORY) }
+}
 
 // r: in the framebuffer; x, y: the corner in the texture
 fn move_into(c: *mut context.Context, from: *mut attach.Image, r0: Rect, l: *mut object.Level, slice: u32, x0: i32, y0: i32) {
@@ -62,6 +79,10 @@ fn move_into(c: *mut context.Context, from: *mut attach.Image, r0: Rect, l: *mut
     r.w = low(r.w, (*from).w as i32 - r.x)
     r.h = low(r.h, (*from).h as i32 - r.y)
     if r.w <= 0 || r.h <= 0 { return }
+    if !formatname.may_draw(c, (*l).format) || !formats.is_color(formats.at((*l).format)) {
+        by_cpu(c, from, &r, l, slice, x as u32, y as u32)
+        return
+    }
     let to: quad.Rect = quad.Rect { x: x, y: y, w: r.w, h: r.h }
     var source: [f32; 4] = [r.x as f32, r.y as f32, r.w as f32, r.h as f32]
     let height: i32 = (*(*c).reading).rows
@@ -74,8 +95,15 @@ fn move_into(c: *mut context.Context, from: *mut attach.Image, r0: Rect, l: *mut
     if !transfer.run(c, &m) { context.fail(c, gl.OUT_OF_MEMORY) }
 }
 
+// nobody here compresses pixels
+fn uncompressed(number: u32) -> u32 {
+    if number != formats.NONE && formats.is_blocks(number) { return formats.plain_for(number) }
+    return number
+}
+
 // the sized format a copy gets that only says which components it wants
-fn sized_like(internal: u32, from: u32) -> u32 {
+fn sized_like(c: *mut context.Context, internal: u32, from: u32) -> u32 {
+    if (*c).desktop != 0 { return uncompressed(formatname.find(c, internal)) }
     let r: *mut formats.Row = formats.at(from)
     if internal == (*r).base { return from }
     if internal == gl.RGB && (*r).name == gl.RGB5_A1 { return formats.sized(gl.RGB565, gl.UNSIGNED_BYTE) }
@@ -94,41 +122,69 @@ fn same_bits(a: *mut formats.Row, b: *mut formats.Row) -> bool {
 }
 
 // internal: as the application names it; to: number of the format it becomes
-fn may_define(from: u32, internal: u32, to: u32) -> bool {
+fn may_define(c: *mut context.Context, from: u32, internal: u32, to: u32) -> bool {
+    if (*c).desktop != 0 { return fits(c, from, to) }
     let a: *mut formats.Row = formats.at(from)
     let b: *mut formats.Row = formats.at(to)
-    if formats.sized(internal, gl.UNSIGNED_BYTE) == to && (*b).name == internal && !formats.is_unsized(internal) { return fits(from, to) && same_bits(a, b) }
-    return fits(from, to) && !formats.is_float(a) && !format.is_srgb((*a).stored) && (*a).name != gl.RGB10_A2
+    if formats.sized(internal, gl.UNSIGNED_BYTE) == to && (*b).name == internal && !formats.is_unsized(internal) { return fits(c, from, to) && same_bits(a, b) }
+    return fits(c, from, to) && !formats.is_float(a) && !format.is_srgb((*a).stored) && (*a).name != gl.RGB10_A2
 }
 
-fn copy_tex_image_2d(c: *mut context.Context, what: u32, level: i32, internal: u32, x: i32, y: i32, w: i32, h: i32, border: i32) {
-    if what != gl.TEXTURE_2D && !texture.is_face(what) {
-        context.fail(c, gl.INVALID_ENUM)
-        return
+// The rows of what is read become layers of a texture that has only one row.
+fn move_lines(c: *mut context.Context, from: *mut attach.Image, r: Rect, l: *mut object.Level, x: i32, y: i32) {
+    var i: i32 = 0
+    while i < r.h {
+        move_into(c, from, Rect { x: r.x, y: r.y + i, w: r.w, h: 1 }, l, (y + i) as u32, x, 0)
+        i = i + 1
     }
+}
+
+fn read_for(c: *mut context.Context, number: u32) -> attach.Image {
+    let has_both: bool = (*(*c).reading).at[object.PLACE_DEPTH].kind != gl.NONE && (*(*c).reading).at[object.PLACE_STENCIL].kind != gl.NONE
+    if number != formats.NONE && (*formats.at(number)).base == gl.DEPTH_STENCIL && !has_both { return single.refused(c, gl.INVALID_OPERATION) }
+    if (*c).desktop != 0 && number != formats.NONE && !formats.is_color(formats.at(number)) { return single.read_at(c, object.PLACE_DEPTH, vkimage.DEPTH) }
+    return single.color_read(c)
+}
+
+// internal: as the application names it; w, h: of the part of the framebuffer
+fn define(c: *mut context.Context, what: u32, level: i32, internal: u32, x: i32, y: i32, w: i32, h: i32, border: i32) {
     let t: *mut object.Texture = texture.bound(c, what)
-    if formats.sized(internal, gl.UNSIGNED_BYTE) == formats.NONE {
+    if formatname.find(c, internal) == formats.NONE {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    if !teximage.check_level(c, t, level) || !teximage.check_size(c, t, w, h, 1) { return }
+    let is_lines: bool = texture.is_lines(what)
+    var high: i32 = h
+    var deep: i32 = 1
+    if is_lines {
+        high = 1
+        deep = h
+    }
+    if !teximage.check_level(c, t, level) || !teximage.check_size(c, t, w, high, deep) { return }
     if border != 0 {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    var from: attach.Image = single.color_read(c) // it stays, even if it is the level that is defined anew
+    var from: attach.Image = read_for(c, formatname.find(c, internal)) // it stays, even if it is the level that is defined anew
     if from.format == formats.NONE { return }
-    let number: u32 = sized_like(internal, from.format)
-    if !may_define(from.format, internal, number) || (*t).fixed_levels != 0 {
+    let number: u32 = sized_like(c, internal, from.format)
+    if !may_define(c, from.format, internal, number) || (*t).fixed_levels != 0 {
         context.fail(c, gl.INVALID_OPERATION)
         single.done(&from)
         return
     }
     let face: u32 = texture.face_of(what)
-    let made: bool = teximage.define(c, t, face, level as u32, number, w as u32, h as u32, 1)
+    let made: bool = teximage.define(c, t, face, level as u32, number, w as u32, high as u32, deep as u32)
+    let l: *mut object.Level = object.level_of(t, face, level as u32)
+    let r: Rect = Rect { x: x, y: y, w: w, h: h }
     if !made { context.fail(c, gl.OUT_OF_MEMORY) }
-    if made && w != 0 && h != 0 { move_into(c, &from, Rect { x: x, y: y, w: w, h: h }, object.level_of(t, face, level as u32), face, 0, 0) }
+    else if w != 0 && h != 0 && is_lines { move_lines(c, &from, r, l, 0, 0) }
+    else if w != 0 && h != 0 { move_into(c, &from, r, l, face, 0, 0) }
     single.done(&from)
+}
+
+fn copy_tex_image_2d(c: *mut context.Context, what: u32, level: i32, internal: u32, x: i32, y: i32, w: i32, h: i32, border: i32) {
+    if teximage.is_flat(c, what) { define(c, what, level, internal, x, y, w, h, border) } else { context.fail(c, gl.INVALID_ENUM) }
 }
 
 fn part(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, tz: i32, x: i32, y: i32, w: i32, h: i32) {
@@ -140,24 +196,25 @@ fn part(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, tz: i3
         context.fail(c, gl.INVALID_OPERATION)
         return
     }
-    if !teximage.is_part(into, tx, w, (*into).w) || !teximage.is_part(into, ty, h, (*into).h) || !teximage.is_part(into, tz, 1, (*into).d) {
+    let is_lines: bool = texture.is_lines(what)
+    var high: u32 = (*into).h
+    if is_lines { high = (*into).d }
+    if !teximage.is_part(into, tx, w, (*into).w) || !teximage.is_part(into, ty, h, high) || (!is_lines && !teximage.is_part(into, tz, 1, (*into).d)) {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    var from: attach.Image = single.color_read(c)
+    var from: attach.Image = read_for(c, (*into).format)
     if from.format == formats.NONE { return }
-    let is_fit: bool = fits(from.format, (*into).format)
+    let is_fit: bool = fits(c, from.format, (*into).format)
+    let r: Rect = Rect { x: x, y: y, w: w, h: h }
     if !is_fit { context.fail(c, gl.INVALID_OPERATION) }
-    if is_fit && w != 0 && h != 0 { move_into(c, &from, Rect { x: x, y: y, w: w, h: h }, into, face + tz as u32, tx, ty) }
+    else if w != 0 && h != 0 && is_lines { move_lines(c, &from, r, into, tx, ty) }
+    else if w != 0 && h != 0 { move_into(c, &from, r, into, face + tz as u32, tx, ty) }
     single.done(&from)
 }
 
 fn copy_tex_sub_image_2d(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, x: i32, y: i32, w: i32, h: i32) {
-    if what != gl.TEXTURE_2D && !texture.is_face(what) {
-        context.fail(c, gl.INVALID_ENUM)
-        return
-    }
-    part(c, what, level, tx, ty, 0, x, y, w, h)
+    if teximage.is_flat(c, what) { part(c, what, level, tx, ty, 0, x, y, w, h) } else { context.fail(c, gl.INVALID_ENUM) }
 }
 
 fn copy_tex_sub_image_3d(c: *mut context.Context, what: u32, level: i32, tx: i32, ty: i32, tz: i32, x: i32, y: i32, w: i32, h: i32) {

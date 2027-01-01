@@ -84,6 +84,8 @@ fn turn(c: *mut context.Context, w: *mut Work) {
 
 fn stays(w: *mut Work) -> bool { return (*w).from[0] == (*w).to[0] && (*w).from[1] == (*w).to[1] && (*w).from[2] == (*w).to[2] && (*w).from[3] == (*w).to[3] }
 
+fn keeps_size(w: *mut Work) -> bool { return size((*w).from[0], (*w).from[2]) == size((*w).to[0], (*w).to[2]) && size((*w).from[1], (*w).from[3]) == size((*w).to[1], (*w).to[3]) }
+
 fn is_shift(w: *mut Work) -> bool { return (*w).from[2] - (*w).from[0] == (*w).to[2] - (*w).to[0] && (*w).from[3] - (*w).from[1] == (*w).to[3] - (*w).to[1] }
 
 // ---- one image into another one
@@ -109,10 +111,10 @@ fn scale(c: *mut context.Context, w: *mut Work, a: *mut attach.Image, b: *mut at
     if !transfer.run(c, &m) { context.fail(c, gl.OUT_OF_MEMORY) }
 }
 
-// Shaders cannot write a stencil, so the CPU does it.
-fn scale_stencil(w: *mut Work, a: *mut attach.Image, b: *mut attach.Image) {
-    let src: u64 = vkimage.plane((*(*a).picture).image, vkimage.STENCIL)
-    let dst: u64 = vkimage.plane((*(*b).picture).image, vkimage.STENCIL)
+// for what shaders cannot write: a stencil, single samples
+fn scale_on_cpu(w: *mut Work, a: *mut attach.Image, b: *mut attach.Image, aspect: u32) {
+    let src: u64 = vkimage.plane((*(*a).picture).image, aspect)
+    let dst: u64 = vkimage.plane((*(*b).picture).image, aspect)
     let f: [i32; 4] = (*w).from
     let t: [i32; 4] = (*w).to
     var x: vkblit.Blit = vkblit.Blit {
@@ -127,7 +129,7 @@ fn scale_stencil(w: *mut Work, a: *mut attach.Image, b: *mut attach.Image) {
 fn mix(w: *mut Work, a: *mut object.Attachment, b: *mut object.Attachment, aspect: u32) {
     let r: quad.Rect = (*w).cut
     var area: raster.Rect = raster.Rect { x0: r.x as i64, y0: r.y as i64, x1: (r.x + r.w) as i64 - 1, y1: (r.y + r.h) as i64 - 1 }
-    single.mix(attach.view_of(a), attach.view_of(b), aspect, &area)
+    single.mix(attach.view_of(a, true), attach.view_of(b, true), aspect, &area)
 }
 
 fn is_same_format(a: *mut attach.Image, b: *mut attach.Image) -> bool { return (*(*a).picture).stored == (*(*b).picture).stored && (*formats.at((*a).format)).base == (*formats.at((*b).format)).base }
@@ -135,8 +137,21 @@ fn is_same_format(a: *mut attach.Image, b: *mut attach.Image) -> bool { return (
 // both with one sample per pixel
 fn carry_out(c: *mut context.Context, w: *mut Work, a: *mut attach.Image, b: *mut attach.Image, aspect: u32) {
     if is_shift(w) && is_same_format(a, b) { copy(w, a, b, aspect) }
-    else if aspect == vkimage.STENCIL { scale_stencil(w, a, b) }
+    else if aspect == vkimage.STENCIL { scale_on_cpu(w, a, b, aspect) }
     else { scale(c, w, a, b, aspect) }
+}
+
+// into a picture with several samples; the samples of a layer lie behind each other like slices
+fn spread(w: *mut Work, a: *mut attach.Image, b: *mut attach.Image, aspect: u32) {
+    var from: attach.Image = *a
+    var to: attach.Image = *b
+    var s: u32 = 0
+    while s < (*b).samples {
+        to.slice = (*b).slice * (*b).samples + s
+        if (*a).samples > 1 { from.slice = (*a).slice * (*a).samples + s }
+        if is_shift(w) && is_same_format(a, b) { copy(w, &from, &to, aspect) } else { scale_on_cpu(w, &from, &to, aspect) }
+        s = s + 1
+    }
 }
 
 fn one(c: *mut context.Context, w: *mut Work, from: *mut object.Attachment, to: *mut object.Attachment, aspect: u32) {
@@ -144,6 +159,10 @@ fn one(c: *mut context.Context, w: *mut Work, from: *mut object.Attachment, to: 
     var b: attach.Image = attach.image_of(to)
     (*w).cut = cut_of(c, w, &a, &b)
     if (*w).cut.w == 0 || (*w).cut.h == 0 { return }
+    if b.samples > 1 {
+        spread(w, &a, &b, aspect)
+        return
+    }
     if a.samples < 2 {
         carry_out(c, w, &a, &b, aspect)
         return
@@ -160,28 +179,24 @@ fn one(c: *mut context.Context, w: *mut Work, from: *mut object.Attachment, to: 
 
 // ---- the call
 
-fn place_read(f: *mut object.Framebuffer) -> usize {
-    if (*f).read >= gl.COLOR_ATTACHMENT0 { return ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
-    return 0
-}
-
 fn is_there(f: *mut object.Framebuffer, place: usize) -> bool { return (*f).at[place].kind != gl.NONE }
 
-fn has_color(f: *mut object.Framebuffer) -> bool { return (*f).read != gl.NONE && is_there(f, place_read(f)) }
+fn has_color(f: *mut object.Framebuffer) -> bool { return (*f).read != gl.NONE && is_there(f, target.place_read(f)) }
 
 fn class_at(f: *mut object.Framebuffer, place: usize) -> u32 { return transfer.class_of((*attach.image_of(&(*f).at[place]).picture).stored) }
 
 fn colors_fit(c: *mut context.Context, linear: bool, mixes: bool) -> bool {
     let from: *mut object.Framebuffer = (*c).reading
     if !has_color(from) { return true }
-    let class: u32 = class_at(from, place_read(from))
+    let class: u32 = class_at(from, target.place_read(from))
     if linear && class != transfer.FLOATS { return false }
-    let a: attach.Image = attach.image_of(&(*from).at[place_read(from)])
+    let a: attach.Image = attach.image_of(&(*from).at[target.place_read(from)])
     var k: usize = 0
     while k < object.COLORS {
-        if (*(*c).drawing).draw[k] != gl.NONE && is_there((*c).drawing, k) {
-            let b: attach.Image = attach.image_of(&(*(*c).drawing).at[k])
-            if class_at((*c).drawing, k) != class || (mixes && a.format != b.format) || is_same(&a, &b) { return false }
+        let place: usize = target.place_drawn((*c).drawing, k)
+        if (*(*c).drawing).draw[k] != gl.NONE && is_there((*c).drawing, place) {
+            let b: attach.Image = attach.image_of(&(*(*c).drawing).at[place])
+            if class_at((*c).drawing, place) != class || ((*c).desktop == 0 && ((mixes && a.format != b.format) || is_same(&a, &b))) { return false }
         }
         k = k + 1
     }
@@ -194,7 +209,7 @@ fn formats_fit(c: *mut context.Context, place: usize) -> bool {
     if !is_there((*c).reading, place) || !is_there((*c).drawing, place) { return true }
     let from: attach.Image = attach.image_of(&(*(*c).reading).at[place])
     let to: attach.Image = attach.image_of(&(*(*c).drawing).at[place])
-    return from.format == to.format && !is_same(&from, &to)
+    return from.format == to.format && ((*c).desktop != 0 || !is_same(&from, &to))
 }
 
 fn error_of(c: *mut context.Context, w: *mut Work, what: u32, filter: u32) -> u32 {
@@ -203,8 +218,9 @@ fn error_of(c: *mut context.Context, w: *mut Work, what: u32, filter: u32) -> u3
     if what & (gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT) != 0 && filter != gl.NEAREST { return gl.INVALID_OPERATION }
     if target.status(c, (*c).reading) != gl.FRAMEBUFFER_COMPLETE || target.status(c, (*c).drawing) != gl.FRAMEBUFFER_COMPLETE { return gl.INVALID_FRAMEBUFFER_OPERATION }
     let mixes: bool = target.samples_of((*c).reading) > 1
-    if target.samples_of((*c).drawing) > 1 { return gl.INVALID_OPERATION }
-    if mixes && !stays(w) { return gl.INVALID_OPERATION }
+    let spreads: bool = target.samples_of((*c).drawing) > 1
+    if spreads && ((*c).desktop == 0 || (mixes && target.samples_of((*c).reading) != target.samples_of((*c).drawing))) { return gl.INVALID_OPERATION }
+    if (mixes || spreads) && !stays(w) && ((*c).desktop == 0 || !keeps_size(w)) { return gl.INVALID_OPERATION }
     if what & gl.COLOR_BUFFER_BIT != 0 && !colors_fit(c, filter == gl.LINEAR, mixes) { return gl.INVALID_OPERATION }
     if what & gl.DEPTH_BUFFER_BIT != 0 && !formats_fit(c, object.PLACE_DEPTH) { return gl.INVALID_OPERATION }
     if what & gl.STENCIL_BUFFER_BIT != 0 && !formats_fit(c, object.PLACE_STENCIL) { return gl.INVALID_OPERATION }
@@ -216,7 +232,8 @@ fn colors(c: *mut context.Context, w: *mut Work) {
     if !has_color(from) { return }
     var k: usize = 0
     while k < object.COLORS {
-        if (*(*c).drawing).draw[k] != gl.NONE && is_there((*c).drawing, k) { one(c, w, &(*from).at[place_read(from)], &(*(*c).drawing).at[k], vkimage.COLOR) }
+        let place: usize = target.place_drawn((*c).drawing, k)
+        if (*(*c).drawing).draw[k] != gl.NONE && is_there((*c).drawing, place) { one(c, w, &(*from).at[target.place_read(from)], &(*(*c).drawing).at[place], vkimage.COLOR) }
         k = k + 1
     }
 }

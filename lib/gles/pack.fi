@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/pack.fi -- pixels of a picture on their way to the application: where they go, and what they look like there.
+import std.rt
+import gpu.pixel.format
+import vulkan.vkimage
+import gles.buffer
+import gles.client
+import gles.context
+import gles.convert
+import gles.formats
+import gles.gl
+import gles.object
+import gles.pairs
+import gles.picture
+import gles.targets
+import gles.unpack
+import gles.wide
+
+export { Goal, Size, goal_of, carry }
+
+// at: of the first pixel, 0 = the call has failed; row, slice: bytes from one to the next; form: see pairs.form; aspects: of the picture;
+// unit: bytes to turn around
+struct Goal { at: u64, row: u64, slice: u64, bytes: u32, form: u32, aspects: u32, unit: u32, clamps: bool }
+
+// order: see unpack.fi; d: pictures
+struct Size { w: u32, h: u32, d: u32, order: u32 }
+
+fn aspects_for(layout: u32) -> u32 {
+    match layout {
+        gl.DEPTH_STENCIL => { return vkimage.DEPTH | vkimage.STENCIL }
+        gl.DEPTH_COMPONENT => { return vkimage.DEPTH }
+        gl.STENCIL_INDEX => { return vkimage.STENCIL }
+        _ => { return vkimage.COLOR }
+    }
+}
+
+fn refused(c: *mut context.Context, g: *mut Goal) -> Goal {
+    context.fail(c, gl.INVALID_OPERATION)
+    (*g).at = 0
+    return *g
+}
+
+// For pixels that are `stored` like this. room: bytes the application has; to: address, or offset in the bound buffer
+fn goal_of(c: *mut context.Context, n: *mut Size, layout: u32, kind: u32, stored: u32, room: u64, to: u64) -> Goal {
+    let p: *mut context.Pixels = &(*c).pack
+    let form: u32 = pairs.form(c, layout, kind, stored)
+    let bytes: u32 = convert.bytes_of(form)
+    let row: u64 = unpack.row_bytes(p, (*n).w, bytes)
+    var slice: u64 = row * (*n).h as u64
+    if (*p).height != 0 { slice = row * (*p).height as u64 }
+    if (*n).order == unpack.LINES { slice = row }
+    var skipped: u64 = (*p).skip_pixels as u64 * bytes as u64 + (*p).skip_rows as u64 * row
+    if (*n).order == unpack.DEEP { skipped = skipped + (*p).skip_images as u64 * slice }
+    var g: Goal = Goal { at: to + skipped, row: row, slice: slice, bytes: bytes, form: form, aspects: aspects_for(layout), unit: 1, clamps: false }
+    if (*p).swaps { g.unit = pairs.unit(kind) }
+    let used: u64 = skipped + ((*n).d as u64 - 1) * slice + ((*n).h as u64 - 1) * row + (*n).w as u64 * bytes as u64
+    if used > room { return refused(c, &g) }
+    let b: *mut object.Buffer = (*c).buffer[targets.PACK]
+    if b as u64 == 0 { return g }
+    if (*b).is_mapped || to + used > (*b).bytes || to % pairs.unit(kind) as u64 != 0 { return refused(c, &g) }
+    buffer.ready_for_cpu(b)
+    g.at = (*b).store.at + g.at
+    return g
+}
+
+// ---- rows of the picture as the CPU sees them
+
+struct Rows { memory: u64, pitch: u64, bytes: usize, stored: u32 }
+
+fn rows_of(p: *mut object.Picture, aspect: u32, from: *mut picture.Place) -> Rows {
+    let stored: u32 = unpack.stored_as((*p).stored, aspect)
+    let pitch: u64 = (*from).w as u64 * convert.bytes_of(stored) as u64
+    let bytes: usize = (pitch * (*from).h as u64) as usize
+    let r: Rows = Rows { memory: rt.heap_alloc(bytes), pitch: pitch, bytes: bytes, stored: stored }
+    if r.memory != 0 { picture.take(p, aspect, from, r.memory, pitch) }
+    return r
+}
+
+fn free(r: *mut Rows) { if (*r).memory != 0 { rt.heap_free((*r).memory, (*r).bytes) } }
+
+const ONE: u32 = 0x3F800000
+const MINUS: u32 = 0x80000000
+
+// floats the application only wants between 0 and 1
+fn clamp_row(at: u64, words: usize) {
+    var i: usize = 0
+    while i < words {
+        let x: u32 = rt.ld32(at, i)
+        if x >= MINUS { rt.st32(at, i, 0) } else if x > ONE { rt.st32(at, i, ONE) }
+        i = i + 1
+    }
+}
+
+fn line(r: *mut formats.Row, rows: *mut Rows, second: *mut Rows, g: *mut Goal, y: u64, to: u64, n: usize) {
+    let from: u64 = (*rows).memory + y * (*rows).pitch
+    let has_place: bool = wide.is((*g).form) || (!client.has_both((*g).form) && format.of((*g).form).bits[3] != 0)
+    let lacks_alpha: bool = has_place && formats.is_color(r) && (*r).bits[3] == 0
+    if client.has_both((*g).form) { convert.join((*g).form, from, (*second).memory + y * (*second).pitch, to, n) }
+    else if lacks_alpha { convert.solid_row((*rows).stored, (*g).form, from, to, n) }
+    else { convert.row((*rows).stored, (*g).form, from, to, n) }
+    let bytes: u64 = n as u64 * (*g).bytes as u64
+    if (*g).clamps { clamp_row(to, (bytes / 4) as usize) }
+    if (*g).unit > 1 { unpack.swapped(to, to, bytes, (*g).unit) }
+}
+
+// A rectangle of one slice. number: its format; to: address of its lowest row; turns: the picture has the highest one first. false = no memory
+fn carry(p: *mut object.Picture, number: u32, from: *mut picture.Place, turns: bool, g: *mut Goal, to: u64) -> bool {
+    let first: u32 = (*g).aspects & ~vkimage.STENCIL
+    var rows: Rows = Rows { memory: 0, pitch: 0, bytes: 0, stored: 0 }
+    var marks: Rows = rows
+    if first != 0 { rows = rows_of(p, first, from) } else { rows = rows_of(p, vkimage.STENCIL, from) }
+    if client.has_both((*g).form) { marks = rows_of(p, vkimage.STENCIL, from) }
+    let has_memory: bool = rows.memory != 0 && (marks.memory != 0 || !client.has_both((*g).form))
+    var y: u64 = 0
+    while has_memory && y < (*from).h as u64 {
+        var place: u64 = y
+        if turns { place = (*from).h as u64 - 1 - y }
+        line(formats.at(number), &rows, &marks, g, y, to + place * (*g).row, (*from).w as usize)
+        y = y + 1
+    }
+    free(&rows)
+    free(&marks)
+    return has_memory
+}

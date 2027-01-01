@@ -14,7 +14,7 @@ import gles.texture
 
 export {
     framebuffer_new, let_go, bound, place_of, gen_framebuffers, delete_framebuffers, is_framebuffer, bind_framebuffer, check_framebuffer_status, open_for, attach_to, nothing,
-    framebuffer_renderbuffer, draw_buffers, read_buffer, invalidate_framebuffer, invalidate_sub_framebuffer,
+    framebuffer_renderbuffer, draw_buffer, draw_buffers, read_buffer, invalidate_framebuffer, invalidate_sub_framebuffer,
 }
 
 // ---- life
@@ -161,7 +161,7 @@ fn attach_to(c: *mut context.Context, f: *mut object.Framebuffer, point: u32, a:
 }
 
 fn nothing() -> object.Attachment {
-    return object.Attachment { kind: gl.NONE, texture: 0 as *mut object.Texture, renderbuffer: 0 as *mut object.Renderbuffer, level: 0, face: 0, layer: 0, is_layered: false, view: 0, picture: 0 as *mut object.Picture }
+    return object.Attachment { kind: gl.NONE, texture: 0 as *mut object.Texture, renderbuffer: 0 as *mut object.Renderbuffer, level: 0, face: 0, layer: 0, is_layered: false, view: 0, picture: 0 as *mut object.Picture, stored: 0 }
 }
 
 fn framebuffer_renderbuffer(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32) {
@@ -191,7 +191,45 @@ fn check_framebuffer_status(c: *mut context.Context, what: u32) -> u32 {
 
 // ---- which colors
 
-fn is_color_name(x: u32) -> bool { return x == gl.NONE || x == gl.BACK || is_far_color(x) }
+// names of the default framebuffer, which only has one picture for each eye and no second eye
+fn is_window_name(c: *mut context.Context, x: u32) -> bool { return x == gl.BACK || ((*c).desktop != 0 && (x == gl.FRONT || x == gl.FRONT_LEFT || x == gl.BACK_LEFT || x == gl.LEFT || x == gl.FRONT_AND_BACK)) }
+fn is_right(c: *mut context.Context, x: u32) -> bool { return (*c).desktop != 0 && (x == gl.RIGHT || x == gl.FRONT_RIGHT || x == gl.BACK_RIGHT) }
+
+// gl.NO_ERROR, or what is wrong with color `place` of a shader going there
+fn name_error(c: *mut context.Context, f: *mut object.Framebuffer, x: u32, place: u32) -> u32 {
+    if x == gl.NONE { return gl.NO_ERROR }
+    if is_window_name(c, x) || is_right(c, x) {
+        if (*f).name == 0 && !is_right(c, x) { return gl.NO_ERROR }
+        return gl.INVALID_OPERATION
+    }
+    if !is_far_color(x) { return gl.INVALID_ENUM }
+    let is_there: bool = (*f).name != 0 && x < gl.COLOR_ATTACHMENT0 + object.COLORS as u32
+    if is_there && ((*c).desktop != 0 || x == gl.COLOR_ATTACHMENT0 + place) { return gl.NO_ERROR }
+    return gl.INVALID_OPERATION
+}
+
+// does a color of the shader go to a place that is not its own
+fn is_mixed(f: *mut object.Framebuffer) -> bool {
+    var i: usize = 0
+    while i < object.COLORS {
+        let x: u32 = (*f).draw[i]
+        if x != gl.NONE && x != gl.COLOR_ATTACHMENT0 + i as u32 && (i != 0 || (*f).name != 0) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn use_colors(c: *mut context.Context, f: *mut object.Framebuffer, names: *mut [u32; 8]) {
+    let was_mixed: bool = (*f).is_mixed
+    (*f).draw = *names
+    (*f).is_mixed = is_mixed(f)
+    if was_mixed || (*f).is_mixed {
+        if (*c).attached == (*f).number { target.leave(c) }
+        attach.changed(f)
+        context.touch(c, context.TARGET)
+    }
+    context.touch(c, context.LOOK)
+}
 
 fn draw_buffers(c: *mut context.Context, n: i32, list: u64) {
     if n < 0 || n as usize > object.COLORS {
@@ -199,47 +237,46 @@ fn draw_buffers(c: *mut context.Context, n: i32, list: u64) {
         return
     }
     let f: *mut object.Framebuffer = (*c).drawing
-    if (*f).name == 0 && n != 1 {
+    if (*c).desktop == 0 && (*f).name == 0 && n != 1 {
         context.fail(c, gl.INVALID_OPERATION)
         return
     }
+    var names: [u32; 8] = [gl.NONE; 8]
     var i: usize = 0
     while i < n as usize {
-        let x: u32 = rt.ld32(list, i)
-        if !is_color_name(x) {
-            context.fail(c, gl.INVALID_ENUM)
-            return
+        names[i] = rt.ld32(list, i)
+        var wrong: u32 = name_error(c, f, names[i], i as u32)
+        var k: usize = 0
+        while k < i && names[i] != gl.NONE {
+            if names[k] == names[i] && wrong == gl.NO_ERROR { wrong = gl.INVALID_OPERATION }
+            k = k + 1
         }
-        var fits: bool = x == gl.NONE || x == gl.COLOR_ATTACHMENT0 + i as u32
-        if (*f).name == 0 { fits = x == gl.NONE || x == gl.BACK }
-        if !fits {
-            context.fail(c, gl.INVALID_OPERATION)
+        if wrong != gl.NO_ERROR {
+            context.fail(c, wrong)
             return
         }
         i = i + 1
     }
-    i = 0
-    while i < object.COLORS {
-        (*f).draw[i] = gl.NONE
-        if i < n as usize { (*f).draw[i] = rt.ld32(list, i) }
-        i = i + 1
+    use_colors(c, f, &names)
+}
+
+fn draw_buffer(c: *mut context.Context, x: u32) {
+    let wrong: u32 = name_error(c, (*c).drawing, x, 0)
+    if wrong != gl.NO_ERROR {
+        context.fail(c, wrong)
+        return
     }
-    context.touch(c, context.LOOK)
+    var names: [u32; 8] = [gl.NONE; 8]
+    names[0] = x
+    use_colors(c, (*c).drawing, &names)
 }
 
 fn read_buffer(c: *mut context.Context, x: u32) {
-    if !is_color_name(x) {
-        context.fail(c, gl.INVALID_ENUM)
-        return
-    }
     let f: *mut object.Framebuffer = (*c).reading
-    var fits: bool = x == gl.NONE || (x >= gl.COLOR_ATTACHMENT0 && x < gl.COLOR_ATTACHMENT0 + object.COLORS as u32)
-    if (*f).name == 0 { fits = x == gl.NONE || x == gl.BACK }
-    if !fits {
-        context.fail(c, gl.INVALID_OPERATION)
-        return
-    }
-    (*f).read = x
+    var place: u32 = 0
+    if x > gl.COLOR_ATTACHMENT0 { place = x - gl.COLOR_ATTACHMENT0 }
+    let wrong: u32 = name_error(c, f, x, place)
+    if wrong != gl.NO_ERROR { context.fail(c, wrong) } else { (*f).read = x }
 }
 
 // ---- pixels nobody needs any more: only a hint, but a wrong one has to fail

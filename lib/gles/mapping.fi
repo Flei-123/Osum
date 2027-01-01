@@ -6,7 +6,8 @@ import gles.buffer
 import gles.context
 import gles.gl
 import gles.object
-export { map_buffer_range, map_buffer_oes, unmap_buffer, flush_mapped_buffer_range, get_buffer_parameteriv, get_buffer_parameteri_64v, get_buffer_pointerv }
+
+export { map_buffer_range, map_buffer, map_buffer_oes, get_buffer_sub_data, unmap_buffer, flush_mapped_buffer_range, get_buffer_parameteriv, get_buffer_parameteri_64v, get_buffer_pointerv }
 
 const ANY_ACCESS: u32 = 0x3F // all bits of glMapBufferRange that exist
 
@@ -54,6 +55,35 @@ fn map_buffer_oes(c: *mut context.Context, target: u32, access: u32) -> u64 {
     return 0
 }
 
+fn map_buffer(c: *mut context.Context, target: u32, access: u32) -> u64 {
+    var bits: u32 = 0
+    if access == gl.READ_ONLY || access == gl.READ_WRITE { bits = gl.MAP_READ_BIT }
+    if access == gl.WRITE_ONLY_OES || access == gl.READ_WRITE { bits = bits | gl.MAP_WRITE_BIT }
+    if bits == 0 {
+        context.fail(c, gl.INVALID_ENUM)
+        return 0
+    }
+    let b: *mut object.Buffer = buffer.bound(c, target)
+    if b as u64 == 0 { return 0 }
+    return map_buffer_range(c, target, 0, (*b).bytes as i64, bits)
+}
+
+fn get_buffer_sub_data(c: *mut context.Context, target: u32, offset: i64, bytes: i64, to: u64) {
+    let b: *mut object.Buffer = buffer.bound(c, target)
+    if b as u64 == 0 { return }
+    if !buffer.is_inside(b, offset, bytes) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if (*b).is_mapped {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    if bytes == 0 { return }
+    buffer.ready_to_read(b)
+    rt.mem_copy(to, (*b).store.at + offset as u64, bytes as usize)
+}
+
 fn mapped(c: *mut context.Context, target: u32) -> *mut object.Buffer {
     let b: *mut object.Buffer = buffer.bound(c, target)
     if b as u64 == 0 || (*b).is_mapped { return b }
@@ -84,7 +114,8 @@ fn flush_mapped_buffer_range(c: *mut context.Context, target: u32, offset: i64, 
 // ---- questions
 
 // the same as BUFFER_ACCESS_FLAGS in the words of older versions
-fn access_of(b: *mut object.Buffer) -> u32 {
+fn access_of(c: *mut context.Context, b: *mut object.Buffer) -> u32 {
+    if !(*b).is_mapped && (*c).desktop != 0 { return gl.READ_WRITE }
     if !(*b).is_mapped || (*b).map_access & gl.MAP_READ_BIT == 0 { return gl.WRITE_ONLY_OES }
     if (*b).map_access & gl.MAP_WRITE_BIT == 0 { return gl.READ_ONLY }
     return gl.READ_WRITE
@@ -97,7 +128,7 @@ fn parameter(c: *mut context.Context, target: u32, what: u32) -> i64 {
         gl.BUFFER_SIZE => { return (*b).bytes as i64 }
         gl.BUFFER_USAGE => { return (*b).usage as i64 }
         gl.BUFFER_MAPPED => { return (*b).is_mapped as i64 }
-        gl.BUFFER_ACCESS_OES => { return access_of(b) as i64 }
+        gl.BUFFER_ACCESS_OES => { return access_of(c, b) as i64 }
         gl.BUFFER_ACCESS_FLAGS => { if (*b).is_mapped { return (*b).map_access as i64 } return 0 }
         gl.BUFFER_MAP_OFFSET => { if (*b).is_mapped { return (*b).map_offset as i64 } return 0 }
         gl.BUFFER_MAP_LENGTH => { if (*b).is_mapped { return (*b).map_bytes as i64 } return 0 }

@@ -36,13 +36,35 @@ fn vertex(v: u64, k: usize) -> clip.Vertex {
     return r
 }
 
-// last: number of the last vertex; x, y and size: of a point, in pixels
-struct Kind { last: usize, x: f64, y: f64, size: f64 }
+// flat: address of the vertex that decides about flat values; x, y and size: of a point, in pixels
+struct Kind { flat: u64, x: f64, y: f64, size: f64 }
 
 fn all_inside(p: *mut clip.Polygon, unclipped: bool) -> bool {
     var k: usize = 0
     while k < (*p).n {
-        if !clip.inside(&(*p).v[k], unclipped) { return false }
+        if !clip.inside(&(*p).v[k], unclipped) || !clip.within(p, &(*p).v[k]) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+// Reads the distances of the corners. false = all of them lie beyond one that removes the whole primitive
+fn find_distances(r: *mut raster.Raster, p: *mut clip.Polygon, v: *mut [u64; 3]) -> bool {
+    let l: *mut linkstate.Linked = (*r).linked
+    (*p).distances = 0
+    if !linkstate.has_distances((*l).extras) { return true }
+    var k: u32 = 0
+    while k < 2 * clip.DISTANCES as u32 {
+        let culls: bool = k >= clip.DISTANCES as u32
+        if ((*l).extras >> (k + 1)) & 1 != 0 && (culls || ((*r).forms.clips >> k) & 1 != 0) {
+            let at: usize = linkstate.distance_word(l, k)
+            let far: [f64; 3] = [position((*v)[0] + POSITION_BYTES, at), position((*v)[1] + POSITION_BYTES, at), position((*v)[2] + POSITION_BYTES, at)]
+            if culls && far[0] < 0.0 && far[1] < 0.0 && far[2] < 0.0 { return false }
+            if !culls {
+                (*p).far[(*p).distances] = far
+                (*p).distances = (*p).distances + 1
+            }
+        }
         k = k + 1
     }
     return true
@@ -50,11 +72,10 @@ fn all_inside(p: *mut clip.Polygon, unclipped: bool) -> bool {
 
 // p: convex, around its first corner. v: addresses of the vertices its weights stand for.
 fn polygon(to: *mut bins.Sink, r: *mut raster.Raster, view: *mut setup.View, cull: *mut setup.Cull, p: *mut clip.Polygon, v: *mut [u64; 3], kind: *mut Kind) {
+    if !find_distances(r, p, v) { return }
     if !all_inside(p, (*view).unclipped) { clip.clip(p, (*view).unclipped) }
     var values: [u64; 3] = [(*v)[0] + POSITION_BYTES, (*v)[1] + POSITION_BYTES, (*v)[2] + POSITION_BYTES]
     let bytes: usize = raster.PIECE_BYTES + words.triangle_words((*(*r).linked).n) * 4
-    var provoking: u64 = values[0]
-    if (*r).last_provokes { provoking = values[(*kind).last] }
     var m: setup.Planes = setup.Planes { perspective: [0.0; 9], linear: [0.0; 9] }
     var k: usize = 1
     while k + 1 < (*p).n {
@@ -62,7 +83,7 @@ fn polygon(to: *mut bins.Sink, r: *mut raster.Raster, view: *mut setup.View, cul
         if piece as u64 == 0 { return }
         if setup.setup(view, cull, &(*r).rect, p, k, &(*piece).t, raster.constants(piece), &m) {
             (*piece).r = r
-            setup.attributes(&m, (*r).linked, &values, provoking, raster.constants(piece))
+            setup.attributes(&m, (*r).linked, &values, (*kind).flat + POSITION_BYTES, raster.constants(piece))
             if (*kind).size != 0.0 { setup.sprite(raster.constants(piece), (*kind).x, (*kind).y, (*kind).size) }
             bins.add(to, piece)
         }
@@ -71,8 +92,18 @@ fn polygon(to: *mut bins.Sink, r: *mut raster.Raster, view: *mut setup.View, cul
     }
 }
 
+// address of the vertex that decides about flat values; last: number of the last one
+fn flat_of(r: *mut raster.Raster, v: *mut [u64; 3], last: usize) -> u64 {
+    if (*r).last_provokes { return (*v)[last] }
+    return (*v)[0]
+}
+
 // v: addresses of three vertices (clip position, then the varyings in the order of Linked.slot)
 fn triangle(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
+    if (*r).forms.fill != setup.WHOLE {
+        outline(to, r, v)
+        return
+    }
     let p: *mut clip.Polygon = (*to).polygon
     (*p).n = 3
     (*p).whole = true
@@ -81,7 +112,7 @@ fn triangle(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
         place(&(*p).v[k], (*v)[k], k)
         k = k + 1
     }
-    var kind: Kind = Kind { last: 2, x: 0.0, y: 0.0, size: 0.0 }
+    var kind: Kind = Kind { flat: flat_of(r, v, 2), x: 0.0, y: 0.0, size: 0.0 }
     polygon(to, r, &(*r).view, &(*r).cull, p, v, &kind)
 }
 
@@ -92,8 +123,13 @@ fn moved(p: clip.Vertex, x: f64, y: f64) -> clip.Vertex {
     return r
 }
 
+// side: what the pixels are told about it. Only what is left of a triangle gets a bias.
+struct Look { side: u32, is_biased: bool }
+
+const ALONE: Look = Look { side: setup.ALL_FRONT, is_biased: false }
+
 // a strip; x and y = half of its width in units of the view
-fn strip(to: *mut bins.Sink, r: *mut raster.Raster, ends: *mut [clip.Vertex; 2], x: f64, y: f64, v: *mut [u64; 3], kind: *mut Kind) {
+fn strip(to: *mut bins.Sink, r: *mut raster.Raster, ends: *mut [clip.Vertex; 2], x: f64, y: f64, v: *mut [u64; 3], kind: *mut Kind, look: *mut Look) {
     let p: *mut clip.Polygon = (*to).polygon
     (*p).n = 4
     (*p).whole = false
@@ -102,38 +138,74 @@ fn strip(to: *mut bins.Sink, r: *mut raster.Raster, ends: *mut [clip.Vertex; 2],
     (*p).v[2] = moved((*ends)[1], x, y)
     (*p).v[3] = moved((*ends)[0], x, y)
     var view: setup.View = (*r).view
-    view.bias.on = false
-    var cull: setup.Cull = setup.Cull { front: false, back: false, clockwise: false, only_front: true }
+    view.bias.on = (*look).is_biased
+    var cull: setup.Cull = setup.Cull { front: false, back: false, clockwise: false, side: (*look).side }
     polygon(to, r, &view, &cull, p, v, kind)
 }
 
 // v[2] is not used. The strip is cut off straight at both ends along the axis the line follows least.
 fn line(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
+    var look: Look = ALONE
+    edge(to, r, v, flat_of(r, v, 1), &look)
+}
+
+fn edge(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3], flat: u64, look: *mut Look) {
     var ends: [clip.Vertex; 2] = [vertex((*v)[0], 0), vertex((*v)[1], 1)]
     var both: [u64; 3] = [(*v)[0], (*v)[1], (*v)[0]]
     let across: f64 = (ends[1].x / ends[1].w - ends[0].x / ends[0].w) * (*r).view.w
     let down: f64 = (ends[1].y / ends[1].w - ends[0].y / ends[0].w) * (*r).view.h
-    var kind: Kind = Kind { last: 1, x: 0.0, y: 0.0, size: 0.0 }
-    if math.fabs(across) >= math.fabs(down) { strip(to, r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &both, &kind) }
-    else { strip(to, r, &ends, 1.0 / (*r).view.w, 0.0, &both, &kind) }
+    var kind: Kind = Kind { flat: flat, x: 0.0, y: 0.0, size: 0.0 }
+    if math.fabs(across) >= math.fabs(down) { strip(to, r, &ends, 0.0, 1.0 / math.fabs((*r).view.h), &both, &kind, look) }
+    else { strip(to, r, &ends, 1.0 / (*r).view.w, 0.0, &both, &kind, look) }
 }
 
 // pixels a point is wide; one if its vertex does not say
 fn size_of_point(r: *mut raster.Raster, v: u64) -> f64 {
     let l: *mut linkstate.Linked = (*r).linked
-    if !(*l).sized { return 1.0 }
-    return math.fmin(math.fmax(position(v + POSITION_BYTES, (*l).n), 1.0), LARGEST_POINT)
+    var size: f64 = (*r).forms.size
+    if size == 0.0 && (*l).extras & linkstate.SIZED != 0 { size = position(v + POSITION_BYTES, (*l).n) }
+    return math.fmin(math.fmax(size, 1.0), LARGEST_POINT)
 }
 
 // a square around the middle, which may lie beside the view
 fn point(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
-    let middle: clip.Vertex = vertex((*v)[0], 0)
+    var look: Look = ALONE
+    corner(to, r, (*v)[0], (*v)[0], &look)
+}
+
+fn corner(to: *mut bins.Sink, r: *mut raster.Raster, v: u64, flat: u64, look: *mut Look) {
+    let middle: clip.Vertex = vertex(v, 0)
     let view: *mut setup.View = &(*r).view
     if !clip.in_depth(&middle, (*view).unclipped) { return }
-    let size: f64 = size_of_point(r, (*v)[0])
-    var kind: Kind = Kind { last: 0, x: (*view).x + (middle.x / middle.w + 1.0) * 0.5 * (*view).w, y: (*view).y + (middle.y / middle.w + 1.0) * 0.5 * (*view).h, size: size }
+    let size: f64 = size_of_point(r, v)
+    var kind: Kind = Kind { flat: flat, x: (*view).x + (middle.x / middle.w + 1.0) * 0.5 * (*view).w, y: (*view).y + (middle.y / middle.w + 1.0) * 0.5 * (*view).h, size: size }
     let half: f64 = size / (*view).w
     var ends: [clip.Vertex; 2] = [moved(middle, 0.0 - half, 0.0), moved(middle, half, 0.0)]
-    var same: [u64; 3] = [(*v)[0], (*v)[0], (*v)[0]]
-    strip(to, r, &ends, 0.0, size / math.fabs((*view).h), &same, &kind)
+    var same: [u64; 3] = [v, v, v]
+    strip(to, r, &ends, 0.0, size / math.fabs((*view).h), &same, &kind, look)
+}
+
+// ---- triangles of which only the edges or the corners are drawn
+
+// Which way it turns, also where a corner lies behind the eye: the sign is that of the area in front of it.
+fn is_front(r: *mut raster.Raster, v: *mut [u64; 3]) -> bool {
+    let a: clip.Vertex = vertex((*v)[0], 0)
+    let b: clip.Vertex = vertex((*v)[1], 1)
+    let c: clip.Vertex = vertex((*v)[2], 2)
+    let turn: f64 = a.x * (b.y * c.w - c.y * b.w) - a.y * (b.x * c.w - c.x * b.w) + a.w * (b.x * c.y - c.x * b.y)
+    return (turn * (*r).view.w * (*r).view.h > 0.0) == (*r).cull.clockwise
+}
+
+fn outline(to: *mut bins.Sink, r: *mut raster.Raster, v: *mut [u64; 3]) {
+    let front: bool = is_front(r, v)
+    if (front && (*r).cull.front) || (!front && (*r).cull.back) || !find_distances(r, (*to).polygon, v) { return }
+    var look: Look = Look { side: setup.ALL_BACK, is_biased: (*r).view.bias.on }
+    if front { look.side = setup.ALL_FRONT }
+    let flat: u64 = flat_of(r, v, 2)
+    var k: usize = 0
+    while k < 3 {
+        var pair: [u64; 3] = [(*v)[k], (*v)[(k + 1) % 3], (*v)[k]]
+        if (*r).forms.fill == setup.EDGES { edge(to, r, &pair, flat, &look) } else { corner(to, r, (*v)[k], flat, &look) }
+        k = k + 1
+    }
 }

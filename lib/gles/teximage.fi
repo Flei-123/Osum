@@ -3,17 +3,20 @@
 import gpu.pixel.format
 import gles.client
 import gles.context
+import gles.formatname
 import gles.formats
 import gles.gl
 import gles.limits
 import gles.object
+import gles.pairs
 import gles.picture
+import gles.proxy
 import gles.target
 import gles.texture
 import gles.unpack
 import gles.targets
 
-export { define, may_be_volume, check_level, check_size, is_deep, is_part, tex_image_2d, tex_image_3d, tex_sub_image_2d, tex_sub_image_3d, tex_storage_2d, tex_storage_3d, give_levels }
+export { define, image, part, may_be_volume, check_level, check_size, is_flat, is_deep, is_part, tex_image_2d, tex_image_3d, tex_sub_image_2d, tex_sub_image_3d, tex_storage_2d, tex_storage_3d, give_levels }
 
 // ---- checks
 
@@ -24,12 +27,13 @@ fn largest(kind: u32) -> u32 {
 
 // false = the call has failed
 fn check_level(c: *mut context.Context, t: *mut object.Texture, level: i32) -> bool {
-    if level >= 0 && (level as usize) < object.LEVELS && (1 as u32) << (level as u32) <= largest((*t).kind) { return true }
+    let most: u32 = largest((*t).kind)
+    if level == 0 || ((*t).kind != gl.TEXTURE_RECTANGLE && level > 0 && (level as usize) < object.LEVELS && (1 as u32) << (level as u32) <= most) { return true }
     context.fail(c, gl.INVALID_VALUE)
     return false
 }
 
-fn check_size(c: *mut context.Context, t: *mut object.Texture, w: i32, h: i32, d: i32) -> bool {
+fn fits_size(t: *mut object.Texture, w: i32, h: i32, d: i32) -> bool {
     let most: i32 = largest((*t).kind) as i32
     var deepest: i32 = most
     let is_row_of_cubes: bool = (*t).kind == gl.TEXTURE_CUBE_MAP_ARRAY
@@ -37,6 +41,11 @@ fn check_size(c: *mut context.Context, t: *mut object.Texture, w: i32, h: i32, d
     var fits: bool = w >= 0 && h >= 0 && d >= 0 && w <= most && h <= most && d <= deepest
     if is_row_of_cubes || (*t).kind == gl.TEXTURE_CUBE_MAP { fits = fits && w == h }
     if is_row_of_cubes { fits = fits && d % object.FACES as i32 == 0 }
+    return fits
+}
+
+fn check_size(c: *mut context.Context, t: *mut object.Texture, w: i32, h: i32, d: i32) -> bool {
+    let fits: bool = fits_size(t, w, h, d)
     if !fits { context.fail(c, gl.INVALID_VALUE) }
     return fits
 }
@@ -59,7 +68,8 @@ fn is_type(kind: u32) -> bool {
 }
 
 // do the pixels go with the internal format
-fn match_pixels(number: u32, base: u32, kind: u32) -> bool {
+fn match_pixels(c: *mut context.Context, number: u32, base: u32, kind: u32) -> bool {
+    if (*c).desktop != 0 { return pairs.fits(c, number, base, kind) }
     let r: *mut formats.Row = formats.at(number)
     if client.format_of(base, kind) == formats.NONE || !client.takes(number, kind) { return false }
     if (*r).base == base { return true }
@@ -67,7 +77,8 @@ fn match_pixels(number: u32, base: u32, kind: u32) -> bool {
 }
 
 fn check_pixels(c: *mut context.Context, base: u32, kind: u32) -> bool {
-    let known: bool = is_type(kind) && client.is_layout(base)
+    var known: bool = is_type(kind) && client.is_layout(base)
+    if (*c).desktop != 0 { known = pairs.is_known(base, kind) }
     if !known { context.fail(c, gl.INVALID_ENUM) }
     return known
 }
@@ -81,20 +92,29 @@ fn may_be_volume(t: *mut object.Texture, number: u32) -> bool {
 }
 
 // Types that came with version 3 need a sized name next to them: half floats under the number of the extension go without.
-fn may_size(internal: u32, kind: u32) -> bool {
+fn may_size(c: *mut context.Context, internal: u32, kind: u32) -> bool {
+    if (*c).desktop != 0 { return true }
     let is_new: bool = kind == gl.HALF_FLOAT || kind == gl.UNSIGNED_INT_10F_11F_11F_REV || kind == gl.UNSIGNED_INT_5_9_9_9_REV || kind == gl.UNSIGNED_INT_2_10_10_10_REV
     return !is_new || !formats.is_unsized(internal)
+}
+
+// Nobody here compresses pixels, so formats in blocks give way to plain ones where OpenGL allows it.
+fn number_for(c: *mut context.Context, internal: u32, kind: u32) -> u32 {
+    let number: u32 = formatname.find_for(c, internal, kind)
+    if (*c).desktop != 0 && number != formats.NONE && formats.is_blocks(number) { return formats.plain_for(number) }
+    return number
 }
 
 // number of the internal format; 0 = the call has failed
 fn check_format(c: *mut context.Context, t: *mut object.Texture, internal: u32, base: u32, kind: u32) -> u32 {
     if !check_pixels(c, base, kind) { return formats.NONE }
-    let number: u32 = formats.sized(internal, kind)
+    let number: u32 = number_for(c, internal, kind)
     if number == formats.NONE || formats.is_blocks(number) {
         context.fail(c, gl.INVALID_VALUE)
         return formats.NONE
     }
-    if may_size(internal, kind) && match_pixels(number, base, kind) && may_be_volume(t, number) { return number }
+    let asked: u32 = formatname.find_for(c, internal, kind) // some formats in blocks have no volumes even where plain pixels stand in for them
+    if may_size(c, internal, kind) && match_pixels(c, number, base, kind) && may_be_volume(t, asked) { return number }
     context.fail(c, gl.INVALID_OPERATION)
     return formats.NONE
 }
@@ -160,19 +180,30 @@ fn define(c: *mut context.Context, t: *mut object.Texture, face: u32, level: u32
     return p as u64 != 0 || w == 0 || h == 0 || d == 0
 }
 
+fn order_of(kind: u32) -> u32 {
+    if texture.is_lines(kind) { return unpack.LINES }
+    if is_deep(kind) { return unpack.DEEP }
+    return unpack.FLAT
+}
+
 fn fill(c: *mut context.Context, t: *mut object.Texture, face: u32, level: u32, box: *mut unpack.Box, base: u32, kind: u32, data: u64) {
     if (*box).w == 0 || (*box).h == 0 || (*box).d == 0 || (data == 0 && (*c).buffer[targets.UNPACK] as u64 == 0) { return }
-    var s: unpack.Source = unpack.source_of(c, base, kind, box, data)
-    if s.at == 0 { return }
     let x: *mut object.Level = object.level_of(t, face, level)
+    var s: unpack.Source = unpack.source_of(c, base, kind, (*(*x).picture).stored, order_of((*t).kind), box, data)
+    if s.at == 0 { return }
     if (*t).is_attached { target.leave(c) }
     if !unpack.upload(c, (*x).picture, (*x).at, (*x).slice + face, box, &s) { context.fail(c, gl.OUT_OF_MEMORY) }
 }
 
 fn image(c: *mut context.Context, target: u32, level: i32, internal: u32, w: i32, h: i32, d: i32, border: i32, base: u32, kind: u32, data: u64) {
-    let t: *mut object.Texture = texture.bound(c, target)
+    let t: *mut object.Texture = texture.bound(c, proxy.real(target))
     let number: u32 = check_format(c, t, internal, base, kind)
-    if number == formats.NONE || !check_level(c, t, level) || !check_size(c, t, w, h, d) { return }
+    if number == formats.NONE || !check_level(c, t, level) { return }
+    if proxy.is(target) {
+        proxy.note(c, target, level as u32, number, w, h, d, fits_size(t, w, h, d) && border == 0)
+        return
+    }
+    if !check_size(c, t, w, h, d) { return }
     if border != 0 {
         context.fail(c, gl.INVALID_VALUE)
         return
@@ -190,19 +221,29 @@ fn image(c: *mut context.Context, target: u32, level: i32, internal: u32, w: i32
     fill(c, t, face, level as u32, &box, base, kind, data)
 }
 
-fn is_flat(target: u32) -> bool { return target == gl.TEXTURE_2D || (target >= gl.TEXTURE_CUBE_MAP_POSITIVE_X && target <= gl.TEXTURE_CUBE_MAP_NEGATIVE_Z) }
-fn is_deep(target: u32) -> bool { return texture.has_layers(target) && !texture.has_samples(target) }
+// target of the calls for two dimensions: 2D, a face of a cube, and in OpenGL without ES rectangles and layers of a single row
+fn is_flat(c: *mut context.Context, target: u32) -> bool {
+    if target == gl.TEXTURE_2D || texture.is_face(target) { return true }
+    return (*c).desktop != 0 && (target == gl.TEXTURE_RECTANGLE || texture.is_lines(target))
+}
+
+fn is_deep(target: u32) -> bool { return texture.has_layers(target) && !texture.has_samples(target) && !texture.is_lines(target) }
+
+fn may_be_proxy(c: *mut context.Context, target: u32) -> bool { return (*c).desktop != 0 && proxy.is(target) }
 
 fn tex_image_2d(c: *mut context.Context, target: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, base: u32, kind: u32, data: u64) {
-    if !is_flat(target) {
+    let what: u32 = proxy.real(target)
+    let is_known: bool = is_flat(c, target) || (may_be_proxy(c, target) && !is_deep(what) && what != gl.TEXTURE_1D)
+    if !is_known {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    image(c, target, level, internal as% u32, w, h, 1, border, base, kind, data)
+    if texture.is_lines(what) { image(c, target, level, internal as% u32, w, 1, h, border, base, kind, data) }
+    else { image(c, target, level, internal as% u32, w, h, 1, border, base, kind, data) }
 }
 
 fn tex_image_3d(c: *mut context.Context, target: u32, level: i32, internal: i32, w: i32, h: i32, d: i32, border: i32, base: u32, kind: u32, data: u64) {
-    if !is_deep(target) {
+    if !is_deep(proxy.real(target)) || (proxy.is(target) && !may_be_proxy(c, target)) {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
@@ -230,7 +271,7 @@ fn part(c: *mut context.Context, target: u32, level: i32, x: i32, y: i32, z: i32
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    if formats.is_blocks((*into).format) || !match_pixels((*into).format, base, kind) {
+    if formats.is_blocks((*into).format) || !match_pixels(c, (*into).format, base, kind) {
         context.fail(c, gl.INVALID_OPERATION)
         return
     }
@@ -239,11 +280,11 @@ fn part(c: *mut context.Context, target: u32, level: i32, x: i32, y: i32, z: i32
 }
 
 fn tex_sub_image_2d(c: *mut context.Context, target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, base: u32, kind: u32, data: u64) {
-    if !is_flat(target) {
+    if !is_flat(c, target) {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    part(c, target, level, x, y, 0, w, h, 1, base, kind, data)
+    if texture.is_lines(target) { part(c, target, level, x, 0, y, w, 1, h, base, kind, data) } else { part(c, target, level, x, y, 0, w, h, 1, base, kind, data) }
 }
 
 fn tex_sub_image_3d(c: *mut context.Context, target: u32, level: i32, x: i32, y: i32, z: i32, w: i32, h: i32, d: i32, base: u32, kind: u32, data: u64) {
@@ -277,8 +318,8 @@ fn give_levels(t: *mut object.Texture, home: *mut object.Picture, number: u32, d
 
 fn storage(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32, h: i32, d: i32) {
     let t: *mut object.Texture = texture.bound(c, target)
-    let number: u32 = formats.sized(internal, gl.UNSIGNED_BYTE)
-    if number == formats.NONE || (*formats.at(number)).name != internal {
+    let number: u32 = formatname.find(c, internal)
+    if !formatname.is_exact(internal, number) {
         context.fail(c, gl.INVALID_ENUM)
         return
     }

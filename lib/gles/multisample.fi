@@ -2,24 +2,26 @@
 // lib/gles/multisample.fi -- textures with several samples per pixel, where the samples lie, and which of them may be drawn.
 import std.rt
 import gles.context
+import gles.formatname
 import gles.formats
 import gles.gl
 import gles.limits
 import gles.object
+import gles.proxy
 import gles.picture
 import gles.target
 import gles.teximage
 import gles.texture
 
-export { storage, tex_storage_2d_multisample, tex_storage_3d_multisample, get_multisamplefv, sample_maski }
+export { storage, tex_image_2d_multisample, tex_image_3d_multisample, tex_storage_2d_multisample, tex_storage_3d_multisample, get_multisamplefv, sample_maski }
 
 // w, h, wish: checked for their sign only. t: of a kind with several samples. false = the call has failed
-fn storage(c: *mut context.Context, t: *mut object.Texture, wish: i32, internal: u32, w: i32, h: i32, d: i32, fixed: bool) -> bool {
-    let number: u32 = formats.sized(internal, gl.UNSIGNED_BYTE)
+fn storage(c: *mut context.Context, t: *mut object.Texture, wish: i32, internal: u32, w: i32, h: i32, d: i32, fixed: bool, for_good: bool) -> bool {
+    let number: u32 = formatname.find(c, internal)
     var wrong: u32 = gl.NO_ERROR
     if wish < 1 || w < 1 || h < 1 || d < 1 || w as u32 > limits.SIZE || h as u32 > limits.SIZE || d as u32 > limits.LAYERS { wrong = gl.INVALID_VALUE }
-    else if number == formats.NONE || (*formats.at(number)).name != internal || !(*formats.at(number)).draws { wrong = gl.INVALID_ENUM }
-    else if limits.samples_for(wish as u32) == 0 || (*t).fixed_levels != 0 || (*t).name == 0 { wrong = gl.INVALID_OPERATION }
+    else if (for_good && !formatname.is_exact(internal, number)) || !formatname.may_draw(c, number) { wrong = gl.INVALID_ENUM }
+    else if limits.samples_for(wish as u32) == 0 || (*t).fixed_levels != 0 || (for_good && (*t).name == 0) { wrong = gl.INVALID_OPERATION }
     if wrong != gl.NO_ERROR {
         context.fail(c, wrong)
         return false
@@ -32,7 +34,7 @@ fn storage(c: *mut context.Context, t: *mut object.Texture, wish: i32, internal:
     if (*t).is_attached { target.leave(c) }
     teximage.give_levels(t, home, number, d as u32)
     picture.let_go(home)
-    (*t).fixed_levels = 1
+    (*t).fixed_levels = for_good as u32
     (*t).is_regular = fixed
     texture.changed(c, t)
     return true
@@ -43,7 +45,7 @@ fn tex_storage_2d_multisample(c: *mut context.Context, kind: u32, samples: i32, 
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    storage(c, texture.bound(c, kind), samples, internal, w, h, 1, fixed)
+    storage(c, texture.bound(c, kind), samples, internal, w, h, 1, fixed, true)
 }
 
 fn tex_storage_3d_multisample(c: *mut context.Context, kind: u32, samples: i32, internal: u32, w: i32, h: i32, d: i32, fixed: bool) {
@@ -51,8 +53,30 @@ fn tex_storage_3d_multisample(c: *mut context.Context, kind: u32, samples: i32, 
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    storage(c, texture.bound(c, kind), samples, internal, w, h, d, fixed)
+    storage(c, texture.bound(c, kind), samples, internal, w, h, d, fixed, true)
 }
+
+fn image(c: *mut context.Context, target: u32, kind: u32, samples: i32, internal: u32, w: i32, h: i32, d: i32, fixed: bool) {
+    if proxy.real(target) != kind {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if w == 0 || h == 0 || d == 0 {
+        let number: u32 = formatname.find(c, internal)
+        if number == formats.NONE { context.fail(c, gl.INVALID_ENUM) }
+        else if !proxy.is(target) { teximage.define(c, texture.bound(c, kind), 0, 0, number, 0, 0, 0) }
+        return
+    }
+    if !proxy.is(target) {
+        storage(c, texture.bound(c, kind), samples, internal, w, h, d, fixed, false)
+        return
+    }
+    let fits: bool = samples > 0 && limits.samples_for(samples as u32) != 0 && w >= 0 && h >= 0 && d >= 0 && w as u32 <= limits.SIZE && h as u32 <= limits.SIZE && d as u32 <= limits.LAYERS
+    proxy.note(c, target, 0, formatname.find(c, internal), w, h, d, fits && formatname.find(c, internal) != formats.NONE)
+}
+
+fn tex_image_2d_multisample(c: *mut context.Context, target: u32, samples: i32, internal: u32, w: i32, h: i32, fixed: bool) { image(c, target, gl.TEXTURE_2D_MULTISAMPLE, samples, internal, w, h, 1, fixed) }
+fn tex_image_3d_multisample(c: *mut context.Context, target: u32, samples: i32, internal: u32, w: i32, h: i32, d: i32, fixed: bool) { image(c, target, gl.TEXTURE_2D_MULTISAMPLE_ARRAY, samples, internal, w, h, d, fixed) }
 
 // x and y inside of a pixel from its lowest stored row on, as the hardware has them for four samples
 static PLACE: [f32; 8] = [0.375f, 0.125f, 0.875f, 0.375f, 0.125f, 0.625f, 0.625f, 0.875f]

@@ -2,12 +2,13 @@
 // lib/gles/look.fi -- how texels are read: filters, wrapping, comparison. Textures have these numbers themselves, sampler objects replace them.
 import std.rt
 import vulkan.vksampler
+import gles.context
 import gles.gl
 import gles.formats
 import gles.object
 import gles.parameter
 
-export { STRAIGHT, parts, order_for, decodes, handle, forget, needs_chain, is_linear, set, get }
+export { STRAIGHT, parts, order_for, decodes, handle, forget, is_known, needs_chain, is_linear, set, get }
 
 const WRAP_REPEAT: u32 = 0 // VkSamplerAddressMode
 const WRAP_MIRRORED: u32 = 1
@@ -74,6 +75,7 @@ fn handle(l: *mut object.Look, order: u32) -> u64 {
     info[8] = wrap((*l).wrap[0])
     info[9] = wrap((*l).wrap[1])
     info[10] = wrap((*l).wrap[2])
+    put_float(at, 11, (*l).lod_bias)
     info[14] = ((*l).compare_mode == gl.COMPARE_REF_TO_TEXTURE) as u32
     info[15] = (*l).compare - gl.NEVER
     put_float(at, 16, (*l).min_lod)
@@ -102,9 +104,12 @@ fn is_min_filter(x: u32) -> bool { return is_filter(x) || (x >= gl.NEAREST_MIPMA
 // numbers of sRGB are made linear before a shader sees them
 fn decodes(l: *mut object.Look) -> bool { return !(*l).keeps_srgb }
 
+// is there such a parameter in the OpenGL of this context
+fn is_known(c: *mut context.Context, what: u32) -> bool { return what != gl.TEXTURE_LOD_BIAS || (*c).desktop != 0 }
+
 // how many values the application hands over
 fn parts(what: u32) -> usize {
-    if what == gl.TEXTURE_BORDER_COLOR { return 4 }
+    if what == gl.TEXTURE_BORDER_COLOR || what == gl.TEXTURE_SWIZZLE_RGBA { return 4 }
     return 1
 }
 
@@ -114,7 +119,7 @@ fn put(to: *mut u32, x: u32, allowed: bool) -> bool {
 }
 
 fn set_border(l: *mut object.Look, g: *mut parameter.Given) -> bool {
-    if (*g).form == parameter.SCALAR_WHOLE || (*g).form == parameter.SCALAR_FLOAT { return false }
+    if parameter.is_single(g) { return false }
     let v: parameter.Value = parameter.color(g)
     (*l).border = v.bits
     (*l).has_whole_border = v.kind == parameter.A_WHOLE_COLOR
@@ -134,6 +139,7 @@ fn set(l: *mut object.Look, what: u32, g: *mut parameter.Given) -> u32 {
         gl.TEXTURE_WRAP_R => { known = put(&(*l).wrap[2], x, is_wrap(x)) }
         gl.TEXTURE_MIN_LOD => { (*l).min_lod = parameter.number(g) }
         gl.TEXTURE_MAX_LOD => { (*l).max_lod = parameter.number(g) }
+        gl.TEXTURE_LOD_BIAS => { (*l).lod_bias = parameter.number(g) }
         gl.TEXTURE_COMPARE_MODE => { known = put(&(*l).compare_mode, x, x == gl.NONE || x == gl.COMPARE_REF_TO_TEXTURE) }
         gl.TEXTURE_COMPARE_FUNC => { known = put(&(*l).compare, x, x >= gl.NEVER && x <= gl.ALWAYS) }
         gl.TEXTURE_BORDER_COLOR => {}
@@ -159,6 +165,7 @@ fn get(l: *mut object.Look, what: u32) -> parameter.Value {
         gl.TEXTURE_COMPARE_FUNC => { return parameter.of_word((*l).compare) }
         gl.TEXTURE_MIN_LOD => { return parameter.of_float((*l).min_lod) }
         gl.TEXTURE_MAX_LOD => { return parameter.of_float((*l).max_lod) }
+        gl.TEXTURE_LOD_BIAS => { return parameter.of_float((*l).lod_bias) }
         gl.TEXTURE_BORDER_COLOR => { return parameter.of_color(&(*l).border, (*l).has_whole_border) }
         gl.TEXTURE_SRGB_DECODE_EXT => {
             if (*l).keeps_srgb { return parameter.of_word(gl.SKIP_DECODE_EXT) }
