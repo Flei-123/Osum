@@ -22,17 +22,17 @@ before=$(sha256sum "$W/disk.img" | cut -d' ' -f1)
 cat > "$W/script.txt" <<'DREH'
 warteauf explorer: ready || 600
 warteauf explorer: drive i=11 || 200
-warte 6
+settle 18
 foto places
 klickauf fplace10
 warteauf explorer: cd /medien/win0 || 120
-warte 6
+settle 18
 foto windows
 taste ret
-warte 4
+settle 12
 foto readonly
 klickauf fplace11
-warte 8
+settle 24
 foto locked
 DREH
 # the product image has /dev (devfs) and /medien; the design harness only makes them when asked
