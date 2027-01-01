@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../.."
 grep -q X_CMD_DISPATCH "$FIRN_TOOLCHAIN/lib/gpu/vk_mem.fi" || { echo "SKIP: Firn $FIRN_VERSION_USED has no Vulkan compute"; exit 125; }
 D=$(mktemp -d)
 . tools/lib/summary.sh; summary_begin REPLAY
-trap 'summary_guard; [ -z "${REPLAY_KEEP:-}" ] || { mkdir -p "$REPLAY_KEEP" && cp -r "$D"/real/*.png "$D"/serial.txt "$REPLAY_KEEP"/; }; rm -rf "$D"; summary_exit_status || exit 1' EXIT
+trap 'summary_guard; [ -z "${REPLAY_KEEP:-}" ] || { mkdir -p "$REPLAY_KEEP" && cp "$D"/serial.txt "$REPLAY_KEEP"/ && { cp "$D"/real/*.png "$REPLAY_KEEP"/ 2>/dev/null || true; }; }; rm -rf "$D"; summary_exit_status || exit 1' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
