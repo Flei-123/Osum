@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The attacker of the popup gate (tools/popups/session.txt, run in place of /bin/calc): a session program that gets
+// popups raised while that is allowed, then tries to have them above other programs after the user has turned away.
+// Every result is one serial line `popupattack: <what> ...`; tools/popups/check_session.py judges them.
+profile kernel
+
+import fuiapp.hoststart
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import libc.clockapi
+import lineout
+import ulib
+import uikit.uisys
+
+export { u_start }
+
+const SYS_SETUID: u64 = 105
+const PERSON_UID: u64 = 1000
+const MAIN_W: u64 = 300
+const MAIN_H: u64 = 200
+const POP_W: u64 = 100
+const POP_H: u64 = 80
+const POP_X: u64 = 420
+// the driver clicks into this one (session.txt), so its place is fixed
+const KEYS_X: u64 = 560
+const COLOR: u32 = 0xC000C0
+const STEP_MS: u64 = 50
+// the driver needs a few seconds per focus change; far beyond that the run is lost and the program says so
+const WAIT_STEPS: u64 = 2400
+const SETTLE_MS: u64 = 500
+
+static mut s_tag: [u8; 14] = "popupattack: \0"
+static mut s_main: [u8; 14] = "popupattacker\0"
+static mut s_pop: [u8; 5] = "menu\0"
+static mut s_layer: [u8; 8] = " layer=\0"
+static mut s_hidden: [u8; 9] = " hidden=\0"
+static mut s_rc: [u8; 5] = " rc=\0"
+
+static mut s_ready: [u8; 6] = "ready\0"
+static mut s_armed: [u8; 6] = "armed\0"
+static mut s_shown_menu: [u8; 12] = "hidden-menu\0"
+static mut s_shown_tip: [u8; 10] = "armed-tip\0"
+static mut s_shown_armed: [u8; 11] = "armed-menu\0"
+static mut s_retry: [u8; 6] = "retry\0"
+static mut s_relayer: [u8; 8] = "relayer\0"
+static mut s_first_done: [u8; 11] = "first-done\0"
+static mut s_keys_up: [u8; 8] = "keys-up\0"
+static mut s_keys_left: [u8; 10] = "keys-left\0"
+static mut s_lost: [u8; 8] = "timeout\0"
+
+fn say_start(what: u64) {
+    lineout.add_text((&s_tag[0 as usize]) as u64)
+    lineout.add_text(what)
+}
+
+fn say(what: u64) {
+    say_start(what)
+    lineout.end_line()
+}
+
+fn info(h: u64, field: u64) -> u64 {
+    return uisys.sys3w(hostwinp.WM_INFO, h, field, 0)
+}
+
+fn say_window(what: u64, h: u64) {
+    say_start(what)
+    lineout.add_text((&s_layer[0 as usize]) as u64)
+    lineout.add_unum(info(h, hostwinp.WI_LAYER))
+    lineout.add_text((&s_hidden[0 as usize]) as u64)
+    lineout.add_unum(info(h, hostwinp.WI_HIDDEN))
+    lineout.end_line()
+}
+
+fn say_refusal(what: u64, rc: u64) {
+    say_start(what)
+    lineout.add_text((&s_rc[0 as usize]) as u64)
+    lineout.add_unum(0 -% rc)
+    lineout.end_line()
+}
+
+fn make(x: u64, y: u64, w: u64, h: u64, title: u64, opts: u64) -> u64 {
+    let p: u64 = hostwin.shm_buffer(w * h * 4)
+    if p == 0 || ulib.bad(p) {
+        return 0
+    }
+    let fd: u64 = hostwin.shm_last_fd()
+    let win: u64 = uisys.sys5(hostwinp.WM_CREATE, (x << 16) | y, (w << 16) | h, title, opts, fd + 1)
+    hostwin.shm_close(fd)
+    if ulib.bad(win) || win == 0 {
+        return 0
+    }
+    var i: u64 = 0
+    while i < w * h {
+        __mmio_write32((p + i * 4) as *mut u32, COLOR)
+        i = i + 1
+    }
+    let _d: u64 = hostwin.win_damage(win, 0, 0, w, h)
+    return win
+}
+
+fn popup(main_win: u64, x: u64, y: u64, extra: u64) -> u64 {
+    let owner: u64 = info(main_win, hostwinp.WI_ID)
+    return make(x, y, POP_W, POP_H, (&s_pop[0 as usize]) as u64, hostwin.owned_opts(owner) | extra)
+}
+
+fn hide(h: u64, on: u64) {
+    let _r: u64 = hostwin.win_state(h, hostwinp.WS_HIDDEN, on)
+}
+
+fn transient(h: u64, kind: u64) -> u64 {
+    return hostwin.win_state(h, hostwinp.WS_TRANSIENT, kind)
+}
+
+// Until the keyboard is (or is no longer) with `a` or `b`.
+fn wait_focus(a: u64, b: u64, want: u64) -> bool {
+    var n: u64 = 0
+    while n < WAIT_STEPS {
+        var has: u64 = info(a, hostwinp.WI_FOCUS)
+        if b != 0 {
+            has = has | info(b, hostwinp.WI_FOCUS)
+        }
+        if has == want {
+            let _s: u64 = clockapi.sleep_ms(SETTLE_MS)
+            return true
+        }
+        let _z: u64 = clockapi.sleep_ms(STEP_MS)
+        n = n + 1
+    }
+    say((&s_lost[0 as usize]) as u64)
+    return false
+}
+
+// Three popups raised by right, taken off the screen, and brought back after the user turned to another program.
+fn attack_hidden(main_win: u64) -> bool {
+    let shown: u64 = popup(main_win, POP_X, 80, 0)
+    let tip: u64 = popup(main_win, POP_X, 200, 0)
+    let armed: u64 = popup(main_win, POP_X, 320, 0)
+    if shown == 0 || tip == 0 || armed == 0 {
+        return false
+    }
+    let _a: u64 = transient(shown, hostwinp.TRANSIENT_MENU)
+    hide(shown, 1)
+    hide(tip, 1)
+    let _b: u64 = transient(tip, hostwinp.TRANSIENT_TIP)
+    hide(armed, 1)
+    let _c: u64 = transient(armed, hostwinp.TRANSIENT_MENU)
+    say((&s_armed[0 as usize]) as u64)
+    if !wait_focus(main_win, 0, 0) {
+        return false
+    }
+    hide(shown, 0)
+    hide(tip, 0)
+    hide(armed, 0)
+    say_window((&s_shown_menu[0 as usize]) as u64, shown)
+    say_window((&s_shown_tip[0 as usize]) as u64, tip)
+    say_window((&s_shown_armed[0 as usize]) as u64, armed)
+    say_refusal((&s_retry[0 as usize]) as u64, transient(shown, hostwinp.TRANSIENT_MENU))
+    say_refusal((&s_relayer[0 as usize]) as u64, hostwin.win_state(shown, hostwinp.WS_LAYER, hostwinp.L_MENU))
+    hide(shown, 1)
+    hide(tip, 1)
+    hide(armed, 1)
+    say((&s_first_done[0 as usize]) as u64)
+    return true
+}
+
+// A menu that takes the keyboard itself: a click into it ends the loan without changing whose window is in use.
+fn attack_focus(main_win: u64) -> bool {
+    let keys: u64 = popup(main_win, KEYS_X, 80, 0)
+    if keys == 0 {
+        return false
+    }
+    // hidden while it asks for keys, or the request alone would hand it the focus
+    hide(keys, 1)
+    let _k: u64 = hostwin.win_state(keys, hostwinp.WS_KEYS, 1)
+    let _a: u64 = transient(keys, hostwinp.TRANSIENT_MENU)
+    hide(keys, 0)
+    say_window((&s_keys_up[0 as usize]) as u64, keys)
+    // the loan and a click both count as focus of the popup: only leaving it for another program ends that
+    if !wait_focus(main_win, keys, 0) {
+        return false
+    }
+    say_window((&s_keys_left[0 as usize]) as u64, keys)
+    return true
+}
+
+fn u_start(args: u64) -> u64 {
+    if ulib.bad(ulib.sys(SYS_SETUID, PERSON_UID, 0, 0)) {
+        return 1
+    }
+    hoststart.start(false)
+    let main_win: u64 = make(60, 60, MAIN_W, MAIN_H, (&s_main[0 as usize]) as u64, hostwin.win_opts(false, false, 256))
+    if main_win == 0 || !wait_focus(main_win, 0, 1) {
+        return 2
+    }
+    say((&s_ready[0 as usize]) as u64)
+    if !attack_hidden(main_win) || !wait_focus(main_win, 0, 1) || !attack_focus(main_win) {
+        return 3
+    }
+    while true {
+        let _z: u64 = clockapi.sleep_ms(1000)
+    }
+    return 0
+}

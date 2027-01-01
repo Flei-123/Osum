@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Transient windows: a popup menu, popup panel or tooltip that belongs to what the user is doing right now.
+// A popup lies in a raised layer only as long as it is transient; `detach` is the one way back to the normal layer.
 // A menu BORROWS the keyboard: keys go to it while S_FOCUS stays where it was, so the program's title bar stays
 // active. The borrow ends with the next focus change or when the window is hidden; a tooltip is hidden with it.
 // A drag picture is a tooltip that follows the pointer anywhere, for as long as a button is down.
@@ -14,15 +15,19 @@ import ui.wm.wmevent
 import ui.wm.wmgate
 import ui.wm.wmlayout
 import ui.wm.wmpopup
+import ui.wm.wmzorder
 
-export { NONE, MENU, TIP, PANEL, DRAG, released, may_attach, layer_of, attach, detach, focus_moved, pointer_moved, owner_hidden,
-    pressed_on, reown }
+export { NONE, MENU, TIP, PANEL, DRAG, released, allowed, layer_of, attach, detach, about_to_show, focus_moved,
+    pointer_moved, owner_hidden, pressed_on, reown }
 
 const NONE: u64 = 0
 const MENU: u64 = 1
 const TIP: u64 = 2
 const PANEL: u64 = 3
 const DRAG: u64 = 4
+
+// Per slot, only meaningful while F_TRANSIENT is set: the right was granted to root (see `allowed`).
+static mut granted_to_root: [bool; 32] = [false; 32]
 
 fn owns(state: u64, i: u64, me: u64) -> bool {
     return i < wmbase.MAX_WIN && wmbase.valid(state, i) && wmlayout.wg(state, i, wmlayout.W_OWNER) == me
@@ -56,6 +61,15 @@ fn may_attach(state: u64, me: u64, i: u64, kind: u64) -> bool {
         && wmlayout.wg(state, root, wmlayout.W_LAYER) == wmlayout.L_DESK
 }
 
+// Root shell surfaces (task bar, tray) open menus without the focus. Popups of a program window follow the rule
+// whoever asks: without a sign-in wayd is root and speaks for background clients too.
+fn allowed(state: u64, i: u64, kind: u64, by_root: bool) -> bool {
+    if by_root && !wmpopup.program_window(state, wmpopup.root_of(state, i)) {
+        return true
+    }
+    return may_attach(state, wmlayout.wg(state, i, wmlayout.W_OWNER), i, kind)
+}
+
 fn layer_of(kind: u64) -> u64 {
     if kind == TIP || kind == DRAG {
         return wmlayout.L_TIP
@@ -79,7 +93,8 @@ fn print_popup_event(state: u64, what: u64, i: u64, kind: u64) {
     serial.nl()
 }
 
-fn attach(state: u64, i: u64, kind: u64) {
+fn attach(state: u64, i: u64, kind: u64, by_root: bool) {
+    granted_to_root[i as usize] = by_root
     var s_up: [u8; 14] = "wm: popup id=\0"
     print_popup_event(state, (&s_up[0]) as u64, i, kind)
     if kind == MENU {
@@ -94,11 +109,45 @@ fn attach(state: u64, i: u64, kind: u64) {
     set_flags(state, i, wmlayout.F_TRANSIENT, wmlayout.F_BORROW | wmlayout.F_DRAGPIC)
 }
 
-fn detach(state: u64, i: u64) {
+fn end_borrow(state: u64, i: u64) {
     if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_BORROW) != 0 {
         wmevent.ev_push(state, i, wmlayout.E_FOCUS, 0, 0, 0)
     }
-    set_flags(state, i, 0, wmlayout.F_TRANSIENT | wmlayout.F_BORROW)
+    set_flags(state, i, 0, wmlayout.F_BORROW)
+}
+
+fn has_transient_flag(state: u64, i: u64) -> bool {
+    return wmbase.valid(state, i) && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_TRANSIENT) != 0
+}
+
+// The end of the popup state: keyboard loan and raised layer go together. A caller that also hides the window sets
+// F_HIDDEN first, so the popup is never drawn on the normal layer.
+fn detach(state: u64, i: u64) {
+    if !has_transient_flag(state, i) {
+        return
+    }
+    end_borrow(state, i)
+    set_flags(state, i, 0, wmlayout.F_TRANSIENT | wmlayout.F_DRAGPIC)
+    wmlayout.wsv(state, i, wmlayout.W_LAYER, wmlayout.L_NORMAL)
+    wmzorder.raise_win(state, i)
+    wmdamage.damage_win(state, i)
+}
+
+fn kind_of(state: u64, i: u64) -> u64 {
+    if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_DRAGPIC) != 0 {
+        return DRAG
+    }
+    if wmlayout.wg(state, i, wmlayout.W_LAYER) == wmlayout.L_TIP {
+        return TIP
+    }
+    return MENU
+}
+
+// A popup can be raised while hidden; what allowed it must still hold when it appears.
+fn about_to_show(state: u64, i: u64) {
+    if has_transient_flag(state, i) && !allowed(state, i, kind_of(state, i), granted_to_root[i as usize]) {
+        detach(state, i)
+    }
 }
 
 fn is_drag_picture(state: u64, i: u64) -> bool {
@@ -137,25 +186,36 @@ fn is_transient(state: u64, i: u64) -> bool {
 }
 
 fn is_tip(state: u64, i: u64) -> bool {
-    return is_transient(state, i) && wmlayout.wg(state, i, wmlayout.W_LAYER) == wmlayout.L_TIP
-        && !is_drag_picture(state, i)
+    return is_transient(state, i) && kind_of(state, i) == TIP
 }
 
-// `target` is the window that gets the focus next, MAX_WIN when none does.
+// A popup whose reason is gone: a visible one is taken off the screen, a hidden one only loses its layer.
+fn withdraw(state: u64, i: u64) {
+    if is_shown(state, i) {
+        dismiss(state, i)
+    } else {
+        detach(state, i)
+    }
+}
+
+// `target` is the window that gets the focus next, MAX_WIN when none does. A menu of the window that stays in use
+// gives the keyboard back but stays transient, so that the next change still takes it down.
 fn focus_moved(state: u64, target: u64) {
     let now: u64 = wmpopup.root_of(state, target)
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
-        if is_tip(state, i) || (is_transient(state, i) && wmpopup.root_of(state, i) != now) {
-            dismiss(state, i)
-        } else if wmbase.valid(state, i) {
-            detach(state, i)
+        if has_transient_flag(state, i) {
+            if kind_of(state, i) == TIP || wmpopup.root_of(state, i) != now {
+                withdraw(state, i)
+            } else {
+                end_borrow(state, i)
+            }
         }
         i = i + 1
     }
 }
 
-// Only a hidden popup moves, so it can never stay raised above a window it did not earn the layer for, and only to a
+// Only a hidden popup moves, and it loses its layer, so it is never raised above a window it did not earn it for. Only to a
 // window that is no popup itself, so an owner chain cannot become a cycle. false = refused.
 fn reown(state: u64, i: u64, owner_id: u64) -> bool {
     let owner: u64 = wmpopup.slot_of(state, owner_id)
@@ -171,8 +231,8 @@ fn reown(state: u64, i: u64, owner_id: u64) -> bool {
 fn owner_hidden(state: u64, owner_id: u64) {
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
-        if wmpopup.owned_by(state, i, owner_id) && is_shown(state, i) {
-            dismiss(state, i)
+        if wmpopup.owned_by(state, i, owner_id) {
+            withdraw(state, i)
         }
         i = i + 1
     }
