@@ -99,7 +99,7 @@ VON=$(grep -aoE 'bildref: [0-9]+ of [0-9]+' "$ARB/ref.txt" | grep -oE '[0-9]+' |
 sed 's/^/    /' "$ARB/ref.txt" | grep -aE 'OK|FAIL' || true
 num "Bilder, die mit Pillow uebereinstimmen" "${GUT:-0}" eq "${VON:-12}"
 
-hat "$S" "viewer: art=gif w=48 h=32 bilder=4" \
+hat "$S" "viewer: art=gif w=48 h=32 frames=4" \
     "das animierte GIF: erstes Vollbild, vier Teilbilder erkannt"
 hat "$S" "viewer: art=gif w=64 h=48" "das verschachtelte GIF wird gelesen"
 hat "$S" "viewer: art=gif w=160 h=120" \
