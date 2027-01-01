@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The shell's scratch arena: everything parsed or expanded for one command is
+// taken from here and given back with `release` once the command is done.
+profile kernel
+
+import libc.kcall
+import libc.errno
+
+export { alloc, mark, release }
+
+// Reserved once; pages are only touched as far as a script really needs.
+const ARENA_BYTES: u64 = 8388608
+const PROT_READ_WRITE: u64 = 3
+const MAP_PRIVATE_ANON: u64 = 0x22
+const SYS_WRITE: u64 = 1
+const SYS_EXIT: u64 = 60
+const STDERR: u64 = 2
+const EXIT_NO_MEMORY: u64 = 2
+
+static mut base: u64 = 0
+static mut used: u64 = 0
+
+fn give_up() {
+    var s: [u8; 19] = "sh: out of memory\n\0"
+    let _n: u64 = kcall.sys3(SYS_WRITE, STDERR, (&s[0 as usize]) as u64, 18)
+    let _x: u64 = kcall.sys1(SYS_EXIT, EXIT_NO_MEMORY)
+}
+
+// Zeroed, 16-byte aligned.
+fn alloc(n: u64) -> u64 {
+    if base == 0 {
+        base = kcall.map_anon(ARENA_BYTES, PROT_READ_WRITE, MAP_PRIVATE_ANON)
+        if errno.is_error(base) {
+            give_up()
+        }
+    }
+    let size: u64 = (n + 15) & 0xFFFFFFFFFFFFFFF0
+    if n > ARENA_BYTES || used + size > ARENA_BYTES {
+        give_up()
+    }
+    let p: u64 = base + used
+    used = used + size
+    var i: u64 = 0
+    while i < size {
+        *((p + i) as *mut u64) = 0
+        i = i + 8
+    }
+    return p
+}
+
+fn mark() -> u64 {
+    return used
+}
+
+fn release(m: u64) {
+    used = m
+}

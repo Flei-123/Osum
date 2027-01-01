@@ -17,7 +17,7 @@ Columns musl / busybox / Docker (runc, Go) / Firefox.
 | 5 | mem.mmap_file_shared | DONE: `mmap(MAP_SHARED, file fd)` = one page object per file, coherent with file I/O, SIGBUS beyond the end; design and remaining limits in `docs/MMAP-SHARED.md`, gate `mapcoherent` | L | 2 | 0 | 2 | 3 |
 | 6 | procfs.self_maps_names_libc | The kernel keeps no mapping list, so `/proc/self/maps` lines have no file name. Needs a small VMA table (start, end, inode/path) written by mmap/exec/dlopen | L | 1 | 0 | 1 | 2 (crash reporter, `dl_iterate_phdr` is fine) | open |
 | 7 | procfs.path_dev_dri / procfs.sys_drm | No DRM device and no GPU driver (roadmap G-012). Firefox/Mesa fall back to software rendering | L (driver) | 0 | 0 | 0 | 2 | blocked on G-012, not a lie to fake |
-| 8 | proc.system_exit_status / proc.popen | Test image has the Osum shell as `/bin/sh` (no POSIX `-c`). With busybox as `/bin/sh` (`BBSH=1`, run.sh section 3c) both PASS | S (ship busybox as `/bin/sh` in `tools/usbimg/build.sh`) | 3 (`system`/`popen`) | 3 | 3 | 2 | test-image artefact, passes in the busybox run |
+| 8 | proc.system_exit_status / proc.popen | Solved (r162): the system shell is a POSIX shell, both PASS without BusyBox (gate `posixshimage`) | S (ship busybox as `/bin/sh` in `tools/usbimg/build.sh`) | 3 (`system`/`popen`) | 3 | 3 | 2 | test-image artefact, passes in the busybox run |
 | 9 | misc.prctl_get_name (+ hidden prctl_name_roundtrip) | `PR_GET_NAME` returned EINVAL (kernel kept no name) | S | 1 | 1 | 2 | 2 (thread names) | **fixed on branch w-lc1** (comm in two free task words, exec sets basename, fork/clone inherit, `/proc/<pid>/status` Name) |
 
 ## Order of work

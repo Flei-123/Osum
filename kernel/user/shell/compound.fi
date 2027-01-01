@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One command: a simple one, or `if`, `while`, `for`, `case`, a group, a
+// subshell or a function definition.
+profile kernel
+
+import shell.str
+import shell.lex
+import shell.node
+import shell.parse
+
+export { command }
+
+fn lexer(p: *mut parse.Parser) -> *mut lex.Lex {
+    return p.lx as *mut lex.Lex
+}
+
+fn kind(p: *mut parse.Parser) -> u64 {
+    return lexer(p).kind
+}
+
+fn expect(p: *mut parse.Parser, word: u64) {
+    if parse.reserved(p) != word {
+        parse.fail(p)
+        return
+    }
+    parse.advance(p)
+}
+
+fn command(p: *mut parse.Parser) -> u64 {
+    let w: u64 = parse.reserved(p)
+    var n: u64 = 0
+    if kind(p) == lex.T_LPAR {
+        n = subshell(p)
+    } else if w == 13 {
+        n = group(p)
+    } else if w == 1 {
+        n = conditional(p)
+    } else if w == 6 {
+        n = loop_of(p, node.N_WHILE)
+    } else if w == 7 {
+        n = loop_of(p, node.N_UNTIL)
+    } else if w == 8 {
+        n = for_of(p)
+    } else if w == 11 {
+        n = case_of(p)
+    } else if w != 0 {
+        parse.fail(p)
+        return 0
+    } else {
+        return simple(p)
+    }
+    if n != 0 {
+        let made: *mut node.Node = n as *mut node.Node
+        while !p.failed && parse.is_redirect(p) {
+            parse.redirect(p, made.redirs as *mut str.List)
+        }
+    }
+    return n
+}
+
+fn simple(p: *mut parse.Parser) -> u64 {
+    let n: *mut node.Node = node.make(node.N_SIMPLE)
+    let words: *mut str.List = n.words as *mut str.List
+    let redirs: *mut str.List = n.redirs as *mut str.List
+    var going: bool = true
+    while going && !p.failed {
+        if parse.is_redirect(p) {
+            parse.redirect(p, redirs)
+        } else if kind(p) == lex.T_WORD {
+            str.add(words, lexer(p).text)
+            parse.advance(p)
+        } else if kind(p) == lex.T_LPAR && words.n == 1 && redirs.n == 0 {
+            return function(p, str.item(words, 0))
+        } else {
+            going = false
+        }
+    }
+    if words.n == 0 && redirs.n == 0 {
+        parse.fail(p)
+    }
+    return n as u64
+}
+
+// `name() compound-command`: the body is kept as source and parsed at each call.
+fn function(p: *mut parse.Parser, name: u64) -> u64 {
+    parse.advance(p)
+    if kind(p) != lex.T_RPAR {
+        parse.fail(p)
+        return 0
+    }
+    parse.advance(p)
+    parse.skip_newlines(p)
+    let from: u64 = lexer(p).start
+    // Only the extent matters here; the nodes are thrown away with the command.
+    let _body: u64 = command(p)
+    var to: u64 = lexer(p).start
+    if to > lexer(p).n {
+        to = lexer(p).n
+    }
+    let n: *mut node.Node = node.make(node.N_FUNC)
+    n.text = name
+    n.a = lexer(p).src + from
+    n.b = to - from
+    return n as u64
+}
+
+fn subshell(p: *mut parse.Parser) -> u64 {
+    parse.advance(p)
+    let n: *mut node.Node = node.make(node.N_SUBSHELL)
+    n.a = parse.body(p)
+    if kind(p) != lex.T_RPAR {
+        parse.fail(p)
+        return 0
+    }
+    parse.advance(p)
+    return n as u64
+}
+
+fn group(p: *mut parse.Parser) -> u64 {
+    parse.advance(p)
+    let n: *mut node.Node = node.make(node.N_GROUP)
+    n.a = parse.body(p)
+    expect(p, 14)
+    return n as u64
+}
+
+// At `if` or `elif`; only the outermost one consumes `fi`.
+fn branch(p: *mut parse.Parser) -> u64 {
+    parse.advance(p)
+    let n: *mut node.Node = node.make(node.N_IF)
+    n.a = parse.body(p)
+    expect(p, 2)
+    n.b = parse.body(p)
+    let w: u64 = parse.reserved(p)
+    if w == 3 {
+        n.c = branch(p)
+    } else if w == 4 {
+        parse.advance(p)
+        n.c = parse.body(p)
+    }
+    return n as u64
+}
+
+fn conditional(p: *mut parse.Parser) -> u64 {
+    let n: u64 = branch(p)
+    expect(p, 5)
+    return n
+}
+
+fn do_group(p: *mut parse.Parser) -> u64 {
+    parse.skip_newlines(p)
+    expect(p, 9)
+    let n: u64 = parse.body(p)
+    expect(p, 10)
+    return n
+}
+
+fn loop_of(p: *mut parse.Parser, kind_of: u64) -> u64 {
+    parse.advance(p)
+    let n: *mut node.Node = node.make(kind_of)
+    n.a = parse.body(p)
+    n.b = do_group(p)
+    return n as u64
+}
+
+fn is_word(p: *mut parse.Parser, word: u64) -> bool {
+    return kind(p) == lex.T_WORD && str.eq(lexer(p).text, word)
+}
+
+fn for_of(p: *mut parse.Parser) -> u64 {
+    var s_in: [u8; 3] = "in\0"
+    parse.advance(p)
+    if kind(p) != lex.T_WORD {
+        parse.fail(p)
+        return 0
+    }
+    let n: *mut node.Node = node.make(node.N_FOR)
+    n.text = lexer(p).text
+    parse.advance(p)
+    parse.skip_newlines(p)
+    if is_word(p, (&s_in[0 as usize]) as u64) {
+        n.flag = 1
+        parse.advance(p)
+        while kind(p) == lex.T_WORD {
+            str.add(n.words as *mut str.List, lexer(p).text)
+            parse.advance(p)
+        }
+    }
+    if kind(p) == lex.T_SEMI {
+        parse.advance(p)
+    }
+    n.b = do_group(p)
+    return n as u64
+}
+
+fn case_item(p: *mut parse.Parser) -> u64 {
+    let item: *mut node.Node = node.make(node.N_ITEM)
+    if kind(p) == lex.T_LPAR {
+        parse.advance(p)
+    }
+    var going: bool = true
+    while going && !p.failed {
+        if kind(p) != lex.T_WORD {
+            parse.fail(p)
+        } else {
+            str.add(item.words as *mut str.List, lexer(p).text)
+            parse.advance(p)
+        }
+        going = kind(p) == lex.T_PIPE
+        if going {
+            parse.advance(p)
+        }
+    }
+    if kind(p) != lex.T_RPAR {
+        parse.fail(p)
+        return 0
+    }
+    parse.advance(p)
+    item.a = parse.list_until_word(p)
+    if kind(p) == lex.T_SEMIAMP {
+        item.flag = 1
+        parse.advance(p)
+    } else if kind(p) == lex.T_DSEMI {
+        parse.advance(p)
+    }
+    parse.skip_newlines(p)
+    return item as u64
+}
+
+fn case_of(p: *mut parse.Parser) -> u64 {
+    var s_in: [u8; 3] = "in\0"
+    parse.advance(p)
+    if kind(p) != lex.T_WORD {
+        parse.fail(p)
+        return 0
+    }
+    let n: *mut node.Node = node.make(node.N_CASE)
+    n.text = lexer(p).text
+    parse.advance(p)
+    parse.skip_newlines(p)
+    if !is_word(p, (&s_in[0 as usize]) as u64) {
+        parse.fail(p)
+        return 0
+    }
+    parse.advance(p)
+    parse.skip_newlines(p)
+    var last: u64 = 0
+    while !p.failed && parse.reserved(p) != 12 && kind(p) != lex.T_EOF {
+        let item: u64 = case_item(p)
+        if last == 0 {
+            n.a = item
+        } else {
+            let before: *mut node.Node = last as *mut node.Node
+            before.c = item
+        }
+        last = item
+    }
+    expect(p, 12)
+    return n as u64
+}

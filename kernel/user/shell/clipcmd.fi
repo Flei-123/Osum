@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// `clip [text...]`, `clip -l`: the clipboard from the console.
+profile kernel
+
+import ulib
+import shell.str
+import shell.state
+
+export { run }
+
+const CLIP_BYTES: u64 = 191
+
+static mut buf: [u8; 192] = [0 as u8; 192]
+
+fn data() -> u64 {
+    return (&buf[0 as usize]) as u64
+}
+
+fn history() {
+    var s_open: [u8; 3] = " [\0"
+    var s_close: [u8; 3] = "] \0"
+    var s_pid: [u8; 6] = " pid=\0"
+    let n: u64 = ulib.clip_count()
+    var i: u64 = 0
+    while i < n {
+        let m: u64 = ulib.clip_hist_take(i, data(), CLIP_BYTES)
+        ulib.say((&s_open[0 as usize]) as u64)
+        ulib.sayn(i)
+        ulib.say((&s_close[0 as usize]) as u64)
+        ulib.put(data(), m)
+        ulib.say((&s_pid[0 as usize]) as u64)
+        ulib.sayn(ulib.clip_owner(i))
+        ulib.nl()
+        i = i + 1
+    }
+    state.status = 0
+}
+
+fn store(argv: *mut str.List) {
+    var at: u64 = 0
+    var k: u64 = 1
+    while k < argv.n && at < CLIP_BYTES - 1 {
+        let a: u64 = str.item(argv, k)
+        var j: u64 = 0
+        while at < CLIP_BYTES - 1 && str.at(a + j) != 0 {
+            str.put_at(data() + at, str.at(a + j))
+            at += 1
+            j += 1
+        }
+        if k + 1 < argv.n && at < CLIP_BYTES - 1 {
+            str.put_at(data() + at, 32)
+            at += 1
+        }
+        k += 1
+    }
+    state.status = 0
+    if ulib.bad(ulib.clip_put(ulib.BT_TEXT, data(), at)) {
+        state.status = 1
+    }
+}
+
+fn run(argv: *mut str.List) {
+    var s_list: [u8; 3] = "-l\0"
+    var s_empty: [u8; 21] = "clip: nothing stored\0"
+    var s_nobus: [u8; 23] = "clip: no bus (nobus?)\n\0"
+    if !ulib.bus_da() {
+        ulib.say((&s_nobus[0 as usize]) as u64)
+        state.status = 1
+        return
+    }
+    if argv.n > 1 && str.eq(str.item(argv, 1), (&s_list[0 as usize]) as u64) {
+        history()
+    } else if argv.n > 1 {
+        store(argv)
+    } else {
+        let m: u64 = ulib.clip_take(data(), CLIP_BYTES)
+        if m == 0 {
+            ulib.say_line((&s_empty[0 as usize]) as u64, ulib.clip_count())
+            state.status = 1
+            return
+        }
+        ulib.put(data(), m)
+        ulib.nl()
+        state.status = 0
+    }
+}

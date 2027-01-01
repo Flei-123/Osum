@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// `printf format [args...]`; the format repeats until the arguments are used up.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.state
+
+export { run }
+
+static mut items: u64 = 0
+static mut count: u64 = 0
+static mut next: u64 = 0
+// `\c` ends all output.
+static mut stopped: bool = false
+
+fn argument() -> u64 {
+    var s_none: [u8; 2] = "\0\0"
+    if next >= count {
+        return str.dup((&s_none[0 as usize]) as u64, 0)
+    }
+    let v: u64 = *((items + next * 8) as *mut u64)
+    next += 1
+    return v
+}
+
+fn escape_letter(c: u64) -> u64 {
+    if c == 110 {
+        return 10
+    }
+    if c == 116 {
+        return 9
+    }
+    if c == 114 {
+        return 13
+    }
+    if c == 97 {
+        return 7
+    }
+    if c == 98 {
+        return 8
+    }
+    if c == 102 {
+        return 12
+    }
+    if c == 118 {
+        return 11
+    }
+    if c == 101 {
+        return 27
+    }
+    if c == 92 {
+        return 92
+    }
+    return 0
+}
+
+// `p` is at a backslash; `zero` is the `%b` form `\0ddd`. Returns what was consumed.
+fn escape(p: u64, out: *mut str.Buf, zero: bool) -> u64 {
+    let c: u64 = str.at(p + 1)
+    let plain: u64 = escape_letter(c)
+    if plain != 0 {
+        str.push(out, plain, 0)
+        return 2
+    }
+    if c == 99 && zero {
+        stopped = true
+        return 2
+    }
+    if c >= 48 && c <= 55 {
+        var k: u64 = 1
+        if zero && c == 48 {
+            k = 2
+        }
+        var v: u64 = 0
+        var digits: u64 = 0
+        while digits < 3 && str.at(p + k) >= 48 && str.at(p + k) <= 55 {
+            v = v * 8 + str.at(p + k) - 48
+            k += 1
+            digits += 1
+        }
+        str.push(out, v, 0)
+        return k
+    }
+    str.push(out, 92, 0)
+    return 1
+}
+
+struct Spec { left: bool, zero: bool, alt: bool, sign: u64, width: u64, precision: u64, has_precision: bool }
+
+fn pad(out: *mut str.Buf, n: u64, c: u64) {
+    var i: u64 = 0
+    while i < n {
+        str.push(out, c, 0)
+        i += 1
+    }
+}
+
+// Writes `prefix` and `n` bytes of `body` into a field of `s.width`.
+fn field(out: *mut str.Buf, s: *mut Spec, prefix: u64, body: u64, n: u64) {
+    let used: u64 = str.len(prefix) + n
+    var room: u64 = 0
+    if s.width > used {
+        room = s.width - used
+    }
+    if !s.left && !s.zero {
+        pad(out, room, 32)
+    }
+    str.push_str(out, prefix, 0)
+    if !s.left && s.zero {
+        pad(out, room, 48)
+    }
+    var i: u64 = 0
+    while i < n {
+        str.push(out, str.at(body + i), 0)
+        i += 1
+    }
+    if s.left {
+        pad(out, room, 32)
+    }
+}
+
+fn digits_of(v: u64, base: u64, capital: bool) -> u64 {
+    var tmp: [u8; 24] = [0 as u8; 24]
+    var n: u64 = 0
+    var m: u64 = v
+    var going: bool = true
+    while going {
+        var d: u64 = m % base
+        if d < 10 {
+            d += 48
+        } else if capital {
+            d += 55
+        } else {
+            d += 87
+        }
+        tmp[n as usize] = d as u8
+        n += 1
+        m = m / base
+        going = m != 0
+    }
+    let out: u64 = str.dup((&tmp[0 as usize]) as u64, n)
+    var i: u64 = 0
+    while i < n {
+        str.put_at(out + i, (tmp[(n - 1 - i) as usize]) as u64)
+        i += 1
+    }
+    return out
+}
+
+// `'c` is the code of c, `0x..` is hex, a leading 0 is octal.
+fn value_of(w: u64) -> u64 {
+    var s_bad: [u8; 22] = "printf: not a number \0"
+    if str.at(w) == 39 || str.at(w) == 34 {
+        return str.at(w + 1)
+    }
+    if str.at(w) == 48 && (str.at(w + 1) == 120 || str.at(w + 1) == 88) {
+        var v: u64 = 0
+        var i: u64 = 2
+        while str.at(w + i) != 0 {
+            let c: u64 = str.at(w + i) | 32
+            var d: u64 = c -% 48
+            if c >= 97 {
+                d = c - 87
+            }
+            v = v *% 16 +% d
+            i += 1
+        }
+        return v
+    }
+    if str.at(w) != 0 && !str.is_num(w) {
+        sys.complain((&s_bad[0 as usize]) as u64, w)
+        state.status = 1
+    }
+    return str.to_num(w)
+}
+
+fn integer(out: *mut str.Buf, s: *mut Spec, conv: u64) {
+    var s_none: [u8; 2] = "\0\0"
+    var s_minus: [u8; 2] = "-\0"
+    var s_plus: [u8; 2] = "+\0"
+    var s_blank: [u8; 2] = " \0"
+    var s_hex: [u8; 3] = "0x\0"
+    var s_cap: [u8; 3] = "0X\0"
+    var s_oct: [u8; 2] = "0\0"
+    var v: u64 = value_of(argument())
+    var base: u64 = 10
+    var prefix: u64 = (&s_none[0 as usize]) as u64
+    if conv == 100 || conv == 105 {
+        if (v >> 63) == 1 {
+            v = 0 -% v
+            prefix = (&s_minus[0 as usize]) as u64
+        } else if s.sign == 43 {
+            prefix = (&s_plus[0 as usize]) as u64
+        } else if s.sign == 32 {
+            prefix = (&s_blank[0 as usize]) as u64
+        }
+    } else if conv == 120 || conv == 88 {
+        base = 16
+        if s.alt && v != 0 {
+            prefix = (&s_hex[0 as usize]) as u64
+            if conv == 88 {
+                prefix = (&s_cap[0 as usize]) as u64
+            }
+        }
+    } else if conv == 111 {
+        base = 8
+        if s.alt && v != 0 {
+            prefix = (&s_oct[0 as usize]) as u64
+        }
+    }
+    var body: u64 = digits_of(v, base, conv == 88)
+    let n: u64 = str.len(body)
+    if s.has_precision && s.precision > n {
+        let wide: *mut str.Buf = str.buf_new()
+        pad(wide, s.precision - n, 48)
+        str.push_str(wide, body, 0)
+        body = str.cstr(wide)
+    }
+    field(out, s, prefix, body, str.len(body))
+}
+
+fn text(out: *mut str.Buf, s: *mut Spec, conv: u64) {
+    var s_none: [u8; 2] = "\0\0"
+    var body: u64 = argument()
+    var n: u64 = str.len(body)
+    if conv == 98 {
+        let decoded: *mut str.Buf = str.buf_new()
+        var i: u64 = 0
+        while i < n && !stopped {
+            if str.at(body + i) == 92 {
+                i += escape(body + i, decoded, true)
+            } else {
+                str.push(decoded, str.at(body + i), 0)
+                i += 1
+            }
+        }
+        n = decoded.n
+        body = str.cstr(decoded)
+    } else if conv == 99 && n > 1 {
+        n = 1
+    }
+    if s.has_precision && s.precision < n {
+        n = s.precision
+    }
+    field(out, s, (&s_none[0 as usize]) as u64, body, n)
+}
+
+fn flag(s: *mut Spec, c: u64) -> bool {
+    if c == 45 {
+        s.left = true
+    } else if c == 48 {
+        s.zero = true
+    } else if c == 35 {
+        s.alt = true
+    } else if c == 43 || c == 32 {
+        s.sign = c
+    } else {
+        return false
+    }
+    return true
+}
+
+// A width or precision: digits, or `*` taking an argument.
+fn amount(p: u64, out: *mut u64) -> u64 {
+    if str.at(p) == 42 {
+        *out = value_of(argument())
+        return 1
+    }
+    var v: u64 = 0
+    var i: u64 = 0
+    while str.at(p + i) >= 48 && str.at(p + i) <= 57 {
+        v = v * 10 + str.at(p + i) - 48
+        i += 1
+    }
+    *out = v
+    return i
+}
+
+// `p` is at `%`; returns the length of the conversion.
+fn conversion(p: u64, out: *mut str.Buf) -> u64 {
+    var s_bad: [u8; 21] = "printf: bad format: \0"
+    var s: Spec = Spec { left: false, zero: false, alt: false, sign: 0, width: 0, precision: 0, has_precision: false }
+    let sp: *mut Spec = (&s) as *mut Spec
+    var i: u64 = 1
+    while flag(sp, str.at(p + i)) {
+        i += 1
+    }
+    var v: u64 = 0
+    i += amount(p + i, &v)
+    // A negative `*` width means left aligned.
+    if (v >> 63) == 1 {
+        s.left = true
+        v = 0 -% v
+    }
+    s.width = v
+    if str.at(p + i) == 46 {
+        s.has_precision = true
+        i += 1
+        i += amount(p + i, &v)
+        s.precision = v
+    }
+    let c: u64 = str.at(p + i)
+    if c == 100 || c == 105 || c == 117 || c == 120 || c == 88 || c == 111 {
+        integer(out, sp, c)
+    } else if c == 115 || c == 98 || c == 99 {
+        text(out, sp, c)
+    } else if c == 37 {
+        str.push(out, 37, 0)
+    } else {
+        sys.complain((&s_bad[0 as usize]) as u64, str.dup(p, i + 1))
+        state.status = 1
+        stopped = true
+    }
+    return i + 1
+}
+
+fn one_pass(format: u64, out: *mut str.Buf) {
+    var i: u64 = 0
+    while str.at(format + i) != 0 && !stopped {
+        let c: u64 = str.at(format + i)
+        if c == 92 {
+            i += escape(format + i, out, false)
+        } else if c == 37 {
+            i += conversion(format + i, out)
+        } else {
+            str.push(out, c, 0)
+            i += 1
+        }
+    }
+}
+
+fn run(argv: *mut str.List) {
+    var s_use: [u8; 23] = "printf: missing format\0"
+    var s_end: [u8; 3] = "--\0"
+    state.status = 0
+    var at: u64 = 1
+    if argv.n > 1 && str.eq(str.item(argv, 1), (&s_end[0 as usize]) as u64) {
+        at = 2
+    }
+    if argv.n <= at {
+        sys.complain(str.dup((&s_use[0 as usize]) as u64, 22), 0)
+        state.status = 2
+        return
+    }
+    items = argv.p
+    count = argv.n
+    next = at + 1
+    stopped = false
+    let out: *mut str.Buf = str.buf_new()
+    var going: bool = true
+    while going {
+        let before: u64 = next
+        one_pass(str.item(argv, at), out)
+        going = !stopped && next < count && next > before
+    }
+    if !sys.write(1, out.p, out.n) {
+        state.status = 1
+    }
+}

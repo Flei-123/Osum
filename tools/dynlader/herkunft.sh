@@ -75,13 +75,11 @@ echo
 echo "4. WHAT IS IN THE BASE IMAGE"
 . "$(dirname "${BASH_SOURCE[0]}")/baseimage.sh"
 if base_image_has_musl; then
-    echo "   WARNING: tools/usbimg/build.sh puts ld-musl into the public image."
+    echo "   WARNING: tools/usbimg/build.sh puts ld-musl onto the system image."
     echo "   That contradicts rule 3."
 else
-    echo "   The public image carries none of it. tools/usbimg/build.sh names"
-    echo "   ld-musl and a dynamic busybox only behind BBSH=1, which is on by"
-    echo "   default for the test profile only; both otherwise come as a"
-    echo "   package (.opk)."
+    echo "   The system image carries none of it: tools/usbimg/build.sh names no"
+    echo "   ld-musl, both come as packages (.opk)."
 fi
 echo
 echo "=================================================================="

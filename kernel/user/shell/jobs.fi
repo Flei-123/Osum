@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Background jobs, and the lines an interactive shell prints about them.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.state
+
+export { add, wait_for, wait_all, report, report_foreground }
+
+const JOBS: u64 = 32
+
+static mut pids: [u64; 32] = [0 as u64; 32]
+static mut count: u64 = 0
+
+fn line(a: u64, b: u64, c: u64) {
+    sys.print(str.cat(str.cat(a, b), c))
+}
+
+fn add(pid: u64) {
+    var s_open: [u8; 2] = "[\0"
+    var s_close: [u8; 3] = "] \0"
+    var s_nl: [u8; 2] = "\n\0"
+    state.last_bg = pid
+    if count < JOBS {
+        pids[count as usize] = pid
+        count += 1
+    }
+    if state.interactive {
+        let head: u64 = str.cat((&s_open[0 as usize]) as u64, str.from_num(count))
+        line(str.cat(head, (&s_close[0 as usize]) as u64), str.from_num(pid), (&s_nl[0 as usize]) as u64)
+    }
+}
+
+fn done(pid: u64, status: u64) {
+    var s_open: [u8; 2] = "[\0"
+    var s_arrow: [u8; 6] = "] -> \0"
+    var s_nl: [u8; 2] = "\n\0"
+    if state.interactive {
+        let head: u64 = str.cat((&s_open[0 as usize]) as u64, str.from_num(pid))
+        line(str.cat(head, (&s_arrow[0 as usize]) as u64), str.from_num(status), (&s_nl[0 as usize]) as u64)
+    }
+}
+
+// The status of one background job; 127 for a pid that is none.
+fn wait_for(pid: u64) -> u64 {
+    var i: u64 = 0
+    while i < count {
+        if pids[i as usize] == pid {
+            let status: u64 = sys.wait(pid)
+            done(pid, status)
+            count = count - 1
+            pids[i as usize] = pids[count as usize]
+            return status
+        }
+        i += 1
+    }
+    return 127
+}
+
+fn wait_all() {
+    var i: u64 = 0
+    while i < count {
+        done(pids[i as usize], sys.wait(pids[i as usize]))
+        i += 1
+    }
+    count = 0
+}
+
+// "osum$ <command> -> <status>" after a foreground command typed at the prompt.
+fn report(name: u64, status: u64) {
+    var s_prompt: [u8; 7] = "osum$ \0"
+    var s_arrow: [u8; 5] = " -> \0"
+    var s_nl: [u8; 2] = "\n\0"
+    let head: u64 = str.cat(str.cat((&s_prompt[0 as usize]) as u64, name), (&s_arrow[0 as usize]) as u64)
+    line(head, str.from_num(status), (&s_nl[0 as usize]) as u64)
+}
+
+fn report_foreground(stages: *mut str.List) {
+    var s_name: [u8; 9] = "pipeline\0"
+    if state.interactive && stages.n > 0 {
+        report((&s_name[0 as usize]) as u64, state.status)
+    }
+}

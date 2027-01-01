@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// `test` and `[`.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.state
+
+export { run }
+
+const ST_MODE: u64 = 24
+const ST_UID: u64 = 28
+const ST_GID: u64 = 32
+const ST_DEV: u64 = 0
+const ST_INO: u64 = 8
+const ST_SIZE: u64 = 48
+const ST_MTIME: u64 = 88
+const TYPE_MASK: u64 = 0xF000
+
+static mut args: u64 = 0
+static mut end: u64 = 0
+static mut at: u64 = 0
+static mut broken: bool = false
+
+fn word(i: u64) -> u64 {
+    return *((args + i * 8) as *mut u64)
+}
+
+fn is(i: u64, lit: u64) -> bool {
+    return i < end && str.eq(word(i), lit)
+}
+
+fn field(info: u64, off: u64) -> u64 {
+    return *((info + off) as *mut u64)
+}
+
+fn mode(info: u64) -> u64 {
+    return field(info, ST_MODE) & 0xFFFFFFFF
+}
+
+fn load(path: u64, follow: bool) -> u64 {
+    let info: u64 = mem.alloc(sys.STAT_BYTES)
+    if !sys.stat_into(path, info, follow) {
+        return 0
+    }
+    return info
+}
+
+// 1-based position of a unary operator letter, 0 for anything else.
+fn unary_letter(w: u64) -> u64 {
+    if str.at(w) != 45 || str.at(w + 1) == 0 || str.at(w + 2) != 0 {
+        return 0
+    }
+    var letters: [u8; 21] = "bcdefghLpSsugkOGrwxt\0"
+    let c: u64 = str.at(w + 1)
+    if c == 110 || c == 122 {
+        return c
+    }
+    var i: u64 = 0
+    while i < 20 {
+        if str.at((&letters[0 as usize]) as u64 + i) == c {
+            return c
+        }
+        i += 1
+    }
+    return 0
+}
+
+fn kind_is(info: u64, want: u64) -> bool {
+    return info != 0 && (mode(info) & TYPE_MASK) == want
+}
+
+fn file_test(op: u64, path: u64) -> bool {
+    if op == 114 {
+        return sys.access(path, 4)
+    }
+    if op == 119 {
+        return sys.access(path, 2)
+    }
+    if op == 120 {
+        return sys.access(path, 1)
+    }
+    if op == 104 || op == 76 {
+        return kind_is(load(path, false), 0xA000)
+    }
+    let info: u64 = load(path, true)
+    if info == 0 {
+        return false
+    }
+    if op == 98 {
+        return kind_is(info, 0x6000)
+    }
+    if op == 99 {
+        return kind_is(info, 0x2000)
+    }
+    if op == 100 {
+        return kind_is(info, 0x4000)
+    }
+    if op == 102 {
+        return kind_is(info, 0x8000)
+    }
+    if op == 112 {
+        return kind_is(info, 0x1000)
+    }
+    if op == 83 {
+        return kind_is(info, 0xC000)
+    }
+    if op == 115 {
+        return field(info, ST_SIZE) > 0
+    }
+    return permission_test(op, info)
+}
+
+fn permission_test(op: u64, info: u64) -> bool {
+    if op == 117 {
+        return (mode(info) & 0x800) != 0
+    }
+    if op == 103 {
+        return (mode(info) & 0x400) != 0
+    }
+    if op == 107 {
+        return (mode(info) & 0x200) != 0
+    }
+    if op == 79 {
+        return (field(info, ST_UID) & 0xFFFFFFFF) == sys.getuid()
+    }
+    if op == 71 {
+        return (field(info, ST_GID) & 0xFFFFFFFF) == sys.getuid()
+    }
+    return true
+}
+
+fn is_terminal(w: u64) -> bool {
+    return sys.is_terminal(str.to_num(w))
+}
+
+fn unary(op: u64, w: u64) -> bool {
+    if op == 110 {
+        return str.at(w) != 0
+    }
+    if op == 122 {
+        return str.at(w) == 0
+    }
+    if op == 116 {
+        return is_terminal(w)
+    }
+    return file_test(op, w)
+}
+
+fn binary_index(w: u64) -> u64 {
+    var ops: [u8; 40] = "= == != -eq -ne -gt -ge -lt -le -nt -ot\0"
+    var more: [u8; 8] = "-ef < >\0"
+    var i: u64 = str.word_index(w, (&ops[0 as usize]) as u64)
+    if i == 0 {
+        i = str.word_index(w, (&more[0 as usize]) as u64)
+        if i != 0 {
+            i += 11
+        }
+    }
+    return i
+}
+
+fn integer(w: u64) -> u64 {
+    var s: [u8; 17] = "test: not a num \0"
+    if !str.is_num(w) {
+        sys.complain(str.dup((&s[0 as usize]) as u64, 16), w)
+        broken = true
+    }
+    // The sign bit is flipped so that unsigned comparison orders signed numbers.
+    return str.to_num(w) ^ 0x8000000000000000
+}
+
+fn compare_text(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while str.at(a + i) != 0 && str.at(a + i) == str.at(b + i) {
+        i += 1
+    }
+    return str.at(a + i) < str.at(b + i)
+}
+
+fn newer(a: u64, b: u64) -> bool {
+    let x: u64 = load(a, true)
+    let y: u64 = load(b, true)
+    return x != 0 && (y == 0 || field(x, ST_MTIME) > field(y, ST_MTIME))
+}
+
+fn same_file(a: u64, b: u64) -> bool {
+    let x: u64 = load(a, true)
+    let y: u64 = load(b, true)
+    return x != 0 && y != 0 && field(x, ST_DEV) == field(y, ST_DEV) && field(x, ST_INO) == field(y, ST_INO)
+}
+
+fn binary(a: u64, op: u64, b: u64) -> bool {
+    if op == 1 || op == 2 {
+        return str.eq(a, b)
+    }
+    if op == 3 {
+        return !str.eq(a, b)
+    }
+    if op == 10 {
+        return newer(a, b)
+    }
+    if op == 11 {
+        return newer(b, a)
+    }
+    if op == 12 {
+        return same_file(a, b)
+    }
+    if op == 13 {
+        return compare_text(a, b)
+    }
+    if op == 14 {
+        return compare_text(b, a)
+    }
+    let x: u64 = integer(a)
+    let y: u64 = integer(b)
+    if op == 4 {
+        return x == y
+    }
+    if op == 5 {
+        return x != y
+    }
+    if op == 6 {
+        return x > y
+    }
+    if op == 7 {
+        return x >= y
+    }
+    if op == 8 {
+        return x < y
+    }
+    return x <= y
+}
+
+fn primary() -> bool {
+    var s_open: [u8; 2] = "(\0"
+    var s_close: [u8; 2] = ")\0"
+    if at >= end {
+        broken = true
+        return false
+    }
+    // A binary operator in second place wins: `[ "$a" = ! ]`.
+    if at + 2 < end && binary_index(word(at + 1)) != 0 {
+        let r: bool = binary(word(at), binary_index(word(at + 1)), word(at + 2))
+        at += 3
+        return r
+    }
+    if is(at, (&s_open[0 as usize]) as u64) && at + 1 < end {
+        at += 1
+        let r: bool = either()
+        if !is(at, (&s_close[0 as usize]) as u64) {
+            broken = true
+        }
+        at += 1
+        return r
+    }
+    let op: u64 = unary_letter(word(at))
+    if op != 0 && at + 1 < end {
+        at += 2
+        return unary(op, word(at - 1))
+    }
+    at += 1
+    return str.at(word(at - 1)) != 0
+}
+
+fn negation() -> bool {
+    var s_not: [u8; 2] = "!\0"
+    if at + 1 < end && is(at, (&s_not[0 as usize]) as u64) && !(at + 2 < end && binary_index(word(at + 1)) != 0) {
+        at += 1
+        return !negation()
+    }
+    return primary()
+}
+
+fn both() -> bool {
+    var s_and: [u8; 3] = "-a\0"
+    var r: bool = negation()
+    while is(at, (&s_and[0 as usize]) as u64) {
+        at += 1
+        let other: bool = negation()
+        r = r && other
+    }
+    return r
+}
+
+fn either() -> bool {
+    var s_or: [u8; 3] = "-o\0"
+    var r: bool = both()
+    while is(at, (&s_or[0 as usize]) as u64) {
+        at += 1
+        let other: bool = both()
+        r = r || other
+    }
+    return r
+}
+
+fn run(argv: *mut str.List, bracket: bool) {
+    var s_close: [u8; 2] = "]\0"
+    var s_missing: [u8; 11] = "[: no `]`\0\0"
+    var s_syntax: [u8; 19] = "test: syntax error\0"
+    args = argv.p
+    end = argv.n
+    at = 1
+    broken = false
+    if bracket {
+        if end < 2 || !str.eq(word(end - 1), (&s_close[0 as usize]) as u64) {
+            sys.complain((&s_missing[0 as usize]) as u64, 0)
+            state.status = 2
+            return
+        }
+        end = end - 1
+    }
+    if at >= end {
+        state.status = 1
+        return
+    }
+    let r: bool = either()
+    if broken || at < end {
+        sys.complain((&s_syntax[0 as usize]) as u64, 0)
+        state.status = 2
+    } else if r {
+        state.status = 0
+    } else {
+        state.status = 1
+    }
+}

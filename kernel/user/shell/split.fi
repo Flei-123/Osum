@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Field splitting at IFS, followed by pathname expansion of each field.
+profile kernel
+
+import shell.str
+import shell.vars
+import shell.state
+import shell.glob
+
+export { split, ifs_value, is_ifs, is_ifs_space }
+
+// Marks in the buffer mask (0 source, 1 quoted, 2 substituted: see `expand`).
+const BREAK_QUOTED: u64 = 3
+const ANCHOR: u64 = 4
+const BREAK_PLAIN: u64 = 5
+const SUBSTITUTED: u64 = 2
+
+fn ifs_value() -> u64 {
+    var s_name: [u8; 4] = "IFS\0"
+    var s_default: [u8; 4] = " \t\n\0"
+    let v: u64 = vars.get((&s_name[0 as usize]) as u64)
+    if v != 0 {
+        return v
+    }
+    return str.dup((&s_default[0 as usize]) as u64, 3)
+}
+
+fn is_ifs(ifs: u64, c: u64) -> bool {
+    var i: u64 = 0
+    while str.at(ifs + i) != 0 {
+        if str.at(ifs + i) == c {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn is_ifs_space(c: u64) -> bool {
+    return c == 32 || c == 9 || c == 10
+}
+
+fn emit(field: *mut str.Buf, out: *mut str.List) {
+    let text: u64 = str.cstr(field)
+    if state.noglob || !glob.expand(field, out) {
+        str.add(out, text)
+    }
+}
+
+fn split(b: *mut str.Buf, out: *mut str.List) {
+    let ifs: u64 = ifs_value()
+    var field: *mut str.Buf = str.buf_new()
+    // True once the field has to exist even if it is empty (`""`).
+    var have: bool = false
+    var after_space: bool = false
+    var i: u64 = 0
+    while i < b.n {
+        let c: u64 = str.at(b.p + i)
+        let m: u64 = str.at(b.mask + i)
+        var cut: bool = false
+        if m == ANCHOR {
+            have = true
+            after_space = false
+        } else if m == BREAK_QUOTED || m == BREAK_PLAIN {
+            cut = field.n > 0 || have || m == BREAK_QUOTED
+            have = m == BREAK_QUOTED
+        } else if m == SUBSTITUTED && is_ifs(ifs, c) {
+            let used: bool = field.n > 0 || have
+            if is_ifs_space(c) {
+                cut = used
+                after_space = after_space || used
+            } else {
+                // `a : b` is two fields: the blank already ended `a`.
+                cut = used || !after_space
+                after_space = false
+            }
+            if cut {
+                have = false
+            }
+        } else {
+            str.push(field, c, m)
+            after_space = false
+        }
+        if cut {
+            emit(field, out)
+            field = str.buf_new()
+        }
+        i += 1
+    }
+    if field.n > 0 || have {
+        emit(field, out)
+    }
+}

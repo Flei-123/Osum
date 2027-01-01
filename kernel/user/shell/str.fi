@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// C strings, growable byte buffers and pointer lists in the arena.
+profile kernel
+
+import shell.mem
+
+export {
+    Buf, List, at, put_at, len, eq, dup, cat, from_num, to_num, is_num, is_name_start, is_name_char,
+    word_index, buf_new, push, push_str, cstr, list_new, add, item
+}
+
+// `mask` runs beside the bytes; the expander records there how each byte may be treated.
+struct Buf { p: u64, mask: u64, n: u64, cap: u64 }
+
+struct List { p: u64, n: u64, cap: u64 }
+
+const FIRST_BYTES: u64 = 64
+const FIRST_ITEMS: u64 = 8
+
+fn at(p: u64) -> u64 {
+    return (*(p as *mut u8)) as u64
+}
+
+fn put_at(p: u64, c: u64) {
+    *(p as *mut u8) = (c & 255) as u8
+}
+
+fn len(p: u64) -> u64 {
+    var n: u64 = 0
+    while at(p + n) != 0 {
+        n += 1
+    }
+    return n
+}
+
+fn eq(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while at(a + i) == at(b + i) {
+        if at(a + i) == 0 {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn dup(p: u64, n: u64) -> u64 {
+    let q: u64 = mem.alloc(n + 1)
+    var i: u64 = 0
+    while i < n {
+        put_at(q + i, at(p + i))
+        i += 1
+    }
+    return q
+}
+
+fn cat(a: u64, b: u64) -> u64 {
+    let na: u64 = len(a)
+    let nb: u64 = len(b)
+    let q: u64 = mem.alloc(na + nb + 1)
+    var i: u64 = 0
+    while i < na {
+        put_at(q + i, at(a + i))
+        i += 1
+    }
+    i = 0
+    while i < nb {
+        put_at(q + na + i, at(b + i))
+        i += 1
+    }
+    return q
+}
+
+// `v` is read as a two's complement number.
+fn from_num(v: u64) -> u64 {
+    let q: u64 = mem.alloc(24)
+    var neg: bool = (v >> 63) == 1
+    var m: u64 = v
+    if neg {
+        m = 0 -% v
+    }
+    var tmp: [u8; 24] = [0 as u8; 24]
+    var n: u64 = 0
+    var going: bool = true
+    while going {
+        tmp[n as usize] = (48 + m % 10) as u8
+        m = m / 10
+        n += 1
+        going = m != 0
+    }
+    var k: u64 = 0
+    if neg {
+        put_at(q, 45)
+        k = 1
+    }
+    while n > 0 {
+        n = n - 1
+        put_at(q + k, (tmp[n as usize]) as u64)
+        k += 1
+    }
+    return q
+}
+
+// Leading blanks and a sign are accepted; stops at the first other byte.
+fn to_num(p: u64) -> u64 {
+    var i: u64 = 0
+    while at(p + i) == 32 || at(p + i) == 9 {
+        i += 1
+    }
+    var neg: bool = at(p + i) == 45
+    if neg || at(p + i) == 43 {
+        i += 1
+    }
+    var v: u64 = 0
+    while at(p + i) >= 48 && at(p + i) <= 57 {
+        v = v *% 10 +% (at(p + i) - 48)
+        i += 1
+    }
+    if neg {
+        return 0 -% v
+    }
+    return v
+}
+
+fn is_num(p: u64) -> bool {
+    var i: u64 = 0
+    if at(p) == 45 || at(p) == 43 {
+        i = 1
+    }
+    if at(p + i) == 0 {
+        return false
+    }
+    while at(p + i) >= 48 && at(p + i) <= 57 {
+        i += 1
+    }
+    return at(p + i) == 0
+}
+
+fn is_name_start(c: u64) -> bool {
+    return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn is_name_char(c: u64) -> bool {
+    return is_name_start(c) || (c >= 48 && c <= 57)
+}
+
+// 1-based position of `w` in a space separated list, 0 when it is not there.
+fn word_index(w: u64, list: u64) -> u64 {
+    var i: u64 = 0
+    var index: u64 = 1
+    while at(list + i) != 0 {
+        var k: u64 = 0
+        while at(w + k) != 0 && at(w + k) == at(list + i + k) {
+            k += 1
+        }
+        let stop: u64 = at(list + i + k)
+        if at(w + k) == 0 && (stop == 32 || stop == 0) {
+            return index
+        }
+        while at(list + i) != 0 && at(list + i) != 32 {
+            i += 1
+        }
+        while at(list + i) == 32 {
+            i += 1
+        }
+        index += 1
+    }
+    return 0
+}
+
+fn buf_new() -> *mut Buf {
+    let b: *mut Buf = mem.alloc(32) as *mut Buf
+    b.p = mem.alloc(FIRST_BYTES)
+    b.mask = mem.alloc(FIRST_BYTES)
+    b.cap = FIRST_BYTES
+    return b
+}
+
+fn grow(b: *mut Buf) {
+    let cap: u64 = b.cap * 2
+    let p: u64 = mem.alloc(cap)
+    let mask: u64 = mem.alloc(cap)
+    var i: u64 = 0
+    while i < b.n {
+        put_at(p + i, at(b.p + i))
+        put_at(mask + i, at(b.mask + i))
+        i += 1
+    }
+    b.p = p
+    b.mask = mask
+    b.cap = cap
+}
+
+// One byte is always left free, so `cstr` needs no room of its own.
+fn push(b: *mut Buf, c: u64, mask: u64) {
+    if b.n + 2 > b.cap {
+        grow(b)
+    }
+    put_at(b.p + b.n, c)
+    put_at(b.mask + b.n, mask)
+    b.n += 1
+}
+
+fn push_str(b: *mut Buf, p: u64, mask: u64) {
+    var i: u64 = 0
+    while at(p + i) != 0 {
+        push(b, at(p + i), mask)
+        i += 1
+    }
+}
+
+fn cstr(b: *mut Buf) -> u64 {
+    put_at(b.p + b.n, 0)
+    return b.p
+}
+
+fn list_new() -> *mut List {
+    let l: *mut List = mem.alloc(24) as *mut List
+    l.p = mem.alloc(FIRST_ITEMS * 8)
+    l.cap = FIRST_ITEMS
+    return l
+}
+
+// The slot after the last item stays zero, so the list can serve as an argv.
+fn add(l: *mut List, v: u64) {
+    if l.n + 2 > l.cap {
+        let p: u64 = mem.alloc(l.cap * 16)
+        var i: u64 = 0
+        while i < l.n {
+            *((p + i * 8) as *mut u64) = *((l.p + i * 8) as *mut u64)
+            i += 1
+        }
+        l.p = p
+        l.cap = l.cap * 2
+    }
+    *((l.p + l.n * 8) as *mut u64) = v
+    *((l.p + l.n * 8 + 8) as *mut u64) = 0
+    l.n += 1
+}
+
+fn item(l: *mut List, i: u64) -> u64 {
+    return *((l.p + i * 8) as *mut u64)
+}

@@ -342,13 +342,13 @@ echo "== 9. Modularitaet: abschaltbar und separat ausgeliefert =="
 if base_image_has_musl; then
     bad "tools/usbimg/build.sh puts ld-musl into the public image -- the interpreter would be in the base image"
 else
-    ok "ld-musl and busybox only enter the image behind BBSH=1 (test profile opt-in), never in the public image"
+    ok "the image build puts no ld-musl on the system image"
 fi
-sed 's|^if \[ "\$BBSH" = 1 \]; then$|if true; then|' tools/usbimg/build.sh > "$TMPD/build-unguarded.sh"
+{ cat tools/usbimg/build.sh; echo 'ARGS+=("/lib/ld-musl-x86_64.so.1=$LIBC")'; } > "$TMPD/build-unguarded.sh"
 if BUILD_SCRIPT="$TMPD/build-unguarded.sh" base_image_has_musl; then
-    ok "counter-check: a build script that adds ld-musl unconditionally is flagged"
+    ok "counter-check: a build script that adds ld-musl is flagged"
 else
-    bad "counter-check: an unguarded ld-musl line was not detected"
+    bad "counter-check: an added ld-musl line was not detected"
 fi
 
 OPKPY=${OPKPY:-$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/opkpfad.py")}   # A-025: der alte Ordner war ein Arbeitsbaum

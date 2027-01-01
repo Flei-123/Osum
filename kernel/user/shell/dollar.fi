@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Everything that starts with `$`: parameters and their operators, `$( )`, `$(( ))`.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.scan
+import shell.state
+import shell.vars
+import shell.expand
+import shell.cmdsub
+import shell.arith
+import shell.pattern
+import shvar.posargs
+
+export { expand, lookup }
+
+// List breaks between the words of `$@`, see `split`.
+const BREAK_QUOTED: u64 = 3
+const BREAK_PLAIN: u64 = 5
+
+fn is_special(c: u64) -> bool {
+    return c == 64 || c == 42 || c == 35 || c == 63 || c == 45 || c == 36 || c == 33
+}
+
+fn flags() -> u64 {
+    let b: *mut str.Buf = str.buf_new()
+    if state.errexit {
+        str.push(b, 101, 0)
+    }
+    if state.nounset {
+        str.push(b, 117, 0)
+    }
+    if state.xtrace {
+        str.push(b, 120, 0)
+    }
+    if state.noglob {
+        str.push(b, 102, 0)
+    }
+    if state.interactive {
+        str.push(b, 105, 0)
+    }
+    return str.cstr(b)
+}
+
+// The value of a parameter name, 0 when it is unset.
+fn lookup(name: u64) -> u64 {
+    let c: u64 = str.at(name)
+    if c >= 48 && c <= 57 {
+        let k: u64 = str.to_num(name)
+        if k >= posargs.count() {
+            return 0
+        }
+        return posargs.get(k)
+    }
+    if c == 35 {
+        var n: u64 = posargs.count()
+        if n > 0 {
+            n = n - 1
+        }
+        return str.from_num(n)
+    }
+    if c == 63 {
+        return str.from_num(state.status)
+    }
+    if c == 36 {
+        return str.from_num(state.shell_pid)
+    }
+    if c == 33 {
+        if state.last_bg == 0 {
+            return 0
+        }
+        return str.from_num(state.last_bg)
+    }
+    if c == 45 {
+        return flags()
+    }
+    if c == 64 || c == 42 {
+        return joined()
+    }
+    return vars.get(name)
+}
+
+fn separator() -> u64 {
+    var s: [u8; 4] = "IFS\0"
+    let ifs: u64 = vars.get((&s[0 as usize]) as u64)
+    if ifs == 0 {
+        return 32
+    }
+    return str.at(ifs)
+}
+
+fn joined() -> u64 {
+    let b: *mut str.Buf = str.buf_new()
+    let sep: u64 = separator()
+    var k: u64 = 1
+    while k < posargs.count() {
+        if k > 1 && sep != 0 {
+            str.push(b, sep, 0)
+        }
+        str.push_str(b, posargs.get(k), 0)
+        k += 1
+    }
+    return str.cstr(b)
+}
+
+// `$@` and unquoted `$*` give one word per parameter.
+fn all_words(ctx: u64, out: *mut str.Buf) {
+    var mask: u64 = expand.SUBSTITUTED
+    var brk: u64 = BREAK_PLAIN
+    if ctx == expand.QUOTED {
+        mask = expand.QUOTED
+        brk = BREAK_QUOTED
+    }
+    var k: u64 = 1
+    while k < posargs.count() {
+        if k > 1 {
+            str.push(out, 32, brk)
+        }
+        str.push_str(out, posargs.get(k), mask)
+        k += 1
+    }
+}
+
+fn value_mask(ctx: u64) -> u64 {
+    if ctx == expand.QUOTED {
+        return expand.QUOTED
+    }
+    return expand.SUBSTITUTED
+}
+
+fn unset_error(name: u64) {
+    var s: [u8; 16] = "unset variable \0"
+    sys.complain((&s[0 as usize]) as u64, name)
+    state.status = 2
+    state.exiting = true
+}
+
+fn put_value(name: u64, ctx: u64, out: *mut str.Buf) {
+    let c: u64 = str.at(name)
+    if c == 64 || (c == 42 && ctx != expand.QUOTED) {
+        all_words(ctx, out)
+        return
+    }
+    let v: u64 = lookup(name)
+    if v == 0 {
+        if state.nounset {
+            unset_error(name)
+        }
+        return
+    }
+    str.push_str(out, v, value_mask(ctx))
+}
+
+fn arithmetic(p: u64, n: u64, out: *mut str.Buf, ctx: u64) {
+    let text: *mut str.Buf = str.buf_new()
+    expand.into(p, n, expand.QUOTED, text)
+    let value: u64 = arith.evaluate(str.cstr(text))
+    str.push_str(out, str.from_num(value), value_mask(ctx))
+}
+
+// Length of the parameter name at `p`: a name, digits or one special byte.
+fn name_length(p: u64, n: u64) -> u64 {
+    if n == 0 {
+        return 0
+    }
+    let c: u64 = str.at(p)
+    var k: u64 = 0
+    if str.is_name_start(c) {
+        while k < n && str.is_name_char(str.at(p + k)) {
+            k += 1
+        }
+    } else if c >= 48 && c <= 57 {
+        while k < n && str.at(p + k) >= 48 && str.at(p + k) <= 57 {
+            k += 1
+        }
+    } else if is_special(c) {
+        k = 1
+    }
+    return k
+}
+
+fn bad_substitution() {
+    var s: [u8; 17] = "bad substitution\0"
+    sys.complain((&s[0 as usize]) as u64, 0)
+    state.status = 2
+    state.exiting = true
+}
+
+// `#`, `##`, `%`, `%%`: cut the shortest or longest match off one end.
+fn trim(value: u64, raw: u64, suffix: bool, longest: bool) -> u64 {
+    let pat: *mut str.Buf = expand.pattern_of(raw)
+    let n: u64 = str.len(value)
+    var k: u64 = 0
+    while k <= n {
+        var size: u64 = k
+        if longest {
+            size = n - k
+        }
+        var from: u64 = 0
+        if suffix {
+            from = n - size
+        }
+        if pattern.matches(pat, value + from, size) {
+            if suffix {
+                return str.dup(value, n - size)
+            }
+            return value + size
+        }
+        k += 1
+    }
+    return value
+}
+
+// `${name:-word}` and friends. `colon` also treats an empty value as unset.
+fn choose(name: u64, op: u64, colon: bool, word: u64, ctx: u64, out: *mut str.Buf) {
+    let v: u64 = lookup(name)
+    let missing: bool = v == 0 || (colon && str.at(v) == 0)
+    var inner: u64 = expand.SUBSTITUTED
+    if ctx == expand.QUOTED {
+        inner = expand.QUOTED
+    }
+    if op == 43 {
+        if !missing {
+            expand.into(word, str.len(word), inner, out)
+        }
+        return
+    }
+    if !missing {
+        put_value(name, ctx, out)
+        return
+    }
+    if op == 45 {
+        expand.into(word, str.len(word), inner, out)
+    } else if op == 61 {
+        let value: u64 = expand.text_of(word)
+        if vars.is_name(name) && vars.set(name, value) {
+            str.push_str(out, value, value_mask(ctx))
+        }
+    } else {
+        var s: [u8; 24] = "parameter not set: \0\0\0\0\0"
+        var why: u64 = (&s[0 as usize]) as u64
+        if str.at(word) != 0 {
+            why = str.cat(str.cat(name, (&s[17 as usize]) as u64), expand.text_of(word))
+        }
+        sys.complain(why, 0)
+        state.status = 2
+        state.exiting = true
+    }
+}
+
+// The inside of `${ }`.
+fn braced(p: u64, n: u64, ctx: u64, out: *mut str.Buf) {
+    if n > 1 && str.at(p) == 35 && name_length(p + 1, n - 1) == n - 1 {
+        let v: u64 = lookup(str.dup(p + 1, n - 1))
+        var size: u64 = 0
+        if v != 0 {
+            size = str.len(v)
+        }
+        str.push_str(out, str.from_num(size), value_mask(ctx))
+        return
+    }
+    let k: u64 = name_length(p, n)
+    if k == 0 {
+        bad_substitution()
+        return
+    }
+    let name: u64 = str.dup(p, k)
+    if k == n {
+        put_value(name, ctx, out)
+        return
+    }
+    var i: u64 = k
+    var colon: bool = str.at(p + i) == 58
+    if colon {
+        i += 1
+    }
+    let op: u64 = str.at(p + i)
+    if i < n && (op == 45 || op == 61 || op == 43 || op == 63) {
+        choose(name, op, colon, str.dup(p + i + 1, n - i - 1), ctx, out)
+    } else if !colon && (op == 35 || op == 37) {
+        var longest: bool = i + 1 < n && str.at(p + i + 1) == op
+        if longest {
+            i += 1
+        }
+        var v: u64 = lookup(name)
+        if v == 0 {
+            v = str.dup(p, 0)
+        }
+        let cut: u64 = trim(v, str.dup(p + i + 1, n - i - 1), op == 37, longest)
+        str.push_str(out, cut, value_mask(ctx))
+    } else {
+        bad_substitution()
+    }
+}
+
+// `p[i]` is `$`; returns the position behind the whole construct.
+fn expand(p: u64, i: u64, n: u64, ctx: u64, out: *mut str.Buf) -> u64 {
+    var c: u64 = 0
+    if i + 1 < n {
+        c = str.at(p + i + 1)
+    }
+    if c == 40 {
+        let end: u64 = scan.paren_end(p, i + 2, n)
+        if i + 2 < n && str.at(p + i + 2) == 40 && end >= i + 5 && str.at(p + end - 2) == 41 {
+            arithmetic(p + i + 3, end - i - 5, out, ctx)
+        } else {
+            cmdsub.insert(str.dup(p + i + 2, end - i - 3), ctx == expand.QUOTED, out)
+        }
+        return end
+    }
+    if c == 123 {
+        let end: u64 = scan.brace_end(p, i + 2, n)
+        braced(p + i + 2, end - i - 3, ctx, out)
+        return end
+    }
+    var k: u64 = 0
+    if str.is_name_start(c) {
+        k = name_length(p + i + 1, n - i - 1)
+    } else if (c >= 48 && c <= 57) || is_special(c) {
+        k = 1
+    }
+    if k == 0 {
+        str.push(out, 36, ctx)
+        return i + 1
+    }
+    put_value(str.dup(p + i + 1, k), ctx, out)
+    return i + 1 + k
+}

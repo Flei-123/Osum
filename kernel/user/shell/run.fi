@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Runs source text line by line, so that a line is in effect (functions, options)
+// before the next one is parsed.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.lex
+import shell.parse
+import shell.exec
+import shell.state
+import shell.traps
+
+export { source, subshell_source, file, stream, leave, leave_traps }
+
+const EXIT_NOT_FOUND: u64 = 127
+const READ_BYTES: u64 = 4096
+
+fn source(text: u64, n: u64) {
+    let outer: u64 = mem.mark()
+    let p: *mut parse.Parser = parse.open(text, n)
+    var going: bool = true
+    while going {
+        let line: u64 = mem.mark()
+        let tree: u64 = parse.complete(p)
+        if tree != 0 && !state.noexec {
+            exec.run(tree)
+        }
+        let l: *mut lex.Lex = p.lx as *mut lex.Lex
+        going = !p.failed && l.kind != lex.T_EOF && !state.unwinding()
+        mem.release(line)
+        l.pending = str.list_new() as u64
+    }
+    if p.failed {
+        state.status = 2
+        // A broken script ends a non-interactive shell.
+        if !state.interactive {
+            state.exiting = true
+        }
+    }
+    mem.release(outer)
+}
+
+// Runs the EXIT trap.
+fn leave_traps() {
+    traps.run_exit()
+}
+
+// Ends the process the way `exit` does.
+fn leave() {
+    traps.run_exit()
+    sys.exit_now(state.status)
+}
+
+// In a fresh child: run `code` and end.
+fn subshell_source(code: u64) {
+    state.interactive = false
+    // A `$( )` inside a child that was about to become a program is a shell of its own.
+    state.tail = false
+    traps.forget()
+    source(code, str.len(code))
+    leave()
+}
+
+// Everything up to the end of the descriptor.
+fn stream(fd: u64) -> u64 {
+    let text: *mut str.Buf = str.buf_new()
+    var chunk: [u8; 4096] = [0 as u8; 4096]
+    let at: u64 = (&chunk[0 as usize]) as u64
+    var n: u64 = sys.read(fd, at, READ_BYTES)
+    while n != 0 && !sys.bad(n) {
+        var i: u64 = 0
+        while i < n {
+            str.push(text, str.at(at + i), 0)
+            i += 1
+        }
+        n = sys.read(fd, at, READ_BYTES)
+    }
+    return str.cstr(text)
+}
+
+// The whole file, or 0 when it cannot be opened.
+fn file(path: u64) -> u64 {
+    let fd: u64 = sys.open_read(path)
+    if sys.bad(fd) {
+        return 0
+    }
+    let text: u64 = stream(fd)
+    sys.close(fd)
+    return text
+}

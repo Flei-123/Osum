@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The prompt loop on the console: line editor when there is a terminal, plain
+// lines otherwise.
+profile kernel
+
+import ulib
+import lineedit.leread
+import shell.str
+import shell.sys
+import shell.mem
+import shell.state
+import shell.vars
+import shell.run
+import shell.jobs
+import shell.edit
+
+export { loop_on_console, read_profile }
+
+const LINE: u64 = 4096
+const SYS_IOCTL: u64 = 16
+const TCGETS: u64 = 0x5401
+const TCSETS: u64 = 0x5402
+const ECHO_BIT: u64 = 0x20000000
+
+static mut line: [u8; 4096] = [0 as u8; 4096]
+static mut reader: [u8; 528] = [0 as u8; 528]
+
+fn buffer() -> u64 {
+    return (&line[0 as usize]) as u64
+}
+
+// The console echoes keys itself only while we ask it to.
+fn live_echo(on: bool) {
+    var t: [u8; 64] = [0 as u8; 64]
+    let p: u64 = (&t[0 as usize]) as u64
+    if ulib.bad(ulib.sys(SYS_IOCTL, 0, TCGETS, p)) {
+        return
+    }
+    var flags: u64 = *((p + 12) as *mut u64)
+    if on {
+        flags = flags | ECHO_BIT
+    } else {
+        flags = flags & ~ECHO_BIT
+    }
+    *((p + 12) as *mut u64) = flags
+    let _r: u64 = ulib.sys(SYS_IOCTL, 0, TCSETS, p)
+}
+
+fn next_line() -> u64 {
+    var s_prompt: [u8; 7] = "osum$ \0"
+    let e: u64 = leread.read_line(0, (&s_prompt[0 as usize]) as u64, buffer(), LINE)
+    if e != leread.NO_TTY {
+        return e
+    }
+    sys.print((&s_prompt[0 as usize]) as u64)
+    live_echo(true)
+    let n: u64 = ulib.rd_line(0, (&reader[0 as usize]) as u64, buffer(), LINE)
+    live_echo(false)
+    if !ulib.bad(n) {
+        var s_nl: [u8; 2] = "\n\0"
+        sys.print(buffer())
+        sys.print((&s_nl[0 as usize]) as u64)
+    }
+    return n
+}
+
+static mut profile_read: bool = false
+
+// `~/.profile`: the user's own start file. Once, though the prompt and `-l` both ask.
+fn read_profile() {
+    if profile_read {
+        return
+    }
+    profile_read = true
+    var s_home: [u8; 5] = "HOME\0"
+    var s_name: [u8; 10] = "/.profile\0"
+    let home: u64 = vars.get((&s_home[0 as usize]) as u64)
+    if home == 0 {
+        return
+    }
+    let text: u64 = run.file(str.cat(home, (&s_name[0 as usize]) as u64))
+    if text != 0 {
+        run.source(text, str.len(text))
+        state.returning = false
+        state.status = 0
+    }
+}
+
+// Returns the exit status of the whole session.
+fn loop_on_console() -> u64 {
+    var s_ready: [u8; 17] = "sh: ready, osum\n\0"
+    var s_bye: [u8; 9] = "sh: bye\n\0"
+    state.interactive = true
+    sys.print((&s_ready[0 as usize]) as u64)
+    read_profile()
+    var lines: u64 = 0
+    var running: bool = !state.exiting
+    while running {
+        let n: u64 = next_line()
+        if ulib.bad(n) {
+            running = false
+        } else if n > 0 {
+            lines += 1
+            let m: u64 = mem.mark()
+            let text: u64 = edit.apply(buffer(), str.len(buffer()))
+            run.source(text, str.len(text))
+            mem.release(m)
+            running = !state.exiting
+        }
+    }
+    run.leave_traps()
+    jobs.wait_all()
+    sys.print((&s_bye[0 as usize]) as u64)
+    // A console that ran dry reports how much it was given.
+    if !state.exiting {
+        return lines
+    }
+    return state.status
+}

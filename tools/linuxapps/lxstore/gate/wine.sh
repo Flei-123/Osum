@@ -32,7 +32,7 @@ ok "Wine package and signed feed"
 
 echo "== 3. guest =="
 TESTS=$WD/root/usr/share/wine
-# busybox is part of the system image (tools/usbimg, BBSH), not of the package; winerun is a script for it.
+# The guest test scripts need a BusyBox of their own; winerun uses the copy inside the Wine package.
 # No window manager: with one, the store's confirmation is a dialog that `act confirm` cannot answer. Windows are
 # covered by ../../wine-gate.sh and tools/wayland/fit.sh.
 gate_boot tools/linuxapps/lxstore/gate/wine-guest.sh "" "" \

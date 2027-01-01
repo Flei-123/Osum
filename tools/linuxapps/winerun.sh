@@ -1,5 +1,7 @@
-#!/bin/busybox sh
+#!/bin/sh
 # Every tool is spelled `busybox <applet>`: the system's own /bin/grep and friends take other options.
+# The system has no BusyBox, so the Wine package carries its own.
+busybox() { /usr/libexec/winerun/busybox "$@"; }
 export WINEPREFIX=${WINEPREFIX:-$HOME/.wine}
 export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-/tmp/wayland-0}
 template=${WINE_PREFIX_TEMPLATE:-/opt/pfx-template}

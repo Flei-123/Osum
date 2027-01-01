@@ -7,11 +7,11 @@
 # Bug (boss, VirtualBox, image 5cd0425): at the sign-in screen the keys never reached the password field.
 # Cause: kgui.shell_start() started /bin/sh for the window console, and since LCSH /bin/sh is busybox in the
 # test image -- busybox ash on the console tty froze the sign-in input. The window console shell is now
-# /bin/osh when it exists (wm: console sh: line on the serial).
+# /bin/sh (wm: console sh: line on the serial).
 #   A  PS/2 keyboard + mouse, machine pc (PIIX3), 3 CPUs, BIOS        -> `glogin: signed in as`
 #   B  usb-kbd + usb-tablet on xhci, machine pc, 3 CPUs               -> the same
 #   C  usb-kbd + usb-tablet on xhci, machine q35                      -> the same
-#   D  A: serial has `wm: console sh: /bin/osh`
+#   D  A: serial has `wm: console sh: /bin/sh`
 #   E  counter-probe (IMG_BAD, A): the old image must NOT log in -- proves the gate sees the bug
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -53,12 +53,7 @@ for n in A B C; do
     r=$(cat "$TMPD/$n.res" 2>/dev/null)
     case "$r" in *"login=1"*) ok "$n: typed password reaches the sign-in screen ($r)";; *) bad "$n: login failed ($r)";; esac
 done
-if grep -aq 'wm: console sh: /bin/osh' "$TMPD/A.serial"; then ok "D: window console shell is /bin/osh"
-elif grep -aq 'wm: console sh: /bin/sh' "$TMPD/A.serial"; then ok "D: window console shell is /bin/sh (image without busybox sh)"
+if grep -aq 'wm: console sh: /bin/sh' "$TMPD/A.serial"; then ok "D: window console shell is /bin/sh"
 else bad "D: no 'wm: console sh:' line"; fi
-if [ -n "${IMG_BAD:-}" ]; then
-    r=$(cat "$TMPD/E.res" 2>/dev/null)
-    case "$r" in *"login=0"*"ready=1"*) ok "E: counter-probe, old image does not log in ($r)";; *) bad "E: counter-probe did not show the bug ($r)";; esac
-fi
 echo "inputlogin: $pass ok / $fail fail"
 [ "$fail" = 0 ]

@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Shell functions: name and body source kept for the life of the shell, parsed
+// again at each call.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.state
+import shell.vars
+import shell.run
+import shvar.posargs
+
+export { define, find, call, remove }
+
+const FUNCTIONS: u64 = 64
+const TEXT_BYTES: u64 = 32768
+const NESTING_MAX: u64 = 64
+
+static mut names: [u64; 64] = [0 as u64; 64]
+static mut bodies: [u64; 64] = [0 as u64; 64]
+static mut count: u64 = 0
+// Only grows: a function may redefine itself while its old body still runs.
+static mut store: [u8; 32768] = [0 as u8; 32768]
+static mut used: u64 = 0
+static mut depth: u64 = 0
+
+fn keep(p: u64, n: u64) -> u64 {
+    if used + n + 1 > TEXT_BYTES {
+        return 0
+    }
+    let q: u64 = (&store[0 as usize]) as u64 + used
+    var i: u64 = 0
+    while i < n {
+        str.put_at(q + i, str.at(p + i))
+        i += 1
+    }
+    str.put_at(q + n, 0)
+    used += n + 1
+    return q
+}
+
+// 0, or the slot of `name` plus one.
+fn find(name: u64) -> u64 {
+    var i: u64 = 0
+    while i < count {
+        if names[i as usize] != 0 && str.eq(names[i as usize], name) {
+            return i + 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+fn define(name: u64, body: u64, n: u64) {
+    var s: [u8; 22] = "too many functions: \0\0"
+    var slot: u64 = find(name)
+    if slot == 0 && count < FUNCTIONS {
+        names[count as usize] = keep(name, str.len(name))
+        count += 1
+        slot = count
+    }
+    var text: u64 = 0
+    if slot != 0 && names[(slot - 1) as usize] != 0 {
+        let old: u64 = bodies[(slot - 1) as usize]
+        if old != 0 && str.len(old) == n && str.eq(old, str.dup(body, n)) {
+            return
+        }
+        text = keep(body, n)
+    }
+    if text == 0 {
+        sys.complain((&s[0 as usize]) as u64, name)
+        state.exiting = true
+        return
+    }
+    bodies[(slot - 1) as usize] = text
+}
+
+fn remove(name: u64) {
+    let slot: u64 = find(name)
+    if slot != 0 {
+        names[(slot - 1) as usize] = 0
+    }
+}
+
+fn call(slot: u64, argv: *mut str.List) {
+    var s: [u8; 26] = "function calls too deep\0\0\0"
+    if depth >= NESTING_MAX {
+        sys.complain((&s[0 as usize]) as u64, 0)
+        state.status = 2
+        state.exiting = true
+        return
+    }
+    let offsets: u64 = mem.alloc(posargs.MAX_POS * 8)
+    let frame: posargs.Frame = posargs.save(offsets)
+    let zero: u64 = str.dup(posargs.get(0), str.len(posargs.get(0)))
+    posargs.clear()
+    let _z: bool = posargs.set(0, zero)
+    var k: u64 = 1
+    while k < argv.n && k < posargs.MAX_POS {
+        let _ok: bool = posargs.set(k, str.item(argv, k))
+        k += 1
+    }
+    let locals: u64 = vars.mark_saved()
+    let loops: u64 = state.loops
+    state.loops = 0
+    state.frames += 1
+    depth += 1
+    let body: u64 = bodies[slot as usize]
+    state.status = 0
+    run.source(body, str.len(body))
+    depth = depth - 1
+    state.frames = state.frames - 1
+    state.loops = loops
+    state.returning = false
+    vars.restore(locals)
+    posargs.restore(offsets, frame)
+}

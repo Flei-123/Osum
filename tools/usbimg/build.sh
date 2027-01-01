@@ -96,32 +96,9 @@ if [ "$IMAGE_PROFILE" = public ]; then
 fi
 . tools/usbimg/devparts.sh
 . tools/usbimg/presets.sh
-. tools/unterbau/devstones.sh
-DEVSTONES_DEFAULT=${DEVSTONES_DEFAULT:-/root/stones}
 DEVTOOLS=${DEVTOOLS:-${HP_STICK:-0}}
-if [ -z "${STONES+set}" ] && [ "$IMAGE_PROFILE" = test ] && [ "$DEVTOOLS" = 1 ] && [ -r "$DEVSTONES_DEFAULT/python3" ]; then STONES=$DEVSTONES_DEFAULT; fi
 if [ "$IMAGE_PROFILE" = public ]; then ROOT_FROM_PART=${ROOT_FROM_PART:-0}; fi
-# LCSH (LC-006): busybox as /bin/sh. musl's system() and popen() run "/bin/sh -c ..." and Osum's own shell has no -c, so a
-# Linux program that starts a command (Firefox helpers, git, make, scripts with #!/bin/sh) needs a POSIX sh at that path.
-#   BBSH=1     /bin/sh = busybox (dynamic musl, hard link of /bin/busybox) + /lib/ld-musl-x86_64.so.1; the Osum shell moves to /bin/osh
-#              (login shell in /etc/passwd, Terminal window via /bin/term, inittab console, initsh/netlauf boot entries)
-#   BBSH=0     /bin/sh stays the Osum shell (the public image, test images)
-#   BBSH=auto  (default) 1 for IMAGE_PROFILE=test when BBDYN and the musl libc exist, else 0
-# Cost on the stick: busybox + musl libc, measured in the report (about 1.7 MiB of the free space).
-BBDYN=${BBDYN:-/root/bbdyn/busybox}
-BBLIBC=${BBLIBC:-assets/musl/ld-musl-x86_64.so.1}
-[ -r "$BBLIBC" ] || BBLIBC=/usr/lib/x86_64-linux-musl/libc.so
-BBSH=${BBSH:-auto}
-if [ "$BBSH" = auto ]; then
-    BBSH=0
-    [ "$IMAGE_PROFILE" = test ] && [ -r "$BBDYN" ] && [ -r "$BBLIBC" ] && BBSH=1
-fi
-if [ "$BBSH" = 1 ]; then
-    [ -r "$BBDYN" ] && [ -r "$BBLIBC" ] || { echo "== BBSH=1 but busybox ($BBDYN) or musl libc ($BBLIBC) is missing" >&2; exit 1; }
-    LOGIN_SHELL=/bin/osh
-else
-    LOGIN_SHELL=/bin/sh
-fi
+# /bin/sh is the shell built from this tree (kernel/user/sh.fi); no foreign program is put on the image.
 if [ "$UNIVERSAL" = 1 ]; then
     JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-dell-dev.conf}
     JARVIS_ENROLL_TOKEN=${JARVIS_ENROLL_TOKEN:-/root/.secrets/osum-enroll.token}
@@ -374,10 +351,10 @@ python3 tools/k15/tree.py "$OUT/baum" > "$OUT/baum.log" 2>&1 \
     || fehler "tools/k15/tree.py fehlgeschlagen"
 
 if [ "$KONTO" = root ]; then
-    printf 'root:x:0:0:root:/:%s\n' "$LOGIN_SHELL" > "$OUT/passwd"
+    printf 'root:x:0:0:root:/:/bin/sh\n' > "$OUT/passwd"
 else
     printf 'root:x:0:0:root:/:%s\n%s:x:1000:1000:%s:/users/%s:%s\n' \
-        "$LOGIN_SHELL" "$KONTO" "$KONTO_NAME" "$KONTO" "$LOGIN_SHELL" > "$OUT/passwd"
+        /bin/sh "$KONTO" "$KONTO_NAME" "$KONTO" /bin/sh > "$OUT/passwd"
 fi
 
 # ============================================== LOGIN ROUND
@@ -621,18 +598,12 @@ ARGS+=(/lib/
        "/lib/icons.ttf=assets/osum-icons.ttf")
 ARGS+=(/bin/)
 for p in $gebaut; do
-    if [ "$BBSH" = 1 ] && [ "$p" = sh ]; then ARGS+=("/bin/osh=$OUT/sh.elf"); continue; fi
     case " $PACKAGED_PROGS " in *" $p "*) continue ;; esac
     case "$p" in
         install|installer) [ "${NOSUID:-0}" = 1 ] && ARGS+=("/bin/$p=$OUT/$p.elf") || ARGS+=("/bin/$p=$OUT/$p.elf@4755") ;;
         *) ARGS+=("/bin/$p=$OUT/$p.elf") ;;
     esac
 done
-if [ "$BBSH" = 1 ]; then
-    # /bin/sh is a second name (hard link) of /bin/busybox: one copy on the stick; applet = basename of argv[0] = "sh" -> ash
-    ARGS+=("/lib/ld-musl-x86_64.so.1=$BBLIBC" "/bin/busybox=$BBDYN" "/bin/sh@/bin/busybox")
-    sagen "busybox     /bin/sh = busybox ($(stat -c%s "$BBDYN") + musl $(stat -c%s "$BBLIBC") Oktette), Osum-Shell = /bin/osh"
-fi
 ARGS+=("/bin/files@/bin/explorer")
 #
 printf '# /etc/locale.conf -- the system default language.\n# A user who has chosen one overrides this in\n# /users/<name>/config/locale; the settings program writes only there.\nlang=de\n' \
@@ -778,7 +749,6 @@ EOFTAB
 # the image size, so without the grow an installed system keeps 2 GiB of an 8 GiB partition. On a raw root.img
 # that already fills its device the grow reports nothing to do.
 printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"
-[ "$BBSH" = 1 ] && sed -i 's|^sh:konsole:ctrl:/bin/sh$|sh:konsole:ctrl:/bin/osh|' "$OUT/inittab"
 printf 'grafik
 ' > "$OUT/ziel"
 ARGS+=("/etc/inittab=$OUT/inittab" "/etc/ziel=$OUT/ziel")
@@ -875,43 +845,8 @@ if [ "$SOCIAL" = 1 ]; then
 fi
 if [ -n "$ROOTS" ] && [ -s "$ROOTS" ]; then
     ARGS+=("/etc/ssl/roots.pem=$ROOTS")
-    # OpenSSL (python ssl) looks at /etc/ssl/cert.pem by default; curl+mbedtls is built for /etc/ssl/roots.pem
+    # OpenSSL-based Linux programs look at /etc/ssl/cert.pem, ours at /etc/ssl/roots.pem
     ARGS+=("/etc/ssl/cert.pem@/etc/ssl/roots.pem")
-fi
-# ================================ RUNDE MERGE9: DIE GROSSEN MITBRINGSEL
-#
-#   BUSYBOX=...  LUA=...  SQLITE=...
-#
-for mit in "BUSYBOX:/bin/busybox" \
-           "LUA:/bin/lua" "SQLITE:/bin/sqlite3"; do
-    mvar=${mit%%:*}; mziel=${mit##*:}
-    mpfad=$(eval "printf '%s' \"\${$mvar:-}\"")
-    if [ -n "$mpfad" ] && [ -s "$mpfad" ]; then
-        ARGS+=("$mziel=$mpfad")
-        gebaut="$gebaut ${mziel##*/}"
-        sagen "mitbringsel $(stat -c%s "$mpfad") Oktette  $mziel aus $mpfad"
-    elif [ -n "$mpfad" ]; then
-        echo "== NOTE: $mvar=$mpfad is empty or missing -- $mziel is left out" >&2
-    fi
-done
-# PROOF STONES (optional): STONES=<dir> from tools/unterbau/build-stones.sh (python3, lib/python312.zip, lib/os.pyc, lib/ext/*.so, curl, git).
-# python3 lives in /usr/bin and its stdlib in /usr/lib: getpath walks up from the executable dir and never tests "/" when the binary sits
-# directly in /bin, so a plain /bin/python3 would not find its prefix (r698). /bin/python3 is a SYMLINK to /usr/bin/python3 (getpath resolves it).
-if [ -n "${STONES:-}" ] && [ -r "$STONES/python3" ]; then
-    ARGS+=(/usr/ /usr/bin/ /usr/lib/ /usr/lib/python3.12/ /usr/lib/python3.12/lib-dynload/
-           "/usr/bin/python3=$STONES/python3" "/usr/lib/python312.zip=$STONES/lib/python312.zip"
-           "/usr/lib/python3.12/os.pyc=$STONES/lib/os.pyc" "/bin/python3->/usr/bin/python3")
-    for so in "$STONES"/lib/ext/*.so; do
-        [ -e "$so" ] && ARGS+=("/usr/lib/python3.12/lib-dynload/$(basename "$so")=$so")
-    done
-    sagen "stein        python3 nach /usr/bin, Stdlib /usr/lib, /bin/python3 -> /usr/bin/python3"
-fi
-if [ -n "${STONES:-}" ]; then
-    [ -r "$STONES/curl" ] && ARGS+=("/bin/curl=$STONES/curl")
-    [ -r "$STONES/git" ] && ARGS+=("/bin/git=$STONES/git" /share/ /share/git-core/ /share/git-core/templates/)
-    # shellcheck disable=SC2207
-    ARGS+=($(devstones_spec "$STONES"))
-    sagen "stein        curl git (+https helpers) make tcc aus $STONES"
 fi
 # WLAN-8265 (HP EliteBook): bundle Intel's firmware on the test and universal sticks (not public). Pin, cache and licence handling live in
 # tools/usbimg/wlanfw.sh (shared with the OTA dev feed); the blob is copied unmodified to /lib/firmware/intel/iwlwifi/.
@@ -1078,7 +1013,10 @@ if preset_has jarvismini; then
         ARGS+=("/etc/jarvismini.debug=$OUT/jarvismini.debug@0644")
     fi
 fi
-# LCSH: extra mkfs specs for gates (`<path>=<host file>` words, no blanks inside) -- e.g. tools/usbimg/bbsh.sh puts a musl test program on the stick
+# r162: no foreign program in the system. Runs before the gate extras below, which are test programs.
+printf '%s\n' "${ARGS[@]:3}" | python3 -I tools/usbimg/foreign_check.py "$OUT" "$ROOT" \
+    || fehler "a foreign program would go onto the image (tools/usbimg/foreign_check.py)"
+# LCSH: extra mkfs specs for gates (`<path>=<host file>` words, no blanks inside) -- e.g. tools/posixshimage/run.sh puts a musl test program on the stick
 # shellcheck disable=SC2206
 [ -n "${USBIMG_EXTRA:-}" ] && ARGS+=($USBIMG_EXTRA)
 if [ -n "${USBIMG_SPECFILE:-}" ]; then

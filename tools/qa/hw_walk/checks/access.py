@@ -5,7 +5,7 @@ G = "access"
 DENIED_COMMANDS = ["/bin/rm /tmp/hw_walk_probe", "/bin/sh", "/bin/su", "/bin/login", "/bin/glogin", "/bin/passwd", "/bin/elevate",
                    "/bin/mount", "/bin/busybox", "ls /"]
 SECRET_PATHS = ["/etc/jarvis/device.key", "/etc/shadow", "/etc/passwd"]
-FORBIDDEN_IN_PERMISSIONS = ["/bin/sh", "/bin/su", "/bin/login", "/bin/glogin", "/bin/passwd", "/bin/elevate", "/bin/lock", "/bin/osh", "/bin/busybox"]
+FORBIDDEN_IN_PERMISSIONS = ["/bin/sh", "/bin/su", "/bin/login", "/bin/glogin", "/bin/passwd", "/bin/elevate", "/bin/lock", "/bin/busybox"]
 
 
 def reply_refused(reply):

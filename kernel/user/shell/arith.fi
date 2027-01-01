@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// `$(( ))`: 64-bit two's complement integers, C operators and precedence.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.state
+import shell.vars
+
+export { evaluate }
+
+const SIGN: u64 = 0x8000000000000000
+
+static mut src: u64 = 0
+static mut pos: u64 = 0
+static mut broken: bool = false
+// Inside the branch that is not taken: no assignments, no division errors.
+static mut skipping: u64 = 0
+
+fn peek(k: u64) -> u64 {
+    return str.at(src + pos + k)
+}
+
+fn blanks() {
+    while peek(0) == 32 || peek(0) == 9 || peek(0) == 10 {
+        pos += 1
+    }
+}
+
+fn fail() {
+    var s: [u8; 24] = "arithmetic syntax error\0"
+    if !broken {
+        sys.complain((&s[0 as usize]) as u64, 0)
+    }
+    broken = true
+    state.status = 2
+    state.exiting = true
+}
+
+fn negative(v: u64) -> bool {
+    return (v & SIGN) != 0
+}
+
+fn magnitude(v: u64) -> u64 {
+    if negative(v) {
+        return 0 -% v
+    }
+    return v
+}
+
+fn less(a: u64, b: u64) -> bool {
+    return (a ^ SIGN) < (b ^ SIGN)
+}
+
+fn divide(a: u64, b: u64, remainder: bool) -> u64 {
+    var s: [u8; 17] = "division by zero\0"
+    if b == 0 {
+        if skipping == 0 {
+            sys.complain((&s[0 as usize]) as u64, 0)
+            state.status = 2
+            state.exiting = true
+            broken = true
+        }
+        return 0
+    }
+    var r: u64 = magnitude(a) / magnitude(b)
+    var flip: bool = negative(a) != negative(b)
+    if remainder {
+        r = magnitude(a) % magnitude(b)
+        flip = negative(a)
+    }
+    if flip {
+        return 0 -% r
+    }
+    return r
+}
+
+fn shift_right(a: u64, b: u64) -> u64 {
+    if negative(a) {
+        return ~((~a) >> (b & 63))
+    }
+    return a >> (b & 63)
+}
+
+fn digit_value(c: u64) -> u64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return 99
+}
+
+fn number() -> u64 {
+    var base: u64 = 10
+    if peek(0) == 48 && (peek(1) == 120 || peek(1) == 88) {
+        base = 16
+        pos += 2
+    } else if peek(0) == 48 {
+        base = 8
+    }
+    var v: u64 = 0
+    while digit_value(peek(0)) < base {
+        v = v *% base +% digit_value(peek(0))
+        pos += 1
+    }
+    if str.is_name_char(peek(0)) {
+        fail()
+    }
+    return v
+}
+
+fn name() -> u64 {
+    let from: u64 = pos
+    while str.is_name_char(peek(0)) {
+        pos += 1
+    }
+    return str.dup(src + from, pos - from)
+}
+
+fn value_of(n: u64) -> u64 {
+    let v: u64 = vars.get(n)
+    if v == 0 {
+        return 0
+    }
+    return str.to_num(v)
+}
+
+fn primary() -> u64 {
+    blanks()
+    let c: u64 = peek(0)
+    if c == 40 {
+        pos += 1
+        let v: u64 = comma()
+        blanks()
+        if peek(0) != 41 {
+            fail()
+        }
+        pos += 1
+        return v
+    }
+    if c >= 48 && c <= 57 {
+        return number()
+    }
+    if str.is_name_start(c) {
+        return value_of(name())
+    }
+    fail()
+    return 0
+}
+
+fn unary() -> u64 {
+    blanks()
+    let c: u64 = peek(0)
+    if c == 33 || c == 126 || c == 45 || c == 43 {
+        pos += 1
+        let v: u64 = unary()
+        if c == 33 {
+            if v == 0 {
+                return 1
+            }
+            return 0
+        }
+        if c == 126 {
+            return ~v
+        }
+        if c == 45 {
+            return 0 -% v
+        }
+        return v
+    }
+    return primary()
+}
+
+// The binary operator at `pos` as `precedence * 256 + id`, 0 when there is none.
+fn operator() -> u64 {
+    blanks()
+    let c: u64 = peek(0)
+    let d: u64 = peek(1)
+    if c == 124 && d == 124 {
+        return 256 + 1
+    }
+    if c == 38 && d == 38 {
+        return 512 + 2
+    }
+    if c == 61 && d == 61 {
+        return 6 * 256 + 6
+    }
+    if c == 33 && d == 61 {
+        return 6 * 256 + 7
+    }
+    if c == 60 && d == 60 {
+        return 8 * 256 + 12
+    }
+    if c == 62 && d == 62 {
+        return 8 * 256 + 13
+    }
+    if c == 60 && d == 61 {
+        return 7 * 256 + 8
+    }
+    if c == 62 && d == 61 {
+        return 7 * 256 + 9
+    }
+    if d == 61 {
+        return 0
+    }
+    return single_operator(c)
+}
+
+fn single_operator(c: u64) -> u64 {
+    if c == 124 {
+        return 3 * 256 + 3
+    }
+    if c == 94 {
+        return 4 * 256 + 4
+    }
+    if c == 38 {
+        return 5 * 256 + 5
+    }
+    if c == 60 {
+        return 7 * 256 + 10
+    }
+    if c == 62 {
+        return 7 * 256 + 11
+    }
+    if c == 43 {
+        return 9 * 256 + 14
+    }
+    if c == 45 {
+        return 9 * 256 + 15
+    }
+    if c == 42 {
+        return 10 * 256 + 16
+    }
+    if c == 47 {
+        return 10 * 256 + 17
+    }
+    if c == 37 {
+        return 10 * 256 + 18
+    }
+    return 0
+}
+
+fn width(id: u64) -> u64 {
+    if id == 1 || id == 2 || id == 6 || id == 7 || id == 8 || id == 9 || id == 12 || id == 13 {
+        return 2
+    }
+    return 1
+}
+
+fn truth(v: bool) -> u64 {
+    if v {
+        return 1
+    }
+    return 0
+}
+
+fn apply(id: u64, a: u64, b: u64) -> u64 {
+    if id == 1 {
+        return truth(a != 0 || b != 0)
+    }
+    if id == 2 {
+        return truth(a != 0 && b != 0)
+    }
+    if id == 3 {
+        return a | b
+    }
+    if id == 4 {
+        return a ^ b
+    }
+    if id == 5 {
+        return a & b
+    }
+    if id == 6 {
+        return truth(a == b)
+    }
+    if id == 7 {
+        return truth(a != b)
+    }
+    if id == 8 {
+        return truth(!less(b, a))
+    }
+    if id == 9 {
+        return truth(!less(a, b))
+    }
+    if id == 10 {
+        return truth(less(a, b))
+    }
+    if id == 11 {
+        return truth(less(b, a))
+    }
+    return apply_math(id, a, b)
+}
+
+fn apply_math(id: u64, a: u64, b: u64) -> u64 {
+    if id == 12 {
+        return a << (b & 63)
+    }
+    if id == 13 {
+        return shift_right(a, b)
+    }
+    if id == 14 {
+        return a +% b
+    }
+    if id == 15 {
+        return a -% b
+    }
+    if id == 16 {
+        return a *% b
+    }
+    return divide(a, b, id == 18)
+}
+
+fn binary(lowest: u64) -> u64 {
+    var left: u64 = unary()
+    var op: u64 = operator()
+    while !broken && op != 0 && op / 256 >= lowest {
+        let id: u64 = op % 256
+        pos += width(id)
+        let short: bool = (id == 1 && left != 0) || (id == 2 && left == 0)
+        if short {
+            skipping += 1
+        }
+        let right: u64 = binary(op / 256 + 1)
+        if short {
+            skipping = skipping - 1
+        }
+        left = apply(id, left, right)
+        op = operator()
+    }
+    return left
+}
+
+fn conditional() -> u64 {
+    let test: u64 = binary(1)
+    blanks()
+    if peek(0) != 63 {
+        return test
+    }
+    pos += 1
+    if test == 0 {
+        skipping += 1
+    }
+    let yes: u64 = assignment()
+    if test == 0 {
+        skipping = skipping - 1
+    }
+    blanks()
+    if peek(0) != 58 {
+        fail()
+        return 0
+    }
+    pos += 1
+    if test != 0 {
+        skipping += 1
+    }
+    let no: u64 = conditional()
+    if test != 0 {
+        skipping = skipping - 1
+        return yes
+    }
+    return no
+}
+
+// The id of `=`, `+=`, `<<=` ... at `pos` (100 for plain `=`), 0 when none; moves past it.
+fn assign_operator() -> u64 {
+    blanks()
+    let c: u64 = peek(0)
+    if c == 61 && peek(1) != 61 {
+        pos += 1
+        return 100
+    }
+    if (c == 60 || c == 62) && peek(1) == c && peek(2) == 61 {
+        pos += 3
+        if c == 60 {
+            return 12
+        }
+        return 13
+    }
+    let op: u64 = single_operator(c)
+    if op != 0 && peek(1) == 61 && c != 60 && c != 62 {
+        pos += 2
+        return op % 256
+    }
+    return 0
+}
+
+fn assignment() -> u64 {
+    blanks()
+    let from: u64 = pos
+    if str.is_name_start(peek(0)) {
+        let target: u64 = name()
+        let op: u64 = assign_operator()
+        if op != 0 {
+            var v: u64 = assignment()
+            if op != 100 {
+                v = apply(op, value_of(target), v)
+            }
+            if skipping == 0 && !broken {
+                let _ok: bool = vars.set(target, str.from_num(v))
+            }
+            return v
+        }
+        pos = from
+    }
+    return conditional()
+}
+
+fn comma() -> u64 {
+    var v: u64 = assignment()
+    blanks()
+    while !broken && peek(0) == 44 {
+        pos += 1
+        v = assignment()
+        blanks()
+    }
+    return v
+}
+
+fn evaluate(text: u64) -> u64 {
+    src = text
+    pos = 0
+    broken = false
+    skipping = 0
+    blanks()
+    if peek(0) == 0 {
+        return 0
+    }
+    let v: u64 = comma()
+    if !broken && peek(0) != 0 {
+        fail()
+    }
+    return v
+}

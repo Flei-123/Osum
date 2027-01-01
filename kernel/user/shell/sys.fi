@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The system calls the shell needs (Linux x86-64 numbers, which the kernel speaks).
+profile kernel
+
+import libc.kcall
+import libc.errno
+import shell.str
+
+export {
+    bad, read, write, open_read, open_write, open_flags, close, dup2, save_fd, pipe, fork, wait, exit_now,
+    chdir, getcwd, getpid, access, stat_into, execve, umask, getdents, ignore_signal, default_signal,
+    print, eprint, complain, getuid, is_terminal, is_stream, O_APPEND_MAKE, O_MAKE_KEEP, STAT_BYTES
+}
+
+const STAT_BYTES: u64 = 144
+const O_WRITE_MAKE: u64 = 577
+const O_APPEND_MAKE: u64 = 1089
+const O_MAKE_KEEP: u64 = 66
+const CREATE_MODE: u64 = 438
+const TCGETS: u64 = 0x5401
+const F_DUPFD_CLOEXEC: u64 = 1030
+const F_DUPFD: u64 = 0
+const SAVE_FROM: u64 = 10
+const SIGSET_BYTES: u64 = 8
+
+fn bad(v: u64) -> bool {
+    return errno.is_error(v)
+}
+
+fn read(fd: u64, p: u64, n: u64) -> u64 {
+    return kcall.sys3(0, fd, p, n)
+}
+
+// Writes everything, also through a pipe that takes it in pieces.
+fn write(fd: u64, p: u64, n: u64) -> bool {
+    var done: u64 = 0
+    while done < n {
+        let w: u64 = kcall.sys3(1, fd, p + done, n - done)
+        if errno.is_error(w) || w == 0 {
+            return false
+        }
+        done += w
+    }
+    return true
+}
+
+fn open_flags(path: u64, flags: u64) -> u64 {
+    return kcall.sys3(2, path, flags, CREATE_MODE)
+}
+
+fn open_read(path: u64) -> u64 {
+    return open_flags(path, 0)
+}
+
+fn open_write(path: u64) -> u64 {
+    return open_flags(path, O_WRITE_MAKE)
+}
+
+fn close(fd: u64) {
+    let _r: u64 = kcall.sys1(3, fd)
+}
+
+fn dup2(from: u64, to: u64) -> u64 {
+    return kcall.sys2(33, from, to)
+}
+
+// A copy of `fd` out of the way of the script's own descriptors, closed on exec.
+fn save_fd(fd: u64) -> u64 {
+    let r: u64 = kcall.sys3(72, fd, F_DUPFD_CLOEXEC, SAVE_FROM)
+    if errno.is_error(r) && errno.negated(r) == errno.E_INVAL {
+        return kcall.sys3(72, fd, F_DUPFD, SAVE_FROM)
+    }
+    return r
+}
+
+fn pipe(fds: u64) -> u64 {
+    return kcall.sys1(22, fds)
+}
+
+fn fork() -> u64 {
+    return kcall.sys0(57)
+}
+
+// Exit status the way a shell counts it: 128 + signal for a killed child.
+fn wait(pid: u64) -> u64 {
+    var st: [u64; 1] = [0 as u64; 1]
+    let r: u64 = kcall.sys4(61, pid, (&st[0 as usize]) as u64, 0, 0)
+    if errno.is_error(r) {
+        return 127
+    }
+    let signal: u64 = st[0 as usize] & 127
+    if signal != 0 {
+        return 128 + signal
+    }
+    return (st[0 as usize] >> 8) & 255
+}
+
+fn exit_now(status: u64) {
+    let _r: u64 = kcall.sys1(60, status & 255)
+}
+
+fn chdir(path: u64) -> u64 {
+    return kcall.sys1(80, path)
+}
+
+fn getcwd(p: u64, n: u64) -> u64 {
+    return kcall.sys2(79, p, n)
+}
+
+fn getpid() -> u64 {
+    return kcall.sys0(39)
+}
+
+fn getuid() -> u64 {
+    return kcall.sys0(102)
+}
+
+fn access(path: u64, mode: u64) -> bool {
+    return !errno.is_error(kcall.sys2(21, path, mode))
+}
+
+// `out` receives a Linux `struct stat` (STAT_BYTES); false when there is no such file.
+fn stat_into(path: u64, out: u64, follow: bool) -> bool {
+    var nr: u64 = 4
+    if !follow {
+        nr = 6
+    }
+    return !errno.is_error(kcall.sys2(nr, path, out))
+}
+
+fn execve(path: u64, argv: u64, envp: u64) -> u64 {
+    return kcall.sys3(59, path, argv, envp)
+}
+
+fn umask(mode: u64) -> u64 {
+    return kcall.sys1(95, mode)
+}
+
+fn getdents(fd: u64, p: u64, n: u64) -> u64 {
+    return kcall.sys3(217, fd, p, n)
+}
+
+fn set_handler(signal: u64, handler: u64) {
+    var act: [u64; 4] = [0 as u64; 4]
+    act[0 as usize] = handler
+    let _r: u64 = kcall.sys4(13, signal, (&act[0 as usize]) as u64, 0, SIGSET_BYTES)
+}
+
+fn is_terminal(fd: u64) -> bool {
+    var termios: [u8; 64] = [0 as u8; 64]
+    return !errno.is_error(kcall.sys3(16, fd, TCGETS, (&termios[0 as usize]) as u64))
+}
+
+// A pipe, file or socket: input nobody types. The console is a character device.
+fn is_stream(fd: u64) -> bool {
+    var info: [u8; 144] = [0 as u8; 144]
+    let p: u64 = (&info[0 as usize]) as u64
+    if errno.is_error(kcall.sys2(5, fd, p)) {
+        return false
+    }
+    let kind: u64 = (*((p + 24) as *mut u64)) & 0xF000
+    return kind == 0x1000 || kind == 0x8000 || kind == 0xC000
+}
+
+fn ignore_signal(signal: u64) {
+    set_handler(signal, 1)
+}
+
+fn default_signal(signal: u64) {
+    set_handler(signal, 0)
+}
+
+fn print(p: u64) {
+    let _ok: bool = write(1, p, str.len(p))
+}
+
+fn eprint(p: u64) {
+    let _ok: bool = write(2, p, str.len(p))
+}
+
+// "sh: <what><detail>" on stderr.
+fn complain(what: u64, detail: u64) {
+    var s_sh: [u8; 5] = "sh: \0"
+    var s_nl: [u8; 2] = "\n\0"
+    eprint((&s_sh[0 as usize]) as u64)
+    eprint(what)
+    if detail != 0 {
+        eprint(detail)
+    }
+    eprint((&s_nl[0 as usize]) as u64)
+}

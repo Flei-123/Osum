@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Redirections, and the way back for commands that run inside the shell.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.lex
+import shell.node
+import shell.state
+import shell.expand
+
+export { apply, restore, forget }
+
+// What fits into a pipe without a reader; longer here-documents get a writer.
+const PIPE_HOLDS: u64 = 4096
+const NOT_OPEN: u64 = 0xFFFFFFFF
+
+// `saved` holds pairs: descriptor, copy of what it was.
+fn keep(saved: *mut str.List, fd: u64) {
+    var copy: u64 = sys.save_fd(fd)
+    if sys.bad(copy) {
+        copy = NOT_OPEN
+    }
+    str.add(saved, fd)
+    str.add(saved, copy)
+}
+
+fn restore(saved: *mut str.List) {
+    var i: u64 = saved.n
+    while i >= 2 {
+        i = i - 2
+        let fd: u64 = str.item(saved, i)
+        let copy: u64 = str.item(saved, i + 1)
+        if copy == NOT_OPEN {
+            sys.close(fd)
+        } else {
+            let _d: u64 = sys.dup2(copy, fd)
+            sys.close(copy)
+        }
+    }
+    saved.n = 0
+}
+
+// `exec >file`: the change stays.
+fn forget(saved: *mut str.List) {
+    var i: u64 = 0
+    while i + 1 < saved.n {
+        if str.item(saved, i + 1) != NOT_OPEN {
+            sys.close(str.item(saved, i + 1))
+        }
+        i += 2
+    }
+    saved.n = 0
+}
+
+fn cannot_open(name: u64) -> bool {
+    var s: [u8; 13] = "cannot open \0"
+    sys.complain((&s[0 as usize]) as u64, name)
+    return false
+}
+
+fn move_to(from: u64, fd: u64) {
+    if from != fd {
+        let _d: u64 = sys.dup2(from, fd)
+        sys.close(from)
+    }
+}
+
+fn open_onto(name: u64, op: u64, fd: u64) -> bool {
+    var flags: u64 = 0
+    if op == lex.T_GREAT || op == lex.T_CLOBBER || op == lex.T_GREATAND {
+        flags = 577
+    } else if op == lex.T_DGREAT {
+        flags = sys.O_APPEND_MAKE
+    } else if op == lex.T_LESSGREAT {
+        flags = sys.O_MAKE_KEEP
+    }
+    if op == lex.T_GREAT && state.noclobber {
+        let info: u64 = mem.alloc(sys.STAT_BYTES)
+        if sys.stat_into(name, info, true) && (str.at(info + 25) & 0xF0) == 0x80 {
+            return cannot_open(name)
+        }
+    }
+    let r: u64 = sys.open_flags(name, flags)
+    if sys.bad(r) {
+        return cannot_open(name)
+    }
+    move_to(r, fd)
+    return true
+}
+
+// `2>&1`, `<&-`, and the `>&file` some scripts write for both streams.
+fn duplicate(target: u64, r: *mut node.Redir, saved: *mut str.List) -> bool {
+    var s_dash: [u8; 2] = "-\0"
+    var s_bad: [u8; 22] = "bad file descriptor: \0"
+    if str.eq(target, (&s_dash[0 as usize]) as u64) {
+        sys.close(r.fd)
+        return true
+    }
+    if str.is_num(target) {
+        if sys.bad(sys.dup2(str.to_num(target), r.fd)) {
+            sys.complain((&s_bad[0 as usize]) as u64, target)
+            return false
+        }
+        return true
+    }
+    if r.op != lex.T_GREATAND || r.fd != 1 {
+        sys.complain((&s_bad[0 as usize]) as u64, target)
+        return false
+    }
+    keep(saved, 2)
+    if !open_onto(target, lex.T_GREATAND, 1) {
+        return false
+    }
+    return !sys.bad(sys.dup2(1, 2))
+}
+
+fn here_document(r: *mut node.Redir) -> bool {
+    var s: [u8; 19] = "cannot make a pipe\0"
+    var text: u64 = r.body
+    if !r.literal {
+        text = expand.heredoc(r.body)
+    }
+    var pfd: [u64; 1] = [0 as u64; 1]
+    if sys.bad(sys.pipe((&pfd[0 as usize]) as u64)) {
+        sys.complain((&s[0 as usize]) as u64, 0)
+        return false
+    }
+    let from: u64 = pfd[0 as usize] & 0xFFFFFFFF
+    let to: u64 = pfd[0 as usize] >> 32
+    let n: u64 = str.len(text)
+    if n <= PIPE_HOLDS {
+        let _ok: bool = sys.write(to, text, n)
+    } else if sys.fork() == 0 {
+        sys.close(from)
+        let _all: bool = sys.write(to, text, n)
+        sys.exit_now(0)
+    }
+    sys.close(to)
+    move_to(from, r.fd)
+    return true
+}
+
+fn one(r: *mut node.Redir, saved: *mut str.List) -> bool {
+    keep(saved, r.fd)
+    if r.op == lex.T_DLESS || r.op == lex.T_DLESSDASH {
+        return here_document(r)
+    }
+    let target: u64 = expand.text_of(r.word)
+    if r.op == lex.T_LESSAND || r.op == lex.T_GREATAND {
+        return duplicate(target, r, saved)
+    }
+    return open_onto(target, r.op, r.fd)
+}
+
+// In order; stops at the first failure, what was done is undone by `restore`.
+fn apply(redirs: *mut str.List, saved: *mut str.List) -> bool {
+    var i: u64 = 0
+    while i < redirs.n {
+        if !one(str.item(redirs, i) as *mut node.Redir, saved) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}

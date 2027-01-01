@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// `trap`: the EXIT action runs when the shell ends; an empty action ignores a
+// signal, `-` resets it. Actions for signals are stored but signals are not caught.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.state
+import shell.run
+
+export { set, run_exit, forget, signal_number }
+
+const ACTION_BYTES: u64 = 1024
+const EXIT_SIGNAL: u64 = 0
+const NOT_A_SIGNAL: u64 = 0xFFFF
+
+static mut action: [u8; 1024] = [0 as u8; 1024]
+static mut armed: bool = false
+
+// `EXIT`, `INT`, `SIGTERM` or a number.
+fn signal_number(name: u64) -> u64 {
+    var names: [u8; 40] = "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL\0"
+    var more: [u8; 25] = "USR1 SEGV USR2 PIPE TERM\0"
+    var s_exit: [u8; 5] = "EXIT\0"
+    var s_sig: [u8; 4] = "SIG\0"
+    if str.is_num(name) {
+        return str.to_num(name)
+    }
+    var bare: u64 = name
+    if str.at(name) == str.at((&s_sig[0 as usize]) as u64) && str.at(name + 1) == 73 && str.at(name + 2) == 71 {
+        bare = name + 3
+    }
+    if str.eq(bare, (&s_exit[0 as usize]) as u64) {
+        return EXIT_SIGNAL
+    }
+    var i: u64 = str.word_index(bare, (&names[0 as usize]) as u64)
+    if i != 0 {
+        return i
+    }
+    i = str.word_index(bare, (&more[0 as usize]) as u64)
+    if i != 0 {
+        return i + 9
+    }
+    return NOT_A_SIGNAL
+}
+
+// `text` 0 means "reset".
+fn set(signal: u64, text: u64) -> bool {
+    if signal > 64 {
+        return false
+    }
+    if signal != EXIT_SIGNAL {
+        if text != 0 && str.at(text) == 0 {
+            sys.ignore_signal(signal)
+        } else if text == 0 {
+            sys.default_signal(signal)
+        }
+        return true
+    }
+    armed = false
+    if text == 0 {
+        return true
+    }
+    let n: u64 = str.len(text)
+    if n + 1 > ACTION_BYTES {
+        return false
+    }
+    var i: u64 = 0
+    while i <= n {
+        action[i as usize] = str.at(text + i) as u8
+        i += 1
+    }
+    armed = true
+    return true
+}
+
+fn run_exit() {
+    if !armed {
+        return
+    }
+    armed = false
+    let status: u64 = state.status
+    state.exiting = false
+    state.returning = false
+    let text: u64 = (&action[0 as usize]) as u64
+    run.source(text, str.len(text))
+    // `exit n` inside the action wins; otherwise the status from before stays.
+    if !state.exiting {
+        state.status = status
+    }
+}
+
+// A subshell does not inherit the EXIT action.
+fn forget() {
+    armed = false
+}
