@@ -449,6 +449,10 @@ setting update.auto bool critical "Install updates automatically"
 * Every change is a journal entry (key, old value, new value, client,
   time); undo writes the old value back — the general undo of section 9.1
   with a trivial inverse.
+* Secrets are registered in `kernel/user/secretgate.fi`. `remote.password` (also in
+  `xremote.status`) is returned only to the person at the device, which includes the Settings
+  window, and to `app:xremote`; the other secrets are write-only. Their values never reach the
+  journal, the history, `settings.changed`, a dry run or an undo line (gate `xrsecrets`).
 * The existing `/bin/settings` window keeps its UI and moves its reads and
   writes onto these actions; nothing else in the system writes settings
   files directly any more.

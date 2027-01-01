@@ -17,3 +17,7 @@ Gates that run Linux apps (Firefox, htop, ffmpeg ...) in the Osum guest under QE
 `fxmenu.sh <workdir> <outdir>` (not part of `gate.sh`) opens Firefox's app menu and context menu with the task bar
 running and wayd under uid 1000: menu layer, no black border, keys, Escape, click beside, one task bar button.
 `fxmenucheck.py` judges; `guest-fxmenu-boot.sh` / `guest-fxmenu.sh` run in the guest.
+
+`fxfull.sh <workdir> <outdir>` (not part of `gate.sh`) asks for fullscreen and leaves it: Firefox freezes its toolbar with
+the request until the compositor answers, so an unanswered `set_fullscreen` kills the toolbar and every menu. The steps run
+inside Firefox (`fxfull.cfg`, loaded by `fxfull-autoconfig.js`); `guest-fxfull-boot.sh` starts wayd in the guest.
