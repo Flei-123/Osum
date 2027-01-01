@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Where the service files of the running account live (dialog replies, staged input, stored keys).
+profile app
+
+import ulib
+import libc.kcall
+import libc.octets
+import libc.text
+import pw
+import services.svcrules
+
+export { base, ensure }
+
+const SYS_GETUID: u64 = 102
+const NAME_MAX: u64 = 64
+const HOME_MAX: u64 = 120
+const BASE_CAP: u64 = 136
+const PRIVATE_MODE: u64 = 448
+const SYSTEM_MODE: u64 = 493
+const SLASH: u64 = 47
+
+static mut SYSTEM_BASE: [u8; 7] = "/data/\0"
+static mut USER_DIR: [u8; 11] = "/.appdata/\0"
+static mut base_buf: [u8; 136] = [0 as u8; 136]
+
+fn uid() -> u64 {
+    return ulib.sys(SYS_GETUID, 0, 0, 0)
+}
+
+// Only root may create below /data. Every other account keeps its files inside its own home, where the
+// file system's permissions stop any other account from reading or forging an answer.
+fn base() -> u64 {
+    let out: u64 = (&base_buf[0 as usize]) as u64
+    let me: u64 = uid()
+    if me == 0 {
+        ulib.strcpy(out, (&SYSTEM_BASE[0 as usize]) as u64)
+        return out
+    }
+    var name: [u8; 64] = [0 as u8; 64]
+    var home: [u8; 120] = [0 as u8; 120]
+    if !pw.name_of_uid(me, (&name[0 as usize]) as u64, NAME_MAX)
+        || !pw.home_of_name((&name[0 as usize]) as u64, (&home[0 as usize]) as u64, HOME_MAX)
+        || home[0 as usize] != SLASH as u8 {
+        return 0
+    }
+    ulib.strcpy(out, (&home[0 as usize]) as u64)
+    ulib.strcat(out, (&USER_DIR[0 as usize]) as u64)
+    return out
+}
+
+// An existing folder makes mkdir fail; the following open of the file reports any real problem.
+fn make_up_to(path: u64, cut: u64, mode: u64) {
+    let kept: u64 = octets.ld8(path, cut)
+    octets.st8(path, cut, 0)
+    let _made: u64 = kcall.sys2(kcall.SYS_MKDIR, path, mode)
+    octets.st8(path, cut, kept)
+}
+
+// Creates every missing folder down to the app's service folder.
+fn ensure(app: u64, app_len: u64) -> bool {
+    var path: [u8; 160] = [0 as u8; 160]
+    let p: u64 = (&path[0 as usize]) as u64
+    let root: u64 = base()
+    if root == 0 {
+        return false
+    }
+    let len: u64 = svcrules.store_dir(root, app, app_len, p, 160)
+    if len == 0 {
+        return false
+    }
+    var mode: u64 = PRIVATE_MODE
+    if uid() == 0 {
+        mode = SYSTEM_MODE
+    }
+    let root_len: u64 = text.length(root)
+    make_up_to(p, root_len - 1, mode)
+    make_up_to(p, root_len + app_len, mode)
+    make_up_to(p, len, mode)
+    return true
+}

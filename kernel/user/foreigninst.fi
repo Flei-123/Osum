@@ -10,7 +10,9 @@ import std.fs
 import ulib
 import xfxio
 import libc.octets
-import askwindow
+import services.svcosum
+import services.svcrules
+import services.dlgproto
 import foreigntext
 import userdata.udpath
 import foreignpkg.judge
@@ -24,6 +26,7 @@ const MIB: u64 = 1048576
 const EXIT_OK: u64 = 0
 const EXIT_FAILED: u64 = 1
 const EXIT_USAGE: u64 = 2
+const MESSAGE_INFO: u64 = 0
 
 static mut base_dir: [u8; 256] = [0 as u8; 256]
 static mut leaf_apps: [u8; 5] = "apps\0"
@@ -45,7 +48,6 @@ fn append_number(out: *mut rt.Buf, value: u64) {
     rt.buf_push(out, 48 as u8 + (value % 10) as u8)
 }
 
-// Not the kernel's trusted dialog: that one answers root only.
 fn show(confirm: bool, title: str, text: str) -> bool {
     var t: rt.Buf = rt.buf_new()
     var b: rt.Buf = rt.buf_new()
@@ -53,17 +55,21 @@ fn show(confirm: bool, title: str, text: str) -> bool {
     rt.buf_push(&t, 0 as u8)
     append(&b, text)
     rt.buf_push(&b, 0 as u8)
-    if !askwindow.open(rt.buf_ptr(&t)) {
+    var answer: [u8; 8] = [0 as u8; 8]
+    let out: u64 = (&answer[0 as usize]) as u64
+    var status: u64 = 0
+    if confirm {
+        status = svcosum.confirm(rt.buf_ptr(&t), rt.buf_ptr(&b), out)
+    } else {
+        status = svcosum.message(MESSAGE_INFO, rt.buf_ptr(&t), rt.buf_ptr(&b), 0, out)
+    }
+    if status != svcrules.OK {
+        var lost: [u8; 36] = "foreigninst: no answer from dialogd\0"
+        ulib.say((&lost[0 as usize]) as u64)
+        ulib.nl()
         return false
     }
-    var yes: bool = false
-    if confirm {
-        yes = askwindow.confirm(rt.buf_ptr(&t), rt.buf_ptr(&b))
-    } else {
-        askwindow.message(rt.buf_ptr(&t), rt.buf_ptr(&b))
-    }
-    askwindow.close()
-    return yes
+    return confirm && answer[0 as usize] == dlgproto.ANSWER_OK as u8
 }
 
 fn note(title: str, text: str) {
@@ -212,6 +218,8 @@ fn u_start(args: u64) -> u64 {
     var usage: [u8; 51] = "usage: foreigninst <file> | foreigninst remove <n>\0"
     var verb: [u8; 7] = "remove\0"
     let count: u64 = ulib.arg_count(args)
+    var app: [u8; 12] = "foreigninst\0"
+    let _bound: u64 = svcosum.set_app((&app[0 as usize]) as u64, 11)
     if xfxio.is_root() {
         return fail(foreigntext.no_root())
     }
