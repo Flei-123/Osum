@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/between.fi -- writes one draw with tessellation and a geometry shader for Mesa's decoder (jobs.sh); nothing runs.
+//
+//   between <PCI id, decimal> <file>
+
+import std.rt
+import std.io
+import gpu.ir.modes
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.i915.device
+import gpu.i915.memory
+import gpu.i915.pool
+import gpu.i915.trace
+import gpu.gfx.stream
+import gpu.gfx.base
+import gpu.gfx.surface
+import gpu.gfx.tile
+import gpu.gfx.program
+import gpu.gfx.draw.types
+import gpu.gfx.draw.pen
+import numbers
+
+const SIZE: u32 = 64
+const DATA_BYTES: u64 = 65536
+const CORNERS: u32 = 3 // of a patch that goes in
+const PATCH: u32 = 4 // ... and that the control shader makes
+const COLOR: u32 = 4 // slot of location 1
+const INVOCATIONS: u32 = 2
+
+// the same value for position and color
+fn give(p: *mut prog.Prog, value: u32, vertex: u32) {
+    var k: u32 = 0
+    while k < 4 {
+        prog.stvert(p, stages.SLOT_POSITION + k, value, vertex)
+        prog.stvert(p, COLOR + k, value, vertex)
+        k = k + 1
+    }
+}
+
+fn vertex() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    give(&p, prog.fconst(&p, 0.5f), op.NONE)
+    return p
+}
+
+fn control() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let me: u32 = prog.ldin(&p, op.T_I, stages.SLOT_INVOCATION)
+    give(&p, prog.ldvert(&p, op.T_F, COLOR, prog.iconst(&p, 0)), me)
+    var k: u32 = 0
+    while k < 6 {
+        prog.stout(&p, stages.SLOT_TESS_OUTER + k, prog.fconst(&p, 2.0f))
+        k = k + 1
+    }
+    return p
+}
+
+fn evaluation() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    give(&p, prog.ldvert(&p, op.T_F, COLOR, prog.iconst(&p, 0)), op.NONE)
+    return p
+}
+
+fn geometry() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let first: u32 = prog.iconst(&p, 0)
+    give(&p, prog.ldvert(&p, op.T_F, COLOR, first), first)
+    prog.stvert(&p, stages.SLOT_LAYER, prog.ldin(&p, op.T_I, stages.SLOT_INVOCATION), first)
+    prog.stout(&p, stages.SLOT_VERTEX_COUNT, prog.iconst(&p, 1))
+    return p
+}
+
+fn pixel() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    var k: u32 = 0
+    while k < 4 {
+        prog.stout(&p, k, prog.ldin(&p, op.T_F, COLOR + k))
+        k = k + 1
+    }
+    return p
+}
+
+fn build(code: *mut pool.Pool, generation: u32, set: *mut program.Set) {
+    var first: prog.Prog = vertex()
+    var last: prog.Prog = pixel()
+    var c: prog.Prog = control()
+    var e: prog.Prog = evaluation()
+    var g: prog.Prog = geometry()
+    var x: program.Sources = program.sources_new(&first, &last)
+    x.between = [&c, &e, &g]
+    x.corners = CORNERS
+    x.divides.vertices = PATCH
+    x.divides.domain = modes.QUADS
+    x.divides.spacing = modes.ODD
+    x.makes.corners = 3
+    x.makes.made = modes.TRIANGLES
+    x.makes.vertices = 3
+    x.makes.invocations = INVOCATIONS
+    program.set_build(code, generation, &x, set)
+}
+
+fn target(s: *mut stream.Stream, at: u64) -> u32 {
+    var i: surface.Image = surface.flat(at, SIZE, SIZE, SIZE * 4, tile.LINEAR, surface.RGBA8_UNORM)
+    let t: stream.State = stream.table(s, 1)
+    rt.st32(t.map, 0, surface.image(s, &i, surface.TARGET))
+    return t.offset
+}
+
+fn draw(s: *mut stream.Stream, set: *mut program.Set, at: u64) {
+    var p: pen.Pen = pen.start(s)
+    var f: types.Fetch = types.fetch_new()
+    pen.prepare(&p)
+    var targets: [types.Target; 8] = types.targets_none()
+    targets[0].write_mask = 15
+    var d: types.Draw = types.Draw {
+        look: 0, input: 0, vertex: &(*set).vertex, between: program.between_of(set), pixel: &(*set).pixel, pass: types.SHADE, pixel_wide: 0 as *mut program.Program,
+        pixel_widest: 0 as *mut program.Program, vertex_reads: types.reads_none(), between_reads: types.no_reads(),
+        pixel_reads: types.Reads { table: target(s, at), samplers: 0, push: [0; 3] }, fetch: &f, topology: types.PATCHES + CORNERS, cull: 0, clockwise: false,
+        bias: types.bias_none(), counted: false, samples: 1, sample_mask: 1, alpha_covers: false, last_provokes: true, unclipped: false, depth_clamp: false, restart: false,
+        viewport: [0.0f, 0.0f, SIZE as f32, SIZE as f32, 0.0f, 1.0f], area: types.Area { x0: 0, y0: 0, x1: SIZE as i64 - 1, y1: SIZE as i64 - 1 }, target: targets,
+        logic: types.LOGIC_NONE, blend_constant: [0.0f; 4], tests: types.tests_none(), indexed: false, indices: types.Source { at: 0, bytes: 0, stride: 0, per_instance: false, divisor: 0 }, count: CORNERS,
+        first: 0, base: 0, instances: 1, first_instance: 0,
+    }
+    pen.draw(&p, &d)
+    base.flush(s)
+}
+
+fn main(start: u64) -> i32 {
+    var d: device.Device = device.offline(numbers.argument(start, 1, 0x5916))
+    var code: pool.Pool = pool.pool_new(&d, memory.CODE)
+    var s: stream.Stream = stream.stream_new(&d)
+    var data: memory.Buffer = memory.make(&d, DATA_BYTES, memory.DATA)
+    var set: program.Set = program.set_new()
+    build(&code, d.chip.gen, &set)
+    if !set.ready {
+        io.print("FAIL  the shaders do not compile\n")
+        return 1
+    }
+    if !stream.rewind(&s) { return 1 }
+    draw(&s, &set, data.at)
+    if stream.submit(&s) && trace.save(&d, rt.arg_ptr(start, 2)) { return 0 }
+    return 1
+}

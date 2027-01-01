@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/intel/pushes.fi -- where the constants lie that the hardware puts into registers, see gen.Push. Usually right in the buffer of the
+// lib/vulkan/intel/pushes.fi -- where the constants lie that the hardware puts into registers, see thread.Push. Usually right in the buffer of the
 // application. A copy is needed when the driver itself owns them, when the buffer starts at an odd place and when it ends too early: the
 // hardware reads on behind the end, a shader has to see zeros there.
 import std.rt
 import gpu.eu.gen
+import gpu.eu.thread
 import gpu.gfx.program
 import gpu.gfx.stream
 import vulkan.vkbind
@@ -15,17 +16,17 @@ const COPY_ALIGN: u32 = 64
 
 struct Piece { at: u64, bytes: u64 } // what the buffer has of a push, bytes: up to its end
 
-fn piece(b: *mut vkbind.Bindings, p: *mut gen.Push) -> Piece {
+fn piece(b: *mut vkbind.Bindings, p: *mut thread.Push) -> Piece {
     let at: u64 = rt.ld64((*b).table, (*p).slot as usize * 2)
     let bytes: u64 = rt.ld64((*b).table, (*p).slot as usize * 2 + 1)
     if at == 0 || bytes <= (*p).at as u64 { return Piece { at: 0, bytes: 0 } }
     return Piece { at: at + ((*p).at as u64), bytes: bytes - ((*p).at as u64) }
 }
 
-fn size(p: *mut gen.Push) -> u64 { return ((*p).blocks * gen.BLOCK_BYTES) as u64 }
+fn size(p: *mut thread.Push) -> u64 { return ((*p).blocks * gen.BLOCK_BYTES) as u64 }
 
 // The last block may end behind the buffer: what is there belongs to the same page and to no one else.
-fn is_in_place(p: *mut gen.Push, x: *mut Piece) -> bool {
+fn is_in_place(p: *mut thread.Push, x: *mut Piece) -> bool {
     let block: u64 = gen.BLOCK_BYTES as u64
     return !vkbind.is_private((*p).slot) && (*x).at % block == 0 && (*x).bytes + block > size(p)
 }
@@ -35,14 +36,14 @@ fn settle(b: *mut vkbind.Bindings, p: *mut program.Program) {
     if !engine.has_writes() { return }
     var n: usize = 0
     while n < (*p).shader.npushes {
-        let push: *mut gen.Push = &(*p).shader.push[n]
+        let push: *mut thread.Push = &(*p).shader.push[n]
         var x: Piece = piece(b, push)
         if x.at != 0 && !vkbind.is_private((*push).slot) && !is_in_place(push, &x) { engine.see_writes() }
         n = n + 1
     }
 }
 
-fn copy(s: *mut stream.Stream, p: *mut gen.Push, x: *mut Piece) -> u64 {
+fn copy(s: *mut stream.Stream, p: *mut thread.Push, x: *mut Piece) -> u64 {
     let c: stream.State = stream.state(s, size(p) as u32, COPY_ALIGN)
     var bytes: u64 = (*x).bytes
     if bytes > size(p) { bytes = size(p) }
@@ -54,7 +55,7 @@ fn copy(s: *mut stream.Stream, p: *mut gen.Push, x: *mut Piece) -> u64 {
 fn find_in_place(b: *mut vkbind.Bindings, p: *mut program.Program, at: *mut [u64; 3]) -> bool {
     var n: usize = 0
     while n < (*p).shader.npushes {
-        let push: *mut gen.Push = &(*p).shader.push[n]
+        let push: *mut thread.Push = &(*p).shader.push[n]
         var x: Piece = piece(b, push)
         if !is_in_place(push, &x) { return false }
         (*at)[n] = x.at
@@ -67,7 +68,7 @@ fn find_in_place(b: *mut vkbind.Bindings, p: *mut program.Program, at: *mut [u64
 fn find(s: *mut stream.Stream, b: *mut vkbind.Bindings, p: *mut program.Program, at: *mut [u64; 3]) {
     var n: usize = 0
     while n < (*p).shader.npushes {
-        let push: *mut gen.Push = &(*p).shader.push[n]
+        let push: *mut thread.Push = &(*p).shader.push[n]
         var x: Piece = piece(b, push)
         if is_in_place(push, &x) { (*at)[n] = x.at } else { (*at)[n] = copy(s, push, &x) }
         n = n + 1
