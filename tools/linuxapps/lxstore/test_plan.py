@@ -48,7 +48,20 @@ def main():
     with open(os.path.join(root, "appa.sh"), "w") as handle:
         handle.write('touch "$1/made"; echo made\n')
     assert mkpkgs.extra_files("appa", root, root) == ["made"]
-    print("5 checks")
+    with open(os.path.join(root, "appb.apks"), "w") as handle:
+        handle.write("# loaded at run time\nlibonlya\n")
+    _, own = mkpkgs.plan(packages, [{"name": "appb"}], root)
+    assert sorted(own["appb"]) == ["appb", "libonlya", "libshared"], own
+    with open(os.path.join(root, "appb.apks"), "w") as handle:
+        handle.write("absent\n")
+    try:
+        mkpkgs.plan(packages, [{"name": "appb"}], root)
+        raise AssertionError("a missing extra apk was accepted")
+    except SystemExit as error:
+        assert "absent" in str(error), error
+    shared, own = mkpkgs.plan({"musl": {"deps": [], "provides": []}, "solo": {"deps": ["musl"], "provides": []}}, [{"name": "solo"}])
+    assert shared == ["musl"] and own["solo"] == ["solo"], (shared, own)
+    print("8 checks")
 
 
 main()
