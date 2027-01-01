@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One popup of a kind per user: the second start closes the open one and exits, like a second Win+V on Windows.
+// The open popup holds a write lock on a small file; the kernel drops it when the process ends, so a crash
+// never leaves a stale "already open" behind.
+profile app
+
+import ulib
+import lineout
+import libc.kcall
+
+export { claim }
+
+const F_GETLK: u64 = 5
+const F_SETLK: u64 = 6
+const F_WRLCK: u8 = 1 as u8
+const O_RDWR_CREATE: u64 = 66 // O_RDWR | O_CREAT
+const LOCK_MODE: u64 = 384 // 0600
+const SIG_TERM: u64 = 15
+const FLOCK_BYTES: u64 = 32
+const FLOCK_PID_AT: u64 = 24
+const PATH_CAP: u64 = 64
+
+static mut s_prefix: [u8; 12] = "/tmp/popup-\0"
+static mut s_dash: [u8; 2] = "-\0"
+
+fn append_num(dst: u64, v: u64) {
+    var digits: [u8; 24] = [0 as u8; 24]
+    var at: u64 = 22
+    var rest: u64 = v
+    digits[at as usize] = (48 + rest % 10) as u8
+    while rest >= 10 {
+        rest = rest / 10
+        at = at - 1
+        digits[at as usize] = (48 + rest % 10) as u8
+    }
+    ulib.strcat(dst, (&digits[at as usize]) as u64)
+}
+
+fn lock_path(name: u64, out: u64) {
+    ulib.strncpy(out, (&s_prefix[0 as usize]) as u64, PATH_CAP)
+    ulib.strcat(out, name)
+    ulib.strcat(out, (&s_dash[0 as usize]) as u64)
+    append_num(out, ulib.sys(kcall.SYS_GETUID, 0, 0, 0))
+}
+
+fn holder_pid(fd: u64, lk: u64) -> u64 {
+    if ulib.bad(ulib.sys(kcall.SYS_FCNTL, fd, F_GETLK, lk)) {
+        return 0
+    }
+    return __mmio_read32((lk + FLOCK_PID_AT) as *mut u32) as u64
+}
+
+// True: this process is now the popup `name` (keeps it until it exits). False: another one was open and has
+// been told to close, so the caller just exits. Without a lock file the popup opens anyway.
+fn claim(name: u64) -> bool {
+    var path: [u8; 64] = [0 as u8; 64]
+    var lk: [u64; 4] = [0 as u64; 4]
+    let p: u64 = (&path[0 as usize]) as u64
+    let l: u64 = (&lk[0 as usize]) as u64
+    lock_path(name, p)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, p, O_RDWR_CREATE, LOCK_MODE)
+    if ulib.bad(fd) {
+        return true
+    }
+    *(l as *mut u8) = F_WRLCK // struct flock: type, whence = SEEK_SET, start = len = 0 (whole file)
+    if !ulib.bad(ulib.sys(kcall.SYS_FCNTL, fd, F_SETLK, l)) {
+        return true
+    }
+    let pid: u64 = holder_pid(fd, l)
+    if pid != 0 {
+        let _k: u64 = ulib.sys(kcall.SYS_KILL, pid, SIG_TERM, 0)
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    var s_closed: [u8; 23] = "popup: closed the open\0"
+    lineout.add_text((&s_closed[0 as usize]) as u64)
+    var s_sp: [u8; 2] = " \0"
+    lineout.add_text((&s_sp[0 as usize]) as u64)
+    lineout.add_text(name)
+    lineout.end_line()
+    return false
+}

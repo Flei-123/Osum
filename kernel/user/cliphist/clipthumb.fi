@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Previews of picture entries: the PNG is read from the bus, decoded and shrunk to the tile; the full picture
+// is released at once, only the preview stays. Damaged or oversized data gives no preview, never a crash.
+profile app
+
+import libc.mem
+import libc.errno
+import libc.regio
+import xfer
+import image
+import uikit.wpshrink
+
+export { load, pixels, width, height }
+
+const MAX_SIDE: u64 = 4096 // 4096 x 4096 decodes in 64 MiB; larger pictures keep the text tile
+const IHDR_W_AT: u64 = 16
+const PNG_HEADER: u64 = 33
+const SLOTS: u64 = 10
+
+static mut s_px: [u64; 10] = [0 as u64; 10]
+static mut s_w: [u64; 10] = [0 as u64; 10]
+static mut s_h: [u64; 10] = [0 as u64; 10]
+
+fn pixels(i: u64) -> u64 {
+    return s_px[i as usize]
+}
+
+fn width(i: u64) -> u64 {
+    return s_w[i as usize]
+}
+
+fn height(i: u64) -> u64 {
+    return s_h[i as usize]
+}
+
+fn be32(p: u64) -> u64 {
+    var v: u64 = 0
+    var k: u64 = 0
+    while k < 4 {
+        v = (v << 8) | (*((p + k) as *mut u8)) as u64
+        k = k + 1
+    }
+    return v
+}
+
+fn pages(n: u64) -> u64 {
+    let p: u64 = mem.map_pages(n)
+    if errno.failed(p) {
+        return 0
+    }
+    return p
+}
+
+// Fits w x h into the box without changing the aspect ratio; small pictures are not enlarged.
+fn store_fitted(i: u64, src: u64, w: u64, h: u64, box_w: u64, box_h: u64) -> bool {
+    var tw: u64 = w
+    var th: u64 = h
+    if w > box_w || h > box_h {
+        tw = box_w
+        th = h * box_w / w
+        if th > box_h {
+            th = box_h
+            tw = w * box_h / h
+        }
+    }
+    if tw == 0 {
+        tw = 1
+    }
+    if th == 0 {
+        th = 1
+    }
+    let dst: u64 = pages(tw * th * 4)
+    if dst == 0 {
+        return false
+    }
+    wpshrink.box_scale(src, w, h, dst, tw, th)
+    s_px[i as usize] = dst
+    s_w[i as usize] = tw
+    s_h[i as usize] = th
+    return true
+}
+
+// The header is checked before the decode so that the pixel buffer has exactly the size it needs.
+fn decode_into(i: u64, src: u64, n: u64, box_w: u64, box_h: u64) -> bool {
+    if n < PNG_HEADER || !image.ist_png(src, n) {
+        return false
+    }
+    let w: u64 = be32(src + IHDR_W_AT)
+    let h: u64 = be32(src + IHDR_W_AT + 4)
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return false
+    }
+    let cap: u64 = image.bedarf(w, h, 4)
+    let out: u64 = pages(cap)
+    if out == 0 {
+        return false
+    }
+    var ok: bool = image.png_read(src, n, out, cap)
+    if ok {
+        ok = store_fitted(i, out, image.width(), image.height(), box_w, box_h)
+    }
+    let _u: u64 = mem.unmap_pages(out, cap)
+    return ok
+}
+
+// Preview of the bus entry `back` for tile i, at most box_w x box_h device pixels.
+fn load(i: u64, back: u64, box_w: u64, box_h: u64) -> bool {
+    if i >= SLOTS {
+        return false
+    }
+    let n: u64 = xfer.length(xfer.SEL_CLIPBOARD, back)
+    if n == 0 || n > xfer.SIZE_MAX {
+        return false
+    }
+    let src: u64 = pages(n)
+    if src == 0 {
+        return false
+    }
+    let got: u64 = xfer.get(xfer.SEL_CLIPBOARD, back, xfer.MIME_PNG, src, n)
+    var ok: bool = false
+    if !xfer.is_error(got) && got == n {
+        ok = decode_into(i, src, n, box_w, box_h)
+    }
+    let _u: u64 = mem.unmap_pages(src, n)
+    return ok
+}
