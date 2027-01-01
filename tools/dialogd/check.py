@@ -12,7 +12,8 @@ ACCENT = (0, 103, 192)
 ACCENT_TOLERANCE = 40
 ACCENT_MIN_PIXELS = 600
 CHANGE_MIN_PIXELS = 300
-REGION_TOP = 400
+# The run has no diagnostic board on screen, so a window may sit anywhere above the taskbar.
+REGION_TOP = 0
 REGION_BOTTOM = 1000
 OPEN_ROW_MIN = 5
 TASKBAR_LOGICAL_H = 40
