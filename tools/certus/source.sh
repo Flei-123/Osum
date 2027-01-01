@@ -24,7 +24,9 @@ if [ ! -d "$cache/$sha" ]; then
     mkdir -p "$cache"
     tmp=$(mktemp -d "$cache/unpack.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT
-    git -C "$repo" archive "$sha" lib tools/osum vendor/std-win firn.toolchain | tar -x -C "$tmp"
+    # Only revisions older than Certus' move to the pinned std carry vendor/std-win.
+    std_copy=$(git -C "$repo" ls-tree --name-only "$sha" vendor/std-win)
+    git -C "$repo" archive "$sha" lib tools/osum firn.toolchain $std_copy | tar -x -C "$tmp"
     # Another build may have unpacked the same commit meanwhile; both copies are identical.
     mv -T "$tmp" "$cache/$sha" 2>/dev/null || [ -d "$cache/$sha/lib" ] || fail "cannot unpack $sha into $cache"
 fi
