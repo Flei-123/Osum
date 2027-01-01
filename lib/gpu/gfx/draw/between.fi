@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/between.fi -- commands of the stages between the vertex shader and the pixels: tessellation and geometry shaders.
+
+import std.rt
+import gpu.ir.modes
+import gpu.eu.control
+import gpu.eu.geometry
+import gpu.i915.chip
+import gpu.gfx.program
+import gpu.gfx.stream
+import gpu.gfx.draw.types
+
+export { off, tell, again }
+
+const HS: u32 = 0x781B0007
+const TE_GEN9: u32 = 0x781C0002
+const TE_GEN12: u32 = 0x781C0003
+const DS: u32 = 0x781D0009
+const GS: u32 = 0x78110008
+
+const ON: u32 = 1 << 31
+const VERTEX_HANDLES: u32 = 1 << 24
+const COUNT_HS: u32 = 1 << 29 // statistics
+const EIGHT_PATCHES: u32 = 2 << 17
+const EIGHT_LANES: u32 = 1 << 3
+const WITH_THIRD_PLACE: u32 = 1 << 2 // of triangles, which have three coordinates
+const COUNT: u32 = 1 << 10 // statistics
+const EIGHT_PRIMITIVES: u32 = 3 << 11
+const HANDLES_GS: u32 = 1 << 10
+const LAST_LEADS: u32 = 1 << 2 // order of the triangles of a strip
+const LEVELS_IN_ORDER: u32 = 2 << 22 // Gen12: as entry.fi puts them
+const MOST_ODD: u32 = 0x427C0000 // 63.0
+const MOST_EVEN: u32 = 0x42800000 // 64.0
+const TOPOLOGY_POINTS: u32 = 1
+const TOPOLOGY_LINES: u32 = 3 // strips
+const TOPOLOGY_TRIANGLES: u32 = 5
+
+fn is_gen12(s: *mut stream.Stream) -> bool { return (*(*s).d).chip.gen == chip.GEN12 }
+
+fn no_tessellation(s: *mut stream.Stream) {
+    stream.command(s, HS)
+    if is_gen12(s) { stream.command(s, TE_GEN12) } else { stream.command(s, TE_GEN9) }
+    stream.command(s, DS)
+}
+
+fn off(s: *mut stream.Stream) {
+    no_tessellation(s)
+    stream.command(s, GS)
+}
+
+fn threads(s: *mut stream.Stream, stage: usize) -> u32 { return (*(*s).d).chip.threads[stage] - 1 }
+
+// binding tables and samplers to fetch ahead
+fn ahead(p: *mut program.Program, samplers: u32, tables: u32) -> u32 { return (program.sampler_steps(p) << samplers) | ((*p).shader.nsurfaces as u32) << tables }
+
+// ---- tessellation
+
+fn control_stage(s: *mut stream.Stream, p: *mut program.Program) {
+    let c: u64 = stream.command(s, HS)
+    let generation: u32 = (*(*s).d).chip.gen
+    rt.st32(c, 1, ahead(p, 27, 18))
+    rt.st32(c, 2, ON | COUNT_HS | (threads(s, chip.CONTROL) << 8) | (control.threads(&(*p).shader, generation) - 1))
+    rt.st32(c, 3, (*p).offset)
+    rt.st32(c, 5, (*p).memory)
+    var how: u32 = ((*p).shader.payload << 19) | VERTEX_HANDLES | (*p).shader.numbers as u32
+    if is_gen12(s) { how = how | EIGHT_PATCHES }
+    rt.st32(c, 7, how)
+}
+
+fn kind_of_patch(domain: u32) -> u32 {
+    if domain == modes.TRIANGLES { return 1 }
+    if domain == modes.LINES { return 2 }
+    return 0
+}
+
+fn spacing(how: u32) -> u32 {
+    if how == modes.ODD { return 1 }
+    if how == modes.EVEN { return 2 }
+    return 0
+}
+
+// The hardware looks at the patch from the other side.
+fn pieces(m: *mut modes.Modes) -> u32 {
+    if (*m).points { return 0 }
+    if (*m).domain == modes.LINES { return 1 }
+    if (*m).clockwise { return 3 }
+    return 2
+}
+
+fn tessellator(s: *mut stream.Stream, m: *mut modes.Modes) {
+    var header: u32 = TE_GEN9
+    var how: u32 = 1 | (kind_of_patch((*m).domain) << 4) | (pieces(m) << 8) | (spacing((*m).spacing) << 12)
+    if is_gen12(s) {
+        header = TE_GEN12
+        how = how | LEVELS_IN_ORDER
+    }
+    let c: u64 = stream.command(s, header)
+    rt.st32(c, 1, how)
+    rt.st32(c, 2, MOST_ODD)
+    rt.st32(c, 3, MOST_EVEN)
+}
+
+fn evaluation_stage(s: *mut stream.Stream, p: *mut program.Program) {
+    let c: u64 = stream.command(s, DS)
+    rt.st32(c, 1, (*p).offset)
+    rt.st32(c, 3, ahead(p, 27, 18))
+    rt.st32(c, 4, (*p).memory)
+    rt.st32(c, 6, (*p).shader.payload << 20)
+    var how: u32 = 1 | EIGHT_LANES | COUNT | (threads(s, chip.EVALUATION) << 21)
+    if (*p).shader.between.domain == modes.TRIANGLES { how = how | WITH_THIRD_PLACE }
+    rt.st32(c, 7, how)
+}
+
+// ---- geometry shader
+
+fn strips(made: u32) -> u32 {
+    if made == modes.POINTS { return TOPOLOGY_POINTS }
+    if made == modes.LINES { return TOPOLOGY_LINES }
+    return TOPOLOGY_TRIANGLES
+}
+
+fn invocations(m: *mut modes.Modes) -> u32 {
+    if (*m).invocations == 0 { return 1 }
+    return (*m).invocations
+}
+
+fn geometry_stage(s: *mut stream.Stream, p: *mut program.Program, last_provokes: bool) {
+    let c: u64 = stream.command(s, GS)
+    let m: *mut modes.Modes = &(*p).shader.between
+    rt.st32(c, 1, (*p).offset)
+    rt.st32(c, 3, ahead(p, 27, 18) | (*m).corners)
+    rt.st32(c, 4, (*p).memory)
+    let start: u32 = (*p).shader.payload
+    rt.st32(c, 6, ((geometry.vertex_rows(&(*p).shader) - 1) << 23) | (strips((*m).made) << 17) | HANDLES_GS | (start & 15) | (start >> 4) << 29)
+    var how: u32 = 1 | COUNT | EIGHT_PRIMITIVES | ((invocations(m) - 1) << 15) | ((*p).shader.cuts as u32) << 20 | ((*p).shader.numbers as u32) << 4
+    if last_provokes { how = how | LAST_LEADS }
+    rt.st32(c, 7, how)
+    rt.st32(c, 8, threads(s, chip.GEOMETRY))
+}
+
+// ---- all of them
+
+fn tell(s: *mut stream.Stream, r: *mut types.Draw) {
+    let first: *mut program.Program = (*r).between[program.CONTROL]
+    let last: *mut program.Program = (*r).between[program.GEOMETRY]
+    if first as u64 == 0 { no_tessellation(s) } else {
+        control_stage(s, first)
+        tessellator(s, &(*first).shader.between)
+        evaluation_stage(s, (*r).between[program.EVALUATION])
+    }
+    if last as u64 == 0 { stream.command(s, GS) } else { geometry_stage(s, last, (*r).last_provokes) }
+}
+
+// Gen12 forgets the control shader with every draw.
+fn again(s: *mut stream.Stream, r: *mut types.Draw) {
+    let p: *mut program.Program = (*r).between[program.CONTROL]
+    if p as u64 != 0 && is_gen12(s) { control_stage(s, p) }
+}

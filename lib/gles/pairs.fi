@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/pairs.fi -- which pixels of the application go with which internal format. OpenGL ES lists the pairs, OpenGL takes all that make sense.
+import gpu.pixel.format
+import gles.client
+import gles.context
+import gles.formats
+import gles.gl
+import gles.wide
+
+export { is_known, form, unit, fits, may_be_read }
+
+fn is_packed_alone(kind: u32) -> bool { return kind == gl.UNSIGNED_INT_10F_11F_11F_REV || kind == gl.UNSIGNED_INT_5_9_9_9_REV || kind == gl.UNSIGNED_INT_24_8 || kind == gl.FLOAT_32_UNSIGNED_INT_24_8_REV }
+
+// do both names exist at all
+fn is_known(layout: u32, kind: u32) -> bool {
+    if layout == gl.DEPTH_STENCIL { return kind == gl.UNSIGNED_INT_24_8 || kind == gl.FLOAT_32_UNSIGNED_INT_24_8_REV }
+    return wide.is_layout(layout) && (wide.is_type(kind) || is_packed_alone(kind))
+}
+
+fn is_signed(kind: u32) -> bool { return kind == gl.BYTE || kind == gl.SHORT || kind == gl.INT }
+
+// A pair client.fi has takes a shorter way, but it cannot turn negative numbers into unsigned ones nor depth into whole numbers.
+fn is_short(layout: u32, kind: u32, stored: u32) -> bool {
+    if layout == gl.DEPTH_COMPONENT { return kind == gl.FLOAT }
+    return !wide.is_whole(layout) || layout == gl.STENCIL_INDEX || is_signed(kind) == (format.of(stored).kind == format.SINT)
+}
+
+// how such pixels lie in memory next to a picture that is `stored` like this, for convert.fi; formats.NONE = there is no such pair
+fn form(c: *mut context.Context, layout: u32, kind: u32, stored: u32) -> u32 {
+    let short: u32 = client.format_of(layout, kind)
+    if (*c).desktop == 0 || (short != formats.NONE && is_short(layout, kind, stored)) { return short }
+    return wide.number(layout, kind)
+}
+
+// bytes that are turned around for GL_*_SWAP_BYTES
+fn unit(kind: u32) -> u32 {
+    let n: u32 = wide.unit_of(kind)
+    if n == 0 { return client.step(kind) }
+    return n
+}
+
+fn is_deep(layout: u32) -> bool { return layout == gl.DEPTH_COMPONENT || layout == gl.DEPTH_STENCIL }
+
+// may pixels like these fill a texture of this format; of OpenGL without ES
+fn fits(c: *mut context.Context, number: u32, layout: u32, kind: u32) -> bool {
+    let r: *mut formats.Row = formats.at(number)
+    if layout == gl.STENCIL_INDEX || form(c, layout, kind, (*r).stored) == formats.NONE { return false }
+    if !formats.is_color(r) { return is_deep(layout) }
+    return !is_deep(layout) && wide.is_whole(layout) == formats.is_integer(r)
+}
+
+// may pixels of this format come out like this
+fn may_be_read(c: *mut context.Context, number: u32, layout: u32, kind: u32) -> bool {
+    let r: *mut formats.Row = formats.at(number)
+    if layout == gl.STENCIL_INDEX { return (*r).bits[5] != 0 && form(c, layout, kind, (*r).stored) != formats.NONE }
+    if layout == gl.DEPTH_STENCIL && (*r).bits[5] == 0 { return false }
+    return fits(c, number, layout, kind)
+}

@@ -21,7 +21,8 @@ finish() { summary_emit "$pass" "$fail" 0; exit; }
 IMAGE=${1:-}
 if [ -z "$IMAGE" ]; then
     IMAGE=$D/image
-    bash tools/usbimg/build.sh "$IMAGE" > "$D/build.log" 2>&1 \
+    # gpudesk is linked dynamically; on a real system the loader comes with the Store package linuxrt, which Mesa needs.
+    USBIMG_EXTRA="/lib/ld-musl-x86_64.so.1=$PWD/assets/musl/ld-musl-x86_64.so.1" bash tools/usbimg/build.sh "$IMAGE" > "$D/build.log" 2>&1 \
         || { bad "the image does not build"; tail -15 "$D/build.log"; finish; }
 fi
 cp "$IMAGE/root.img" "$D/disk.img"

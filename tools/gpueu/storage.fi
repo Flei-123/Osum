@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/storage.fi -- where values live that a shader keeps: arrays in registers and in the memory of the thread, and texture reads whose
+// answer has to go there. Random programs hardly ever have arrays on 32 lanes, and no textures at all.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.enc
+import gpu.eu.thread
+import gpu.eu.slots
+import cases
+
+const LONG: u32 = 300 // elements, more than there are registers
+
+fn column(p: *mut prog.Prog) -> u32 { return prog.un(p, op.OP_F2I, prog.ldin(p, op.T_F, slots.FRAG_COORD)) }
+
+fn column_of(lane: u32) -> u32 { return 10 + (lane & 1) + lane / 4 * 2 }
+
+// short: [x & 3] of an array with x, 2 x, 3 x, 4 x
+fn short_array(which: u32, lanes: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let x: u32 = column(&p)
+    let array: u32 = prog.array_new(&p, op.T_I, 4)
+    var k: u32 = 0
+    while k < 4 {
+        prog.aset(&p, array, prog.iconst(&p, k), prog.bin(&p, op.OP_IMUL, x, prog.iconst(&p, k + 1)))
+        k = k + 1
+    }
+    prog.stout(&p, 0, prog.aget(&p, array, prog.bin(&p, op.OP_AND, x, prog.iconst(&p, 3))))
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, cases.pixels(which, lanes, 0), &c) { return false }
+    cases.place_quads(&c)
+    if !cases.run(&c) { return false }
+    var fine: bool = true
+    var l: u32 = 0
+    while l < lanes {
+        let at: u32 = column_of(l)
+        fine = cases.expect("element", l, at * ((at & 3) + 1), c.m.color[l as usize]) && fine
+        l = l + 1
+    }
+    return fine
+}
+
+// every lane writes two elements of its own and reads them, one nobody wrote, and one behind the end
+fn long_array(which: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    let x: u32 = column(&p)
+    let array: u32 = prog.array_new(&p, op.T_I, LONG)
+    let far: u32 = prog.bin(&p, op.OP_IMUL, x, prog.iconst(&p, 17))
+    prog.aset(&p, array, x, far)
+    prog.aset(&p, array, far, x)
+    prog.stout(&p, 0, prog.aget(&p, array, x))
+    prog.stout(&p, 1, prog.aget(&p, array, far))
+    prog.stout(&p, 2, prog.aget(&p, array, prog.bin(&p, op.OP_IADD, x, prog.iconst(&p, 40))))
+    prog.stout(&p, 3, prog.aget(&p, array, prog.bin(&p, op.OP_IADD, x, prog.iconst(&p, LONG))))
+    var o: thread.Options = cases.pixels(which, 8, 0)
+    o.spills = true
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, o, &c) { return false }
+    cases.place_quads(&c)
+    if !cases.run(&c) { return false }
+    var fine: bool = c.shader.scratch >= LONG
+    var l: u32 = 0
+    while l < 8 {
+        let at: u32 = column_of(l)
+        fine = cases.expect("near", l, at * 17, c.m.color[l as usize]) && fine
+        fine = cases.expect("far", l, at, c.m.color[(8 + l) as usize]) && fine
+        fine = cases.expect("unwritten", l, 0, c.m.color[(16 + l) as usize]) && fine
+        fine = cases.expect("behind the end", l, 0, c.m.color[(24 + l) as usize]) && fine
+        l = l + 1
+    }
+    return fine
+}
+
+// component k of texture t shows 10 t + k
+fn show_component(ctx: u64, imm: u32, args: u64, out: u64) -> u64 {
+    var k: usize = 0
+    while k < 32 {
+        rt.st32(out, k, cases.bits(((imm & 255) * 10 + (k / 8) as u32) as f32))
+        k = k + 1
+    }
+    return 0
+}
+
+const TEXTURES: u32 = 6
+
+fn kept_texels(which: u32) -> bool {
+    var p: prog.Prog = prog.prog_new()
+    var red: [u32; 6] = [0 as u32; 6]
+    var t: u32 = 0
+    while t < TEXTURES {
+        var read: prog.Texture = prog.texture_new(t, t, prog.TEX_IMPLICIT)
+        read.at[0] = prog.fconst(&p, 0.5f)
+        read.at[1] = read.at[0]
+        red[t as usize] = prog.texture(&p, &read)
+        t = t + 1
+    }
+    var k: u32 = 0
+    while k < 4 {
+        var sum: u32 = prog.fconst(&p, 0.0f)
+        t = 0
+        while t < TEXTURES {
+            sum = prog.bin(&p, op.OP_FADD, sum, prog.bin(&p, op.OP_FMUL, red[t as usize] + k, prog.fconst(&p, (t + 1) as f32)))
+            t = t + 1
+        }
+        prog.stout(&p, k, sum)
+        k = k + 1
+    }
+    var o: thread.Options = cases.pixels(which, 8, 0)
+    o.spills = true
+    o.room = 9 // one answer and a little more
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, o, &c) { return false }
+    c.env.tex = show_component as u64
+    if !cases.run(&c) { return false }
+    var fine: bool = c.shader.scratch > 0
+    k = 0
+    while k < 4 {
+        fine = cases.expect("weighted sum", k, cases.bits(700.0f + (21 * k) as f32), c.m.color[(k * 8 + 7) as usize]) && fine
+        k = k + 1
+    }
+    return fine
+}
+
+fn main(start: u64) -> i32 {
+    let both: [u32; 2] = [enc.GEN9, enc.GEN12]
+    var rc: i32 = 0
+    var i: usize = 0
+    while i < 2 {
+        let g: u32 = both[i]
+        rc = rc | cases.verdict("short array", g, 8, short_array(g, 8)) | cases.verdict("short array", g, 16, short_array(g, 16)) | cases.verdict("short array", g, 32, short_array(g, 32))
+        rc = rc | cases.verdict("long array", g, 8, long_array(g)) | cases.verdict("texels that find no register", g, 8, kept_texels(g))
+        i = i + 1
+    }
+    return rc
+}

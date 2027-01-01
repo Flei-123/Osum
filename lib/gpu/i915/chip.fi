@@ -2,22 +2,30 @@
 // lib/gpu/i915/chip.fi -- which Intel GPUs the driver knows and how large their units are.
 // A new chip of the same generation is one more id here; everything that depends on its size is computed from this record.
 
-export { Chip, find, GEN9, GEN12 }
+export { Chip, find, own_memories, GEN9, GEN12, VERTEX, CONTROL, EVALUATION, GEOMETRY, PIXEL, COMPUTE }
 
 const GEN9: u32 = 9
 const GEN12: u32 = 12
 const WAYS_GEN9: u32 = 48 // of the L3 cache for the entries between the stages, see gfx.base
 const WAYS_GEN12: u32 = 32
 
+// stages; the first four as in Chip.threads
+const VERTEX: usize = 0
+const CONTROL: usize = 1
+const EVALUATION: usize = 2
+const GEOMETRY: usize = 3
+const PIXEL: usize = 4
+const COMPUTE: usize = 5
+
 struct Chip {
     id: u32, // PCI device id, 0 = unknown chip
     gen: u32,
     subslices: u32, // Gen12: dual subslices
-    vertex_threads: u32,
+    threads: [u32; 4], // of the stages in front of the pixels: VERTEX, CONTROL, EVALUATION, GEOMETRY
     pixel_threads: u32, // per pixel backend
     compute_threads: u32, // per subslice
-    urb_bytes: u32, // memory for the results of the vertex shader and the push constants
-    max_vertex_entries: u32,
+    urb_bytes: u32, // memory for the results of these stages and the push constants
+    max_entries: [u32; 4], // ... and how many results of each may be there at once
     cached: u32, // memory attributes: ordinary memory
     shared: u32, // ... and memory that the display or another process may look at
     astc: bool, // reads this family of compressed pixels
@@ -45,8 +53,8 @@ fn gen9(id: u32, large: bool) -> Chip {
     var banks: u32 = 2
     if large { banks = 4 }
     return Chip {
-        id: id, gen: GEN9, subslices: 3, vertex_threads: 336, pixel_threads: 64, compute_threads: 56, urb_bytes: WAYS_GEN9 * banks * 2048,
-        max_vertex_entries: 1856, cached: 4, shared: 2, astc: true, astc_5x5: false, astc_dark: false,
+        id: id, gen: GEN9, subslices: 3, threads: [336, 336, 336, 336], pixel_threads: 64, compute_threads: 56, urb_bytes: WAYS_GEN9 * banks * 2048,
+        max_entries: [1856, 672, 1120, 640], cached: 4, shared: 2, astc: true, astc_5x5: false, astc_dark: false,
     }
 }
 
@@ -58,8 +66,8 @@ fn gen12(id: u32, large: bool) -> Chip {
         subslices = 6
     }
     return Chip {
-        id: id, gen: GEN12, subslices: subslices, vertex_threads: 546, pixel_threads: 64, compute_threads: 112, urb_bytes: WAYS_GEN12 * banks * 4096,
-        max_vertex_entries: 3576, cached: 4, shared: 122, astc: true, astc_5x5: true, astc_dark: true,
+        id: id, gen: GEN12, subslices: subslices, threads: [546, 336, 546, 336], pixel_threads: 64, compute_threads: 112, urb_bytes: WAYS_GEN12 * banks * 4096,
+        max_entries: [3576, 1548, 3576, 1548], cached: 4, shared: 122, astc: true, astc_5x5: true, astc_dark: true,
     }
 }
 
@@ -75,4 +83,15 @@ fn find(id: u32) -> Chip {
         i = i + 1
     }
     return gen9(0, false)
+}
+
+// Threads get memory of their own by a number that is not dense: the hardware counts as if no subslice were fused off. So many numbers there are.
+fn own_memories(c: *mut Chip, stage: usize) -> u32 {
+    if stage < PIXEL { return (*c).threads[stage] }
+    if (*c).gen == GEN9 {
+        if stage == PIXEL { return 64 * 4 }
+        return (*c).compute_threads * 4
+    }
+    if stage == PIXEL { return 128 * 8 }
+    return (*c).compute_threads * 8
 }

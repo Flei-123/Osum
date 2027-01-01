@@ -8,7 +8,7 @@ import gles.object
 import gles.table
 import gles.texture
 
-export { framebuffer_texture, framebuffer_texture_2d, framebuffer_texture_layer }
+export { framebuffer_texture, framebuffer_texture_1d, framebuffer_texture_2d, framebuffer_texture_3d, framebuffer_texture_layer }
 
 const ALL: u32 = 0xFFFFFFFF // layers
 
@@ -33,22 +33,29 @@ fn detach(c: *mut context.Context, f: *mut object.Framebuffer, point: u32) {
 fn texture_named(c: *mut context.Context, name: u32) -> *mut object.Texture { return table.get(&(*(*c).share).textures, name) as *mut object.Texture }
 
 fn has_level(t: *mut object.Texture, level: i32) -> bool {
-    if texture.has_samples((*t).kind) { return level == 0 }
+    if texture.has_samples((*t).kind) || (*t).kind == gl.TEXTURE_RECTANGLE { return level == 0 }
     if (*t).fixed_levels != 0 { return level >= 0 && level < (*t).fixed_levels as i32 }
     var most: u32 = limits.SIZE
     if (*t).kind == gl.TEXTURE_3D { most = limits.SIZE_3D }
     return level >= 0 && level < object.LEVELS as i32 && (1 as u32) << (level as u32) <= most
 }
 
-fn framebuffer_texture_2d(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32, level: i32) {
+fn is_plane(c: *mut context.Context, kind: u32) -> bool { return kind == gl.TEXTURE_2D || kind == gl.TEXTURE_2D_MULTISAMPLE || ((*c).desktop != 0 && kind == gl.TEXTURE_RECTANGLE) }
+
+fn framebuffer_texture_1d(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32, level: i32) { attach_kind(c, what, point, kind, name, level, 0, kind == gl.TEXTURE_1D) }
+fn framebuffer_texture_2d(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32, level: i32) { attach_kind(c, what, point, kind, name, level, 0, is_plane(c, kind) || texture.is_face(kind)) }
+fn framebuffer_texture_3d(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32, level: i32, layer: i32) { attach_kind(c, what, point, kind, name, level, layer, kind == gl.TEXTURE_3D) }
+
+// is_known: the call is for textures of this kind
+fn attach_kind(c: *mut context.Context, what: u32, point: u32, kind: u32, name: u32, level: i32, layer: i32, is_known: bool) {
     let f: *mut object.Framebuffer = framebuffer.open_for(c, what, point)
     if f as u64 == 0 { return }
     if name == 0 {
         detach(c, f, point)
         return
     }
-    let is_face: bool = kind >= gl.TEXTURE_CUBE_MAP_POSITIVE_X && kind <= gl.TEXTURE_CUBE_MAP_NEGATIVE_Z
-    if kind != gl.TEXTURE_2D && kind != gl.TEXTURE_2D_MULTISAMPLE && !is_face {
+    let is_face: bool = texture.is_face(kind)
+    if !is_known {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
@@ -57,11 +64,11 @@ fn framebuffer_texture_2d(c: *mut context.Context, what: u32, point: u32, kind: 
         context.fail(c, gl.INVALID_OPERATION)
         return
     }
-    if !has_level(t, level) {
+    if !has_level(t, level) || layer < 0 || layer as u32 >= limits.SIZE_3D {
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    attach_texture(c, f, point, t, texture.face_of(kind), level as u32, 0)
+    attach_texture(c, f, point, t, texture.face_of(kind), level as u32, layer as u32)
 }
 
 fn framebuffer_texture_layer(c: *mut context.Context, what: u32, point: u32, name: u32, level: i32, layer: i32) {

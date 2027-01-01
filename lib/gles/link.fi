@@ -16,15 +16,16 @@ import vulkan.vkpipe
 import gles.budget
 import gles.capture
 import gles.describe
+import gles.initialvalues
+import gles.inputplaces
+import gles.linkwork
 import gles.locations
 import gles.names as texts
 import gles.object
 import gles.pipeline
 import gles.slots
 
-export { Work, link_shaders, join, drop_results, fail }
-
-const MOST_INPUTS: u32 = 16
+export { link_shaders, join, drop_results }
 
 static mut LINKED: u64 = 0 // how often, all programs together
 
@@ -90,40 +91,8 @@ fn drop_results(p: *mut object.Program) {
     rt.buf_free(&(*p).names)
 }
 
-// The stages at hand.
-struct Work {
-    p: *mut object.Program,
-    of: [*mut object.Program; 6], // the one each stage comes from
-    unit: [*mut unit.Unit; 6],
-    words: [Vec[u32]; 6],
-    log: log.Log,
-    last: usize, // the stage in front of the pixels, STAGES = none
-    free_location: u32, // behind its outputs
-    describes: bool, // the results go into the program, false = they are there already
-}
-
-fn fail(w: *mut Work, what: str) { log.fail(&(*w).log, 0, what) }
-
-fn has(w: *mut Work, stage: usize) -> bool { return (*w).unit[stage] as u64 != 0 }
-
-fn work_new(p: *mut object.Program, describes: bool) -> Work {
-    return Work {
-        p: p, of: [p; 6], unit: [0 as *mut unit.Unit; 6], words: [Vec[u32].new(), Vec[u32].new(), Vec[u32].new(), Vec[u32].new(), Vec[u32].new(), Vec[u32].new()],
-        log: log.log_new(), last: object.STAGES, free_location: 0, describes: describes,
-    }
-}
-
-fn work_free(w: *mut Work) {
-    var k: usize = 0
-    while k < object.STAGES {
-        vec_free[u32](&(*w).words[k])
-        k = k + 1
-    }
-    log.log_free(&(*w).log)
-}
-
 // to: STAGES = nothing follows
-fn pair(w: *mut Work, from: usize, to: usize) -> link.Pair {
+fn pair(w: *mut linkwork.Work, from: usize, to: usize) -> link.Pair {
     var next: *mut unit.Unit = 0 as *mut unit.Unit
     var next_words: *mut Vec[u32] = &(*w).words[from]
     if to < object.STAGES {
@@ -134,144 +103,80 @@ fn pair(w: *mut Work, from: usize, to: usize) -> link.Pair {
 }
 
 // uniforms outside of blocks: memory for what the application sets
-fn give_shadows(w: *mut Work) {
+fn give_shadows(w: *mut linkwork.Work) {
     var k: usize = 0
     while k < object.STAGES {
         let s: *mut object.Stage = &(*(*w).p).stage[k]
         k = k + 1
-        if !has(w, k - 1) || (*(*w).unit[k - 1]).default_bytes == 0 { continue }
+        if !linkwork.has(w, k - 1) || (*(*w).unit[k - 1]).default_bytes == 0 { continue }
         (*s).bytes = ((*(*w).unit[k - 1]).default_bytes + 15) & ~(15 as u32)
         (*s).shadow = object.zeroed((*s).bytes as usize)
         (*s).is_dirty = true
     }
 }
 
-// ---- inputs of the vertices
+// ---- colors of the pixels
 
-fn wanted_location(p: *mut object.Program, name: str) -> i32 {
-    var i: usize = 0
-    var found: i32 = -1
-    while i < (*p).wanted.len() {
-        if texts.same(&(*p).wanted_names, (*p).wanted[i], (*p).wanted[i + 1], name.p as u64, name.n as u32) { found = (*p).wanted[i + 2] as i32 }
-        i = i + 3
-    }
-    return found
-}
-
-fn mask_of(at: u32, n: u32) -> u32 { return (((1 as u32) << n) - 1) << at }
-
-// first place where n free ones lie side by side
-fn free_place(used: u32, n: u32) -> u32 {
-    var at: u32 = 0
-    while at + n <= MOST_INPUTS && used & mask_of(at, n) != 0 { at = at + 1 }
-    return at
-}
-
-fn is_input(x: *mut unit.Port) -> bool { return (*x).kind == unit.P_INPUT && (*x).id != 0 && (*x).flags & unit.BUILT_IN == 0 }
-
-fn put_input(w: *mut Work, x: *mut unit.Port, at: u32) {
-    let p: *mut object.Program = (*w).p
-    let v: *mut unit.Unit = (*w).unit[object.VERTEX]
-    describe.input(p, v, x, at as i32)
-    link.decorate(&(*w).words[object.VERTEX], (*x).id, spv.DEC_LOCATION, at)
-}
-
-// the same places as when the program was linked
-fn place_inputs(w: *mut Work) {
-    let p: *mut object.Program = (*w).p
-    let v: *mut unit.Unit = (*w).unit[object.VERTEX]
+// What glBindFragDataLocation* said, for the outputs the shader gives no place to. The unit may belong to other programs, too.
+fn wish_colors(w: *mut linkwork.Work) {
+    let p: *mut object.Program = (*w).of[object.PIXEL]
+    let f: *mut unit.Unit = (*w).unit[object.PIXEL]
     var i: u32 = 1
-    while i <= (*v).ports.len() as u32 {
-        let x: *mut unit.Port = unit.port(v, i)
+    while i <= (*f).ports.len() as u32 {
+        let x: *mut unit.Port = unit.port(f, i)
         i = i + 1
-        if !is_input(x) { continue }
-        let name: str = names.text(&(*v).names, (*x).name)
+        if (*x).kind != unit.P_OUTPUT { continue }
+        (*x).location = unit.NO_LOCATION
+        (*x).index = 0
+        let name: str = names.text(&(*f).names, (*x).name)
         var k: usize = 0
-        while k < (*p).inputs.len() {
-            let known: object.Input = (*p).inputs[k]
-            if texts.same(&(*p).names, known.name, known.length, name.p as u64, name.n as u32) { link.decorate(&(*w).words[object.VERTEX], (*x).id, spv.DEC_LOCATION, known.location as u32) }
-            k = k + 1
-        }
-    }
-}
-
-// first those with a place, then all others
-fn inputs(w: *mut Work) {
-    let v: *mut unit.Unit = (*w).unit[object.VERTEX]
-    var used: u32 = 0
-    var round: u32 = 0
-    while round < 2 {
-        var i: u32 = 1
-        while i <= (*v).ports.len() as u32 {
-            let x: *mut unit.Port = unit.port(v, i)
-            i = i + 1
-            if !is_input(x) { continue }
-            var at: i32 = (*x).said_location as% i32
-            if at < 0 { at = wanted_location((*w).p, names.text(&(*v).names, (*x).name)) }
-            if (at >= 0) != (round == 0) { continue }
-            let n: u32 = link.slots(&(*v).types, (*x).ty)
-            if at < 0 { at = free_place(used, n) as i32 }
-            if at as u32 + n > MOST_INPUTS || (used & mask_of(at as u32, n) != 0 && (*v).version >= 300) {
-                fail(w, "the inputs of the vertices do not find a place each")
-                return
+        while k < (*p).wanted_colors.len() {
+            if texts.same(&(*p).wanted_names, (*p).wanted_colors[k], (*p).wanted_colors[k + 1], name.p as u64, name.n as u32) {
+                (*x).location = (*p).wanted_colors[k + 2]
+                (*x).index = (*p).wanted_colors[k + 3]
             }
-            used = used | mask_of(at as u32, n)
-            put_input(w, x, at as u32)
+            k = k + 4
         }
-        round = round + 1
     }
 }
 
 // ---- all together
 
-fn color_outputs(w: *mut Work) {
-    let p: *mut object.Program = (*w).p
-    let f: *mut unit.Unit = (*w).unit[object.PIXEL]
-    (*p).outputs = 0
-    var i: u32 = 1
-    while i <= (*f).ports.len() as u32 {
-        let x: *mut unit.Port = unit.port(f, i)
-        i = i + 1
-        if (*x).kind != unit.P_OUTPUT || (*x).id == 0 { continue }
-        (*p).outputs = (*p).outputs | mask_of((*x).location, link.slots(&(*f).types, (*x).ty))
-    }
-}
-
-// the next one of those that draw, STAGES = none
-fn stage_behind(w: *mut Work, stage: usize) -> usize {
+fn stage_behind(w: *mut linkwork.Work, stage: usize) -> usize {
     var k: usize = stage + 1
     while k <= object.PIXEL {
-        if has(w, k) { return k }
+        if linkwork.has(w, k) { return k }
         k = k + 1
     }
     return object.STAGES
 }
 
 // Where the stages meet. The numbers are the same for the same shaders.
-fn meet(w: *mut Work) {
+fn meet(w: *mut linkwork.Work) {
     var k: usize = 0
     while k < object.PIXEL {
-        if has(w, k) {
+        if linkwork.has(w, k) {
             var p: link.Pair = pair(w, k, stage_behind(w, k))
             (*w).free_location = link.varyings(&p)
             (*w).last = k
         }
         k = k + 1
     }
-    if has(w, object.PIXEL) { link.outputs((*w).unit[object.PIXEL], &(*w).words[object.PIXEL], &(*w).log) }
+    if linkwork.has(w, object.PIXEL) { wish_colors(w) }
+    if linkwork.has(w, object.PIXEL) { link.outputs((*w).unit[object.PIXEL], &(*w).words[object.PIXEL], &(*w).log) }
     var stage: usize = 0
     while stage < object.STAGES {
-        if has(w, stage) && !slots.give((*w).unit[stage], &(*w).words[stage], stage, &(*(*w).of[stage]).stage[stage].slots) { fail(w, "a shader reads and writes too many things") }
+        if linkwork.has(w, stage) && !slots.give((*w).unit[stage], &(*w).words[stage], stage, &(*(*w).of[stage]).stage[stage].slots) { linkwork.fail(w, "a shader reads and writes too many things") }
         stage = stage + 1
     }
 }
 
 // what two stages know under the same name
-fn uniforms(w: *mut Work) {
+fn uniforms(w: *mut linkwork.Work) {
     var k: usize = 0
     while k < object.PIXEL {
         var to: usize = object.STAGES
-        if has(w, k) { to = stage_behind(w, k) }
+        if linkwork.has(w, k) { to = stage_behind(w, k) }
         while to < object.STAGES {
             var both: link.Pair = pair(w, k, to)
             link.uniforms(&both)
@@ -281,60 +186,65 @@ fn uniforms(w: *mut Work) {
     }
 }
 
-fn stage_rules(w: *mut Work) {
+fn stage_rules(w: *mut linkwork.Work) {
     var k: usize = 0
     while k < object.STAGES {
-        if has(w, k) { stagerules.complete((*w).unit[k], &(*w).log) }
+        if linkwork.has(w, k) { stagerules.complete((*w).unit[k], &(*w).log) }
         k = k + 1
     }
-    if has(w, object.EVALUATION) && has(w, object.GEOMETRY) { stagerules.meet((*w).unit[object.EVALUATION], (*w).unit[object.GEOMETRY], &(*w).log) }
+    if linkwork.has(w, object.EVALUATION) && linkwork.has(w, object.GEOMETRY) { stagerules.meet((*w).unit[object.EVALUATION], (*w).unit[object.GEOMETRY], &(*w).log) }
 }
 
-fn check(w: *mut Work) {
+fn check(w: *mut linkwork.Work) {
     let p: *mut object.Program = (*w).p
     stage_rules(w)
     meet(w)
     uniforms(w)
     budget.check(&(*w).unit, &(*w).log)
-    if has(w, object.VERTEX) { inputs(w) }
+    if linkwork.has(w, object.VERTEX) { inputplaces.inputs(w) }
     locations.reserve(p, &(*w).unit, &(*w).log)
     describe.program(p, &(*w).unit)
     locations.give(p, &(*w).log)
 }
 
 // Only the stage in front of the pixels changes the depth and is captured.
-fn build_drawing(w: *mut Work) -> u64 {
+fn build_drawing(w: *mut linkwork.Work) -> u64 {
     var c: feedback.Captures = feedback.captures_none()
     var k: usize = 0
     while k <= (*w).last {
-        if has(w, k) {
+        if linkwork.has(w, k) {
             (*(*w).unit[k]).captured_at = unit.NO_LOCATION
             (*(*w).unit[k]).is_last = k == (*w).last
         }
         k = k + 1
     }
     capture.captures(w, &c)
-    if (*w).log.failed || !has(w, object.VERTEX) || has(w, object.CONTROL) != has(w, object.EVALUATION) { return 0 }
+    if (*w).log.failed || !linkwork.has(w, object.VERTEX) || linkwork.has(w, object.CONTROL) != linkwork.has(w, object.EVALUATION) { return 0 }
     let pipe: u64 = pipeline.build(&(*w).unit, &(*w).words)
-    if pipe == 0 { fail(w, "the driver does not take the shaders") } else { (*vkpipe.pipe_of(pipe)).captures = c }
+    if pipe == 0 { linkwork.fail(w, "the driver does not take the shaders") } else { (*vkpipe.pipe_of(pipe)).captures = c }
     return pipe
 }
 
-fn build(w: *mut Work) {
+fn build(w: *mut linkwork.Work) {
     let p: *mut object.Program = (*w).p
     if (*w).last != object.STAGES { (*p).pipe = build_drawing(w) }
-    if has(w, object.COMPUTE) {
+    if linkwork.has(w, object.COMPUTE) {
         (*p).group = (*(*w).unit[object.COMPUTE]).local_size
         (*p).kernel = pipeline.build_kernel((*w).unit[object.COMPUTE], &(*w).words[object.COMPUTE])
-        if (*p).kernel == 0 { fail(w, "the driver does not take the shader") }
+        if (*p).kernel == 0 { linkwork.fail(w, "the driver does not take the shader") }
     }
     if (*w).log.failed { return }
     give_shadows(w)
-    if has(w, object.PIXEL) { color_outputs(w) }
+    initialvalues.write(p, &(*w).unit)
 }
 
+fn is_desktop(w: *mut linkwork.Work, stage: usize) -> bool { return linkwork.has(w, stage) && (*(*w).unit[stage]).desktop != 0 }
+
+// Without OpenGL ES the pixels may be missing: the vertices can still go into buffers.
+fn is_enough(w: *mut linkwork.Work) -> bool { return linkwork.has(w, object.VERTEX) && (linkwork.has(w, object.PIXEL) || is_desktop(w, object.VERTEX)) }
+
 // Which stages the program has, and whether they may be together.
-fn choose_stages(w: *mut Work) {
+fn choose_stages(w: *mut linkwork.Work) {
     let p: *mut object.Program = (*w).p
     var version: u32 = 0
     var k: usize = 0
@@ -343,19 +253,19 @@ fn choose_stages(w: *mut Work) {
         k = k + 1
         if s as u64 == 0 { continue }
         if !(*s).is_compiled {
-            fail(w, "a shader is not compiled")
+            linkwork.fail(w, "a shader is not compiled")
             return
         }
         (*w).unit[k - 1] = &(*(*s).code).unit
-        if version != 0 && version != (*(*s).code).unit.version { fail(w, "the shaders are written in different versions of the language") }
+        if version != 0 && version != (*(*s).code).unit.version && !is_desktop(w, k - 1) { linkwork.fail(w, "the shaders are written in different versions of the language") }
         version = (*(*s).code).unit.version
     }
-    let draws: bool = has(w, object.PIXEL) || stage_behind(w, object.VERTEX) != object.STAGES || has(w, object.VERTEX)
-    if version == 0 { fail(w, "the program has no shader") }
-    if has(w, object.COMPUTE) && !(*(*w).unit[object.COMPUTE]).has_local_size { fail(w, "the size of the group is missing") }
-    if has(w, object.COMPUTE) && draws { fail(w, "a compute shader has to be alone") }
-    if draws && !(*p).is_separable[0] && !(has(w, object.VERTEX) && has(w, object.PIXEL)) { fail(w, "a program needs a shader for the vertices and one for the pixels") }
-    if !(*p).is_separable[0] && has(w, object.CONTROL) != has(w, object.EVALUATION) { fail(w, "tessellation needs both of its shaders") }
+    let draws: bool = linkwork.has(w, object.PIXEL) || stage_behind(w, object.VERTEX) != object.STAGES || linkwork.has(w, object.VERTEX)
+    if version == 0 { linkwork.fail(w, "the program has no shader") }
+    if linkwork.has(w, object.COMPUTE) && !(*(*w).unit[object.COMPUTE]).has_local_size { linkwork.fail(w, "the size of the group is missing") }
+    if linkwork.has(w, object.COMPUTE) && draws { linkwork.fail(w, "a compute shader has to be alone") }
+    if draws && !(*p).is_separable[0] && !is_enough(w) { linkwork.fail(w, "a program needs a shader for the vertices and one for the pixels") }
+    if !(*p).is_separable[0] && linkwork.has(w, object.CONTROL) && !linkwork.has(w, object.EVALUATION) || !(*p).is_separable[0] && !is_desktop(w, object.EVALUATION) && linkwork.has(w, object.EVALUATION) && !linkwork.has(w, object.CONTROL) { linkwork.fail(w, "tessellation needs both of its shaders") }
 }
 
 fn keep_codes(p: *mut object.Program) {
@@ -374,7 +284,7 @@ fn keep_codes(p: *mut object.Program) {
 fn link_fresh(p: *mut object.Program) {
     (*p).is_separable[0] = (*p).is_separable[1]
     (*p).keeps_binary[0] = (*p).keeps_binary[1]
-    var w: Work = work_new(p, true)
+    var w: linkwork.Work = linkwork.work_new(p, true)
     choose_stages(&w)
     if !w.log.failed { check(&w) }
     if !w.log.failed { build(&w) }
@@ -385,7 +295,7 @@ fn link_fresh(p: *mut object.Program) {
         keep_codes(p)
     }
     rt.buf_push_bytes(&(*p).log, rt.buf_ptr(&w.log.text), rt.buf_len(&w.log.text))
-    work_free(&w)
+    linkwork.work_free(&w)
 }
 
 // Nothing has been linked so far. The memory of what was there belongs to somebody else.
@@ -441,19 +351,19 @@ fn link_shaders(p: *mut object.Program) {
 
 // Stages out of several programs, 0 = there is none. Returns 0 when they do not fit together.
 fn join(of: *mut [*mut object.Program; 6]) -> u64 {
-    var w: Work = work_new((*of)[object.VERTEX], false)
+    var w: linkwork.Work = linkwork.work_new((*of)[object.VERTEX], false)
     var k: usize = 0
     while k <= object.PIXEL {
         w.of[k] = (*of)[k]
         if w.of[k] as u64 != 0 { w.unit[k] = &(*(*w.of[k]).stage[k].code).unit }
         k = k + 1
     }
-    if has(&w, object.CONTROL) != has(&w, object.EVALUATION) { fail(&w, "tessellation needs both of its shaders") }
+    if linkwork.has(&w, object.CONTROL) != linkwork.has(&w, object.EVALUATION) { linkwork.fail(&w, "tessellation needs both of its shaders") }
     stage_rules(&w)
     meet(&w)
-    place_inputs(&w)
+    inputplaces.place_inputs(&w)
     var pipe: u64 = 0
     if !w.log.failed { pipe = build_drawing(&w) }
-    work_free(&w)
+    linkwork.work_free(&w)
     return pipe
 }

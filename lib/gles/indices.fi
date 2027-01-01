@@ -7,7 +7,7 @@ import gles.gl
 import gles.object
 import gles.stream
 
-export { List, Range, bytes_of, place, range, close_list, close_run }
+export { List, Range, bytes_of, place, range, close_list, close_run, has_own_mark, with_plain_marks }
 
 const UINT16: u64 = 0 // VkIndexType
 const UINT32: u64 = 1
@@ -78,6 +78,28 @@ fn plain(l: *mut List, x: u32) -> u32 {
     return x
 }
 
+fn restarts(c: *mut context.Context) -> bool { return (*c).raster.restarts || (*c).desk.restarts }
+
+// ---- OpenGL without ES lets the application choose the index that ends a strip; the renderer only knows the largest one
+
+fn has_own_mark(c: *mut context.Context, kind: u32) -> bool { return (*c).desk.restarts && !(*c).raster.restarts && (*c).desk.restart != (((1 as u64) << (8 * bytes_of(kind) as u32)) - 1) as u32 }
+
+fn with_plain_marks(c: *mut context.Context, l: *mut List) -> List {
+    prepare(c)
+    let p: stream.Place = stream.take(&(*c).stream, (*l).count * 4, 4)
+    if p.at == 0 { return nothing() }
+    var i: u64 = 0
+    while i < (*l).count {
+        var x: u32 = plain(l, index(l, i))
+        if x == (*c).desk.restart { x = END }
+        rt.st32(p.at, i as usize, x)
+        i = i + 1
+    }
+    return List { buffer: p.buffer, offset: p.offset, kind: UINT32, first: 0, count: (*l).count, at: p.at }
+}
+
+// ---- which vertices a list names
+
 struct Range { first: u64, last: u64 }
 
 // the CPU may read the list afterwards
@@ -91,7 +113,7 @@ fn range(c: *mut context.Context, l: *mut List) -> Range {
     while i < (*l).count {
         var x: u32 = index(l, i)
         i = i + 1
-        if x == END && (*c).raster.restarts { continue }
+        if x == END && restarts(c) { continue }
         x = plain(l, x)
         if x < low { low = x }
         if x > high { high = x }
@@ -126,7 +148,7 @@ fn close_list(c: *mut context.Context, l: *mut List) -> List {
         var x: u32 = END
         if !ends {
             x = index(l, i)
-            if x == END && (*c).raster.restarts { ends = true } else { x = plain(l, x) }
+            if x == END && restarts(c) { ends = true } else { x = plain(l, x) }
         }
         if ends && n > start {
             rt.st32(p.at, n, rt.ld32(p.at, start))

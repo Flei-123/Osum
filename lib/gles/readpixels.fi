@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gles/readpixels.fi -- glReadPixels: from the framebuffer into the memory of the application or a buffer.
-import std.rt
+import gpu.pixel.format
 import vulkan.vkimage
 import gles.attach
-import gles.buffer
 import gles.client
 import gles.context
-import gles.convert
 import gles.formats
 import gles.gl
 import gles.object
+import gles.pack
+import gles.pairs
 import gles.picture
 import gles.rows
 import gles.single
 import gles.transfer
 import gles.unpack
-import gles.targets
 
 export { read_pixels, readn_pixels, natural_layout, natural_kind }
 
@@ -57,82 +56,46 @@ fn is_allowed(r: *mut formats.Row, layout: u32, kind: u32) -> bool {
 
 fn is_known(layout: u32, kind: u32) -> bool { return client.is_layout(layout) && (client.format_of(layout, kind) != formats.NONE || client.format_of(gl.RGBA, kind) != formats.NONE || client.format_of(gl.RGBA_INTEGER, kind) != formats.NONE || client.format_of(gl.RGB, kind) != formats.NONE) }
 
-// ---- where they go
-
-const ENDLESS: u64 = 0xFFFFFFFFFFFFFFFF
-
-struct Goal { at: u64, row: u64, bytes: u32, form: u32 } // at = 0: the call has failed; form: see client.format_of
-
-// room: bytes the application allows from `to` on
-fn goal_of(c: *mut context.Context, w: u32, h: u32, layout: u32, kind: u32, room: u64, to: u64) -> Goal {
-    let p: *mut context.Pixels = &(*c).pack
-    let form: u32 = client.format_of(layout, kind)
-    let bytes: u32 = convert.bytes_of(form)
-    let row: u64 = unpack.row_bytes(p, w, bytes)
-    let skipped: u64 = (*p).skip_pixels as u64 * bytes as u64 + (*p).skip_rows as u64 * row
-    var g: Goal = Goal { at: to + skipped, row: row, bytes: bytes, form: form }
-    let b: *mut object.Buffer = (*c).buffer[targets.PACK]
-    let used: u64 = skipped + (h as u64 - 1) * row + w as u64 * bytes as u64
-    if used > room {
-        context.fail(c, gl.INVALID_OPERATION)
-        g.at = 0
-        return g
-    }
-    if b as u64 == 0 { return g }
-    let end: u64 = to + used
-    if (*b).is_mapped || end > (*b).bytes || to % client.step(kind) as u64 != 0 {
-        context.fail(c, gl.INVALID_OPERATION)
-        g.at = 0
-        return g
-    }
-    buffer.ready_for_cpu(b)
-    g.at = (*b).store.at + g.at
-    return g
-}
-
-// The picture may keep an alpha the format of the application does not have.
-fn fill_alpha(at: u64, n: u32, kind: u32) {
-    var i: usize = 0
-    while i < n as usize {
-        if kind == gl.UNSIGNED_BYTE { rt.st8(at, i * 4 + 3, 255) }
-        if kind == gl.FLOAT { rt.st32(at, i * 4 + 3, 0x3F800000) }
-        i = i + 1
-    }
-}
+// ---- the call
 
 fn low(a: i64, b: i64) -> i64 { if a < b { return a } return b }
 
 // One rectangle; pixels outside of the framebuffer stay as they are.
-fn carry_out(c: *mut context.Context, from: *mut attach.Image, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, g: *mut Goal) {
+fn carry_out(c: *mut context.Context, from: *mut attach.Image, x: i32, y: i32, w: i32, h: i32, g: *mut pack.Goal) {
     var x0: i64 = x as i64
     var y0: i64 = y as i64
     if x0 < 0 { x0 = 0 }
     if y0 < 0 { y0 = 0 }
     let n: i64 = low(x as i64 + w as i64, (*from).w as i64) - x0
-    let rows_read: i64 = low(y as i64 + h as i64, (*from).h as i64) - y0
-    if n <= 0 || rows_read <= 0 { return }
-    let into: u32 = unpack.stored_as((*(*from).picture).stored)
-    let pitch: u64 = n as u64 * convert.bytes_of(into) as u64
-    let bytes: usize = (pitch * rows_read as u64) as usize
-    let memory: u64 = rt.heap_alloc(bytes)
-    if memory == 0 {
-        context.fail(c, gl.OUT_OF_MEMORY)
-        return
-    }
-    var place: picture.Place = picture.Place { level: (*from).level, slice: (*from).slice, x: x0 as u32, y: rows.stored((*c).reading, y0 as i32, rows_read as i32) as u32, w: n as u32, h: rows_read as u32 }
-    picture.take((*from).picture, vkimage.COLOR, &place, memory, pitch)
-    let r: *mut formats.Row = formats.at((*from).format)
-    let lacks_alpha: bool = (*r).bits[3] == 0 && (layout == gl.RGBA || layout == gl.BGRA_EXT)
-    var i: u64 = 0
-    while i < rows_read as u64 {
-        var line: u64 = i
-        if (*(*c).reading).rows != 0 { line = rows_read as u64 - 1 - i }
-        let to: u64 = (*g).at + ((y0 - y as i64) as u64 + line) * (*g).row + (x0 - x as i64) as u64 * (*g).bytes as u64
-        convert.row(into, (*g).form, memory + i * pitch, to, n as usize)
-        if lacks_alpha { fill_alpha(to, n as u32, kind) }
-        i = i + 1
-    }
-    rt.heap_free(memory, bytes)
+    let lines: i64 = low(y as i64 + h as i64, (*from).h as i64) - y0
+    if n <= 0 || lines <= 0 { return }
+    var place: picture.Place = picture.Place { level: (*from).level, slice: (*from).slice, x: x0 as u32, y: rows.stored((*c).reading, y0 as i32, lines as i32) as u32, w: n as u32, h: lines as u32 }
+    let to: u64 = (*g).at + (y0 - y as i64) as u64 * (*g).row + (x0 - x as i64) as u64 * (*g).bytes as u64
+    if !pack.carry((*from).picture, (*from).format, &place, (*(*c).reading).rows != 0, g, to) { context.fail(c, gl.OUT_OF_MEMORY) }
+}
+
+fn is_pair(c: *mut context.Context, layout: u32, kind: u32) -> bool {
+    if (*c).desktop != 0 { return pairs.is_known(layout, kind) }
+    return is_known(layout, kind)
+}
+
+fn may_read(c: *mut context.Context, number: u32, layout: u32, kind: u32) -> bool {
+    if (*c).desktop != 0 { return pairs.may_be_read(c, number, layout, kind) }
+    return is_allowed(formats.at(number), layout, kind)
+}
+
+fn source(c: *mut context.Context, layout: u32) -> attach.Image {
+    if (*c).desktop != 0 && layout == gl.STENCIL_INDEX { return single.read_at(c, object.PLACE_STENCIL, vkimage.STENCIL) }
+    let has_stencil: bool = (*(*c).reading).at[object.PLACE_STENCIL].kind != gl.NONE
+    if layout == gl.DEPTH_STENCIL && !has_stencil { return single.refused(c, gl.INVALID_OPERATION) }
+    if (*c).desktop != 0 && (layout == gl.DEPTH_COMPONENT || layout == gl.DEPTH_STENCIL) { return single.read_at(c, object.PLACE_DEPTH, vkimage.DEPTH) }
+    return single.color_read(c)
+}
+
+// Numbers with a sign lose what lies below 0, unless the application asks for all of it. OpenGL ES never clamps.
+fn is_clamped(c: *mut context.Context, stored: u32) -> bool {
+    if (*c).desktop == 0 || format.is_integer(stored) { return false }
+    return (*c).desk.clamps_read == gl.TRUE || ((*c).desk.clamps_read == gl.FIXED_ONLY && format.of(stored).kind == format.SNORM)
 }
 
 fn read(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, room: u64, to: u64) {
@@ -140,20 +103,24 @@ fn read(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, ki
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    if !is_known(layout, kind) {
+    if !is_pair(c, layout, kind) {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    var from: attach.Image = single.color_read(c)
+    var from: attach.Image = source(c, layout)
     if from.format == formats.NONE { return }
-    let is_fit: bool = is_allowed(formats.at(from.format), layout, kind)
+    let is_fit: bool = may_read(c, from.format, layout, kind)
     if !is_fit { context.fail(c, gl.INVALID_OPERATION) }
     if is_fit && w != 0 && h != 0 {
-        var g: Goal = goal_of(c, w as u32, h as u32, layout, kind, room, to)
-        if g.at != 0 { carry_out(c, &from, x, y, w, h, layout, kind, &g) }
+        var n: pack.Size = pack.Size { w: w as u32, h: h as u32, d: 1, order: unpack.FLAT }
+        var g: pack.Goal = pack.goal_of(c, &n, layout, kind, (*from.picture).stored, room, to)
+        g.clamps = kind == gl.FLOAT && is_clamped(c, (*from.picture).stored)
+        if g.at != 0 { carry_out(c, &from, x, y, w, h, &g) }
     }
     single.done(&from)
 }
+
+const ENDLESS: u64 = 0xFFFFFFFFFFFFFFFF // room behind a pointer nobody told the size of
 
 fn read_pixels(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32, layout: u32, kind: u32, to: u64) { read(c, x, y, w, h, layout, kind, ENDLESS, to) }
 

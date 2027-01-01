@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/thread.fi -- what the driver and the compiler tell each other about the threads of a shader: Options go in, a Shader comes out.
+
+import gpu.ir.modes
+
+export {
+    Shader, shader_new, Options, options, Push, PUSHES, ROWS, VERTEX, PIXEL, COMPUTE, CONTROL, EVALUATION, GEOMETRY, PER_PIXEL, PER_SAMPLE, AT_SAMPLE,
+}
+
+const VERTEX: u32 = 1
+const PIXEL: u32 = 2
+const COMPUTE: u32 = 3
+const CONTROL: u32 = 4
+const EVALUATION: u32 = 5
+const GEOMETRY: u32 = 6
+
+// Options.runs: how often a pixel shader runs
+const PER_PIXEL: u32 = 0 // once for all samples
+const PER_SAMPLE: u32 = 1 // once for each, inputs as in the middle of the pixel
+const AT_SAMPLE: u32 = 2 // ... inputs and FragCoord at the sample
+
+const PUSHES: usize = 3
+const ROWS: usize = 33 // vec4 a vertex can have behind its position: all locations and the number of the primitive
+
+struct Options {
+    gen: u32, // enc.GEN9 or enc.GEN12
+    stage: u32,
+    modes: u64, // pixel: spirv.ir.interface table, one byte per input slot; 0 = everything perspective
+    local: [u32; 3], // compute: size of a workgroup
+    lanes: u32, // 8; pixel shaders also 16 and, when they run once per pixel, 32
+    before: *mut Shader, // control, evaluation, geometry: the shader their inputs come from
+    between: modes.Modes, // ... and what they declare
+    corners: u32, // control: vertices of a patch that arrive
+    pushes: bool, // the driver sets up Shader.push
+    runs: u32, // pixel shaders only
+    spills: bool, // what finds no register goes to the memory of the thread; eight lanes only
+    room: u32, // at most so many registers for values, 0 = all there are; for tests
+}
+
+// a piece of a buffer the hardware puts into registers before the thread starts; at: from the start of the buffer, a multiple of gen.BLOCK_BYTES
+struct Push { slot: u32, at: u32, blocks: u32 }
+
+// result: machine code and everything the driver has to set up for it
+struct Shader {
+    stage: u32,
+    code: u64,
+    bytes: u32,
+    fault: u32,
+    cycles: f32, // see cost.fi
+    scratch: u32, // registers in the memory every thread needs for itself, see scratch.fi
+    surface: [u32; 64], // binding table entry -> buffer slot, image slot | TEXTURE, STORED or WORDS, or number of a color target | TARGET
+    nsurfaces: usize,
+    sampler: [u32; 32], // sampler slot per table entry
+    nsamplers: usize,
+    payload: u32, // first register after the header that the hardware fills with our data: the pushes one after the other, then the inputs
+    push: [Push; 3],
+    npushes: usize,
+    pushed: u32, // registers of all pushes
+    // vertex: input locations in the order of the elements; pixel: varying locations in the order of the attributes
+    input: [u32; 32],
+    ninputs: usize,
+    draw_ids: bool, // VertexIndex or InstanceIndex: one more element at the end
+    // what stands in the output entry of a vertex behind the position, as slot / 4
+    output: [u32; ROWS],
+    noutputs: usize,
+    patch: [u32; 32], // control: the same for what belongs to the whole patch
+    npatch: usize,
+    between: modes.Modes, // as in Options
+    layered: bool, // the vertices say into which layer they go
+    numbers: bool, // control and geometry: wants to know the number of the primitive
+    cuts: bool, // geometry: strips end before the last vertex
+    flat: u32, // bit per input
+    weights: u32, // the pixel shader wants for its interpolation, see gen.MIDDLE
+    runs: u32, // see Options
+    reads_depth: bool,
+    reads_w: bool,
+    writes_depth: bool,
+    asks_for_weights: bool, // pixel: while it runs, see interpolator.fi
+    two_colors: bool, // the second one is for the blend factors of the first target
+    discards: bool,
+    writes_memory: bool,
+    early_tests: bool, // see Prog
+    waits: bool, // compute: the threads of a workgroup wait for each other
+    shared: u32, // ... and share so many bytes
+    sized: bool, // vertex: says how large points are
+    point_coord: bool, // pixel: the last input is the place inside of a point
+}
+
+fn shader_new() -> Shader {
+    return Shader {
+        stage: VERTEX, code: 0, bytes: 0, fault: 0, cycles: 0.0f, scratch: 0, surface: [0 as u32; 64], nsurfaces: 0, sampler: [0 as u32; 32], nsamplers: 0, payload: 0,
+        push: [Push { slot: 0, at: 0, blocks: 0 }; 3], npushes: 0, pushed: 0,
+        input: [0 as u32; 32], ninputs: 0, draw_ids: false, output: [0 as u32; ROWS], noutputs: 0,
+        patch: [0 as u32; 32], npatch: 0, between: modes.modes_none(), layered: false, numbers: false, cuts: false, flat: 0, weights: 0, runs: PER_PIXEL,
+        reads_depth: false, reads_w: false, writes_depth: false, asks_for_weights: false, two_colors: false, discards: false, writes_memory: false, early_tests: false, waits: false, shared: 0, sized: false, point_coord: false,
+    }
+}
+
+// eight lanes, no pushes, everything in registers
+fn options(generation: u32, stage: u32) -> Options {
+    return Options {
+        gen: generation, stage: stage, modes: 0, local: [1, 1, 1], lanes: 8, before: 0 as *mut Shader, between: modes.modes_none(), corners: 0, pushes: false,
+        runs: PER_PIXEL, spills: false, room: 0,
+    }
+}

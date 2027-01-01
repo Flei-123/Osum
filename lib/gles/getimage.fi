@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/getimage.fi -- glGetTexImage and glGetCompressedTexImage: a level of a texture back into the memory of the application.
+import gpu.pixel.format
+import gpu.pixel.sheet
+import vulkan.vkimage
+import gles.buffer
+import gles.context
+import gles.formats
+import gles.gl
+import gles.object
+import gles.pack
+import gles.pairs
+import gles.picture
+import gles.target
+import gles.targets
+import gles.teximage
+import gles.texture
+import gles.unpack
+
+export { get_tex_image, get_compressed_tex_image }
+
+const ENDLESS: u64 = 0xFFFFFFFFFFFFFFFF // room behind a pointer nobody told the size of
+
+// the level asked for; 0 = the call has failed
+fn level_for(c: *mut context.Context, what: u32, level: i32) -> *mut object.Level {
+    let t: *mut object.Texture = texture.bound(c, what)
+    if t as u64 == 0 || what == gl.TEXTURE_CUBE_MAP || what == gl.TEXTURE_BUFFER || texture.has_samples(what) {
+        context.fail(c, gl.INVALID_ENUM)
+        return 0 as *mut object.Level
+    }
+    if !teximage.check_level(c, t, level) { return 0 as *mut object.Level }
+    return object.level_of(t, texture.face_of(what), level as u32)
+}
+
+fn order_of(what: u32) -> u32 {
+    if texture.is_lines(what) { return unpack.LINES }
+    if teximage.is_deep(what) { return unpack.DEEP }
+    return unpack.FLAT
+}
+
+fn get_tex_image(c: *mut context.Context, what: u32, level: i32, layout: u32, kind: u32, to: u64) {
+    let l: *mut object.Level = level_for(c, what, level)
+    if l as u64 == 0 { return }
+    if !pairs.is_known(layout, kind) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if (*l).picture as u64 == 0 { return }
+    if layout == gl.STENCIL_INDEX || !pairs.may_be_read(c, (*l).format, layout, kind) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    target.leave(c)
+    var n: pack.Size = pack.Size { w: (*l).w, h: (*l).h, d: (*l).d, order: order_of(what) }
+    var g: pack.Goal = pack.goal_of(c, &n, layout, kind, (*(*l).picture).stored, ENDLESS, to)
+    var z: u32 = 0
+    while g.at != 0 && z < (*l).d {
+        var from: picture.Place = picture.Place { level: (*l).at, slice: (*l).slice + texture.face_of(what) + z, x: 0, y: 0, w: (*l).w, h: (*l).h }
+        if !pack.carry((*l).picture, (*l).format, &from, false, &g, g.at + z as u64 * g.slice) {
+            context.fail(c, gl.OUT_OF_MEMORY)
+            return
+        }
+        z = z + 1
+    }
+}
+
+// where the blocks go; 0 = the call has failed
+fn place_for(c: *mut context.Context, to: u64, bytes: u64) -> u64 {
+    let b: *mut object.Buffer = (*c).buffer[targets.PACK]
+    if b as u64 == 0 { return to }
+    if (*b).is_mapped || to + bytes > (*b).bytes {
+        context.fail(c, gl.INVALID_OPERATION)
+        return 0
+    }
+    buffer.ready_for_cpu(b)
+    return (*b).store.at + to
+}
+
+fn get_compressed_tex_image(c: *mut context.Context, what: u32, level: i32, to: u64) {
+    let l: *mut object.Level = level_for(c, what, level)
+    if l as u64 == 0 { return }
+    if (*l).picture as u64 == 0 || !formats.is_blocks((*l).format) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let stored: u32 = (*(*l).picture).stored
+    let pitch: u64 = sheet.units_across((*l).w, stored) as u64 * format.of(stored).bytes as u64
+    let slice: u64 = pitch * sheet.units_down((*l).h, stored) as u64
+    let at: u64 = place_for(c, to, slice * (*l).d as u64)
+    var z: u32 = 0
+    while at != 0 && z < (*l).d {
+        var from: picture.Place = picture.Place { level: (*l).at, slice: (*l).slice + texture.face_of(what) + z, x: 0, y: 0, w: (*l).w, h: (*l).h }
+        picture.take((*l).picture, vkimage.COLOR, &from, at + z as u64 * slice, pitch)
+        z = z + 1
+    }
+}

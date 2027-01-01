@@ -334,7 +334,10 @@ hasnot "$TMPD/after.txt" "/readme.txt" "the host sees that 'rm' really took the 
 has "$TMPD/after.txt" "/bin/sh" "and nothing else on the image was harmed"
 
 echo "== 5. counter-check: the loader stops zeroing =="
-run_disk "$TMPD/k0.mb" "osum nobss $QUIET script=hello;exit" "$TMPD/nobss.txt" "$TMPD/disk.img"
+# hello takes the shell's place: /bin/sh itself relies on a zeroed .bss and would die before it could start anything.
+bash tools/mkfsfi/mkfs.sh build "$TMPD/nobss.img" 20000 /bin/ "/bin/sh=$TMPD/hello0.elf" > "$TMPD/mknobss.txt" 2>&1 \
+    || bad "image for the nobss run"
+run_disk "$TMPD/k0.mb" "osum nobss $QUIET script=hello;exit" "$TMPD/nobss.txt" "$TMPD/nobss.img"
 rc=$?
 N="$TMPD/nobss.txt"
 [ "$rc" -eq 21 ] && ok "the nobss run gets to the end as well (exit 21)" \
@@ -446,8 +449,10 @@ while IFS= read -r line; do
 done <<< "$DEFECTS"
 check_one "/bin" 2 "a DIRECTORY handed to exec"
 check_one "/readme.txt" 3 "a plain text file handed to exec"
-n=$(grep -c '^elf: refused, reason ' "$B")
-num "refusals in one run" "$n" eq 21
+# Reason 1 is the PATH search for the command inside readme.txt. The text file itself is refused twice: the shell
+# asks the kernel to spawn it, then runs it as a script (POSIX).
+n=$(grep '^elf: refused, reason ' "$B" | grep -vc 'reason 1 ')
+num "refusals in one run" "$n" eq 22
 # THE POINT OF THE THREE HUGE NUMBERS: `phoff`, `bigoff` and `bigmem` are
 # 0xFFFF-something. Under `profile kernel` arithmetic is checked, so a
 # loader that computed `off + filesz` on them would call `osum_panic` and

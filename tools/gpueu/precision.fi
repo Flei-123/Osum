@@ -8,7 +8,7 @@ import std.io
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.ir.scalar
-import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.slots
 import gpu.eu.compile
 import gpu.i915.device
@@ -47,13 +47,15 @@ fn tests() -> [Test; 7] {
 struct Rig { d: *mut device.Device, code: *mut pool.Pool, s: *mut stream.Stream, data: memory.Buffer, seed: u32 }
 
 // buffers 0 and 1: operands, 2: results; one word per invocation
-fn shader(code: u32, generation: u32) -> gen.Shader {
+fn shader(code: u32, generation: u32) -> thread.Shader {
     var p: prog.Prog = prog.prog_new()
     let group: u32 = prog.bin(&p, op.OP_IMUL, prog.ldin(&p, op.T_I, slots.WORKGROUP_ID), prog.iconst(&p, LANES))
     let number: u32 = prog.bin(&p, op.OP_IADD, group, prog.ldin(&p, op.T_I, slots.LOCAL_INDEX))
     let at: u32 = prog.bin(&p, op.OP_IMUL, number, prog.iconst(&p, 4))
     prog.stbuf(&p, 2, at, prog.bin(&p, code, prog.ldbuf(&p, op.T_F, 0, at), prog.ldbuf(&p, op.T_F, 1, at)))
-    let s: gen.Shader = compile.compile(&p, gen.Options { gen: generation, stage: gen.COMPUTE, modes: 0, local: [LANES, 1, 1], lanes: 8, pushes: false, runs: gen.PER_PIXEL })
+    var o: thread.Options = thread.options(generation, thread.COMPUTE)
+    o.local = [LANES, 1, 1]
+    let s: thread.Shader = compile.compile(&p, o)
     prog.prog_free(&p)
     return s
 }
@@ -72,7 +74,7 @@ fn fill(r: *mut Rig, t: *mut Test) {
 }
 
 fn run(r: *mut Rig, code: u32) -> bool {
-    var s: gen.Shader = shader(code, (*(*r).d).chip.gen)
+    var s: thread.Shader = shader(code, (*(*r).d).chip.gen)
     if s.fault != 0 || !stream.rewind((*r).s) { return false }
     var p: program.Program = program.load((*r).code, &s)
     base.begin((*r).s, true)

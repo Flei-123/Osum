@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/own.fi -- the memory of its own that a simulated thread has, see lib/gpu/eu/scratch.fi.
+
+import std.rt
+import gpu.eu.inst
+
+export { own_new, own_free, is_mine, serve }
+
+const TABLE: u32 = 253
+const BLOCK_READ: u32 = 0
+const LANES_READ: u32 = 4
+const BLOCK_WRITE: u32 = 8
+const LANES_WRITE: u32 = 12
+const RUBBISH: u32 = 0xBAD0BEEF
+const LANES: u32 = 8
+
+fn bytes_of(registers: u32) -> usize { return (registers as usize) * 32 + 32 }
+
+fn own_new(registers: u32) -> u64 {
+    let at: u64 = rt.heap_alloc(bytes_of(registers))
+    var k: usize = 0
+    while at != 0 && k < bytes_of(registers) / 4 {
+        rt.st32(at, k, RUBBISH)
+        k = k + 1
+    }
+    return at
+}
+fn own_free(at: u64, registers: u32) { if at != 0 { rt.heap_free(at, bytes_of(registers)) } }
+
+fn is_mine(x: *mut inst.Inst) -> bool { return (*x).desc & 255 == TABLE }
+
+fn header_is_right(grf: u64, h: usize) -> bool {
+    return rt.ld32(grf, h + 3) == rt.ld32(grf, 3) & 15 && rt.ld32(grf, h + 5) == rt.ld32(grf, 5) & 0xFFFFFC00
+}
+
+// one word between register word r and memory word at
+fn move_word(own: u64, grf: u64, writes: bool, r: usize, at: usize) {
+    if writes { rt.st32(own, at, rt.ld32(grf, r)) } else { rt.st32(grf, r, rt.ld32(own, at)) }
+}
+
+fn block(own: u64, registers: u32, grf: u64, x: *mut inst.Inst, mask: u32, writes: bool) -> bool {
+    let count: u32 = (1 as u32) << (((*x).desc >> 8) & 7) >> 2
+    let start: u32 = rt.ld32(grf, ((*x).a.nr * LANES) as usize + 2) / 2
+    var data: u32 = (*x).dst.nr
+    if writes { data = (*x).b.nr }
+    if (*x).a_len != 1 || start + count > registers || count > 1 && !(*x).all_lanes { return false }
+    if writes && ((*x).b_len != count || (*x).dst_len != 0) || !writes && (*x).dst_len != count { return false }
+    var k: u32 = 0
+    while k < count * LANES {
+        if count > 1 || (mask >> k) & 1 != 0 { move_word(own, grf, writes, (data * LANES + k) as usize, (start * LANES + k) as usize) }
+        k = k + 1
+    }
+    return true
+}
+
+fn lanes(own: u64, registers: u32, grf: u64, x: *mut inst.Inst, mask: u32, writes: bool) -> bool {
+    let h: u32 = (*x).a.nr
+    var data: u32 = (*x).dst.nr
+    if writes { data = (*x).b.nr }
+    if (*x).desc >> 8 & 63 != 8 || (*x).a_len != 2 || rt.ld32(grf, (h * LANES) as usize + 2) != 0 { return false }
+    if writes && (*x).b_len != 1 || !writes && (*x).dst_len != 1 { return false }
+    var l: u32 = 0
+    while l < LANES {
+        let at: u32 = rt.ld32(grf, ((h + 1) * LANES + l) as usize)
+        if (mask >> l) & 1 != 0 {
+            if at % 4 != 0 || at / 32 >= registers { return false }
+            move_word(own, grf, writes, (data * LANES + l) as usize, (at / 4) as usize)
+        }
+        l = l + 1
+    }
+    return true
+}
+
+// false = the unit would do something else than the program means
+fn serve(own: u64, registers: u32, grf: u64, x: *mut inst.Inst, mask: u32) -> bool {
+    if own == 0 || !(*x).header || !header_is_right(grf, ((*x).a.nr * LANES) as usize) { return false }
+    let kind: u32 = ((*x).desc >> 14) & 31
+    if kind == BLOCK_READ || kind == BLOCK_WRITE { return block(own, registers, grf, x, mask, kind == BLOCK_WRITE) }
+    if kind == LANES_READ || kind == LANES_WRITE { return lanes(own, registers, grf, x, mask, kind == LANES_WRITE) }
+    return false
+}

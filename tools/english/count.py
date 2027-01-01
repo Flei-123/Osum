@@ -136,7 +136,7 @@ def german_text(s):
     """Prose test: two stop words, or one stop word and an umlaut, or a German identifier-like word pair."""
     if UMLAUT.search(s):
         return True
-    ws = [w.lower() for w in WORD.findall(s)]
+    ws = [w.lower() for w in WORD.findall(s) if not (len(w) == 2 and w.isupper())]  # OpenGL ES is a name, not the word "es"
     if any(w in LOGDE for w in ws):
         return True
     if len(ws) < 3:

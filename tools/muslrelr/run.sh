@@ -30,6 +30,7 @@ grep -qa "MUSLRELR busybox ok" "$OUT/asset/ser.clean" && ok "Debian-built busybo
 ! grep -qa "user fault" "$OUT/asset/ser.clean" && ok "no user fault on the shipped musl" || bad "user fault on the shipped musl"
 grep -qa "cr2=0x2390  rip=0x2390" "$OUT/debian/ser.clean" && ok "counter-proof: musl 1.2.3 jumps to the unrelocated init_array entry" || bad "counter-proof: musl 1.2.3 did not reproduce the fault"
 strings -a "$ASSET" | grep '^\.relr\.dyn$' >/dev/null && ok "shipped musl knows DT_RELR" || bad "shipped musl lacks DT_RELR"
-grep -q 'assets/musl/ld-musl-x86_64.so.1' tools/usbimg/build.sh && grep -q 'assets/musl/ld-musl-x86_64.so.1' tools/ota/overlay-assets.txt && ok "image build and OTA overlay ship the same musl" || bad "image build or OTA overlay does not use the shipped musl"
+# The image carries no loader of its own; installs that still run the old BusyBox /bin/sh get it over the air.
+grep -q 'assets/musl/ld-musl-x86_64.so.1' tools/ota/overlay-assets.txt && ok "the OTA overlay ships the same musl" || bad "the OTA overlay does not use the shipped musl"
 echo "muslrelr: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/gpu/gfx/draw/shade.fi -- the two shaders of a draw, what flows from one to the other, and what happens to a finished color.
+// lib/gpu/gfx/draw/shade.fi -- the shaders of a draw, what flows to the pixels, and what happens to a finished color.
 
 import std.rt
 import gpu.i915.chip
-import gpu.eu.gen
+import gpu.eu.entry
+import gpu.eu.thread
+import gpu.ir.stages
 import gpu.gfx.base
 import gpu.gfx.stream
 import gpu.gfx.program
 import gpu.gfx.draw.types
 import gpu.gfx.draw.fetch
+import gpu.gfx.draw.between
+import gpu.gfx.draw.urb
 
-export { shade, no_pixels, Places, places_none, resources, push_again, fits, entry_lines }
+export { shade, no_pixels, Places, places_none, resources, push_again, fits, can_run }
 
-const URB_VS_GEN9: u32 = 0x78300000 // then HS, DS, GS
-const URB_VS_GEN12: u32 = 0x78580001
 const VS: u32 = 0x78100007
 const SBE: u32 = 0x781F0004
 const SBE_SWIZ: u32 = 0x78510009
@@ -25,19 +27,19 @@ const BLEND_STATE: u32 = 0x78240000
 const LOGIC_ON: u32 = 1 << 31
 const COLOR_CALC_STATE: u32 = 0x780E0000
 const TABLE_VS: u32 = 0x78260000
+const TABLE_HS: u32 = 0x78270000 // then DS, GS
 const TABLE_PS: u32 = 0x782A0000
 const SAMPLERS_VS: u32 = 0x782B0000
+const SAMPLERS_HS: u32 = 0x782C0000
 const SAMPLERS_PS: u32 = 0x782F0000
 const CONSTANT_VS_GEN9: u32 = 0x78150409
+const CONSTANT_HS_GEN9: u32 = 0x78190409
+const CONSTANT_DS_GEN9: u32 = 0x781A0409
+const CONSTANT_GS_GEN9: u32 = 0x78160409
 const CONSTANT_PS_GEN9: u32 = 0x78170409
 const CONSTANT_BUFFERS: usize = 4
 const PUSHES_ON: u32 = 1 << 11 // of the pixel shader
 
-const PUSH_BYTES: u32 = 32768 // see draw.start
-const URB_BLOCK: u32 = 8192 // start addresses count in these
-const URB_LINE: u32 = 64 // ... and entry sizes in these
-const HEAD_SLOTS: u32 = 2 // header and position in front of the varyings
-const SLOT_BYTES: u32 = 16
 const VS_FLAGS: u32 = 0x405 // on, eight lanes, statistics
 const EIGHT_PIXELS: u32 = 1
 const SIXTEEN_PIXELS: u32 = 2
@@ -53,6 +55,8 @@ const EVERY_SAMPLE: u32 = 1 << 6
 const ASKS_FOR_WEIGHTS: u32 = 1 << 3
 const ALPHA_COVERS: u32 = 1 << 31 // in the blend state and its summary
 const VECTOR_MASK: u32 = 1 << 30 // whole quads run, for derivatives
+const PRIMITIVE: u32 = stages.SLOT_PRIMITIVE / 4
+const NUMBER_HERE: u32 = 1 << 19 // the last word of an attribute
 const SWIZZLES: usize = 16 // inputs that may come from any place
 const ALL_ZERO: u32 = 0xF << 12
 const BLEND_ON: u32 = 1 << 31
@@ -68,40 +72,6 @@ fn at_least(a: u32, b: u32) -> u32 {
     return b
 }
 
-// ---- memory between the stages
-
-fn entries(c: *mut chip.Chip, lines: u32) -> u32 {
-    let n: u32 = (((*c).urb_bytes - PUSH_BYTES) / (lines * URB_LINE)) & ~(7 as u32)
-    if n > (*c).max_vertex_entries { return (*c).max_vertex_entries }
-    return n
-}
-
-// The inputs of a vertex wait in the entry that takes its results later, so it has to hold the larger of the two.
-fn entry_lines(p: *mut program.Program) -> u32 {
-    let slots: u32 = at_least(HEAD_SLOTS + (*p).shader.noutputs as u32, fetch.elements(p))
-    return (slots * SLOT_BYTES + URB_LINE - 1) / URB_LINE
-}
-
-fn urb(s: *mut stream.Stream, p: *mut program.Program) {
-    let lines: u32 = entry_lines(p)
-    let start: u32 = PUSH_BYTES / URB_BLOCK
-    var stage: u32 = 0
-    while stage < 4 {
-        var n: u32 = 0
-        var size: u32 = 0
-        if stage == 0 {
-            n = entries(&(*(*s).d).chip, lines)
-            size = lines - 1
-        }
-        if is_gen12(s) {
-            let c: u64 = stream.command(s, URB_VS_GEN12 + (stage << 16))
-            rt.st32(c, 1, (start << 21) | (start << 10) | size)
-            rt.st32(c, 2, (n << 16) | n)
-        } else { put(s, URB_VS_GEN9 + (stage << 16), 1, (start << 25) | (size << 16) | n) }
-        stage = stage + 1
-    }
-}
-
 // ---- vertex shader
 
 fn vertex(s: *mut stream.Stream, r: *mut types.Draw) {
@@ -111,8 +81,9 @@ fn vertex(s: *mut stream.Stream, r: *mut types.Draw) {
     if is_gen12(s) { threads = 22 }
     rt.st32(c, 1, (*p).offset)
     rt.st32(c, 3, (program.sampler_steps(p) << 27) | (((*p).shader.nsurfaces as u32) << 18))
+    rt.st32(c, 4, (*p).memory)
     rt.st32(c, 6, ((*p).shader.payload << 20) | (((fetch.elements(p) + 1) / 2) << 11))
-    rt.st32(c, 7, (((*(*s).d).chip.vertex_threads - 1) << threads) | VS_FLAGS)
+    rt.st32(c, 7, (((*(*s).d).chip.threads[chip.VERTEX] - 1) << threads) | VS_FLAGS)
 }
 
 // ---- varyings
@@ -123,22 +94,42 @@ fn place_of(v: *mut program.Program, location: u32) -> usize {
     return i
 }
 
-// Inputs behind the sixteenth have no swizzle: they only work when the vertex shader wrote them at the same place.
+// the number of the primitive comes from the hardware when no shader says another one
+fn is_counted(v: *mut program.Program, input: u32) -> bool { return input == PRIMITIVE && place_of(v, PRIMITIVE) == (*v).shader.noutputs }
+
+// Inputs behind the sixteenth have no swizzle: they only work when the last shader in front of the pixels (v) wrote them at the same place.
 fn fits(v: *mut program.Program, p: *mut program.Program) -> bool {
     var i: usize = SWIZZLES
     while i < (*p).shader.ninputs {
-        if place_of(v, (*p).shader.input[i]) != i { return false }
+        if place_of(v, (*p).shader.input[i]) != i && !is_counted(v, (*p).shader.input[i]) { return false }
         i = i + 1
     }
     return true
 }
 
+// Can the hardware put these shaders together? They are built one by one before.
+fn can_run(c: *mut chip.Chip, x: *mut program.Set) -> bool {
+    if !(*x).ready || !fits(program.last_of(x), &(*x).pixel) { return false }
+    var d: urb.Division = urb.divide(c, urb.lines(&(*x).vertex, program.between_of(x)))
+    return urb.is_enough(&d)
+}
+
+fn number_for(v: *mut program.Program, p: *mut program.Program) -> u32 {
+    var i: usize = 0
+    while i < (*p).shader.ninputs {
+        if is_counted(v, (*p).shader.input[i]) { return NUMBER_HERE | i as u32 }
+        i = i + 1
+    }
+    return 0
+}
+
 fn varyings(s: *mut stream.Stream, r: *mut types.Draw) {
     let p: *mut program.Program = (*r).pixel
+    let v: *mut program.Program = types.last_of(r)
     let n: u32 = (*p).shader.ninputs as u32
-    let length: u32 = at_least(((*(*r).vertex).shader.noutputs as u32 + 1) / 2, 1)
+    let length: u32 = at_least(((*v).shader.noutputs as u32 + 1) / 2, 1)
     let c: u64 = stream.command(s, SBE)
-    rt.st32(c, 1, (3 << 28) | (n << 22) | (1 << 21) | (length << 11) | ((HEAD_SLOTS / 2) << 5))
+    rt.st32(c, 1, (3 << 28) | (n << 22) | (1 << 21) | (length << 11) | ((entry.HEAD / 2) << 5) | number_for(v, p))
     if (*p).shader.point_coord { rt.st32(c, 2, (1 as u32) << (n - 1)) }
     rt.st32(c, 3, (*p).shader.flat)
     rt.st32(c, 4, 0xFFFFFFFF)
@@ -146,11 +137,11 @@ fn varyings(s: *mut stream.Stream, r: *mut types.Draw) {
     let w: u64 = stream.command(s, SBE_SWIZ)
     var i: usize = 0
     while i < SWIZZLES && i < (*p).shader.ninputs {
-        let from: usize = place_of((*r).vertex, (*p).shader.input[i])
+        let from: usize = place_of(v, (*p).shader.input[i])
         var detail: u32 = from as u32
         // the place inside of a point comes from the hardware, but not where a constant stands
         if (*p).shader.point_coord && i + 1 == n as usize { detail = 0 }
-        else if from == (*(*r).vertex).shader.noutputs { detail = ALL_ZERO }
+        else if from == (*v).shader.noutputs { detail = ALL_ZERO }
         rt.st32(w, 1 + i / 2, rt.ld32(w, 1 + i / 2) | (detail << (((i % 2) * 16) as u32)))
         i = i + 1
     }
@@ -162,7 +153,7 @@ fn windower(s: *mut stream.Stream, p: *mut program.Program, counted: bool) {
     var x: u32 = 1 << 6
     if counted { x = x | (1 << 31) }
     x = x | ((*p).shader.weights << WEIGHTS_SHIFT)
-    if (*p).shader.runs == gen.AT_SAMPLE { x = x | DEPTH_AT_SAMPLE }
+    if (*p).shader.runs == thread.AT_SAMPLE { x = x | DEPTH_AT_SAMPLE }
     if (*p).shader.early_tests { x = x | TESTS_FIRST } else if (*p).shader.writes_memory { x = x | SHADER_FIRST }
     if (*p).shader.discards || (*p).shader.writes_memory { x = x | ALWAYS_RUNS }
     put(s, WM, 1, x)
@@ -177,13 +168,13 @@ fn extra(s: *mut stream.Stream, p: *mut program.Program) {
     if (*p).shader.reads_depth { x = x | (1 << 24) }
     if (*p).shader.writes_depth { x = x | (1 << 26) }
     if (*p).shader.discards { x = x | (1 << 28) }
-    if (*p).shader.runs >= gen.PER_SAMPLE { x = x | EVERY_SAMPLE }
+    if (*p).shader.runs >= thread.PER_SAMPLE { x = x | EVERY_SAMPLE }
     put(s, PS_EXTRA, 1, x)
 }
 
 // The hardware takes only one size when the shader runs for every sample. A single one always comes first, whatever its size is.
 fn only_shader(r: *mut types.Draw) -> *mut program.Program {
-    if (*(*r).pixel).shader.runs >= gen.PER_SAMPLE && (*r).pixel_wide as u64 != 0 { return (*r).pixel_wide }
+    if (*(*r).pixel).shader.runs >= thread.PER_SAMPLE && (*r).pixel_wide as u64 != 0 { return (*r).pixel_wide }
     return (*r).pixel
 }
 
@@ -216,6 +207,7 @@ fn pixel(s: *mut stream.Stream, r: *mut types.Draw) {
     windower(s, p, (*r).counted)
     let c: u64 = stream.command(s, PS)
     rt.st32(c, 3, VECTOR_MASK | (program.sampler_steps(p) << 27) | (((*p).shader.nsurfaces as u32) << 18))
+    rt.st32(c, 4, (*p).memory)
     var sizes: u32 = programs(c, r, p)
     if (*p).shader.npushes != 0 { sizes = sizes | PUSHES_ON }
     rt.st32(c, 6, (((*(*s).d).chip.pixel_threads - 1) << 23) | sizes)
@@ -232,18 +224,18 @@ fn no_pixels(s: *mut stream.Stream) {
 // ---- what the shaders read
 
 // what the shaders of the last draw read
-struct Places { vertex: types.Reads, pixel: types.Reads }
+struct Places { vertex: types.Reads, between: [types.Reads; 3], pixel: types.Reads }
 
 // the commands that tell one of the shaders
 struct Tell { samplers: u32, constants: u32, table: u32 }
 
-fn places_none() -> Places { return Places { vertex: types.reads_none(), pixel: types.reads_none() } }
+fn places_none() -> Places { return Places { vertex: types.reads_none(), between: types.no_reads(), pixel: types.reads_none() } }
 
 fn same_pushes(a: *mut [u64; 3], b: *mut [u64; 3]) -> bool { return (*a)[0] == (*b)[0] && (*a)[1] == (*b)[1] && (*a)[2] == (*b)[2] }
 
 // The last buffers, because the hardware must not get a first one while the last one is empty, and the address of the first one counts from
 // another base.
-fn pushes(s: *mut stream.Stream, header: u32, x: *mut gen.Shader, at: *mut [u64; 3]) {
+fn pushes(s: *mut stream.Stream, header: u32, x: *mut thread.Shader, at: *mut [u64; 3]) {
     let c: u64 = stream.command(s, header)
     var n: usize = 0
     while n < (*x).npushes {
@@ -255,7 +247,7 @@ fn pushes(s: *mut stream.Stream, header: u32, x: *mut gen.Shader, at: *mut [u64;
 }
 
 // known: `last` still counts. New pushes only count from the next table on, so that one comes behind them.
-fn stage(s: *mut stream.Stream, tell: *mut Tell, x: *mut gen.Shader, now: *mut types.Reads, last: *mut types.Reads, known: bool) {
+fn stage(s: *mut stream.Stream, tell: *mut Tell, x: *mut thread.Shader, now: *mut types.Reads, last: *mut types.Reads, known: bool) {
     if !known || (*now).samplers != (*last).samplers { put(s, (*tell).samplers, 1, (*now).samplers) }
     let pushed: bool = !(known && same_pushes(&(*now).push, &(*last).push)) && !is_gen12(s)
     if pushed { pushes(s, (*tell).constants, x, &(*now).push) }
@@ -263,7 +255,7 @@ fn stage(s: *mut stream.Stream, tell: *mut Tell, x: *mut gen.Shader, now: *mut t
     unsafe { *last = *now }
 }
 
-fn push_stage(s: *mut stream.Stream, constants: u32, table: u32, x: *mut gen.Shader, now: *mut types.Reads, last: *mut types.Reads) {
+fn push_stage(s: *mut stream.Stream, constants: u32, table: u32, x: *mut thread.Shader, now: *mut types.Reads, last: *mut types.Reads) {
     if same_pushes(&(*now).push, &(*last).push) { return }
     pushes(s, constants, x, &(*now).push)
     put(s, table, 1, (*now).table)
@@ -276,10 +268,22 @@ fn push_again(s: *mut stream.Stream, r: *mut types.Draw, last: *mut Places) {
     push_stage(s, CONSTANT_PS_GEN9, TABLE_PS, &(*(*r).pixel).shader, &(*r).pixel_reads, &(*last).pixel)
 }
 
+fn of_between(k: usize) -> Tell {
+    let constants: [u32; 3] = [CONSTANT_HS_GEN9, CONSTANT_DS_GEN9, CONSTANT_GS_GEN9]
+    let next: u32 = (k as u32) << 16
+    return Tell { samplers: SAMPLERS_HS + next, constants: constants[k], table: TABLE_HS + next }
+}
+
 fn resources(s: *mut stream.Stream, r: *mut types.Draw, last: *mut Places, known: bool) {
     var vertex: Tell = Tell { samplers: SAMPLERS_VS, constants: CONSTANT_VS_GEN9, table: TABLE_VS }
     var pixel: Tell = Tell { samplers: SAMPLERS_PS, constants: CONSTANT_PS_GEN9, table: TABLE_PS }
     stage(s, &vertex, &(*(*r).vertex).shader, &(*r).vertex_reads, &(*last).vertex, known)
+    var k: usize = 0
+    while k < program.BETWEEN {
+        var one: Tell = of_between(k)
+        if (*r).between[k] as u64 != 0 { stage(s, &one, &(*(*r).between[k]).shader, &(*r).between_reads[k], &(*last).between[k], known) }
+        k = k + 1
+    }
     stage(s, &pixel, &(*(*r).pixel).shader, &(*r).pixel_reads, &(*last).pixel, known)
 }
 
@@ -331,9 +335,15 @@ fn color(s: *mut stream.Stream, r: *mut types.Draw) {
     put(s, COLOR_CALC_STATE, 1, c.offset | 1)
 }
 
-fn shade(s: *mut stream.Stream, r: *mut types.Draw) {
-    urb(s, (*r).vertex)
+// d: how the stages share their memory. in_use: whether there are shaders between the vertices and the pixels from the draw before
+fn shade(s: *mut stream.Stream, r: *mut types.Draw, d: *mut urb.Division, in_use: *mut bool) {
+    let wanted: bool = types.last_of(r) != (*r).vertex
+    urb.tell(s, d)
     vertex(s, r)
+    unsafe {
+        if wanted || *in_use { between.tell(s, r) }
+        *in_use = wanted
+    }
     varyings(s, r)
     pixel(s, r)
     color(s, r)

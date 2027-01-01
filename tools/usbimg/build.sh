@@ -179,6 +179,8 @@ if [ "$IMAGE_PROFILE" = public ]; then
 fi
 # Smaller test images pass their own PROGS: they get no default apps.
 [ -n "$PROGS_GIVEN" ] || PROGS="$PROGS $STANDARD_APPS"
+# a gate that needs one more program (a test fixture) in an otherwise normal image
+PROGS="$PROGS ${EXTRA_PROGS:-}"
 PROGS=$(echo $PROGS)
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
@@ -1020,7 +1022,7 @@ fi
 # r162: no foreign program in the system. Runs before the gate extras below, which are test programs.
 printf '%s\n' "${ARGS[@]:3}" | python3 -I tools/usbimg/foreign_check.py "$OUT" "$ROOT" \
     || fehler "a foreign program would go onto the image (tools/usbimg/foreign_check.py)"
-# LCSH: extra mkfs specs for gates (`<path>=<host file>` words, no blanks inside) -- e.g. tools/posixshimage/run.sh puts a musl test program on the stick
+# USBIMG_EXTRA: extra mkfs specs for gates (`<path>=<host file>` words, no blanks inside) -- e.g. tools/posixshimage/run.sh puts a musl test program on the stick
 # shellcheck disable=SC2206
 [ -n "${USBIMG_EXTRA:-}" ] && ARGS+=($USBIMG_EXTRA)
 if [ -n "${USBIMG_SPECFILE:-}" ]; then

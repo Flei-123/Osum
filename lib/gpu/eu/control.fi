@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/control.fi -- tessellation control shaders: one invocation per vertex of the patch that comes out, all of them see the whole patch.
+//
+// Gen9 puts eight invocations of one patch into a thread: g0 = (handle of the patch, number of the patch, ...), then four registers with a handle
+// per vertex that goes in. Gen12 puts the same invocation of eight patches into it: a register with the handles of the patches, one with their
+// numbers if the shader wants them, then one per vertex that goes in.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.eu.corners
+import gpu.eu.enc
+import gpu.eu.entry
+import gpu.eu.gateway
+import gpu.eu.gen
+import gpu.eu.inst
+import gpu.eu.thread
+
+export { layout, prolog, emit, barrier, finish, threads, entry_rows }
+
+const LANES: u32 = 8
+const LANE_NUMBERS: u32 = 0x76543210
+const SINGLE_HANDLES: u32 = 4 // registers
+const INSTANCE: u32 = 8 // byte of g0
+
+// ---- the driver asks
+
+// that work at a patch, or at eight of them
+fn threads(s: *mut thread.Shader, generation: u32) -> u32 {
+    if generation == enc.GEN9 { return ((*s).between.vertices + LANES - 1) / LANES }
+    return (*s).between.vertices
+}
+
+// vec4 of a patch and its vertices
+fn entry_rows(s: *mut thread.Shader) -> u32 { return entry.patch_rows(s) + (*s).between.vertices * entry.vertex_rows(s) }
+
+// ---- the program
+
+fn layout(g: *mut gen.Gen) -> u32 {
+    let o: *mut thread.Shader = (*g).out
+    (*o).between = (*g).o.between
+    (*g).single = (*g).gen == enc.GEN9
+    (*o).numbers = gen.wants(g, stages.SLOT_PRIMITIVE)
+    entry.note_outputs(g)
+    entry.note_patch(g)
+    (*g).handles = 1
+    (*g).arriving = 1
+    (*g).invocation = 1 + SINGLE_HANDLES
+    if !(*g).single {
+        (*g).arriving = 2 + (*o).numbers as u32
+        (*g).invocation = (*g).arriving + (*g).o.corners
+    }
+    (*o).payload = (*g).invocation
+    return (*g).invocation + gen.wants(g, stages.SLOT_INVOCATION) as u32
+}
+
+fn prolog(g: *mut gen.Gen) {
+    if !gen.wants(g, stages.SLOT_INVOCATION) { return }
+    let d: inst.Reg = inst.grf((*g).invocation, inst.UD)
+    let t: inst.Reg = inst.scalar(gen.T0, 0, inst.UD)
+    var shift: u32 = 16
+    if (*g).single { shift = 17 }
+    gen.once(gen.two(g, inst.SHR, t, inst.scalar(0, INSTANCE, inst.UD), inst.imm(inst.UD, shift)))
+    gen.once(gen.two(g, inst.AND, t, t, inst.imm(inst.UD, 127)))
+    if !(*g).single {
+        gen.one(g, inst.MOV, d, t)
+        return
+    }
+    let lane: inst.Reg = inst.grf(gen.T1, inst.W)
+    gen.once(gen.two(g, inst.SHL, t, t, inst.imm(inst.UD, 3)))
+    gen.one(g, inst.MOV, lane, inst.imm(inst.V, LANE_NUMBERS))
+    gen.two(g, inst.ADD, d, lane, t)
+}
+
+fn patch_handle(g: *mut gen.Gen) -> inst.Reg {
+    if (*g).single { return inst.scalar(0, 0, inst.UD) }
+    return inst.grf((*g).handles, inst.UD)
+}
+
+fn load_number(g: *mut gen.Gen, i: u32) {
+    let slot: u32 = prog.ins_imm((*g).p, i)
+    var from: inst.Reg = inst.grf((*g).invocation, inst.UD)
+    if slot == stages.SLOT_PATCH_VERTICES { from = inst.imm(inst.UD, (*g).o.corners) }
+    else if slot == stages.SLOT_PRIMITIVE && (*g).single { from = inst.scalar(0, 4, inst.UD) }
+    else if slot == stages.SLOT_PRIMITIVE { from = inst.grf((*g).arriving - 1, inst.UD) }
+    else if slot != stages.SLOT_INVOCATION { gen.refuse(g, gen.E_UNSUPPORTED) }
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), from)
+}
+
+// outputs of the patch or of one of its vertices
+fn aim(g: *mut gen.Gen, vertex: u32) -> entry.Access {
+    let o: *mut thread.Shader = (*g).out
+    if vertex == op.NONE { return entry.access(patch_handle(g), 0) }
+    var a: entry.Access = entry.access(patch_handle(g), entry.patch_rows(o))
+    entry.aim_at_vertex(g, &a, vertex, entry.vertex_rows(o))
+    return a
+}
+
+fn load_output(g: *mut gen.Gen, i: u32) {
+    let vertex: u32 = prog.ins_arg((*g).p, i, 0)
+    var a: entry.Access = aim(g, vertex)
+    entry.read_group(g, i, (*g).out, vertex == op.NONE, &a)
+}
+
+fn store(g: *mut gen.Gen, i: u32) {
+    let vertex: u32 = prog.ins_arg((*g).p, i, 1)
+    var a: entry.Access = aim(g, vertex)
+    entry.write_group(g, i, (*g).out, vertex == op.NONE, &a)
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c == op.OP_LDIN { load_number(g, i) }
+    else if c == op.OP_LDVERT { corners.load(g, i) }
+    else if c == op.OP_LDOUT { if !entry.is_done(g, i) { load_output(g, i) } }
+    else if c == op.OP_STOUT { if !entry.is_done(g, i) { store(g, i) } }
+    else { return false }
+    return true
+}
+
+// Nobody goes on before all invocations of the patch are here. Alone in its thread a patch has nobody to wait for.
+fn barrier(g: *mut gen.Gen) {
+    let n: u32 = threads((*g).out, (*g).gen)
+    if n > 1 { gateway.meet(g, n) }
+}
+
+// A message has to end the thread; it changes a word no kind of patch uses.
+fn finish(g: *mut gen.Gen) {
+    var a: entry.Access = entry.access(patch_handle(g), 0)
+    var word: u32 = 0
+    if !(*g).single {
+        a.at = 1
+        word = 2
+    }
+    gen.one(g, inst.MOV, inst.grf(entry.DATA + word, inst.UD), inst.imm(inst.UD, 0))
+    entry.write(g, &a, (1 as u32) << word, true)
+}
