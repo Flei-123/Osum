@@ -29,6 +29,14 @@ const DRAG: u64 = 4
 // Per slot, only meaningful while F_TRANSIENT is set: the right was granted to root (see `allowed`).
 static mut granted_to_root: [bool; 32] = [false; 32]
 
+// Id of the desktop-layer window the user pressed last and has not turned away from, 0 = none. Any program may put a
+// window on that layer, so only the press says it is the desktop the user is working with.
+static mut pressed_desk: u64 = 0
+
+fn on_desk(state: u64, i: u64) -> bool {
+    return i < wmbase.MAX_WIN && wmbase.valid(state, i) && wmlayout.wg(state, i, wmlayout.W_LAYER) == wmlayout.L_DESK
+}
+
 fn owns(state: u64, i: u64, me: u64) -> bool {
     return i < wmbase.MAX_WIN && wmbase.valid(state, i) && wmlayout.wg(state, i, wmlayout.W_OWNER) == me
 }
@@ -40,7 +48,7 @@ fn under_cursor(state: u64) -> u64 {
 
 // The unprivileged rule: these layers lie above every program and a menu takes keystrokes, so only the popups of
 // the window the user is working with may rise. The desktop never holds the focus of a menu click, hence the
-// pointer exception.
+// exception for the desktop window under the pointer that the user has pressed.
 fn may_attach(state: u64, me: u64, i: u64, kind: u64) -> bool {
     let root: u64 = wmpopup.root_of(state, i)
     if root >= wmbase.MAX_WIN {
@@ -57,8 +65,8 @@ fn may_attach(state: u64, me: u64, i: u64, kind: u64) -> bool {
     if kind == TIP {
         return wmpopup.root_of(state, under) == root
     }
-    return owns(state, under, me) && wmlayout.wg(state, under, wmlayout.W_LAYER) == wmlayout.L_DESK
-        && wmlayout.wg(state, root, wmlayout.W_LAYER) == wmlayout.L_DESK
+    return owns(state, under, me) && on_desk(state, under) && on_desk(state, root)
+        && wmlayout.wg(state, under, wmlayout.W_ID) == pressed_desk
 }
 
 // Root shell surfaces (task bar, tray) open menus without the focus. Popups of a program window follow the rule
@@ -201,6 +209,9 @@ fn withdraw(state: u64, i: u64) {
 // `target` is the window that gets the focus next, MAX_WIN when none does. A menu of the window that stays in use
 // gives the keyboard back but stays transient, so that the next change still takes it down.
 fn focus_moved(state: u64, target: u64) {
+    if target >= wmbase.MAX_WIN || wmlayout.wg(state, target, wmlayout.W_ID) != pressed_desk {
+        pressed_desk = 0
+    }
     let now: u64 = wmpopup.root_of(state, target)
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
@@ -241,6 +252,10 @@ fn owner_hidden(state: u64, owner_id: u64) {
 // A press on another program closes a menu, also on surfaces that never take the focus (task bar). Presses on the
 // menu's own program are that program's business (wayd: wd_popup.dismiss_for_press).
 fn pressed_on(state: u64, hit_win: u64) {
+    pressed_desk = 0
+    if on_desk(state, hit_win) {
+        pressed_desk = wmlayout.wg(state, hit_win, wmlayout.W_ID)
+    }
     var i: u64 = 0
     while i < wmbase.MAX_WIN {
         if is_transient(state, i) && (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_BORROW) != 0
