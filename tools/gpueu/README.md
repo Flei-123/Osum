@@ -12,6 +12,7 @@ On the host (`run.sh`, gate `gpueu`):
 - `uniforms.fi`: buffer words pushed or fetched once per thread, divisors known in advance, a variable read while its next value exists.
 - `primitives.fi`, `patches.fi`: geometry shaders; control and evaluation shaders. `given.fi` has the vertices that go in, `urb.fi` is the memory
   through which the stages hand on their results.
+- `between.fi`: one draw with tessellation and a geometry shader, whose commands `jobs.sh` has explained.
 - `storage.fi`: arrays in registers and in memory, texture answers that find no register.
 - `cases.fi`: compiles and runs one small program for those above; `pushes.fi` hands the pushed words to a thread.
 - `encode.sh`, `listing.sh`: the machine code against Mesa's assembler and disassembler.

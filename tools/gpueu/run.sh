@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpueu/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in random stages primitives patches samples uniforms storage tiles widths device triangles precision; do
+for t in random stages primitives patches samples uniforms storage tiles widths device triangles between precision; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -A4 '^error' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/stages" || rc=1
