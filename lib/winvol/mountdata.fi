@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/winvol/mountdata.fi -- the mount data of a Windows volume. It carries the volume key: wipe it after use.
+
+import libc.octets
+import bitlocker.volume
+
+export { BYTES, MAGIC, F_BITLOCKER, pack, owner_of, flags_of, unpack, is_record, key_of }
+
+const BYTES: u64 = 152
+const MAGIC: u64 = 0x31304C4F564E4957 // "WINVOL01"
+const F_BITLOCKER: u64 = 1
+const KEY_AT: u64 = 88
+
+fn pack(out: u64, owner: u64, v: &volume.Volume, key: u64, encrypted: bool) {
+    octets.zero(out, BYTES)
+    octets.st64(out, 0, MAGIC)
+    octets.st64(out, 8, owner)
+    if !encrypted {
+        return
+    }
+    octets.st64(out, 16, F_BITLOCKER)
+    octets.st64(out, 24, v.method)
+    octets.st64(out, 32, v.unit)
+    octets.st64(out, 40, v.encrypted_bytes)
+    octets.st64(out, 48, v.header_offset)
+    octets.st64(out, 56, v.header_bytes)
+    octets.st64(out, 64, v.meta0)
+    octets.st64(out, 72, v.meta1)
+    octets.st64(out, 80, v.meta2)
+    octets.copy(out + KEY_AT, key, 64)
+}
+
+fn owner_of(p: u64) -> u64 {
+    return octets.ld64(p, 8)
+}
+
+fn flags_of(p: u64) -> u64 {
+    return octets.ld64(p, 16)
+}
+
+fn key_of(p: u64) -> u64 {
+    return p + KEY_AT
+}
+
+// False: not a record of ours, or a sector size no BitLocker volume has.
+fn is_record(p: u64) -> bool {
+    return octets.ld64(p, 0) == MAGIC
+}
+
+fn unpack(p: u64, v: *mut volume.Volume) -> bool {
+    if octets.ld64(p, 0) != MAGIC {
+        return false
+    }
+    v.method = octets.ld64(p, 24)
+    v.unit = octets.ld64(p, 32)
+    v.encrypted_bytes = octets.ld64(p, 40)
+    v.header_offset = octets.ld64(p, 48)
+    v.header_bytes = octets.ld64(p, 56)
+    v.meta0 = octets.ld64(p, 64)
+    v.meta1 = octets.ld64(p, 72)
+    v.meta2 = octets.ld64(p, 80)
+    if flags_of(p) == 0 {
+        return true
+    }
+    return (v.unit == 512 || v.unit == 4096) && v.header_bytes <= volume.METADATA_BYTES
+}

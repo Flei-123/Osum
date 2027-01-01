@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/explorer/expvolume.fi -- internal Windows/Linux drives that are not mounted yet: lists them through
+// /bin/winvol, asks for what opening them needs and opens them read only.
+//
+//   count(), source(i), locked(i), bytes(i)   the unmounted drives, shown as places "volume:<source>"
+//   name_of(path)                             the drive's name for "volume:<source>" and for its mount point
+//   start(path)                               begins opening; 0, or the dialog code on_confirm() is to be given
+//   take_opened()                             the mount point after a successful open, once
+
+profile app
+
+import libc.text
+import libc.proc
+import libc.io
+import libc.octets
+import ulib
+import msg
+import dtext
+import fuiscene
+
+export { count, source, locked, is_mounted, bytes, place, name_of, is_place, drive_sign_locked, start, on_confirm, take_opened, invalidate,
+    WAIT_ACCOUNT, WAIT_SECRET }
+
+const WAIT_ACCOUNT: u64 = 31
+const WAIT_SECRET: u64 = 32
+const MAXV: u64 = 16
+const SRC_BYTES: u64 = 24
+const PLACE_BYTES: u64 = 32
+const LABEL_BYTES: u64 = 64
+const MOUNT_BYTES: u64 = 32
+const LINE: u64 = 256
+const OUT_BYTES: u64 = 2048
+const FIELDS: u64 = 5
+const SYS_GETUID: u64 = 102
+const EXIT_PASSWORD: u64 = 2
+const EXIT_SECRET: u64 = 3
+const EXIT_MOUNT: u64 = 5
+const PREFIX_LEN: u64 = 7
+const NONE: u64 = 0xFFFF
+
+static mut loaded: bool = false
+static mut n: u64 = 0
+static mut v_locked: [bool; 16] = [false; 16]
+static mut v_converting: [bool; 16] = [false; 16]
+static mut v_bytes: [u64; 16] = [0 as u64; 16]
+static mut v_place: [u8; 512] = [0 as u8; 512]
+static mut v_mount: [u8; 512] = [0 as u8; 512]
+static mut v_label: [u8; 1024] = [0 as u8; 1024]
+
+static mut pending: u64 = 0
+static mut opened: [u8; 32] = [0 as u8; 32]
+static mut have_opened: bool = false
+static mut account: [u8; 256] = [0 as u8; 256]
+static mut secret: [u8; 256] = [0 as u8; 256]
+static mut input: [u8; 520] = [0 as u8; 520]
+static mut out: [u8; 2048] = [0 as u8; 2048]
+static mut argv: [u64; 6] = [0 as u64; 6]
+static mut unknown_name: [u8; 64] = [0 as u8; 64]
+
+static mut p_winvol: [u8; 12] = "/bin/winvol\0"
+static mut w_list: [u8; 5] = "list\0"
+static mut w_open: [u8; 5] = "open\0"
+static mut w_unlock: [u8; 7] = "unlock\0"
+static mut w_recovery: [u8; 9] = "recovery\0"
+static mut w_password: [u8; 9] = "password\0"
+static mut w_prefix: [u8; 8] = "volume:\0"
+static mut w_locked: [u8; 7] = "locked\0"
+static mut w_converting: [u8; 11] = "converting\0"
+static mut w_hiber: [u8; 15] = "/hiberfil.sys\0\0"
+
+static mut k_local: [u8; 22] = "explorer.volume.local\0"
+static mut k_title: [u8; 22] = "explorer.volume.title\0"
+static mut k_account: [u8; 24] = "explorer.volume.account\0"
+static mut k_secret: [u8; 23] = "explorer.volume.secret\0"
+static mut k_retry: [u8; 22] = "explorer.volume.retry\0"
+static mut k_e_password: [u8; 29] = "explorer.volume.err.password\0"
+static mut k_e_read: [u8; 25] = "explorer.volume.err.read\0"
+static mut k_e_conv: [u8; 31] = "explorer.volume.err.converting\0"
+static mut k_e_mount: [u8; 26] = "explorer.volume.err.mount\0"
+static mut k_hiber: [u8; 27] = "explorer.volume.hibernated\0"
+static mut k_ok: [u8; 9] = "disks.ok\0"
+static mut k_cancel: [u8; 13] = "disks.cancel\0"
+
+fn at(base: u64, i: u64, size: u64) -> u64 {
+    return base + i * size
+}
+
+fn count() -> u64 {
+    load()
+    return n
+}
+
+fn place(i: u64) -> u64 {
+    return at((&v_place[0 as usize]) as u64, i, PLACE_BYTES)
+}
+
+fn source(i: u64) -> u64 {
+    return place(i) + PREFIX_LEN
+}
+
+fn locked(i: u64) -> bool {
+    return v_locked[i as usize]
+}
+
+fn bytes(i: u64) -> u64 {
+    return v_bytes[i as usize]
+}
+
+fn mount_of(i: u64) -> u64 {
+    return at((&v_mount[0 as usize]) as u64, i, MOUNT_BYTES)
+}
+
+fn label(i: u64) -> u64 {
+    return at((&v_label[0 as usize]) as u64, i, LABEL_BYTES)
+}
+
+// Drives come and go (mount, unmount, a disk plugged in): the next question asks winvol again.
+fn invalidate() {
+    loaded = false
+}
+
+fn copy_field(dst: u64, from: u64, cap: u64) -> u64 {
+    var k: u64 = 0
+    var c: u64 = octets.ld8(from, 0)
+    while c != 0 && c != 9 && c != 10 {
+        if k + 1 < cap {
+            octets.st8(dst, k, c)
+        }
+        k = k + 1
+        c = octets.ld8(from, k)
+    }
+    var end: u64 = k
+    if end + 1 > cap {
+        end = cap - 1
+    }
+    octets.st8(dst, end, 0)
+    if c == 9 {
+        return from + k + 1
+    }
+    return from + k
+}
+
+fn number(p: u64) -> u64 {
+    var v: u64 = 0
+    var k: u64 = 0
+    var c: u64 = octets.ld8(p, 0)
+    while c >= 48 && c <= 57 {
+        v = v * 10 + (c - 48)
+        k = k + 1
+        c = octets.ld8(p, k)
+    }
+    return v
+}
+
+// One line of `winvol list`: source, state, bytes, mount point or "-", label.
+fn parse_line(p: u64) -> u64 {
+    var field: [u8; 64] = [0 as u8; 64]
+    let f: u64 = (&field[0 as usize]) as u64
+    let _a: u64 = ulib.strcpy(place(n), (&w_prefix[0 as usize]) as u64)
+    var q: u64 = copy_field(source(n), p, SRC_BYTES)
+    q = copy_field(f, q, LABEL_BYTES)
+    v_locked[n as usize] = ulib.streq(f, (&w_locked[0 as usize]) as u64)
+    v_converting[n as usize] = ulib.streq(f, (&w_converting[0 as usize]) as u64)
+    q = copy_field(f, q, LABEL_BYTES)
+    v_bytes[n as usize] = number(f)
+    q = copy_field(mount_of(n), q, MOUNT_BYTES)
+    if octets.ld8(mount_of(n), 0) == 45 {
+        octets.st8(mount_of(n), 0, 0)
+    }
+    q = copy_field(label(n), q, LABEL_BYTES)
+    while octets.ld8(q, 0) != 0 && octets.ld8(q, 0) != 10 {
+        q = q + 1
+    }
+    if octets.ld8(q, 0) == 10 {
+        q = q + 1
+    }
+    return q
+}
+
+fn run(a1: u64, a2: u64, a3: u64, text_in: u64) -> u64 {
+    argv[0 as usize] = (&p_winvol[0 as usize]) as u64
+    argv[1 as usize] = a1
+    argv[2 as usize] = a2
+    argv[3 as usize] = a3
+    argv[4 as usize] = 0
+    return proc.run_piped(argv[0 as usize], (&argv[0 as usize]) as u64, text_in,
+        (&out[0 as usize]) as u64, OUT_BYTES)
+}
+
+fn load() {
+    if loaded {
+        return
+    }
+    loaded = true
+    n = 0
+    var empty: [u8; 1] = "\0"
+    if run((&w_list[0 as usize]) as u64, 0, 0, (&empty[0 as usize]) as u64) != 0 {
+        return
+    }
+    var p: u64 = (&out[0 as usize]) as u64
+    while n < MAXV && octets.ld8(p, 0) != 0 {
+        p = parse_line(p)
+        n = n + 1
+    }
+}
+
+fn is_place(path: u64) -> bool {
+    return text.equal_n(path, (&w_prefix[0 as usize]) as u64, PREFIX_LEN)
+}
+
+fn find(path: u64) -> u64 {
+    var i: u64 = 0
+    while i < n {
+        if ulib.streq(path, place(i)) || ulib.streq(path, mount_of(i)) {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+// A BitLocker drive that still needs its key: shown with a lock.
+fn drive_sign_locked(path: u64) -> bool {
+    if !is_place(path) {
+        return false
+    }
+    load()
+    let i: u64 = find(path)
+    return i != NONE && v_locked[i as usize]
+}
+
+// 0 for a path that is no drive of this kind.
+fn name_of(path: u64) -> u64 {
+    load()
+    let i: u64 = find(path)
+    if i == NONE || octets.ld8(path, 0) == 0 {
+        return 0
+    }
+    if octets.ld8(label(i), 0) != 0 {
+        return label(i)
+    }
+    let word: u64 = (&unknown_name[0 as usize]) as u64
+    let _w: u64 = ulib.strncpy(word, msg.get((&k_local[0 as usize]) as u64), LABEL_BYTES - 1)
+    return word
+}
+
+fn is_mounted(i: u64) -> bool {
+    return octets.ld8(mount_of(i), 0) != 0
+}
+
+fn say_error(key: u64) {
+    fuiscene.dialog_open(msg.get((&k_title[0 as usize]) as u64), msg.get(key),
+        msg.get((&k_ok[0 as usize]) as u64), 0)
+}
+
+fn ask(key: u64, code: u64) -> u64 {
+    fuiscene.dialog_entry_secret(msg.get((&k_title[0 as usize]) as u64), msg.get(key), 0,
+        msg.get((&k_ok[0 as usize]) as u64), msg.get((&k_cancel[0 as usize]) as u64))
+    return code
+}
+
+fn wipe() {
+    octets.zero((&account[0 as usize]) as u64, LINE)
+    octets.zero((&secret[0 as usize]) as u64, LINE)
+    octets.zero((&input[0 as usize]) as u64, 2 * LINE + 8)
+}
+
+fn append_line(to: u64, from: u64) {
+    var k: u64 = 0
+    while octets.ld8(to, k) != 0 {
+        k = k + 1
+    }
+    var i: u64 = 0
+    while octets.ld8(from, i) != 0 && i < LINE - 1 {
+        octets.st8(to, k + i, octets.ld8(from, i))
+        i = i + 1
+    }
+    octets.st8(to, k + i, 10)
+    octets.st8(to, k + i + 1, 0)
+}
+
+// A recovery key is digits, dashes and blanks; anything else is the protector password.
+fn secret_kind() -> u64 {
+    let s: u64 = (&secret[0 as usize]) as u64
+    var i: u64 = 0
+    while octets.ld8(s, i) != 0 {
+        let c: u64 = octets.ld8(s, i)
+        if c != 45 && c != 32 && (c < 48 || c > 57) {
+            return (&w_password[0 as usize]) as u64
+        }
+        i = i + 1
+    }
+    return (&w_recovery[0 as usize]) as u64
+}
+
+// Windows left a hibernation or fast-start image behind: what is read may be older than what it had in memory.
+fn hibernated(mount: u64) -> bool {
+    var path: [u8; 64] = [0 as u8; 64]
+    let p: u64 = (&path[0 as usize]) as u64
+    let _a: u64 = ulib.strcpy(p, mount)
+    let _b: u64 = ulib.strcat(p, (&w_hiber[0 as usize]) as u64)
+    let fd: u64 = io.open(p, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    var head: [u8; 4] = [0 as u8; 4]
+    let got: u64 = io.read(fd, (&head[0 as usize]) as u64, 4)
+    let _c: u64 = io.close(fd)
+    let v: u64 = octets.le32((&head[0 as usize]) as u64)
+    return got == 4 && (v == 0x72626968 || v == 0x52424948)
+}
+
+fn succeeded() {
+    let p: u64 = (&out[0 as usize]) as u64
+    let _a: u64 = copy_field((&opened[0 as usize]) as u64, p, MOUNT_BYTES)
+    have_opened = true
+    invalidate()
+    if hibernated((&opened[0 as usize]) as u64) {
+        say_error((&k_hiber[0 as usize]) as u64)
+    }
+}
+
+// Runs winvol with what is known by now; returns the next dialog code, 0 when done or failed.
+fn attempt(with_secret: bool) -> u64 {
+    let inp: u64 = (&input[0 as usize]) as u64
+    octets.st8(inp, 0, 0)
+    append_line(inp, (&account[0 as usize]) as u64)
+    append_line(inp, (&secret[0 as usize]) as u64)
+    var verb: u64 = (&w_open[0 as usize]) as u64
+    var kind: u64 = 0
+    if with_secret {
+        verb = (&w_unlock[0 as usize]) as u64
+        kind = secret_kind()
+    }
+    let code: u64 = run(verb, source(pending), kind, inp)
+    if code == 0 {
+        wipe()
+        succeeded()
+        return 0
+    }
+    if code == EXIT_SECRET && locked(pending) {
+        if with_secret {
+            return ask((&k_retry[0 as usize]) as u64, WAIT_SECRET)
+        }
+        return ask((&k_secret[0 as usize]) as u64, WAIT_SECRET)
+    }
+    wipe()
+    if code == EXIT_PASSWORD {
+        say_error((&k_e_password[0 as usize]) as u64)
+    } else if code == EXIT_MOUNT {
+        say_error((&k_e_mount[0 as usize]) as u64)
+    } else {
+        say_error((&k_e_read[0 as usize]) as u64)
+    }
+    return 0
+}
+
+fn start(path: u64) -> u64 {
+    load()
+    let i: u64 = find(path)
+    if i == NONE || is_mounted(i) {
+        return 0
+    }
+    wipe()
+    pending = i
+    if v_converting[i as usize] {
+        say_error((&k_e_conv[0 as usize]) as u64)
+        return 0
+    }
+    if ulib.sys(SYS_GETUID, 0, 0, 0) != 0 {
+        return ask((&k_account[0 as usize]) as u64, WAIT_ACCOUNT)
+    }
+    return attempt(false)
+}
+
+fn on_confirm(code: u64) -> u64 {
+    if code == WAIT_ACCOUNT {
+        let _a: u64 = ulib.strncpy((&account[0 as usize]) as u64, fuiscene.dialog_entry_text(), LINE - 1)
+        return attempt(false)
+    }
+    let _s: u64 = ulib.strncpy((&secret[0 as usize]) as u64, fuiscene.dialog_entry_text(), LINE - 1)
+    return attempt(true)
+}
+
+// The mount point of the drive just opened, 0 when there is none to go to.
+fn take_opened() -> u64 {
+    if !have_opened {
+        return 0
+    }
+    have_opened = false
+    return (&opened[0 as usize]) as u64
+}

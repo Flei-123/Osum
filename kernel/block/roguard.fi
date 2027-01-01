@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/block/roguard.fi -- sector ranges nobody may write: partitions mounted by a driver that only reads
+// (a Windows volume). Raw device nodes and file system tools go through the same write paths, so they are
+// refused as well.
+
+import serial
+
+export { claim, release, refused, denied_count }
+
+const SLOTS: u64 = 8
+
+static mut used: [u64; 8] = [0 as u64; 8]
+static mut dev_of: [u64; 8] = [0 as u64; 8]
+static mut first_of: [u64; 8] = [0 as u64; 8]
+static mut count_of: [u64; 8] = [0 as u64; 8]
+static mut denied: u64 = 0
+
+fn claim(slot: u64, dev: u64, first: u64, count: u64) {
+    if slot >= SLOTS {
+        return
+    }
+    dev_of[slot as usize] = dev
+    first_of[slot as usize] = first
+    count_of[slot as usize] = count
+    used[slot as usize] = 1
+}
+
+fn release(slot: u64) {
+    if slot < SLOTS {
+        used[slot as usize] = 0
+    }
+}
+
+fn refused(dev: u64, lba: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < SLOTS {
+        let k: usize = i as usize
+        if used[k] != 0 && dev_of[k] == dev && lba < first_of[k] +% count_of[k] && first_of[k] < lba +% n {
+            denied = denied +% 1
+            if denied == 1 {
+                var text: [u8; 37] = "roguard: write to a read-only volume\0"
+                serial.puts((&text[0 as usize]) as u64)
+                serial.nl()
+            }
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn denied_count() -> u64 {
+    return denied
+}

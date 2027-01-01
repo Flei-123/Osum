@@ -26,7 +26,7 @@ import libc.errno
 import libc.stdio
 
 export {
-    pid, parent, split, enter, wait_for, wait_code, run, run_to_file,
+    pid, parent, split, enter, wait_for, wait_code, run, run_to_file, run_piped,
     leave, sleep, give_way, spawn_program, spawn_file, exit_code_of
 }
 
@@ -105,6 +105,64 @@ fn run_to_file(path: u64, argv: u64, target: u64) -> u64 {
         kcall.sys1(kcall.SYS_CLOSE, target)
         enter(path, argv)
         leave(127)
+    }
+    return wait_code(who)
+}
+
+// A caller started without stdio gets pipe ends numbered 0 or 1; those are the ones just put in place.
+fn close_spare(fd: u64) {
+    if fd > kcall.OUT {
+        kcall.sys1(kcall.SYS_CLOSE, fd)
+    }
+}
+
+// `run_to_file` with both ends in memory: `input` (short, it must fit a pipe) is the program's stdin, its stdout
+// lands NUL terminated in `out`. Returns the exit code, -1 when nothing could be started.
+fn run_piped(path: u64, argv: u64, input: u64, out: u64, cap: u64) -> u64 {
+    var down: [u32; 2] = [0 as u32; 2]
+    var up: [u32; 2] = [0 as u32; 2]
+    __mmio_write8(out as *mut u8, 0 as u8)
+    if errno.failed(errno.check(kcall.sys1(kcall.SYS_PIPE, (&down[0]) as u64))) {
+        return 0 -% 1
+    }
+    if errno.failed(errno.check(kcall.sys1(kcall.SYS_PIPE, (&up[0]) as u64))) {
+        kcall.sys1(kcall.SYS_CLOSE, down[0] as u64)
+        kcall.sys1(kcall.SYS_CLOSE, down[1] as u64)
+        return 0 -% 1
+    }
+    let who: u64 = split()
+    if who == 0 {
+        kcall.sys2(kcall.SYS_DUP2, down[0] as u64, 0)
+        kcall.sys2(kcall.SYS_DUP2, up[1] as u64, kcall.OUT)
+        close_spare(down[0] as u64)
+        close_spare(down[1] as u64)
+        close_spare(up[0] as u64)
+        close_spare(up[1] as u64)
+        enter(path, argv)
+        leave(127)
+    }
+    kcall.sys1(kcall.SYS_CLOSE, down[0] as u64)
+    kcall.sys1(kcall.SYS_CLOSE, up[1] as u64)
+    var n: u64 = 0
+    while __mmio_read8((input + n) as *mut u8) != 0 as u8 {
+        n = n + 1
+    }
+    kcall.sys3(kcall.SYS_WRITE, down[1] as u64, input, n)
+    kcall.sys1(kcall.SYS_CLOSE, down[1] as u64)
+    var got: u64 = 0
+    var reading: bool = true
+    while reading && got + 1 < cap {
+        let r: u64 = errno.check(kcall.sys3(kcall.SYS_READ, up[0] as u64, out + got, cap - 1 - got))
+        if errno.failed(r) || r == 0 {
+            reading = false
+        } else {
+            got = got + r
+        }
+    }
+    __mmio_write8((out + got) as *mut u8, 0 as u8)
+    kcall.sys1(kcall.SYS_CLOSE, up[0] as u64)
+    if errno.failed(who) {
+        return who
     }
     return wait_code(who)
 }

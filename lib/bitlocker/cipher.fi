@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/bitlocker/cipher.fi -- decrypts data units with the volume key (AES-XTS or AES-CBC).
+
+import libc.octets
+import crypto.aes
+import crypto.aesni
+import crypto.xts
+import bitlocker.volume
+
+export { Cipher, new, set, decrypt_unit, wipe }
+
+struct Cipher {
+    xts: bool,
+    data: aes.Key,
+    tweak: aes.Key,       // XTS only
+    data_ni: aesni.Dec,
+    tweak_ni: aesni.Enc
+}
+
+fn new() -> Cipher {
+    return Cipher { xts: false, data: aes.key_new(), tweak: aes.key_new(), data_ni: aesni.dec_from(0, 0),
+        tweak_ni: aesni.enc_from(0, 0) }
+}
+
+// `key` holds the FVEK as unlock.fi delivers it. False: a method we do not read (Elephant diffuser, unknown).
+fn set(c: *mut Cipher, method: u64, key: u64) -> bool {
+    var half: usize = 16
+    if method == volume.M_CBC256 || method == volume.M_XTS256 {
+        half = 32
+    } else if method != volume.M_CBC128 && method != volume.M_XTS128 {
+        return false
+    }
+    c.xts = method == volume.M_XTS128 || method == volume.M_XTS256
+    if !aes.key_set(&c.data, key, half) {
+        return false
+    }
+    c.data_ni = aesni.dec_from((&c.data.rk[0]) as u64, c.data.nr)
+    if c.xts {
+        if !aes.key_set(&c.tweak, key + half as u64, half) {
+            return false
+        }
+        c.tweak_ni = aesni.enc_from((&c.tweak.rk[0]) as u64, c.tweak.nr)
+    }
+    return true
+}
+
+fn number_block(n: u64, out: u64) {
+    octets.st64(out, 0, n)
+    octets.st64(out, 8, 0)
+}
+
+fn xts_unit(c: *mut Cipher, offset: u64, inp: u64, out: u64, len: u64) {
+    var number: [u8; 16] = [0 as u8; 16]
+    number_block(offset / len, (&number[0 as usize]) as u64)
+    var t: [u8; 16] = [0 as u8; 16]
+    if c.tweak_ni.ok && aesni.encrypt_block(&c.tweak_ni, (&number[0 as usize]) as u64, (&t[0 as usize]) as u64) {
+        if c.data_ni.ok && aesni.xts_sector_decrypt(&c.data_ni, &t, inp, out, len as usize) {
+            return
+        }
+    } else {
+        aes.encrypt_block(&c.tweak, (&number[0 as usize]) as u64, (&t[0 as usize]) as u64)
+    }
+    xts.decrypt_blocks(&c.data, &t, inp, out, (len / 16) as usize)
+}
+
+// CBC with the IV "encrypted byte offset". `inp` and `out` must not overlap.
+fn cbc_unit(c: *mut Cipher, offset: u64, inp: u64, out: u64, len: u64) {
+    var iv: [u8; 16] = [0 as u8; 16]
+    let v: u64 = (&iv[0 as usize]) as u64
+    number_block(offset, v)
+    aes.encrypt_block(&c.data, v, v)
+    var at: u64 = 0
+    while at < len {
+        if !(c.data_ni.ok && aesni.decrypt_block(&c.data_ni, inp + at, out + at)) {
+            aes.decrypt_block(&c.data, inp + at, out + at)
+        }
+        var prev: u64 = v
+        if at != 0 {
+            prev = inp + at - 16
+        }
+        octets.st64(out + at, 0, octets.ld64(out + at, 0) ^ octets.ld64(prev, 0))
+        octets.st64(out + at, 8, octets.ld64(out + at, 8) ^ octets.ld64(prev, 8))
+        at = at + 16
+    }
+}
+
+// One data unit of `len` bytes (the sector size) that lies at byte `offset` of the volume.
+fn decrypt_unit(c: *mut Cipher, offset: u64, inp: u64, out: u64, len: u64) {
+    if c.xts {
+        xts_unit(c, offset, inp, out, len)
+    } else {
+        cbc_unit(c, offset, inp, out, len)
+    }
+}
+
+fn wipe(c: *mut Cipher) {
+    octets.zero((&c.data.rk[0]) as u64, 240)
+    octets.zero((&c.tweak.rk[0]) as u64, 240)
+    octets.zero((&c.data_ni.rk[0]) as u64, 240)
+    octets.zero((&c.tweak_ni.rk[0]) as u64, 240)
+    c.data_ni.ok = false
+    c.tweak_ni.ok = false
+}

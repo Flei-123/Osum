@@ -10,6 +10,8 @@ import expdlg
 import expmodell
 import exporte
 import expsmb
+import explorer.expvolume
+import explorer.expdrive
 import nav.folder
 import fuiapp
 import fuib
@@ -684,6 +686,11 @@ fn vollziehen(was: u64, tab: u64, tree: u64, stat: u64,
     }
     var rc: u64 = 0
     var getan: u64 = 0
+    if was == expvolume.WAIT_ACCOUNT || was == expvolume.WAIT_SECRET {
+        let asked: u64 = expvolume.on_confirm(was)
+        expnav.volume_opened(tree, tab, stat, fpfad)
+        return asked
+    }
     if was == expsmb.WAIT_USER || was == expsmb.WAIT_PASS {
         let next: u64 = expsmb.on_confirm(was)
         if next != 0 {
@@ -869,7 +876,12 @@ static mut s_cxreg: [u8; 20] = "explorer: ctxreg n=\0"
 
 static mut s_cxext: [u8; 25] = "explorer: ctx ext start \0"
 
+static mut k_read_only: [u8; 23] = "explorer.type.readonly\0"
+
 static mut cx_done: u64 = 0
+
+// ctxreg "need" bit of the rows that write into the folder.
+const NEEDS_WRITE: u64 = 1
 
 // The rows of the item context menu come from the registry (kernel/user/ctxreg.fi): the 15 built-in rows (action id = row
 // number of the old fixed menu) plus every `explorer|label|program` line of /etc/ctxmenu.conf.
@@ -878,21 +890,26 @@ fn ctx_item_rows() -> u64 {
         cx_done = 1
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_0[0 as usize]) as u64, 0, 0, menuicons.OPEN, 0)
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_1[0 as usize]) as u64, 1, 0, 0, 0)
-    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_2[0 as usize]) as u64, 2, 0, menuicons.CUT, 1)
+    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_2[0 as usize]) as u64, 2, NEEDS_WRITE, menuicons.CUT, 1)
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_3[0 as usize]) as u64, 3, 0, menuicons.COPY, 0)
-    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_4[0 as usize]) as u64, 4, 0, menuicons.PASTE, 0)
-    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_5[0 as usize]) as u64, 5, 0, menuicons.RENAME, 0)
-    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_6[0 as usize]) as u64, 6, 0, menuicons.DELETE, 1)
+    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_4[0 as usize]) as u64, 4, NEEDS_WRITE, menuicons.PASTE, 0)
+    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_5[0 as usize]) as u64, 5, NEEDS_WRITE, menuicons.RENAME, 0)
+    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_6[0 as usize]) as u64, 6, NEEDS_WRITE, menuicons.DELETE, 1)
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_7[0 as usize]) as u64, 7, 0, 0, 0)
-    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_8[0 as usize]) as u64, 8, 0, menuicons.NEW_FOLDER, 1)
-    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_9[0 as usize]) as u64, 9, 0, menuicons.NEW_FILE, 0)
-    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_10[0 as usize]) as u64, 10, 0, menuicons.EXTRACT, 1)
+    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_8[0 as usize]) as u64, 8, NEEDS_WRITE, menuicons.NEW_FOLDER, 1)
+    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_9[0 as usize]) as u64, 9, NEEDS_WRITE, menuicons.NEW_FILE, 0)
+    ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_10[0 as usize]) as u64, 10, NEEDS_WRITE, menuicons.EXTRACT, 1)
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_11[0 as usize]) as u64, 11, 0, menuicons.EXTRACT, 0)
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_12[0 as usize]) as u64, 12, 0, 0, 0)
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_13[0 as usize]) as u64, 13, 0, menuicons.INFO, 1)
     ctxreg.addi(ctxreg.CTX_EXPLORER_ITEM, (&kc_14[0 as usize]) as u64, 14, 0, 0, 0)
     }
-    return ctxreg.build(ctxreg.CTX_EXPLORER_ITEM, 0)
+    // on a read-only drive the rows that would change it are left out
+    var can: u64 = NEEDS_WRITE
+    if expdrive.read_only((&expbase.dir_path[0 as usize]) as u64) {
+        can = 0
+    }
+    return ctxreg.build(ctxreg.CTX_EXPLORER_ITEM, can)
 }
 
 // A pick in the item menu: the registry maps the row to an action id. Manifest entries start their program here
@@ -924,7 +941,11 @@ fn rechtsklick() {
             }
             fuiscene.table_set_sel(ck, row)
         }
-        if expbase.vmodus == 0 && fuiscene.table_below_rows(ck, rx, ry) {
+        if expbase.vmodus == 0 && fuiscene.table_below_rows(ck, rx, ry)
+            && expdrive.read_only((&expbase.dir_path[0 as usize]) as u64) {
+            // the folder menu only creates and pastes
+            expwork.stat_set(msg.get((&k_read_only[0 as usize]) as u64))
+        } else if expbase.vmodus == 0 && fuiscene.table_below_rows(ck, rx, ry) {
             // the empty part of the list: a menu for the folder itself
             let _nb: u64 = expnav.menu_at(rx, ry, msg.get(((&k_t_popg[0 as usize]) as u64)))
             s_open = 19

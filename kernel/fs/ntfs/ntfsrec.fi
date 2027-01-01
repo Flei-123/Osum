@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsrec.fi -- MFT records and their attributes.
+//
+// Returned addresses point into a record buffer and stay good only until the next record is loaded.
+
+import libc.octets
+import fs.ntfs.ntfsvol
+import fs.ntfs.ntfsrun
+
+export {
+    forget, load_mft, load, find, value, value_len, apply_fixups,
+    A_STANDARD, A_LIST, A_NAME, A_VOLUME_INFO, A_DATA, A_INDEX_ROOT, A_INDEX_ALLOC, A_BITMAP, A_REPARSE,
+    PLAIN, I30, BASE_MASK
+}
+
+const A_STANDARD: u64 = 0x10
+const A_LIST: u64 = 0x20
+const A_NAME: u64 = 0x30
+const A_VOLUME_INFO: u64 = 0x70
+const A_DATA: u64 = 0x80
+const A_INDEX_ROOT: u64 = 0x90
+const A_INDEX_ALLOC: u64 = 0xA0
+const A_BITMAP: u64 = 0xB0
+const A_REPARSE: u64 = 0xC0
+const A_END: u64 = 0xFFFFFFFF
+
+const PLAIN: u64 = 0 // attribute without a name
+const I30: u64 = 1   // the directory index, "$I30"
+
+const BASE_MASK: u64 = 0xFFFFFFFFFFFF // a file reference: record number below, sequence above
+const BS: u64 = 512
+
+static mut tag: [u64; 9] = [0 as u64; 9] // (mount + 1) << 48 | record number, 0 = empty
+static mut next_slot: u64 = 0
+
+fn forget(m: u64) {
+    var i: u64 = 0
+    while i <= ntfsvol.PINNED_SLOT {
+        if (tag[i as usize] >> 48) == m + 1 {
+            tag[i as usize] = 0
+        }
+        i = i + 1
+    }
+}
+
+// Every 512-byte sector of a record ends with a check word; the real bytes sit in the update sequence array.
+fn apply_fixups(p: u64, size: u64) -> bool {
+    let off: u64 = octets.le16(p + 4)
+    let count: u64 = octets.le16(p + 6)
+    if count < 2 || (count - 1) * BS > size || off + count * 2 > BS {
+        return false
+    }
+    let check: u64 = octets.le16(p + off)
+    var i: u64 = 1
+    while i < count {
+        let end: u64 = p + i * BS - 2
+        if octets.le16(end) != check {
+            return false
+        }
+        octets.st16(end, 0, octets.le16(p + off + i * 2))
+        i = i + 1
+    }
+    return true
+}
+
+fn good_record(p: u64, size: u64) -> bool {
+    return octets.le32(p) == 0x454C4946 && apply_fixups(p, size) && (octets.le16(p + 22) & 1) != 0
+        && octets.le16(p + 20) >= 24 && octets.le32(p + 24) <= size
+}
+
+fn read_record(state: u64, m: u64, off: u64, slot: u64, key: u64) -> u64 {
+    let size: u64 = ntfsvol.record(m)
+    let p: u64 = ntfsvol.rec_slot(slot)
+    tag[slot as usize] = 0
+    if !ntfsvol.read(state, m, off, p, size) || !good_record(p, size) {
+        return 0
+    }
+    tag[slot as usize] = key
+    return p
+}
+
+// Record 0 describes the MFT itself; it stays in its own buffer.
+fn load_mft(state: u64, m: u64) -> u64 {
+    let key: u64 = (m + 1) << 48
+    if tag[ntfsvol.PINNED_SLOT as usize] == key {
+        return ntfsvol.rec_slot(ntfsvol.PINNED_SLOT)
+    }
+    return read_record(state, m, ntfsvol.mft_start(m) * ntfsvol.cluster(m), ntfsvol.PINNED_SLOT, key)
+}
+
+// Byte offset on the volume of record `nr`, through the run list of the MFT; 0 = not there.
+fn record_offset(state: u64, m: u64, nr: u64) -> u64 {
+    let size: u64 = ntfsvol.record(m)
+    let c: u64 = ntfsvol.cluster(m)
+    if nr >= 0x10000000000 {
+        return 0
+    }
+    let vcn: u64 = nr * size / c
+    let a: u64 = find(state, m, 0, A_DATA, PLAIN, vcn)
+    if a == 0 || octets.ld8(a, 8) == 0 {
+        return 0
+    }
+    let r: ntfsrun.Run = ntfsrun.find(a + octets.le16(a + 32), a + octets.le32(a + 4), octets.le64(a + 16), vcn)
+    if !r.found || r.sparse || r.lcn >= ntfsvol.clusters(m) {
+        return 0
+    }
+    return r.lcn * c + nr * size % c
+}
+
+// Record `nr` with fixups applied; 0 = damaged, unused or not there.
+fn load(state: u64, m: u64, nr: u64) -> u64 {
+    if nr == 0 {
+        return load_mft(state, m)
+    }
+    let key: u64 = ((m + 1) << 48) | nr
+    var i: u64 = 0
+    while i < ntfsvol.REC_SLOTS {
+        if tag[i as usize] == key {
+            return ntfsvol.rec_slot(i)
+        }
+        i = i + 1
+    }
+    let off: u64 = record_offset(state, m, nr)
+    if off == 0 {
+        return 0
+    }
+    let slot: u64 = next_slot
+    next_slot = (next_slot + 1) % ntfsvol.REC_SLOTS
+    return read_record(state, m, off, slot, key)
+}
+
+fn name_matches(a: u64, length: u64, named: u64) -> bool {
+    let n: u64 = octets.ld8(a, 9)
+    if named == PLAIN {
+        return n == 0
+    }
+    let off: u64 = octets.le16(a + 10)
+    if n != 4 || off + 8 > length {
+        return false
+    }
+    return octets.le64(a + off) == 0x0030003300490024 // "$I30" in UTF-16
+}
+
+// Sizes are checked here once, so users of an attribute only check what lies inside it.
+fn well_formed(a: u64, length: u64) -> bool {
+    if octets.ld8(a, 8) != 0 {
+        return length >= 64 && octets.le16(a + 32) >= 64 && octets.le16(a + 32) < length
+    }
+    let off: u64 = octets.le16(a + 20)
+    return length >= 24 && off <= length && octets.le32(a + 16) <= length - off
+}
+
+fn value(a: u64) -> u64 {
+    return a + octets.le16(a + 20)
+}
+
+fn value_len(a: u64) -> u64 {
+    return octets.le32(a + 16)
+}
+
+// The attribute in this one record whose VCN range starts at or below `vcn` (`vcn` is ignored when resident).
+fn scan(rec: u64, size: u64, kind: u64, named: u64, vcn: u64) -> u64 {
+    var off: u64 = octets.le16(rec + 20)
+    var round: u64 = 0
+    var best: u64 = 0
+    while off + 16 <= size && round < 128 {
+        let a: u64 = rec + off
+        let t: u64 = octets.le32(a)
+        let length: u64 = octets.le32(a + 4)
+        if t == A_END || length < 24 || length > size - off {
+            return best
+        }
+        if t == kind && name_matches(a, length, named) && well_formed(a, length) {
+            if octets.ld8(a, 8) == 0 || octets.le64(a + 16) <= vcn {
+                best = a
+            }
+        }
+        off = off + length
+        round = round + 1
+    }
+    return best
+}
+
+// $ATTRIBUTE_LIST of record `nr` copied into list_buf; returns its length (0 = none or too large).
+fn load_list(state: u64, m: u64, a: u64) -> u64 {
+    let dst: u64 = ntfsvol.list_buf()
+    if octets.ld8(a, 8) == 0 {
+        let n: u64 = value_len(a)
+        if n > ntfsvol.LIST_BYTES {
+            return 0
+        }
+        octets.copy(dst, value(a), n)
+        return n
+    }
+    let n: u64 = octets.le64(a + 48)
+    if n > ntfsvol.LIST_BYTES {
+        return 0
+    }
+    var done: u64 = 0
+    var vcn: u64 = 0
+    let c: u64 = ntfsvol.cluster(m)
+    while done < n {
+        let r: ntfsrun.Run = ntfsrun.find(a + octets.le16(a + 32), a + octets.le32(a + 4), 0, vcn)
+        if !r.found || r.sparse {
+            return 0
+        }
+        var part: u64 = n - done
+        if part > c {
+            part = c
+        }
+        if !ntfsvol.read_clusters(state, m, r.lcn, 0, dst + done, part) {
+            return 0
+        }
+        done = done + part
+        vcn = vcn + 1
+    }
+    return n
+}
+
+// The record that the list names for (kind, named, vcn); 0xFFFF.. = not listed.
+fn listed(len: u64, kind: u64, named: u64, vcn: u64) -> u64 {
+    var at: u64 = 0
+    var found: u64 = 0 -% 1
+    let list: u64 = ntfsvol.list_buf()
+    while at + 26 <= len {
+        let e: u64 = list + at
+        let size: u64 = octets.le16(e + 4)
+        if size < 26 || size > len - at {
+            return found
+        }
+        var same: bool = octets.ld8(e, 6) == 0
+        if named == I30 {
+            let off: u64 = octets.ld8(e, 7)
+            same = octets.ld8(e, 6) == 4 && off + 8 <= size && octets.le64(e + off) == 0x0030003300490024
+        }
+        if octets.le32(e) == kind && same && octets.le64(e + 8) <= vcn {
+            found = octets.le64(e + 16) & BASE_MASK
+        }
+        at = at + size
+    }
+    return found
+}
+
+fn find(state: u64, m: u64, nr: u64, kind: u64, named: u64, vcn: u64) -> u64 {
+    let rec: u64 = load(state, m, nr)
+    if rec == 0 {
+        return 0
+    }
+    let size: u64 = ntfsvol.record(m)
+    let list: u64 = scan(rec, size, A_LIST, PLAIN, 0)
+    if list == 0 || kind == A_LIST {
+        return scan(rec, size, kind, named, vcn)
+    }
+    let len: u64 = load_list(state, m, list)
+    let owner: u64 = listed(len, kind, named, vcn)
+    if owner == 0 -% 1 {
+        return 0
+    }
+    // Record 0 must not send us back through the MFT run list for itself.
+    if nr == 0 && owner != 0 && vcn == 0 {
+        return scan(rec, size, kind, named, vcn)
+    }
+    let other: u64 = load(state, m, owner)
+    if other == 0 {
+        return 0
+    }
+    return scan(other, size, kind, named, vcn)
+}

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsdata.fi -- the bytes of an attribute: resident, plain, sparse or compressed.
+
+import libc.octets
+import fs.ntfs.ntfsvol
+import fs.ntfs.ntfsrec
+import fs.ntfs.ntfsrun
+import fs.ntfs.ntfslz
+
+export { Info, info, read, forget, FAIL, FL_COMPRESSED, FL_ENCRYPTED }
+
+const FAIL: u64 = 0xFFFFFFFFFFFFFFFF
+const FL_COMPRESSED: u64 = 0x0001
+const FL_ENCRYPTED: u64 = 0x4000
+const MAX_SIZE: u64 = 0x1000000000000 // larger sizes are damage, and this keeps the arithmetic below from overflowing
+
+struct Info {
+    found: bool,
+    resident: bool,
+    flags: u64,
+    size: u64,
+    ready: u64, // bytes behind this are zero, whatever the clusters hold
+    unit: u64   // compression unit as a power of two of clusters, 0 = none
+}
+
+// The run used last: sequential reads would otherwise decode the whole list for every window.
+static mut hit_key: u64 = 0
+static mut hit_vcn: u64 = 0
+static mut hit_len: u64 = 0
+static mut hit_lcn: u64 = 0
+static mut hit_sparse: u64 = 0
+// The compression unit expanded last.
+static mut unit_key: u64 = 0
+
+fn forget() {
+    hit_key = 0
+    unit_key = 0
+}
+
+fn info(state: u64, m: u64, nr: u64, kind: u64, named: u64) -> Info {
+    let none: Info = Info { found: false, resident: false, flags: 0, size: 0, ready: 0, unit: 0 }
+    let a: u64 = ntfsrec.find(state, m, nr, kind, named, 0)
+    if a == 0 {
+        return none
+    }
+    let flags: u64 = octets.le16(a + 12)
+    if octets.ld8(a, 8) == 0 {
+        let n: u64 = ntfsrec.value_len(a)
+        return Info { found: true, resident: true, flags: flags, size: n, ready: n, unit: 0 }
+    }
+    let size: u64 = octets.le64(a + 48)
+    var ready: u64 = octets.le64(a + 56)
+    if size > MAX_SIZE || octets.le64(a + 16) != 0 {
+        return none
+    }
+    if ready > size {
+        ready = size
+    }
+    var unit: u64 = 0
+    if (flags & FL_COMPRESSED) != 0 {
+        unit = octets.le16(a + 34)
+        if unit > 16 {
+            return none
+        }
+    }
+    return Info { found: true, resident: false, flags: flags, size: size, ready: ready, unit: unit }
+}
+
+fn key_of(m: u64, nr: u64, kind: u64, named: u64) -> u64 {
+    return (nr << 16) | (kind << 4) | (named << 3) | m
+}
+
+fn locate(state: u64, m: u64, nr: u64, kind: u64, named: u64, vcn: u64) -> ntfsrun.Run {
+    let key: u64 = key_of(m, nr, kind, named)
+    if key == hit_key && vcn >= hit_vcn && vcn - hit_vcn < hit_len {
+        var lcn: u64 = 0
+        if hit_sparse == 0 {
+            lcn = hit_lcn + (vcn - hit_vcn)
+        }
+        return ntfsrun.Run { found: true, sparse: hit_sparse != 0, lcn: lcn, left: hit_len - (vcn - hit_vcn) }
+    }
+    let a: u64 = ntfsrec.find(state, m, nr, kind, named, vcn)
+    if a == 0 || octets.ld8(a, 8) == 0 {
+        return ntfsrun.Run { found: false, sparse: false, lcn: 0, left: 0 }
+    }
+    let r: ntfsrun.Run = ntfsrun.find(a + octets.le16(a + 32), a + octets.le32(a + 4), octets.le64(a + 16), vcn)
+    if r.found {
+        hit_key = key
+        hit_vcn = vcn
+        hit_len = r.left
+        hit_lcn = r.lcn
+        hit_sparse = 0
+        if r.sparse {
+            hit_sparse = 1
+        }
+    }
+    return r
+}
+
+// Fills comp_out with compression unit `u` (`bytes` long).
+fn load_unit(state: u64, m: u64, nr: u64, kind: u64, named: u64, u: u64, bytes: u64) -> bool {
+    let key: u64 = (key_of(m, nr, kind, named) << 32) | (u & 0xFFFFFFFF)
+    if key == unit_key {
+        return true
+    }
+    unit_key = 0
+    let c: u64 = ntfsvol.cluster(m)
+    let per: u64 = bytes / c
+    var have: u64 = 0
+    var going: bool = true
+    // Allocated clusters come first in a unit; a hole behind them says "compressed".
+    while going && have < per {
+        let r: ntfsrun.Run = locate(state, m, nr, kind, named, u * per + have)
+        if !r.found || r.sparse {
+            going = false
+        } else {
+            var n: u64 = per - have
+            if n > r.left {
+                n = r.left
+            }
+            if !ntfsvol.read_clusters(state, m, r.lcn, 0, ntfsvol.comp_in() + have * c, n * c) {
+                return false
+            }
+            have = have + n
+        }
+    }
+    if have == per {
+        octets.copy(ntfsvol.comp_out(), ntfsvol.comp_in(), bytes)
+    } else if have == 0 {
+        octets.zero(ntfsvol.comp_out(), bytes)
+    } else if !ntfslz.expand(ntfsvol.comp_in(), have * c, ntfsvol.comp_out(), bytes) {
+        return false
+    }
+    unit_key = key
+    return true
+}
+
+// Up to `len` bytes from `pos` in one step; returns how many, FAIL on damage.
+fn step(state: u64, m: u64, nr: u64, kind: u64, named: u64, i: &Info, pos: u64, dst: u64, len: u64) -> u64 {
+    let c: u64 = ntfsvol.cluster(m)
+    if i.unit != 0 {
+        let bytes: u64 = c << i.unit
+        if bytes > ntfsvol.UNIT_BYTES || !load_unit(state, m, nr, kind, named, pos / bytes, bytes) {
+            return FAIL
+        }
+        var n: u64 = bytes - pos % bytes
+        if n > len {
+            n = len
+        }
+        octets.copy(dst, ntfsvol.comp_out() + pos % bytes, n)
+        return n
+    }
+    let r: ntfsrun.Run = locate(state, m, nr, kind, named, pos / c)
+    if !r.found {
+        return FAIL
+    }
+    var n: u64 = r.left * c - pos % c
+    if n > len {
+        n = len
+    }
+    if r.sparse {
+        octets.zero(dst, n)
+    } else if !ntfsvol.read_clusters(state, m, r.lcn, pos % c, dst, n) {
+        return FAIL
+    }
+    return n
+}
+
+// Reads from byte `off`, clamped to the size; returns the count, 0 at or behind the end, FAIL on damage.
+fn read(state: u64, m: u64, nr: u64, kind: u64, named: u64, off: u64, dst: u64, len: u64) -> u64 {
+    let i: Info = info(state, m, nr, kind, named)
+    if !i.found {
+        return FAIL
+    }
+    if off >= i.size {
+        return 0
+    }
+    var want: u64 = len
+    if want > i.size - off {
+        want = i.size - off
+    }
+    if i.resident {
+        let a: u64 = ntfsrec.find(state, m, nr, kind, named, 0)
+        if a == 0 || ntfsrec.value_len(a) < off + want {
+            return FAIL
+        }
+        octets.copy(dst, ntfsrec.value(a) + off, want)
+        return want
+    }
+    var done: u64 = 0
+    while done < want {
+        let pos: u64 = off + done
+        if pos >= i.ready {
+            octets.zero(dst + done, want - done)
+            return want
+        }
+        var left: u64 = i.ready - pos
+        if left > want - done {
+            left = want - done
+        }
+        let n: u64 = step(state, m, nr, kind, named, &i, pos, dst + done, left)
+        if n == FAIL || n == 0 {
+            return FAIL
+        }
+        done = done + n
+    }
+    return want
+}

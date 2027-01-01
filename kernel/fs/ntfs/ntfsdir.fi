@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsdir.fi -- the $I30 index of a directory, a B-tree of file names.
+//
+// Block 0 is the root (in the MFT record), block k > 0 is the k-th index block. Listing walks the blocks one after the
+// other (every entry of the tree is a file, inner nodes too); a lookup descends the tree.
+
+import libc.octets
+import fs.ntfs.ntfsvol
+import fs.ntfs.ntfsrec
+import fs.ntfs.ntfsdata
+import fs.ntfs.ntfsname
+
+export { next, lookup, forget }
+
+const NO_BLOCK: u64 = 0 -% 1
+const F_SUBNODE: u64 = 1
+const F_LAST: u64 = 2
+const NS_DOS: u64 = 2
+const FIRST_USER_RECORD: u64 = 24 // below are $MFT and the other files of the file system itself
+const MAX_DEPTH: u64 = 32
+
+struct Node {
+    ok: bool,
+    first: u64, // address of the first entry
+    end: u64
+}
+
+static mut held_key: u64 = 0 // which block index_buf holds
+
+fn forget() {
+    held_key = 0
+}
+
+fn node_at(header: u64, limit: u64) -> Node {
+    let first: u64 = octets.le32(header)
+    let end: u64 = octets.le32(header + 4)
+    if first > limit - header || end > limit - header || first > end {
+        return Node { ok: false, first: 0, end: 0 }
+    }
+    return Node { ok: true, first: header + first, end: header + end }
+}
+
+// Loads block `k` of directory `nr` into index_buf.
+fn load(state: u64, m: u64, nr: u64, k: u64) -> Node {
+    let none: Node = Node { ok: false, first: 0, end: 0 }
+    let buf: u64 = ntfsvol.index_buf()
+    let size: u64 = ntfsvol.index_block(m)
+    let key: u64 = ((nr << 24) | k) * 8 + m + 1
+    if key != held_key {
+        held_key = 0
+        if k == 0 {
+            let a: u64 = ntfsrec.find(state, m, nr, ntfsrec.A_INDEX_ROOT, ntfsrec.I30, 0)
+            if a == 0 || octets.ld8(a, 8) != 0 {
+                return none
+            }
+            let n: u64 = ntfsrec.value_len(a)
+            if n < 32 || n > ntfsvol.REC_BYTES {
+                return none
+            }
+            octets.zero(buf, ntfsvol.REC_BYTES)
+            octets.copy(buf, ntfsrec.value(a), n)
+        } else {
+            let got: u64 = ntfsdata.read(state, m, nr, ntfsrec.A_INDEX_ALLOC, ntfsrec.I30, (k - 1) * size, buf, size)
+            if got != size || octets.le32(buf) != 0x58444E49 || !ntfsrec.apply_fixups(buf, size) {
+                return none
+            }
+        }
+        held_key = key
+    }
+    if k == 0 {
+        return node_at(buf + 16, buf + ntfsvol.REC_BYTES)
+    }
+    return node_at(buf + 24, buf + size)
+}
+
+// The $BITMAP of the index says which blocks are alive; freed ones still hold old names.
+fn in_use(state: u64, m: u64, nr: u64, k: u64) -> bool {
+    var byte: [u8; 1] = [0 as u8; 1]
+    let p: u64 = (&byte[0 as usize]) as u64
+    if ntfsdata.read(state, m, nr, ntfsrec.A_BITMAP, ntfsrec.I30, (k - 1) / 8, p, 1) != 1 {
+        return false
+    }
+    return ((octets.ld8(p, 0) >> ((k - 1) % 8)) & 1) != 0
+}
+
+fn block_count(state: u64, m: u64, nr: u64) -> u64 {
+    let i: ntfsdata.Info = ntfsdata.info(state, m, nr, ntfsrec.A_INDEX_ALLOC, ntfsrec.I30)
+    if !i.found {
+        return 0
+    }
+    return i.size / ntfsvol.index_block(m)
+}
+
+// Length of the entry at `e`, 0 when it does not fit into the node.
+fn entry_len(e: u64, end: u64) -> u64 {
+    if e + 16 > end {
+        return 0
+    }
+    let len: u64 = octets.le16(e + 8)
+    if len < 16 || len > end - e {
+        return 0
+    }
+    return len
+}
+
+fn has_name(e: u64, len: u64) -> bool {
+    return len >= 0x52 && len >= 0x52 + octets.ld8(e, 0x50) * 2
+}
+
+fn listable(e: u64, len: u64) -> bool {
+    return has_name(e, len) && octets.ld8(e, 0x51) != NS_DOS && octets.ld8(e, 0x50) != 0
+        && (octets.le64(e) & ntfsrec.BASE_MASK) >= FIRST_USER_RECORD
+}
+
+// First listable entry of a block at byte offset >= `from` (relative to index_buf); 0 = none.
+fn pick(n: &Node, from: u64) -> u64 {
+    var e: u64 = n.first
+    var round: u64 = 0
+    while round < 512 {
+        let len: u64 = entry_len(e, n.end)
+        if len == 0 || (octets.le16(e + 12) & F_LAST) != 0 {
+            return 0
+        }
+        if e - ntfsvol.index_buf() >= from && listable(e, len) {
+            return e
+        }
+        e = e + len
+        round = round + 1
+    }
+    return 0
+}
+
+// The first file at or behind `pos` (block << 16 | offset). Writes its name and the position behind it.
+fn next(state: u64, m: u64, nr: u64, pos: u64, name: u64, cap: u64, after: u64) -> u64 {
+    var k: u64 = pos >> 16
+    var from: u64 = pos & 0xFFFF
+    let count: u64 = block_count(state, m, nr)
+    while k <= count {
+        if k == 0 || in_use(state, m, nr, k) {
+            let n: Node = load(state, m, nr, k)
+            if n.ok {
+                let e: u64 = pick(&n, from)
+                if e != 0 {
+                    ntfsname.to_utf8(e + 0x52, octets.ld8(e, 0x50), name, cap)
+                    *(after as *mut u64) = (k << 16) | (e - ntfsvol.index_buf() + octets.le16(e + 8))
+                    return octets.le64(e) & ntfsrec.BASE_MASK
+                }
+            }
+        }
+        k = k + 1
+        from = 0
+    }
+    return 0
+}
+
+// Byte position of the subnode named by an entry, as block number; NO_BLOCK when it makes no sense.
+fn child(m: u64, e: u64, len: u64) -> u64 {
+    if len < 24 {
+        return NO_BLOCK
+    }
+    let c: u64 = ntfsvol.cluster(m)
+    let size: u64 = ntfsvol.index_block(m)
+    var unit: u64 = 512
+    if size >= c {
+        unit = c
+    }
+    let vcn: u64 = octets.le64(e + len - 8)
+    if vcn > 0x1000000 {
+        return NO_BLOCK
+    }
+    return vcn * unit / size + 1
+}
+
+// The record of `want` (UTF-16, `units` long) in directory `nr`; 0 = not there.
+fn lookup(state: u64, m: u64, nr: u64, want: u64, units: u64) -> u64 {
+    var k: u64 = 0
+    var depth: u64 = 0
+    while depth < MAX_DEPTH {
+        let n: Node = load(state, m, nr, k)
+        if !n.ok {
+            return 0
+        }
+        var e: u64 = n.first
+        var down: u64 = NO_BLOCK
+        var round: u64 = 0
+        var going: bool = true
+        while going && round < 512 {
+            let len: u64 = entry_len(e, n.end)
+            if len == 0 {
+                return 0
+            }
+            let flags: u64 = octets.le16(e + 12)
+            var order: u64 = 0 // the last entry is greater than every name
+            if (flags & F_LAST) == 0 {
+                if !has_name(e, len) {
+                    return 0
+                }
+                order = ntfsname.compare(want, units, e + 0x52, octets.ld8(e, 0x50))
+            }
+            if order == 1 {
+                return octets.le64(e) & ntfsrec.BASE_MASK
+            }
+            if order == 0 {
+                if (flags & F_SUBNODE) != 0 {
+                    down = child(m, e, len)
+                }
+                going = false
+            }
+            e = e + len
+            round = round + 1
+        }
+        if down == NO_BLOCK {
+            return 0
+        }
+        k = down
+        depth = depth + 1
+    }
+    return 0
+}

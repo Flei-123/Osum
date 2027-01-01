@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wintest.fi -- test program of tools/windrive (never part of a product image).
+//
+//   wintest <recovery password>     the whole pass
+//   wintest fuzz <recovery>         walks both drives of a damaged disk
+//   wintest surface <recovery>      opens both Windows partitions of an NVMe disk (the shape of a Surface)
+//   wintest control                 writes to the unmounted Windows partition (the checksum must notice)
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.octets
+import libc.kcall
+import libc.clockapi
+import crypto.sha256
+import wintest.wtrun
+import wintest.wtwalk
+import wintest.wtuser
+
+export { u_start }
+
+const SYS_OPEN: u64 = 2
+const SYS_CLOSE: u64 = 3
+const SYS_STAT: u64 = 4
+const SYS_FORK: u64 = 57
+const SYS_EXIT: u64 = 60
+const SYS_UNLINK: u64 = 87
+const SYS_SETGID: u64 = 106
+const SYS_SETUID: u64 = 105
+const SYS_MOUNT: u64 = 165
+const SYS_UMOUNT2: u64 = 166
+const SYS_GETDENTS64: u64 = 217
+const O_WRONLY: u64 = 1
+const O_CREAT: u64 = 64
+const ST_MODE: u64 = 24
+const ST_SIZE: u64 = 48
+const PART_START: u64 = 2097152   // byte offset of partition 3, fixed by tools/windrive/run.sh
+
+static mut dirbuf: [u8; 4096] = [0 as u8; 4096]
+static mut block: [u8; 65536] = [0 as u8; 65536]
+static mut digest: [u8; 32] = [0 as u8; 32]
+static mut text: [u8; 80] = [0 as u8; 80]
+
+fn count_dir(p: u64) -> u64 {
+    let fd: u64 = kcall.sys3(SYS_OPEN, p, 0, 0)
+    if ulib.bad(fd) {
+        return 0 -% 1
+    }
+    var n: u64 = 0
+    let b: u64 = (&dirbuf[0 as usize]) as u64
+    var going: bool = true
+    while going {
+        let got: u64 = kcall.sys3(SYS_GETDENTS64, fd, b, 4096)
+        if ulib.bad(got) || got == 0 {
+            going = false
+        } else {
+            var at: u64 = 0
+            while at < got {
+                n = n + 1
+                at = at + octets.le16(b + at + 16)
+            }
+        }
+    }
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+    return n
+}
+
+fn hex(name: u64) {
+    var head: [u8; 9] = "wt: sha \0"
+    var eq: [u8; 4] = " = \0"
+    var digits: [u8; 17] = "0123456789abcdef\0"
+    var i: u64 = 0
+    while i < 32 {
+        let v: u64 = digest[i as usize] as u64
+        text[(i * 2) as usize] = digits[(v >> 4) as usize]
+        text[(i * 2 + 1) as usize] = digits[(v & 15) as usize]
+        i = i + 1
+    }
+    text[64 as usize] = 0 as u8
+    ulib.say((&head[0 as usize]) as u64)
+    ulib.say(name)
+    ulib.say((&eq[0 as usize]) as u64)
+    ulib.say((&text[0 as usize]) as u64)
+    ulib.nl()
+}
+
+// Reads the whole file; prints its SHA-256. Returns the byte count.
+fn sum(root: u64, name: u64) -> u64 {
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, name), 0, 0)
+    if ulib.bad(fd) {
+        wtrun.report(name, wtrun.errno_of(fd))
+        return 0
+    }
+    var s: sha256.Sha256 = sha256.sha256_new()
+    sha256.begin(&s)
+    let b: u64 = (&block[0 as usize]) as u64
+    var total: u64 = 0
+    var going: bool = true
+    while going {
+        let n: u64 = io.read(fd, b, 65536)
+        if ulib.bad(n) || n == 0 {
+            going = false
+        } else {
+            sha256.update(&s, b, n as usize)
+            total = total + n
+        }
+    }
+    sha256.finish(&s, (&digest[0 as usize]) as u64)
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+    hex(name)
+    return total
+}
+
+fn read_speed(root: u64, name: u64) {
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, name), 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    var label: [u8; 12] = "read-kib-ms\0"
+    let t0: u64 = wtrun.now_ms()
+    var total: u64 = 0
+    var going: bool = true
+    while going {
+        let n: u64 = io.read(fd, (&block[0 as usize]) as u64, 65536)
+        if ulib.bad(n) || n == 0 {
+            going = false
+        } else {
+            total = total + n
+        }
+    }
+    let ms: u64 = wtrun.now_ms() - t0
+    var bytes: [u8; 11] = "read-bytes\0"
+    wtrun.report((&bytes[0 as usize]) as u64, total)
+    wtrun.report((&label[0 as usize]) as u64, ms)
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+}
+
+fn stat_field(p: u64, field: u64) -> u64 {
+    var st: [u8; 160] = [0 as u8; 160]
+    let r: u64 = kcall.sys2(SYS_STAT, p, (&st[0 as usize]) as u64)
+    if ulib.bad(r) {
+        return 0 -% 1
+    }
+    if field == ST_MODE {
+        return octets.le32((&st[0 as usize]) as u64 + ST_MODE) & 511
+    }
+    return octets.le64((&st[0 as usize]) as u64 + field)
+}
+
+// Writes one sector of 'Z' at byte `off` of the second disk; returns the bytes written or 0.
+fn raw_write(off: u64) -> u64 {
+    var dev: [u8; 9] = "/dev/hdb\0"
+    let fd: u64 = kcall.sys3(SYS_OPEN, (&dev[0 as usize]) as u64, O_WRONLY, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    var i: u64 = 0
+    while i < 512 {
+        block[i as usize] = 90 as u8
+        i = i + 1
+    }
+    let _s: u64 = io.seek(fd, off, 0)
+    let r: u64 = kcall.sys3(kcall.SYS_WRITE, fd, (&block[0 as usize]) as u64, 512)
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+    if ulib.bad(r) {
+        return 0
+    }
+    return r
+}
+
+fn big_file(root: u64) {
+    var name: [u8; 9] = "huge.bin\0"
+    var k_size: [u8; 10] = "huge-size\0"
+    var k_mark: [u8; 10] = "huge-mark\0"
+    var k_hole: [u8; 10] = "huge-hole\0"
+    wtrun.report((&k_size[0 as usize]) as u64, stat_field(wtrun.join(root, (&name[0 as usize]) as u64), ST_SIZE))
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&name[0 as usize]) as u64), 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let b: u64 = (&block[0 as usize]) as u64
+    var want: [u8; 13] = "END-OF-5-GIB\0"
+    let _a: u64 = io.seek(fd, 5368709120, 0)
+    let n: u64 = io.read(fd, b, 64)
+    var same: u64 = 0
+    if n == 12 && ulib.strneq(b, (&want[0 as usize]) as u64, 12) {
+        same = 1
+    }
+    wtrun.report((&k_mark[0 as usize]) as u64, same)
+    let _h: u64 = io.seek(fd, 1073741824, 0)
+    let m: u64 = io.read(fd, b, 4096)
+    var nonzero: u64 = 0
+    var i: u64 = 0
+    while i < m {
+        if octets.ld8(b, i) != 0 {
+            nonzero = nonzero + 1
+        }
+        i = i + 1
+    }
+    wtrun.report((&k_hole[0 as usize]) as u64, nonzero + m)
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+}
+
+fn lookups(root: u64) {
+    var a: [u8; 16] = "many/f00000.txt\0"
+    var b: [u8; 16] = "many/f05000.txt\0"
+    var c: [u8; 16] = "many/f10499.txt\0"
+    var d: [u8; 16] = "MANY/F05000.TXT\0"
+    var e: [u8; 16] = "many/f99999.txt\0"
+    var k: [u8; 11] = "lookups-ok\0"
+    var miss: [u8; 13] = "missing-size\0"
+    var ok: u64 = 0
+    if stat_field(wtrun.join(root, (&a[0 as usize]) as u64), ST_SIZE) == 2 {
+        ok = ok + 1
+    }
+    if stat_field(wtrun.join(root, (&b[0 as usize]) as u64), ST_SIZE) == 5 {
+        ok = ok + 1
+    }
+    if stat_field(wtrun.join(root, (&c[0 as usize]) as u64), ST_SIZE) == 6 {
+        ok = ok + 1
+    }
+    if stat_field(wtrun.join(root, (&d[0 as usize]) as u64), ST_SIZE) == 5 {
+        ok = ok + 1
+    }
+    wtrun.report((&k[0 as usize]) as u64, ok)
+    wtrun.report((&miss[0 as usize]) as u64, stat_field(wtrun.join(root, (&e[0 as usize]) as u64), ST_SIZE) +% 1)
+}
+
+fn refusals(root: u64) {
+    var n_new: [u8; 8] = "new.txt\0"
+    var hello: [u8; 10] = "hello.txt\0"
+    var cloud: [u8; 10] = "cloud.txt\0"
+    var wof: [u8; 8] = "wof.exe\0"
+    var junction: [u8; 9] = "junction\0"
+    var k1: [u8; 13] = "create-errno\0"
+    var k2: [u8; 13] = "unlink-errno\0"
+    var k3: [u8; 12] = "cloud-errno\0"
+    var k4: [u8; 10] = "wof-errno\0"
+    var k5: [u8; 17] = "junction-entries\0"
+    var k6: [u8; 11] = "hello-mode\0"
+    var k7: [u8; 14] = "raw-write-win\0"
+    var k8: [u8; 12] = "write-errno\0"
+    let created: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&n_new[0 as usize]) as u64), O_CREAT | O_WRONLY, 420)
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.errno_of(created))
+    let w: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&hello[0 as usize]) as u64), O_WRONLY, 0)
+    var we: u64 = wtrun.errno_of(w)
+    if we == 0 {
+        let r: u64 = kcall.sys3(kcall.SYS_WRITE, w, (&block[0 as usize]) as u64, 4)
+        we = wtrun.errno_of(r)
+        let _c: u64 = kcall.sys1(SYS_CLOSE, w)
+    }
+    wtrun.report((&k8[0 as usize]) as u64, we)
+    let u: u64 = kcall.sys1(SYS_UNLINK, wtrun.join(root, (&hello[0 as usize]) as u64))
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(u))
+    wtrun.report((&k3[0 as usize]) as u64, wtuser.read_errno(wtrun.join(root, (&cloud[0 as usize]) as u64)))
+    wtrun.report((&k4[0 as usize]) as u64, wtuser.read_errno(wtrun.join(root, (&wof[0 as usize]) as u64)))
+    wtrun.report((&k5[0 as usize]) as u64, count_dir(wtrun.join(root, (&junction[0 as usize]) as u64)))
+    wtrun.report((&k6[0 as usize]) as u64, stat_field(wtrun.join(root, (&hello[0 as usize]) as u64), ST_MODE))
+    wtrun.report((&k7[0 as usize]) as u64, raw_write(PART_START) + raw_write(PART_START + 1048576))
+}
+
+#[allow_escape]
+fn windows_pass(root: u64) {
+    var empty: [u8; 1] = "\0"
+    var many: [u8; 5] = "many\0"
+    var umlaut: [u8; 20] = "Zoë Éçà ñandú\0"
+    var k1: [u8; 13] = "root-entries\0"
+    var k2: [u8; 13] = "many-entries\0"
+    var k3: [u8; 8] = "many-ms\0"
+    var k4: [u8; 14] = "umlaut-entrys\0"
+    var hello: [u8; 10] = "hello.txt\0"
+    var frag: [u8; 9] = "frag.bin\0"
+    var big: [u8; 8] = "big.bin\0"
+    var comp: [u8; 14] = "comp/text.txt\0"
+    wtrun.report((&k1[0 as usize]) as u64, count_dir(wtrun.join(root, (&empty[0 as usize]) as u64)))
+    let t0: u64 = wtrun.now_ms()
+    let n: u64 = count_dir(wtrun.join(root, (&many[0 as usize]) as u64))
+    let ms: u64 = wtrun.now_ms() - t0
+    wtrun.report((&k2[0 as usize]) as u64, n)
+    wtrun.report((&k3[0 as usize]) as u64, ms)
+    wtrun.report((&k4[0 as usize]) as u64, count_dir(wtrun.join(root, (&umlaut[0 as usize]) as u64)))
+    read_speed(root, (&big[0 as usize]) as u64)
+    let _a: u64 = sum(root, (&hello[0 as usize]) as u64)
+    let _b: u64 = sum(root, (&frag[0 as usize]) as u64)
+    let _c: u64 = sum(root, (&big[0 as usize]) as u64)
+    let _d: u64 = sum(root, (&comp[0 as usize]) as u64)
+    lookups(root)
+    big_file(root)
+    refusals(root)
+}
+
+// winvol's stdin: an empty account password, then the secret.
+fn secret_input(out: u64, secret: u64) {
+    octets.st8(out, 0, 10)
+    var n: u64 = 0
+    while octets.ld8(secret, n) != 0 && n < 70 {
+        octets.st8(out, n + 1, octets.ld8(secret, n))
+        n = n + 1
+    }
+    octets.st8(out, n + 1, 10)
+    octets.st8(out, n + 2, 0)
+}
+
+#[allow_escape]
+fn locked_volume(recovery: u64) {
+    var w_unlock: [u8; 7] = "unlock\0"
+    var kind: [u8; 9] = "recovery\0"
+    var src: [u8; 10] = "/dev/hdb4\0"
+    var wrong: [u8; 58] = "\n000000-000000-000000-000000-000000-000000-000000-000000\n\0"
+    var input: [u8; 80] = [0 as u8; 80]
+    var root: [u8; 13] = "/medien/win0\0"
+    var hello: [u8; 10] = "hello.txt\0"
+    var data: [u8; 9] = "data.bin\0"
+    var k1: [u8; 13] = "wrong-secret\0"
+    var k2: [u8; 13] = "right-secret\0"
+    var k3: [u8; 17] = "raw-write-locked\0"
+    var k4: [u8; 10] = "unlock-ms\0"
+    let u: u64 = (&w_unlock[0 as usize]) as u64
+    let s: u64 = (&src[0 as usize]) as u64
+    let k: u64 = (&kind[0 as usize]) as u64
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol(u, s, k, (&wrong[0 as usize]) as u64))
+    secret_input((&input[0 as usize]) as u64, recovery)
+    let t0: u64 = wtrun.now_ms()
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.winvol(u, s, k, (&input[0 as usize]) as u64))
+    wtrun.report((&k4[0 as usize]) as u64, wtrun.now_ms() - t0)
+    let r: u64 = (&root[0 as usize]) as u64
+    let _a: u64 = sum(r, (&hello[0 as usize]) as u64)
+    let _b: u64 = sum(r, (&data[0 as usize]) as u64)
+    // Partition 4 starts right behind the 200 MiB of partition 3.
+    wtrun.report((&k3[0 as usize]) as u64, raw_write(PART_START + 209715200))
+    let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+}
+
+#[allow_escape]
+fn pass(recovery: u64) {
+    var w_list: [u8; 5] = "list\0"
+    var w_open: [u8; 5] = "open\0"
+    var src: [u8; 10] = "/dev/hdb3\0"
+    var none: [u8; 3] = "\n\n\0"
+    var root: [u8; 13] = "/medien/win0\0"
+    var k1: [u8; 5] = "open\0"
+    var k2: [u8; 9] = "after-um\0"
+    var k3: [u8; 5] = "done\0"
+    let r: u64 = (&root[0 as usize]) as u64
+    let _l: u64 = wtrun.winvol((&w_list[0 as usize]) as u64, 0, 0, (&none[0 as usize]) as u64)
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol((&w_open[0 as usize]) as u64, (&src[0 as usize]) as u64, 0,
+        (&none[0 as usize]) as u64))
+    windows_pass(r)
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(kcall.sys2(SYS_UMOUNT2, r, 0)))
+    locked_volume(recovery)
+    wtuser.in_child(1, r)
+    wtuser.in_child(2, r)
+    let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+    wtrun.report((&k3[0 as usize]) as u64, 1)
+}
+
+#[allow_escape]
+fn on_surface(recovery: u64) {
+    var w_list: [u8; 5] = "list\0"
+    var w_open: [u8; 5] = "open\0"
+    var src: [u8; 13] = "/dev/nvme0p3\0"
+    var none: [u8; 3] = "\n\n\0"
+    var root: [u8; 13] = "/medien/win0\0"
+    var k1: [u8; 10] = "nvme-open\0"
+    var k2: [u8; 10] = "nvme-walk\0"
+    let _l: u64 = wtrun.winvol((&w_list[0 as usize]) as u64, 0, 0, (&none[0 as usize]) as u64)
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol((&w_open[0 as usize]) as u64, (&src[0 as usize]) as u64, 0,
+        (&none[0 as usize]) as u64))
+    wtrun.report((&k2[0 as usize]) as u64, wtwalk.walk((&root[0 as usize]) as u64))
+    var w_unlock: [u8; 7] = "unlock\0"
+    var kind: [u8; 9] = "recovery\0"
+    var second: [u8; 13] = "/dev/nvme0p4\0"
+    var data: [u8; 9] = "data.bin\0"
+    var input: [u8; 80] = [0 as u8; 80]
+    var k3: [u8; 12] = "nvme-locked\0"
+    let r: u64 = (&root[0 as usize]) as u64
+    let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+    secret_input((&input[0 as usize]) as u64, recovery)
+    wtrun.report((&k3[0 as usize]) as u64, wtrun.winvol((&w_unlock[0 as usize]) as u64, (&second[0 as usize]) as u64,
+        (&kind[0 as usize]) as u64, (&input[0 as usize]) as u64))
+    let _d: u64 = sum(r, (&data[0 as usize]) as u64)
+}
+
+// Opens what can be opened of a damaged disk and walks it; only "done" is expected.
+#[allow_escape]
+fn fuzz(recovery: u64) {
+    var w_open: [u8; 5] = "open\0"
+    var w_unlock: [u8; 7] = "unlock\0"
+    var kind: [u8; 9] = "recovery\0"
+    var first: [u8; 10] = "/dev/hdb3\0"
+    var second: [u8; 10] = "/dev/hdb4\0"
+    var none: [u8; 3] = "\n\n\0"
+    var input: [u8; 80] = [0 as u8; 80]
+    var root: [u8; 13] = "/medien/win0\0"
+    var k1: [u8; 11] = "fuzz-first\0"
+    var k2: [u8; 12] = "fuzz-second\0"
+    var k3: [u8; 5] = "done\0"
+    let r: u64 = (&root[0 as usize]) as u64
+    if wtrun.winvol((&w_open[0 as usize]) as u64, (&first[0 as usize]) as u64, 0, (&none[0 as usize]) as u64) == 0 {
+        wtrun.report((&k1[0 as usize]) as u64, wtwalk.walk(r))
+        let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+    }
+    secret_input((&input[0 as usize]) as u64, recovery)
+    if wtrun.winvol((&w_unlock[0 as usize]) as u64, (&second[0 as usize]) as u64, (&kind[0 as usize]) as u64,
+        (&input[0 as usize]) as u64) == 0 {
+        wtrun.report((&k2[0 as usize]) as u64, wtwalk.walk(r))
+        let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+    }
+    wtrun.report((&k3[0 as usize]) as u64, 1)
+}
+
+fn u_start(args: u64) -> u64 {
+    var w_surface: [u8; 8] = "surface\0"
+    var w_fuzz: [u8; 5] = "fuzz\0"
+    var w_control: [u8; 8] = "control\0"
+    var k: [u8; 14] = "control-write\0"
+    if ulib.arg_count(args) < 2 {
+        return 1
+    }
+    if ulib.streq(ulib.arg_at(args, 1), (&w_control[0 as usize]) as u64) {
+        wtrun.report((&k[0 as usize]) as u64, raw_write(PART_START + 1048576))
+        return 0
+    }
+    if ulib.streq(ulib.arg_at(args, 1), (&w_surface[0 as usize]) as u64) {
+        on_surface(ulib.arg_at(args, 2))
+        return 0
+    }
+    if ulib.streq(ulib.arg_at(args, 1), (&w_fuzz[0 as usize]) as u64) {
+        fuzz(ulib.arg_at(args, 2))
+        return 0
+    }
+    pass(ulib.arg_at(args, 1))
+    return 0
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

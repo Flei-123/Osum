@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wintest/wtuser.fi -- what an account other than root gets: the owner who opened a drive, and a third one.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.octets
+import libc.kcall
+import wintest.wtrun
+
+export { in_child, read_errno }
+
+const SYS_OPEN: u64 = 2
+const SYS_CLOSE: u64 = 3
+const SYS_FORK: u64 = 57
+const SYS_EXIT: u64 = 60
+const SYS_SETGID: u64 = 106
+const SYS_SETUID: u64 = 105
+const SYS_MOUNT: u64 = 165
+
+static mut block: [u8; 16] = [0 as u8; 16]
+
+// errno of reading the first byte.
+fn read_errno(p: u64) -> u64 {
+    let fd: u64 = kcall.sys3(SYS_OPEN, p, 0, 0)
+    if ulib.bad(fd) {
+        return wtrun.errno_of(fd)
+    }
+    // raw system call: libc read() folds every error into -1
+    let r: u64 = kcall.sys3(kcall.SYS_READ, fd, (&block[0 as usize]) as u64, 16)
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+    if ulib.bad(r) {
+        return wtrun.errno_of(r)
+    }
+    return 1000 + r // read something although it must not
+}
+
+// A second account: wrong password, right password, and what everyone else is denied.
+#[allow_escape]
+fn accounts(root: u64, uid: u64) {
+    var w_open: [u8; 5] = "open\0"
+    var src: [u8; 10] = "/dev/hdb3\0"
+    var bad: [u8; 8] = "nope\n\n\0\0"
+    var good: [u8; 13] = "owner-pass\n\n\0"
+    var ntfs: [u8; 5] = "ntfs\0"
+    var at: [u8; 6] = "/mnt0\0"
+    var dev: [u8; 9] = "/dev/hdb\0"
+    var hello: [u8; 10] = "hello.txt\0"
+    var k1: [u8; 15] = "wrong-password\0"
+    var k2: [u8; 15] = "right-password\0"
+    var k3: [u8; 12] = "owner-reads\0"
+    var k4: [u8; 11] = "user-mount\0"
+    var k5: [u8; 9] = "user-raw\0"
+    let _g: u64 = kcall.sys1(SYS_SETGID, uid)
+    let _s: u64 = kcall.sys1(SYS_SETUID, uid)
+    let o: u64 = (&w_open[0 as usize]) as u64
+    let s: u64 = (&src[0 as usize]) as u64
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol(o, s, 0, (&bad[0 as usize]) as u64))
+    let m: u64 = kcall.sys4(SYS_MOUNT, s, (&at[0 as usize]) as u64, (&ntfs[0 as usize]) as u64, 1)
+    wtrun.report((&k4[0 as usize]) as u64, wtrun.errno_of(m))
+    let r: u64 = kcall.sys3(SYS_OPEN, (&dev[0 as usize]) as u64, 0, 0)
+    wtrun.report((&k5[0 as usize]) as u64, wtrun.errno_of(r))
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.winvol(o, s, 0, (&good[0 as usize]) as u64))
+    wtrun.report((&k3[0 as usize]) as u64, read_errno(wtrun.join(root, (&hello[0 as usize]) as u64)))
+}
+
+// Another account after the drive was opened by uid 1000.
+fn stranger(root: u64) {
+    var hello: [u8; 10] = "hello.txt\0"
+    var empty: [u8; 1] = "\0"
+    var k1: [u8; 15] = "stranger-reads\0"
+    var k2: [u8; 15] = "stranger-lists\0"
+    let _g: u64 = kcall.sys1(SYS_SETGID, 1001)
+    let _s: u64 = kcall.sys1(SYS_SETUID, 1001)
+    wtrun.report((&k1[0 as usize]) as u64, read_errno(wtrun.join(root, (&hello[0 as usize]) as u64)))
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&empty[0 as usize]) as u64), 0, 0)
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(fd))
+}
+
+fn in_child(which: u64, root: u64) {
+    let pid: u64 = kcall.sys0(SYS_FORK)
+    if pid == 0 {
+        if which == 1 {
+            accounts(root, 1000)
+        } else {
+            stranger(root)
+        }
+        let _e: u64 = kcall.sys1(SYS_EXIT, 0)
+    }
+    let _w: u64 = ulib.wait_code(pid)
+}

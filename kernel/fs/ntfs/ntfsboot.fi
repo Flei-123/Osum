@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsboot.fi -- mounting: boot sector, $MFT, $UpCase.
+
+import serial
+import libc.octets
+import fs.volio
+import fs.ntfs.ntfsvol
+import fs.ntfs.ntfsrec
+import fs.ntfs.ntfsdata
+import fs.ntfs.ntfsdir
+
+export { probe, close, free_clusters, ROOT }
+
+const ROOT: u64 = 5
+const UPCASE_RECORD: u64 = 10
+const BITMAP_RECORD: u64 = 6
+const UPCASE_BYTES: u64 = 0x20000
+
+static mut vacant: [u64; 8] = [0 as u64; 8]
+
+fn fail(why: u64) -> u64 {
+    var text: [u8; 22] = "ntfs: mount refused, \0"
+    serial.puts((&text[0 as usize]) as u64)
+    serial.dec(why)
+    serial.nl()
+    return 0
+}
+
+fn power_of_two(v: u64) -> bool {
+    return v != 0 && (v & (v - 1)) == 0
+}
+
+// The size fields of the boot sector: a count of clusters, or (negative) a power of two of bytes.
+fn size_field(raw: u64, cluster: u64) -> u64 {
+    if raw >= 0x80 {
+        if 256 - raw > 20 {
+            return 0
+        }
+        return 1 << (256 - raw)
+    }
+    return raw * cluster
+}
+
+fn geometry(m: u64, boot: u64) -> u64 {
+    if octets.le32(boot + 3) != 0x5346544E {
+        return 1
+    }
+    let sector: u64 = octets.le16(boot + 11)
+    if sector < 512 || sector > 4096 || !power_of_two(sector) {
+        return 2
+    }
+    var spc: u64 = octets.ld8(boot, 13)
+    if spc > 0x80 {
+        if 256 - spc > 12 {
+            return 3
+        }
+        spc = 1 << (256 - spc)
+    }
+    let cluster: u64 = sector * spc
+    if !power_of_two(spc) || cluster > 0x200000 {
+        return 3
+    }
+    let sectors: u64 = octets.le64(boot + 40)
+    if sectors == 0 || sectors > 0x10000000000 {
+        return 4
+    }
+    let count: u64 = sectors / spc
+    let mft: u64 = octets.le64(boot + 48)
+    if mft == 0 || mft >= count {
+        return 4
+    }
+    let record: u64 = size_field(octets.ld8(boot, 64), cluster)
+    if record < 512 || record > ntfsvol.REC_BYTES || !power_of_two(record) {
+        return 5
+    }
+    let index: u64 = size_field(octets.ld8(boot, 68), cluster)
+    if index < 512 || index > ntfsvol.REC_BYTES || !power_of_two(index) {
+        return 6
+    }
+    ntfsvol.set_geometry(m, cluster, count, record, index, mft)
+    return 0
+}
+
+fn load_upcase(state: u64, m: u64) -> bool {
+    let n: u64 = ntfsdata.read(state, m, UPCASE_RECORD, ntfsrec.A_DATA, ntfsrec.PLAIN, 0, ntfsvol.upcase_buf(),
+        UPCASE_BYTES)
+    return n == UPCASE_BYTES
+}
+
+// Counts the clear bits of $Bitmap once; the volume cannot change while it is mounted.
+fn count_free(state: u64, m: u64) -> u64 {
+    let total: u64 = ntfsvol.clusters(m)
+    let buf: u64 = ntfsvol.comp_in()
+    var free: u64 = 0
+    var done: u64 = 0
+    while done < total {
+        var bytes: u64 = (total - done + 7) / 8
+        if bytes > ntfsvol.UNIT_BYTES {
+            bytes = ntfsvol.UNIT_BYTES
+        }
+        if ntfsdata.read(state, m, BITMAP_RECORD, ntfsrec.A_DATA, ntfsrec.PLAIN, done / 8, buf, bytes) != bytes {
+            return 0
+        }
+        var i: u64 = 0
+        while i < bytes && done < total {
+            var b: u64 = octets.ld8(buf, i)
+            var k: u64 = 0
+            while k < 8 && done < total {
+                if (b & 1) == 0 {
+                    free = free + 1
+                }
+                b = b >> 1
+                k = k + 1
+                done = done + 1
+            }
+            i = i + 1
+        }
+    }
+    return free
+}
+
+fn close(m: u64) {
+    ntfsvol.set_valid(m, false)
+    ntfsrec.forget(m)
+    ntfsdata.forget()
+    ntfsdir.forget()
+    volio.detach(m)
+}
+
+// Returns the root node, 0 when this is no NTFS we can read.
+fn probe(state: u64, m: u64) -> u64 {
+    if m >= ntfsvol.MAX_MNT || !ntfsvol.up(state) {
+        return 0
+    }
+    ntfsvol.set_valid(m, false)
+    ntfsrec.forget(m)
+    ntfsdata.forget()
+    ntfsdir.forget()
+    if !volio.attach(state, m) {
+        return fail(7)
+    }
+    var boot: [u8; 512] = [0 as u8; 512]
+    let b: u64 = (&boot[0 as usize]) as u64
+    var why: u64 = 8
+    if volio.read(state, m, 0, b, 512) {
+        why = geometry(m, b)
+    }
+    if why == 0 && ntfsrec.load_mft(state, m) == 0 {
+        why = 9
+    }
+    if why == 0 && !load_upcase(state, m) {
+        why = 10
+    }
+    if why != 0 {
+        volio.detach(m)
+        return fail(why)
+    }
+    ntfsvol.set_valid(m, true)
+    if m < ntfsvol.MAX_MNT {
+        vacant[m as usize] = count_free(state, m)
+    }
+    return ROOT
+}
+
+fn free_clusters(m: u64) -> u64 {
+    if m >= ntfsvol.MAX_MNT {
+        return 0
+    }
+    return vacant[m as usize]
+}
