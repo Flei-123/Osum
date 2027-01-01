@@ -13,11 +13,11 @@ import vulkan.vkdesc
 import vulkan.vklayout
 import vulkan.vkslots
 import vulkan.vktexel
-import spirv.ir.mem
+import spirv.ir.resource
 
 export {
     Bindings, Memory, memory_of, bindings_new, bindings_free, bind_set, push, push_descriptor, push_uniforms, show, move_uniform, own_places, refresh, describe_units, view_at, texels_at, sampler_of_slot, sampler_at, frozen, SLOTS, is_private,
-    SETS, PUSH_BYTES,
+    SETS, PUSH_BYTES, RANGES,
 }
 
 const SLOTS: u32 = 256
@@ -25,6 +25,7 @@ const SETS: usize = 7
 const PER_SET: usize = 32
 const SLOT_PUSH: u32 = 255
 const PUSH_BYTES: u64 = 128
+const RANGES: usize = 5 // see vktextured.fi
 
 // What is too large to be cleared for every command buffer. The table is cleared, the records are not: no program reads one that nobody wrote.
 struct Memory { table: u64, units: u64 }
@@ -39,16 +40,16 @@ struct Bindings {
     dynamic: [u64; 7], // which of them the bound set has, one bit each; the others are 0
     filled: [usize; 7], // places of the table that a set may have written
     pushed: [u64; 16],
-    units: u64, // records of texture.unit: of the pixel shader, then of the vertex shader
-    pictures: [u32; 896], // see mem.SLOT_PICTURES
-    numbers: [u32; 224], // see mem.SLOT_NUMBERS
+    units: u64, // records of texture.unit, a range for each shader of a draw
+    pictures: [u32; 896], // see resource.SLOT_PICTURES
+    numbers: [u32; 224], // see resource.SLOT_NUMBERS
     stale: u32, // sets whose part of the table is old, one bit each
     version: u64, // another one whenever a shader may read something else
 }
 
 fn table_bytes() -> usize { return (SLOTS as usize) * 16 }
 
-fn units_bytes() -> usize { return 2 * state.MAX_UNITS * unit.UNIT_BYTES as usize }
+fn units_bytes() -> usize { return RANGES * state.MAX_UNITS * unit.UNIT_BYTES as usize }
 
 fn memory_of(b: *mut Bindings) -> Memory { return Memory { table: (*b).table, units: (*b).units } }
 
@@ -61,8 +62,8 @@ fn bindings_new(b: *mut Bindings, m: Memory) -> bool {
     if (*b).table == 0 || (*b).units == 0 { return false }
     rt.mem_set((*b).table, 0 as u8, table_bytes())
     put_buffer(b, SLOT_PUSH, (&(*b).pushed[0]) as u64, PUSH_BYTES)
-    put_buffer(b, mem.SLOT_NUMBERS, (&(*b).numbers[0]) as u64, (SETS * PER_SET) as u64 * 4)
-    put_buffer(b, mem.SLOT_PICTURES, (&(*b).pictures[0]) as u64, (SETS * PER_SET) as u64 * mem.PICTURE_WORDS as u64 * 4)
+    put_buffer(b, resource.SLOT_NUMBERS, (&(*b).numbers[0]) as u64, (SETS * PER_SET) as u64 * 4)
+    put_buffer(b, resource.SLOT_PICTURES, (&(*b).pictures[0]) as u64, (SETS * PER_SET) as u64 * resource.PICTURE_WORDS as u64 * 4)
     put_buffer(b, unit.UNIT_BUFFER, (*b).units, units_bytes() as u64)
     return true
 }
@@ -170,7 +171,7 @@ fn push(b: *mut Bindings, rec: u64) {
 }
 
 // tables of this driver, not memory of the application: a GPU needs a copy for every draw
-fn is_private(slot: u32) -> bool { return slot == SLOT_PUSH || slot == mem.SLOT_NUMBERS || slot == mem.SLOT_PICTURES }
+fn is_private(slot: u32) -> bool { return slot == SLOT_PUSH || slot == resource.SLOT_NUMBERS || slot == resource.SLOT_PICTURES }
 
 // slot: of a shader. Its bit when it lies in the set whose descriptors are pushed
 fn own_places(b: *mut Bindings, slot: u32) -> u32 {
@@ -199,7 +200,7 @@ fn is_written(b: *mut Bindings, slot: u32) -> bool {
 }
 
 fn put_words(b: *mut Bindings, slot: usize, words: *mut [u32; 4]) {
-    rt.mem_copy((&(*b).pictures[slot * mem.PICTURE_WORDS as usize]) as u64, words as u64, 16)
+    rt.mem_copy((&(*b).pictures[slot * resource.PICTURE_WORDS as usize]) as u64, words as u64, 16)
 }
 
 fn put_picture(b: *mut Bindings, slot: usize, handle: u64) {
@@ -319,31 +320,39 @@ fn copied(memory: *mut arena.Arena, from: u64, bytes: usize) -> u64 {
     return at
 }
 
-// Most draws use a few of many records. The ones between keep what the memory held, no program reads them.
-fn copied_units(b: *mut Bindings, memory: *mut arena.Arena, pixel: usize, vertex: usize) -> u64 {
+// Most draws use a few of many records. The ones between keep what the memory held, no program reads them. used: per range; end: records
+fn copied_units(b: *mut Bindings, memory: *mut arena.Arena, used: *mut [usize; 5], end: usize) -> u64 {
     let each: usize = unit.UNIT_BYTES as usize
-    let second: u64 = (state.MAX_UNITS * each) as u64
-    let from: u64 = (*b).units
-    var bytes: usize = pixel * each
-    if vertex != 0 { bytes = second as usize + vertex * each }
-    let at: u64 = arena.take(memory, bytes + 1)
-    if at == 0 { return 0 }
-    rt.mem_copy(at, from, pixel * each)
-    rt.mem_copy(at + second, from + second, vertex * each)
+    let at: u64 = arena.take(memory, end * each + 1)
+    var k: usize = 0
+    while k < RANGES && at != 0 {
+        let start: u64 = (k * state.MAX_UNITS * each) as u64
+        rt.mem_copy(at + start, (*b).units + start, (*used)[k] * each)
+        k = k + 1
+    }
     return at
 }
 
+fn end_of(used: *mut [usize; 5]) -> usize {
+    var k: usize = RANGES
+    while k > 0 {
+        k = k - 1
+        if (*used)[k] != 0 { return k * state.MAX_UNITS + (*used)[k] }
+    }
+    return 0
+}
+
 // The table with copies of everything of this driver it points to, for as long as the memory lives. 0 = out of memory
-fn frozen(b: *mut Bindings, pixel_units: usize, vertex_units: usize, memory: *mut arena.Arena) -> u64 {
+// used: texture records of each range
+fn frozen(b: *mut Bindings, used: *mut [usize; 5], memory: *mut arena.Arena) -> u64 {
     let table: u64 = copied(memory, (*b).table, table_bytes())
     if table == 0 { return 0 }
-    let units: u64 = copied_units(b, memory, pixel_units, vertex_units)
+    let records: usize = end_of(used)
+    let units: u64 = copied_units(b, memory, used, records)
     if units == 0 { return 0 }
     rt.st64(table, (unit.UNIT_BUFFER as usize) * 2, units)
-    var records: usize = pixel_units
-    if vertex_units != 0 { records = state.MAX_UNITS + vertex_units }
     rt.st64(table, (unit.UNIT_BUFFER as usize) * 2 + 1, (records as u64) * (unit.UNIT_BYTES as u64))
-    let private: [u32; 3] = [SLOT_PUSH, mem.SLOT_NUMBERS, mem.SLOT_PICTURES]
+    let private: [u32; 3] = [SLOT_PUSH, resource.SLOT_NUMBERS, resource.SLOT_PICTURES]
     var k: usize = 0
     while k < 3 {
         let entry: usize = (private[k] as usize) * 2

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/vulkan/vkcpudraw.fi -- one Vulkan draw for the CPU: finds the programs for its state and hands a copy of that state to vkscene.fi.
 import std.rt
-import gpu.ir.eval
 import gpu.ir.prog
 import gpu.cpu.arena
-import gpu.cpu.exec
+import gpu.cpu.linkstate
 import gpu.cpu.raster
 import gpu.cpu.setup
 import gpu.cpu.state
@@ -13,19 +12,24 @@ import gpu.cpu.texture.lower
 import vulkan.vkassembly
 import vulkan.vkattach
 import vulkan.vkbind
+import vulkan.vkfind
+import vulkan.vkfront
 import vulkan.vkscene
-import vulkan.vktextured
+import vulkan.vkshape
+import vulkan.vkstages
 import vulkan.vkvariant
 import vulkan.vkvertex
 import vulkan.intel.draws
 
-export { Last, last_none, forget, draw, vertex_of, environment }
+export { Last, last_none, forget, draw }
+
+const MOST_RUNS: usize = 4 // one for each sample
 
 // The draw before. The next one can use its copy while no command has changed the state.
-struct Last { draw: *mut vkscene.Draw, round: u64 }
+struct Last { draw: *mut vkshape.Draw, round: u64 }
 
-fn last_none() -> Last { return Last { draw: 0 as *mut vkscene.Draw, round: 0 } }
-fn forget(l: *mut Last) { (*l).draw = 0 as *mut vkscene.Draw }
+fn last_none() -> Last { return Last { draw: 0 as *mut vkshape.Draw, round: 0 } }
+fn forget(l: *mut Last) { (*l).draw = 0 as *mut vkshape.Draw }
 
 fn pixel_state(r: *mut draws.Request, counts: bool) -> state.Pixel {
     let a: *mut vkattach.Attachments = (*r).attachments
@@ -54,21 +58,6 @@ fn variant_of(r: *mut draws.Request, units: *mut lower.Units, counts: bool) -> *
     return vkvariant.add(v, &s, units)
 }
 
-fn vertex_of(r: *mut draws.Request, units: *mut lower.Units) -> *mut exec.Exec {
-    let v: *mut vktextured.Shader = &(*(*r).pipe).vertex
-    let known: *mut exec.Exec = vktextured.find(v, units)
-    if known as u64 != 0 { return known }
-    if vktextured.is_full(v) { vkscene.finish() }
-    return vktextured.add(v, units)
-}
-
-fn environment(table: u64) -> eval.Env {
-    var env: eval.Env = eval.env_new(0, 0)
-    env.buffers = table
-    env.nbuffers = vkbind.SLOTS
-    return env
-}
-
 fn copy_planes(p: *mut surface.Planes, memory: *mut arena.Arena) -> *mut surface.Planes {
     let bytes: usize = surface.planes_bytes(p)
     let at: u64 = arena.take(memory, bytes)
@@ -76,12 +65,12 @@ fn copy_planes(p: *mut surface.Planes, memory: *mut arena.Arena) -> *mut surface
     return at as *mut surface.Planes
 }
 
-// run: of the pixel shader; more than one when it asks for its sample. 0 = out of memory
-fn raster_of(r: *mut draws.Request, v: *mut vkvariant.Variant, table: u64, run: u32, query: u64, memory: *mut arena.Arena) -> *mut raster.Raster {
+// layer: of the attachments, run: of the pixel shader; more than one when it asks for its sample. 0 = out of memory
+fn raster_of(r: *mut draws.Request, v: *mut vkvariant.Variant, table: u64, layer: u32, run: u32, query: u64, memory: *mut arena.Arena) -> *mut raster.Raster {
     let fixed: *mut state.Pixel = &(*v).pixel
     let p: *mut vkvariant.Variants = &(*(*r).pipe).variants
     let a: *mut vkattach.Attachments = (*r).attachments
-    var target: surface.Target = vkattach.on_cpu(a, fixed, run)
+    var target: surface.Target = vkattach.on_cpu(a, fixed, layer * (*a).samples + run)
     var planes: surface.Planes = surface.planes_of(&target, fixed)
     var view: setup.View = *(*r).view
     if (*fixed).samples == 1 { view.spots = setup.one_sample(run, (*a).samples) }
@@ -89,7 +78,7 @@ fn raster_of(r: *mut draws.Request, v: *mut vkvariant.Variant, table: u64, run: 
         view.spots = setup.every_sample((*(*r).fixed).sample_mask)
         var k: u32 = 1
         while k < (*fixed).samples {
-            var next: surface.Target = vkattach.on_cpu(a, fixed, k)
+            var next: surface.Target = vkattach.on_cpu(a, fixed, layer * (*a).samples + k)
             surface.add_planes(&planes, &next, fixed, k)
             k = k + 1
         }
@@ -99,59 +88,77 @@ fn raster_of(r: *mut draws.Request, v: *mut vkvariant.Variant, table: u64, run: 
     if x as u64 == 0 || kept as u64 == 0 { return 0 as *mut raster.Raster }
     *x = raster.Raster {
         target: target, planes: kept, rect: (*r).rect, view: view, cull: (*(*r).fixed).cull, last_provokes: (*(*r).fixed).last_provokes, linked: &(*v).linked, shader: &(*v).shader,
-        solid: [vkvariant.solid_of(p, v, 0), vkvariant.solid_of(p, v, 1)], missed: &(*v).missed, env: environment(table), passed: query,
+        solid: [vkvariant.solid_of(p, v, 0), vkvariant.solid_of(p, v, 1)], missed: &(*v).missed, env: vkfind.environment(table), passed: query,
     }
     return x
 }
 
-fn add_runs(d: *mut vkscene.Draw, r: *mut draws.Request, v: *mut vkvariant.Variant, table: u64, query: u64, memory: *mut arena.Arena) -> bool {
+// the rasters of a layer behind those of the layers before
+fn add_layer(d: *mut vkshape.Draw, r: *mut draws.Request, v: *mut vkvariant.Variant, table: u64, layer: u32, query: u64, memory: *mut arena.Arena) -> bool {
     let runs: u32 = (*(*r).attachments).samples / (*v).pixel.samples
+    var n: usize = layer as usize * (*d).runs
     var run: u32 = 0
     while run < runs {
         if runs == 1 || ((*(*r).fixed).sample_mask >> run) & 1 != 0 {
-            let x: *mut raster.Raster = raster_of(r, v, table, run, query, memory)
+            let x: *mut raster.Raster = raster_of(r, v, table, layer, run, query, memory)
             if x as u64 == 0 { return false }
-            (*d).raster[(*d).runs] = x
-            (*d).runs = (*d).runs + 1
+            rt.st64((*d).raster, n, x as u64)
+            n = n + 1
         }
         run = run + 1
+    }
+    (*d).runs = n - layer as usize * (*d).runs
+    return true
+}
+
+fn add_layers(d: *mut vkshape.Draw, r: *mut draws.Request, v: *mut vkvariant.Variant, table: u64, query: u64, memory: *mut arena.Arena) -> bool {
+    (*d).raster = arena.take(memory, (*d).layers * MOST_RUNS * 8)
+    if (*d).raster == 0 { return false }
+    var layer: u32 = 0
+    while layer < (*d).layers as u32 {
+        if !add_layer(d, r, v, table, layer, query, memory) { return false }
+        layer = layer + 1
     }
     return true
 }
 
+fn layers_of(r: *mut draws.Request) -> usize {
+    if !vkstages.layered(&(*(*r).pipe).stages) { return 1 }
+    return (*(*r).attachments).layers as usize
+}
+
 // 0 = nothing to draw with
-fn build(r: *mut draws.Request, query: u64) -> *mut vkscene.Draw {
-    let nothing: *mut vkscene.Draw = 0 as *mut vkscene.Draw
-    let p: *mut vkvariant.Variants = &(*(*r).pipe).variants
-    let units: *mut lower.Units = &(*p).units
-    let vertex_units: *mut lower.Units = &(*(*r).pipe).vertex.units
+fn build(r: *mut draws.Request, query: u64) -> *mut vkshape.Draw {
+    let nothing: *mut vkshape.Draw = 0 as *mut vkshape.Draw
+    let units: *mut lower.Units = &(*(*r).pipe).variants.units
     vkscene.make_room()
     vkbind.describe_units((*r).bindings, units)
-    vkbind.describe_units((*r).bindings, vertex_units)
     let v: *mut vkvariant.Variant = variant_of(r, units, query != 0)
-    let vertex: *mut exec.Exec = vertex_of(r, vertex_units)
-    if v as u64 == 0 || vertex as u64 == 0 { return nothing }
+    var used: [usize; 5] = [0; 5] // vkbind.RANGES
+    used[0] = (*units).n
+    var front: vkfront.Front = vkfront.front_none()
+    if !vkfind.front_of(r, &front, &used) || v as u64 == 0 { return nothing }
     let memory: *mut arena.Arena = vkscene.memory()
     if memory as u64 == 0 { return nothing }
-    let table: u64 = vkbind.frozen((*r).bindings, (*units).n, (*vertex_units).n, memory)
-    let d: *mut vkscene.Draw = vkscene.room()
+    let table: u64 = vkbind.frozen((*r).bindings, &used, memory)
+    let d: *mut vkshape.Draw = vkscene.room()
     if table == 0 || d as u64 == 0 { return nothing }
-    *d = vkscene.Draw {
-        vertex: vertex, vertex_env: environment(table), source: *(*r).source, linked: &(*v).linked, topology: (*(*r).fixed).topology, last_provokes: (*(*r).fixed).last_provokes,
-        runs: 0, raster: [0 as *mut raster.Raster; 4], writes_memory: prog.writes_buffers(&(*vertex).p) || prog.writes_buffers(&(*v).shader.p),
-    }
-    if !add_runs(d, r, v, table, query, memory) { return nothing }
+    vkfind.use_table(&front, table)
+    vkfront.put_slots(&front, linkstate.vertex_words(&(*v).linked), &(*v).linked.slot)
+    let writes: bool = vkfind.writes_buffers(&front) || prog.writes_buffers(&(*v).shader.p)
+    *d = vkshape.Draw { front: front, linked: &(*v).linked, runs: 0, layers: layers_of(r), raster: 0, writes_memory: writes }
+    if !add_layers(d, r, v, table, query, memory) { return nothing }
     vkscene.open((*(*r).attachments).w, (*(*r).attachments).h)
     return d
 }
 
-fn add_strips(r: *mut draws.Request, d: *mut vkscene.Draw, instance: u64) {
+fn add_strips(r: *mut draws.Request, d: *mut vkshape.Draw, instance: u64) {
     let first: u64 = (*(*r).indices).first
     var x: vkvertex.Indices = *(*r).indices
     var run: vkassembly.Run = vkassembly.next_run(&x, true, 0, (*r).count)
     while run.count != 0 {
         x.first = first + run.first
-        vkscene.add(d, &x, vkassembly.primitives((*d).topology, run.count), instance, 1)
+        vkscene.add(d, &x, vkassembly.primitives(&(*d).front.assembly, run.count), instance, 1)
         x.first = first
         run = vkassembly.next_run(&x, true, run.first + run.count, (*r).count)
     }
@@ -163,10 +170,10 @@ fn draw(r: *mut draws.Request, query: u64, last: *mut Last) {
         (*last).draw = build(r, query)
         (*last).round = vkscene.round()
     }
-    let d: *mut vkscene.Draw = (*last).draw
+    let d: *mut vkshape.Draw = (*last).draw
     if d as u64 == 0 { return }
     if !(*(*r).fixed).restart || !(*(*r).indices).on {
-        vkscene.add(d, (*r).indices, vkassembly.primitives((*d).topology, (*r).count), (*r).instance, (*r).instances)
+        vkscene.add(d, (*r).indices, vkassembly.primitives(&(*d).front.assembly, (*r).count), (*r).instance, (*r).instances)
         return
     }
     var i: u64 = 0

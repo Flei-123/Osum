@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vkassembly.fi -- VkPrimitiveTopology: which vertices make which point, line or triangle.
+// lib/vulkan/vkassembly.fi -- VkPrimitiveTopology: which vertices make which point, line, triangle or patch.
+import gpu.cpu.stages.strips
+import vulkan.vkstate
 import vulkan.vkvertex
 
-export { Run, corners, primitives, vertex_of, next_run }
+export { Assembly, Run, assembly_of, are_patches, corners, primitives, vertex_of, next_run }
 
 const POINTS: u32 = 0
 const LINES: u32 = 1
@@ -10,37 +12,92 @@ const LINE_STRIP: u32 = 2
 const TRIANGLES: u32 = 3
 const STRIP: u32 = 4
 const FAN: u32 = 5
+// with the neighbors of each primitive
+const LINES_MORE: u32 = 6
+const LINE_STRIP_MORE: u32 = 7
+const TRIANGLES_MORE: u32 = 8
+const STRIP_MORE: u32 = 9
+const PATCHES: u32 = 10
+
+// patch: vertices of one; neighbors: somebody wants to see them
+struct Assembly { topology: u32, patch: u32, last_provokes: bool, neighbors: bool }
 
 // vertices between two ends of a strip
 struct Run { first: u64, count: u64 }
 
-fn corners(topology: u32) -> u64 {
-    if topology == POINTS { return 1 }
-    if topology == LINES || topology == LINE_STRIP { return 2 }
-    return 3
+fn assembly_of(f: *mut vkstate.Fixed, patch: u32, neighbors: bool) -> Assembly {
+    return Assembly { topology: (*f).topology, patch: patch, last_provokes: (*f).last_provokes, neighbors: neighbors }
 }
 
-fn is_joined(topology: u32) -> bool { return topology == LINE_STRIP || topology == STRIP || topology == FAN }
+fn are_patches(a: *mut Assembly) -> bool { return (*a).topology == PATCHES }
 
-fn primitives(topology: u32, vertices: u64) -> u64 {
-    let n: u64 = corners(topology)
-    if !is_joined(topology) { return vertices / n }
-    if vertices < n { return 0 }
+fn has_more(topology: u32) -> bool { return topology >= LINES_MORE && topology <= STRIP_MORE }
+
+// vertices in the buffer for a primitive of its own
+fn own(a: *mut Assembly) -> u64 {
+    match (*a).topology {
+        POINTS => { return 1 }
+        LINES => { return 2 }
+        LINE_STRIP => { return 2 }
+        LINES_MORE => { return 4 }
+        LINE_STRIP_MORE => { return 4 }
+        TRIANGLES_MORE => { return 6 }
+        STRIP_MORE => { return 6 }
+        PATCHES => { return (*a).patch as u64 }
+        _ => { return 3 }
+    }
+}
+
+fn corners(a: *mut Assembly) -> u64 {
+    if has_more((*a).topology) && !(*a).neighbors { return own(a) / 2 }
+    return own(a)
+}
+
+fn is_joined(topology: u32) -> bool { return topology == LINE_STRIP || topology == STRIP || topology == FAN || topology == LINE_STRIP_MORE || topology == STRIP_MORE }
+
+fn primitives(a: *mut Assembly, vertices: u64) -> u64 {
+    let n: u64 = own(a)
+    if n == 0 || vertices < n { return 0 }
+    if !is_joined((*a).topology) { return vertices / n }
+    if (*a).topology == STRIP_MORE { return (vertices - 4) / 2 }
     return vertices - n + 1
 }
 
-// Corner c of primitive t. The provoking vertex is the last or the first corner; the other ones follow so that all triangles turn the same way.
-fn vertex_of(topology: u32, last_provokes: bool, t: u64, c: u64) -> u64 {
-    if !is_joined(topology) { return t * corners(topology) + c }
-    let turned: bool = topology == STRIP && t % 2 == 1
-    if last_provokes {
-        if topology == FAN { return (t + c) * ((c != 0) as u64) }
-        if turned && c != 2 { return t + 1 - c }
-        return t + c
+// The strip of a STRIP_MORE are its even vertices. Between two corners stands the vertex on the other side of their edge.
+fn of_strip_with_neighbors(a: *mut Assembly, t: u64, all: u64, c: u64) -> u64 {
+    let here: u64 = strips.corner((*a).last_provokes, t, c / 2) - t
+    if c % 2 == 0 { return 2 * (t + here) }
+    let next: u64 = strips.corner((*a).last_provokes, t, (c / 2 + 1) % 3) - t
+    if here + next == 2 { return 2 * t + 3 }
+    if here + next == 1 {
+        if t == 0 { return 1 }
+        return 2 * t - 2
     }
-    if topology == FAN { return (t + 1 + c) * ((c != 2) as u64) }
-    if turned && c != 0 { return t + 3 - c }
-    return t + c
+    if t + 1 == all { return 2 * t + 5 }
+    return 2 * t + 6
+}
+
+fn joined(a: *mut Assembly, t: u64, all: u64, c: u64) -> u64 {
+    match (*a).topology {
+        STRIP => { return strips.corner((*a).last_provokes, t, c) }
+        STRIP_MORE => { return of_strip_with_neighbors(a, t, all, c) }
+        FAN => {
+            if (*a).last_provokes { return (t + c) * ((c != 0) as u64) }
+            return (t + 1 + c) * ((c != 2) as u64)
+        }
+        _ => { return t + c }
+    }
+}
+
+// Corner c of primitive t, of `all` in the run. The provoking vertex is the last or the first corner; the other ones follow so that all
+// triangles turn the same way.
+fn vertex_of(a: *mut Assembly, t: u64, all: u64, c: u64) -> u64 {
+    var corner: u64 = c
+    if has_more((*a).topology) && !(*a).neighbors {
+        if (*a).topology <= LINE_STRIP_MORE { corner = c + 1 } else { corner = c * 2 }
+    }
+    if !is_joined((*a).topology) { return t * own(a) + corner }
+    return joined(a, t, all, corner)
 }
 
 // The vertices from at on that belong together; at = count when nothing is left. An index with all bits set ends a strip.

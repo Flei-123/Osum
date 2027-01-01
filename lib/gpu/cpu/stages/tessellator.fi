@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/tessellator.fi -- divides a patch: levels -> points and what lies between them.
+//
+// Triangles are made of rings around the middle, quads of a grid; between two rings, and between the grid and the edges, runs a strip for each
+// side. A strip depends on the two levels next to it alone.
+import std.rt
+import gpu.ir.modes
+import gpu.cpu.stages.spacing
+
+export { Patch, How, patch_new, patch_free, divide, POINT_WORDS }
+
+const MOST_POINTS: usize = 4400
+const MOST_INDICES: usize = 25600
+const POINT_WORDS: usize = 3
+const THIRD: f32 = 0.33333334f
+
+struct Patch {
+    points: u64, // three numbers each; in a triangle they say how near the three corners are
+    indices: u64,
+    npoints: u32,
+    nindices: u32,
+    each: u32, // corners of a primitive
+    is_flipped: bool,
+}
+
+struct How { domain: u32, spacing: u32, clockwise: bool, points: bool }
+
+// a side of a ring: n segments, the last point may be the first one of the ring
+struct Side { first: u32, step: i32, n: u32, last: u32 }
+
+fn patch_new() -> Patch {
+    return Patch { points: rt.heap_alloc(MOST_POINTS * POINT_WORDS * 4), indices: rt.heap_alloc(MOST_INDICES * 4), npoints: 0, nindices: 0, each: 1, is_flipped: false }
+}
+
+fn patch_free(p: *mut Patch) {
+    if (*p).points != 0 { rt.heap_free((*p).points, MOST_POINTS * POINT_WORDS * 4) }
+    if (*p).indices != 0 { rt.heap_free((*p).indices, MOST_INDICES * 4) }
+    (*p).points = 0
+    (*p).indices = 0
+}
+
+fn point(p: *mut Patch, x: f32, y: f32, z: f32) -> u32 {
+    let at: u64 = (*p).points + ((*p).npoints as u64) * 12
+    *(at as *mut f32) = x
+    *((at + 4) as *mut f32) = y
+    *((at + 8) as *mut f32) = z
+    (*p).npoints = (*p).npoints + 1
+    return (*p).npoints - 1
+}
+
+fn index(p: *mut Patch, number: u32) {
+    rt.st32((*p).indices, (*p).nindices as usize, number)
+    (*p).nindices = (*p).nindices + 1
+}
+
+// counterclockwise
+fn triangle(p: *mut Patch, a: u32, b: u32, c: u32) {
+    if (*p).each != 3 { return }
+    index(p, a)
+    if (*p).is_flipped {
+        index(p, c)
+        index(p, b)
+        return
+    }
+    index(p, b)
+    index(p, c)
+}
+
+fn at(s: *mut Side, i: u32) -> u32 {
+    if i == (*s).n { return (*s).last }
+    return ((*s).first as i32 + (i as i32) * (*s).step) as u32
+}
+
+// Between two sides that run in the same direction, the inner one to the left. skip: points of the inner edge in front of its side.
+fn strip(p: *mut Patch, outer: *mut Side, a: *mut spacing.Edge, inner: *mut Side, b: *mut spacing.Edge, outer_skip: u32, inner_skip: u32) {
+    var i: u32 = 0
+    var k: u32 = 0
+    while i < (*outer).n || k < (*inner).n {
+        var goes_outside: bool = k == (*inner).n
+        if !goes_outside && i < (*outer).n {
+            let x: usize = (i + outer_skip) as usize
+            let y: usize = (k + inner_skip) as usize
+            goes_outside = (*a).at[x] + (*a).at[x + 1] <= (*b).at[y] + (*b).at[y + 1]
+        }
+        if goes_outside {
+            triangle(p, at(outer, i), at(outer, i + 1), at(inner, k))
+            i = i + 1
+        } else {
+            triangle(p, at(outer, i), at(inner, k + 1), at(inner, k))
+            k = k + 1
+        }
+    }
+}
+
+// ---- triangles
+
+// side: 0 from the third corner to the first, 1 from there to the second, 2 back. s: along the side, t: what is left of it, in: from the edge
+fn on_side(p: *mut Patch, side: u32, s: f32, t: f32, deep: f32) -> u32 {
+    if side == 0 { return point(p, s, deep, t) }
+    if side == 1 { return point(p, t, s, deep) }
+    return point(p, deep, t, s)
+}
+
+// levels of the edges: which one belongs to a side
+fn level_of_side(side: u32) -> usize { return ((side + 1) % 3) as usize }
+
+// the sides of a ring share their corners
+fn close(ring: *mut [Side; 4], sides: usize) {
+    var k: usize = 0
+    while k < sides {
+        (*ring)[k].last = (*ring)[(k + 1) % sides].first
+        k = k + 1
+    }
+}
+
+fn outer_ring(p: *mut Patch, e: *mut [spacing.Edge; 4]) -> [Side; 4] {
+    var ring: [Side; 4] = [Side { first: 0, step: 1, n: 0, last: 0 }; 4]
+    var k: u32 = 0
+    while k < 3 {
+        let edge: *mut spacing.Edge = &(*e)[level_of_side(k)]
+        ring[k as usize] = Side { first: (*p).npoints, step: 1, n: (*edge).n, last: 0 }
+        var i: u32 = 0
+        while i < (*edge).n {
+            on_side(p, k, (*edge).at[i as usize], (*edge).at[((*edge).n - i) as usize], 0.0f)
+            i = i + 1
+        }
+        k = k + 1
+    }
+    close(&ring, 3)
+    return ring
+}
+
+// number: of the ring, counted from the edges
+fn inner_ring(p: *mut Patch, inside: *mut spacing.Edge, number: u32) -> [Side; 4] {
+    var ring: [Side; 4] = [Side { first: (*p).npoints, step: 1, n: 0, last: (*p).npoints }; 4]
+    let n: u32 = (*inside).n - 2 * number
+    if n == 0 {
+        point(p, THIRD, THIRD, THIRD)
+        return ring
+    }
+    let half: f32 = (*inside).at[number as usize] * THIRD
+    var k: u32 = 0
+    while k < 3 {
+        ring[k as usize] = Side { first: (*p).npoints, step: 1, n: n, last: 0 }
+        var i: u32 = 0
+        while i < n {
+            on_side(p, k, (*inside).at[(number + i) as usize] - half, (*inside).at[((*inside).n - number - i) as usize] - half, half + half)
+            i = i + 1
+        }
+        k = k + 1
+    }
+    close(&ring, 3)
+    return ring
+}
+
+fn triangles(p: *mut Patch, e: *mut [spacing.Edge; 4], inside: *mut spacing.Edge) {
+    var ring: [Side; 4] = outer_ring(p, e)
+    var number: u32 = 0
+    while (*inside).n > 2 * number + 1 {
+        number = number + 1
+        var next: [Side; 4] = inner_ring(p, inside, number)
+        var k: u32 = 0
+        while k < 3 {
+            var edge: *mut spacing.Edge = inside
+            if number == 1 { edge = &(*e)[level_of_side(k)] }
+            strip(p, &ring[k as usize], edge, &next[k as usize], inside, number - 1, number)
+            k = k + 1
+        }
+        ring = next
+    }
+    if (*inside).n % 2 == 1 { triangle(p, ring[0].first, ring[1].first, ring[2].first) }
+}
+
+// ---- quads
+
+fn on_square(p: *mut Patch, side: u32, s: f32, t: f32) -> u32 {
+    if side == 0 { return point(p, s, 0.0f, 0.0f) }
+    if side == 1 { return point(p, 1.0f, s, 0.0f) }
+    if side == 2 { return point(p, t, 1.0f, 0.0f) }
+    return point(p, 0.0f, t, 0.0f)
+}
+
+fn square(p: *mut Patch, e: *mut [spacing.Edge; 4]) -> [Side; 4] {
+    var ring: [Side; 4] = [Side { first: 0, step: 1, n: 0, last: 0 }; 4]
+    var k: u32 = 0
+    while k < 4 {
+        let edge: *mut spacing.Edge = &(*e)[((k + 1) % 4) as usize]
+        ring[k as usize] = Side { first: (*p).npoints, step: 1, n: (*edge).n, last: 0 }
+        var i: u32 = 0
+        while i < (*edge).n {
+            on_square(p, k, (*edge).at[i as usize], (*edge).at[((*edge).n - i) as usize])
+            i = i + 1
+        }
+        k = k + 1
+    }
+    close(&ring, 4)
+    return ring
+}
+
+// all points of the inside; returns the number of the first
+fn grid(p: *mut Patch, x: *mut spacing.Edge, y: *mut spacing.Edge) -> u32 {
+    let first: u32 = (*p).npoints
+    var k: u32 = 1
+    while k < (*y).n {
+        var i: u32 = 1
+        while i < (*x).n {
+            point(p, (*x).at[i as usize], (*y).at[k as usize], 0.0f)
+            i = i + 1
+        }
+        k = k + 1
+    }
+    return first
+}
+
+fn cells(p: *mut Patch, first: u32, across: u32, down: u32) {
+    var k: u32 = 0
+    while k + 1 < down {
+        var i: u32 = 0
+        while i + 1 < across {
+            let a: u32 = first + k * across + i
+            triangle(p, a, a + 1, a + across)
+            triangle(p, a + 1, a + across + 1, a + across)
+            i = i + 1
+        }
+        k = k + 1
+    }
+}
+
+fn quads(p: *mut Patch, e: *mut [spacing.Edge; 4], x: *mut spacing.Edge, y: *mut spacing.Edge) {
+    var ring: [Side; 4] = square(p, e)
+    if (*x).n == 1 {
+        triangle(p, ring[0].first, ring[1].first, ring[2].first)
+        triangle(p, ring[0].first, ring[2].first, ring[3].first)
+        return
+    }
+    let first: u32 = grid(p, x, y)
+    let across: u32 = (*x).n - 1
+    let down: u32 = (*y).n - 1
+    cells(p, first, across, down)
+    let corner: [u32; 4] = [first, first + across - 1, first + across * down - 1, first + across * (down - 1)]
+    var inner: [Side; 4] = [
+        Side { first: corner[0], step: 1, n: across - 1, last: corner[1] }, Side { first: corner[1], step: across as i32, n: down - 1, last: corner[2] },
+        Side { first: corner[2], step: -1, n: across - 1, last: corner[3] }, Side { first: corner[3], step: 0 - (across as i32), n: down - 1, last: corner[0] },
+    ]
+    var k: u32 = 0
+    while k < 4 {
+        var inside: *mut spacing.Edge = x
+        if k % 2 == 1 { inside = y }
+        strip(p, &ring[k as usize], &(*e)[((k + 1) % 4) as usize], &inner[k as usize], inside, 0, 1)
+        k = k + 1
+    }
+}
+
+// ---- lines
+
+fn lines(p: *mut Patch, rows: *mut spacing.Edge, along: *mut spacing.Edge) {
+    var k: u32 = 0
+    while k < (*rows).n {
+        var i: u32 = 0
+        while i <= (*along).n {
+            let number: u32 = point(p, (*along).at[i as usize], (*rows).at[k as usize], 0.0f)
+            if i != 0 && (*p).each == 2 {
+                index(p, number - 1)
+                index(p, number)
+            }
+            i = i + 1
+        }
+        k = k + 1
+    }
+}
+
+// ----
+
+fn edges_of(domain: u32) -> usize {
+    if domain == modes.QUADS { return 4 }
+    if domain == modes.TRIANGLES { return 3 }
+    return 2
+}
+
+fn all_points(p: *mut Patch) {
+    var i: u32 = 0
+    while i < (*p).npoints {
+        index(p, i)
+        i = i + 1
+    }
+}
+
+fn corners_of(h: *mut How) -> u32 {
+    if (*h).points { return 1 }
+    if (*h).domain == modes.LINES { return 2 }
+    return 3
+}
+
+// outer: four levels, inner: two. An edge that is not divided at all drops the patch.
+fn divide(p: *mut Patch, h: *mut How, outer: *mut [f32; 4], inner: *mut [f32; 2]) {
+    (*p).npoints = 0
+    (*p).nindices = 0
+    (*p).each = corners_of(h)
+    (*p).is_flipped = (*h).clockwise
+    var k: usize = 0
+    var is_whole: bool = true // nothing is divided
+    var e: [spacing.Edge; 4] = [spacing.edge(1.0f, modes.ODD); 4]
+    while k < edges_of((*h).domain) {
+        if !((*outer)[k] > 0.0f) { return }
+        e[k] = spacing.edge((*outer)[k], (*h).spacing)
+        is_whole = is_whole && e[k].n == 1
+        k = k + 1
+    }
+    if (*h).domain == modes.LINES {
+        var rows: spacing.Edge = spacing.edge((*outer)[0], modes.EQUAL)
+        lines(p, &rows, &e[1])
+    } else {
+        var x: spacing.Edge = spacing.edge((*inner)[0], (*h).spacing)
+        var y: spacing.Edge = spacing.edge((*inner)[1], (*h).spacing)
+        is_whole = is_whole && x.n == 1 && ((*h).domain == modes.TRIANGLES || y.n == 1)
+        if !is_whole && x.n == 1 { x = spacing.finer((*inner)[0], (*h).spacing) }
+        if !is_whole && y.n == 1 { y = spacing.finer((*inner)[1], (*h).spacing) }
+        if (*h).domain == modes.TRIANGLES { triangles(p, &e, &x) } else { quads(p, &e, &x, &y) }
+    }
+    if (*h).points { all_points(p) }
+}

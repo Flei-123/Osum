@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/rows.fi -- vertices on their way from one stage to the next: a word for each interface slot somebody asks for, the four of
+// the position first. A patch has such a row, too.
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.eval
+import gpu.ir.stages
+
+export { Rows, rows_new, patch_new, add, column_of, collect, read_of_vertices, written, written_of_patch, NOWHERE, SLOT_CUT, SLOT_LANE, MOST }
+
+const NOWHERE: u32 = 0xFF
+const MOST: usize = 200
+const LEVELS: u32 = 6
+const SLOT_CUT: u32 = 202 // a strip ends with this vertex
+const SLOT_LANE: u32 = 204 // input: number of the lane
+
+struct Rows { n: usize, slot: [u8; 200], column: [u8; 256] }
+
+fn nothing() -> Rows { return Rows { n: 0, slot: [0 as u8; 200], column: [NOWHERE as u8; 256] } }
+
+fn add(r: *mut Rows, slot: u32) {
+    if (*r).column[slot as usize] as u32 != NOWHERE || (*r).n == MOST { return }
+    (*r).slot[(*r).n] = slot as u8
+    (*r).column[slot as usize] = (*r).n as u8
+    (*r).n = (*r).n + 1
+}
+
+fn add_some(r: *mut Rows, first: u32, count: u32) {
+    var k: u32 = 0
+    while k < count {
+        add(r, first + k)
+        k = k + 1
+    }
+}
+
+fn rows_new() -> Rows {
+    var r: Rows = nothing()
+    add_some(&r, stages.SLOT_POSITION, 4)
+    return r
+}
+
+// the levels always have a place, in the order of their slots
+fn patch_new() -> Rows {
+    var r: Rows = nothing()
+    add_some(&r, stages.SLOT_TESS_OUTER, LEVELS)
+    return r
+}
+
+fn column_of(r: *mut Rows, slot: u32) -> u32 { return (*r).column[slot as usize] as u32 }
+
+// what a shader asks of the vertices before it
+fn read_of_vertices(r: *mut Rows, p: *mut prog.Prog) {
+    var i: u32 = 0
+    while i < (*p).n {
+        if prog.ins_op(p, i) == op.OP_LDVERT { add(r, prog.ins_imm(p, i)) }
+        i = i + 1
+    }
+}
+
+// what a shader says about each of its vertices. alone: it has only one and does not name it
+fn written(r: *mut Rows, p: *mut prog.Prog, alone: bool) {
+    var i: u32 = 0
+    while i < (*p).n {
+        let code: u32 = prog.ins_op(p, i)
+        if code == op.OP_STOUT && (alone || prog.ins_arg(p, i, 1) != op.NONE) { add(r, prog.ins_imm(p, i)) }
+        if code == op.OP_LDOUT && prog.ins_arg(p, i, 0) != op.NONE { add(r, prog.ins_imm(p, i)) }
+        i = i + 1
+    }
+}
+
+// what a control shader says about its patch
+fn written_of_patch(r: *mut Rows, p: *mut prog.Prog) {
+    var i: u32 = 0
+    while i < (*p).n {
+        let code: u32 = prog.ins_op(p, i)
+        if code == op.OP_STOUT && prog.ins_arg(p, i, 1) == op.NONE || code == op.OP_LDOUT && prog.ins_arg(p, i, 0) == op.NONE { add(r, prog.ins_imm(p, i)) }
+        i = i + 1
+    }
+}
+
+// outputs of a program, [slot * 8 + lane] -> rows
+fn collect(r: *mut Rows, outputs: u64, to: u64, count: usize) {
+    var k: usize = 0
+    while k < (*r).n {
+        let from: u64 = outputs + ((*r).slot[k] as u64) * (eval.LANES as u64) * 4
+        var l: usize = 0
+        while l < count {
+            rt.st32(to, l * (*r).n + k, rt.ld32(from, l))
+            l = l + 1
+        }
+        k = k + 1
+    }
+}

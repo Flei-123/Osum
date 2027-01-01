@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpucpu/patches.fi -- divided patches: their parts cover the patch once and all turn the same way, and an edge only depends on its level.
+import std.io
+import std.math
+import std.rt
+import gpu.ir.modes
+import gpu.cpu.stages.tessellator
+
+const CLOSE: f64 = 0.00001
+
+static mut failed: i32 = 0
+
+fn check(name: str, ok: bool) {
+    if ok { io.fmt_print(f"OK    {name}\n") }
+    else { failed = failed + 1; io.fmt_print(f"FAIL  {name}\n") }
+}
+
+fn place(p: *mut tessellator.Patch, index: usize, k: usize) -> f64 {
+    let number: u32 = rt.ld32((*p).indices, index)
+    let v: f32 = *(((*p).points + (number as usize * tessellator.POINT_WORDS + k) as u64 * 4) as *mut f32)
+    return v as f64
+}
+
+// twice the area with its sign
+fn area(p: *mut tessellator.Patch, at: usize) -> f64 {
+    let x: f64 = place(p, at, 0)
+    let y: f64 = place(p, at, 1)
+    return (place(p, at + 1, 0) - x) * (place(p, at + 2, 1) - y) - (place(p, at + 2, 0) - x) * (place(p, at + 1, 1) - y)
+}
+
+fn covers(p: *mut tessellator.Patch, all: f64) -> bool {
+    var sum: f64 = 0.0
+    var at: usize = 0
+    while at < (*p).nindices as usize {
+        let one: f64 = area(p, at)
+        if one < 0.0 - CLOSE { return false }
+        sum = sum + one
+        at = at + 3
+    }
+    return math.fabs(sum - all) < 0.001
+}
+
+fn level(k: u32) -> f32 {
+    let list: [f32; 10] = [1.0f, 1.3f, 2.0f, 3.0f, 4.7f, 5.0f, 9.0f, 16.5f, 63.2f, 64.0f]
+    return list[(k % 10) as usize]
+}
+
+// many levels at once; every sum of areas is that of the whole patch
+fn test_cover(p: *mut tessellator.Patch, domain: u32, all: f64, name: str) {
+    var ok: bool = true
+    var n: u32 = 0
+    while n < 3000 {
+        var outer: [f32; 4] = [level(n), level(n / 7), level(n / 3 + 1), level(n / 11)]
+        var inner: [f32; 2] = [level(n / 13), level(n / 5)]
+        var how: tessellator.How = tessellator.How { domain: domain, spacing: n % 3 + 1, clockwise: false, points: false }
+        tessellator.divide(p, &how, &outer, &inner)
+        if !covers(p, all) { ok = false }
+        n = n + 1
+    }
+    check(name, ok)
+}
+
+fn count(p: *mut tessellator.Patch, domain: u32, points: bool, a: f32, b: f32) -> u32 {
+    var outer: [f32; 4] = [a; 4]
+    var inner: [f32; 2] = [b; 2]
+    var how: tessellator.How = tessellator.How { domain: domain, spacing: modes.EQUAL, clockwise: false, points: points }
+    tessellator.divide(p, &how, &outer, &inner)
+    return (*p).nindices / (*p).each
+}
+
+fn main() -> i32 {
+    var p: tessellator.Patch = tessellator.patch_new()
+    test_cover(&p, modes.TRIANGLES, 1.0, "the parts of a triangle cover it once")
+    test_cover(&p, modes.QUADS, 2.0, "the parts of a quad cover it once")
+    check("one level leaves a triangle whole", count(&p, modes.TRIANGLES, false, 1.0f, 1.0f) == 1)
+    check("one level makes two triangles of a quad", count(&p, modes.QUADS, false, 1.0f, 1.0f) == 2)
+    check("a grid of 4 x 4 has 32 triangles and 25 points", count(&p, modes.QUADS, false, 4.0f, 4.0f) == 32 && count(&p, modes.QUADS, true, 4.0f, 4.0f) == 25)
+    check("the finest grid fits", count(&p, modes.QUADS, false, 64.0f, 64.0f) == 8192)
+    check("three lines of three parts", count(&p, modes.LINES, false, 3.0f, 1.0f) == 9)
+    check("an edge with level 0 drops the patch", count(&p, modes.TRIANGLES, false, 0.0f, 3.0f) == 0)
+    tessellator.patch_free(&p)
+    if failed == 0 { return 0 }
+    return 1
+}

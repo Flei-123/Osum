@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkstages.fi -- the shaders of a pipeline between the vertex shader and the pixels.
+import std.rt
+import gpu.ir.modes
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.cpu.stages.plan
+import spirv.ir.feedback
+import vulkan.vkchain
+import vulkan.vkshader
+import vulkan.vktextured
+
+export { Stages, number_of, read, complete, read_patch, close, is_there, write_buffers, last, layered }
+
+const NO_STAGE: usize = 9
+const DOMAIN_ORIGIN: u32 = 1000117003 // structure behind the tessellation state
+const LOWER_LEFT: u32 = 1
+
+struct Stages {
+    has: [bool; 3], // numbers as in plan.Plan
+    source: [prog.Prog; 3], // as the GPU compiler wants them
+    modes: [modes.Modes; 3],
+    captures: [feedback.Captures; 3],
+    plan: plan.Plan,
+    shader: [vktextured.Shader; 3], // for the CPU
+    is_open: [bool; 3],
+    patch: u32, // vertices of a patch
+}
+
+// for a VkShaderStageFlagBits
+fn number_of(bit: u32) -> usize {
+    if bit == 2 { return plan.CONTROL }
+    if bit == 4 { return plan.EVALUATION }
+    if bit == 8 { return plan.GEOMETRY }
+    return NO_STAGE
+}
+
+fn is_there(s: *mut Stages) -> bool { return (*s).has[plan.CONTROL] || (*s).has[plan.GEOMETRY] }
+
+fn write_buffers(s: *mut Stages) -> bool {
+    var k: usize = 0
+    while k < plan.COUNT {
+        if (*s).has[k] && prog.writes_buffers(&(*s).source[k]) { return true }
+        k = k + 1
+    }
+    return false
+}
+
+// only EVALUATION or GEOMETRY
+fn last(s: *mut Stages) -> usize {
+    if (*s).has[plan.GEOMETRY] { return plan.GEOMETRY }
+    return plan.EVALUATION
+}
+
+// may primitives go to different layers of the attachments?
+fn layered(s: *mut Stages) -> bool { return is_there(s) && plan.writes(&(*s).plan, stages.SLOT_LAYER) }
+
+fn read(s: *mut Stages, k: usize, module: u64, constants: u64, slots: u64) -> bool {
+    if k >= plan.COUNT || (*s).has[k] { return false }
+    let model: [u32; 3] = [stages.CONTROL, stages.EVALUATION, stages.GEOMETRY]
+    (*s).source[k] = prog.prog_new()
+    (*s).has[k] = true
+    return vkshader.translate_stage(module, constants, slots, model[k], &(*s).source[k], &(*s).modes[k], &(*s).captures[k])
+}
+
+// Programs for the CPU, once all shaders are known. false = a combination nobody can run
+fn complete(s: *mut Stages) -> bool {
+    if (*s).has[plan.CONTROL] != (*s).has[plan.EVALUATION] { return false }
+    let p: *mut plan.Plan = &(*s).plan
+    plan.nothing(p)
+    if (*s).has[plan.CONTROL] {
+        let m: modes.Modes = modes.merged(&(*s).modes[plan.CONTROL], &(*s).modes[plan.EVALUATION])
+        plan.tessellation(p, &(*s).source[plan.CONTROL], &(*s).source[plan.EVALUATION], m)
+    }
+    if (*s).has[plan.GEOMETRY] { plan.geometry(p, &(*s).source[plan.GEOMETRY], (*s).modes[plan.GEOMETRY]) }
+    var k: usize = 0
+    while k < plan.COUNT {
+        if (*s).has[k] {
+            (*s).is_open[k] = true
+            if !vktextured.open(&(*s).shader[k], plan.program_of(p, k, &(*s).source[k]), vktextured.RANGE_STAGES + k) { return false }
+        }
+        k = k + 1
+    }
+    return true
+}
+
+// state: VkPipelineTessellationStateCreateInfo or 0. Vulkan counts the second coordinate of a patch from the top unless told otherwise, so
+// its triangles turn the other way than in a picture that starts at the bottom.
+fn read_patch(s: *mut Stages, state: u64) {
+    if state == 0 || !(*s).has[plan.CONTROL] { return }
+    (*s).patch = rt.ld32(state, 5)
+    let origin: u64 = vkchain.find(state, DOMAIN_ORIGIN)
+    if origin == 0 || rt.ld32(origin, 4) != LOWER_LEFT { plan.turn(&(*s).plan) }
+}
+
+fn close(s: *mut Stages) {
+    var k: usize = 0
+    while k < plan.COUNT {
+        if (*s).is_open[k] { vktextured.close(&(*s).shader[k]) }
+        if (*s).has[k] { prog.prog_free(&(*s).source[k]) }
+        k = k + 1
+    }
+}

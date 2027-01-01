@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/geometry.fi -- geometry shaders: eight runs at a time, each with a primitive of its own, then the strips they made in order.
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import gpu.cpu.stages.bench
+import gpu.cpu.stages.lower
+import gpu.cpu.stages.plan
+import gpu.cpu.stages.rows
+import gpu.cpu.stages.strips
+import gpu.ir.modes
+import gpu.ir.stages
+
+export { run }
+
+struct Job { d: *mut bench.Draw, b: *mut bench.Bench, shape: lower.Shape, env: eval.Env, number: [u32; 8] }
+
+fn load_lane(j: *mut Job, l: usize, corners: *mut [u64; 1024], first: usize, each: usize, invocation: u32, number: u32) {
+    let bytes: usize = (*(*j).shape.input).n * 4
+    let to: u64 = (*j).env.shared + l as u64 * lower.lane_bytes(&(*j).shape) as u64
+    var c: usize = 0
+    while c < each && c < lower.CORNERS as usize {
+        rt.mem_copy(to + (c * bytes) as u64, (*corners)[first + c], bytes)
+        c = c + 1
+    }
+    rt.st32((*j).env.inputs, stages.SLOT_INVOCATION as usize * eval.LANES + l, invocation)
+    rt.st32((*j).env.inputs, stages.SLOT_PRIMITIVE as usize * eval.LANES + l, number)
+    rt.st32((*j).env.inputs, rows.SLOT_LANE as usize * eval.LANES + l, l as u32)
+    (*j).number[l] = number
+}
+
+// what one lane made
+struct Made { at: u64, each: u64, cut: usize, count: u32 }
+
+fn vertex(m: *mut Made, k: u32) -> u64 { return (*m).at + k as u64 * (*m).each }
+fn is_cut(m: *mut Made, k: u32) -> bool { return rt.ld32(vertex(m, k), (*m).cut) != 0 }
+
+// vertices first .. first + count - 1 belong together
+fn strip(m: *mut Made, first: u32, count: u32, each: u32, last_provokes: bool, to: *mut bench.Corners) {
+    var t: u32 = 0
+    while t + each <= count {
+        var c: u32 = 0
+        while c < each {
+            var k: u32 = t + c
+            if each == 3 { k = strips.corner(last_provokes, t as u64, c as u64) as u32 }
+            bench.push(to, vertex(m, first + k))
+            c = c + 1
+        }
+        t = t + 1
+    }
+}
+
+fn hand_on(j: *mut Job, l: usize, each: u32, to: *mut bench.Sink) {
+    let out: *mut rows.Rows = (*j).shape.output
+    var m: Made = Made {
+        at: (*j).env.shared + l as u64 * lower.lane_bytes(&(*j).shape) as u64 + lower.outputs_at(&(*j).shape) as u64 * 4, each: (*out).n as u64 * 4,
+        cut: rows.column_of(out, rows.SLOT_CUT) as usize, count: rt.ld32((*j).env.outputs, stages.SLOT_VERTEX_COUNT as usize * eval.LANES + l),
+    }
+    var c: bench.Corners = bench.corners_new(to, each as usize)
+    c.number = (*j).number[l]
+    var first: u32 = 0
+    var k: u32 = 0
+    while k < m.count && k < (*j).shape.most {
+        k = k + 1
+        if k == m.count || is_cut(&m, k - 1) {
+            strip(&m, first, k - first, each, (*(*j).d).last_provokes, &c)
+            first = k
+        }
+    }
+    bench.flush(&c)
+}
+
+fn forget_cuts(j: *mut Job) {
+    let out: *mut rows.Rows = (*j).shape.output
+    let column: u32 = rows.column_of(out, rows.SLOT_CUT)
+    var l: u32 = 0
+    while l < eval.LANES as u32 {
+        var k: u32 = 0
+        while k < (*j).shape.most {
+            let word: u32 = l * (lower.lane_bytes(&(*j).shape) / 4) + lower.outputs_at(&(*j).shape) + k * (*out).n as u32 + column
+            rt.st32((*j).env.shared, word as usize, 0)
+            k = k + 1
+        }
+        l = l + 1
+    }
+}
+
+fn run_lanes(j: *mut Job, count: usize, to: *mut bench.Sink) {
+    if count == 0 { return }
+    forget_cuts(j)
+    exec.run((*(*j).d).code[plan.GEOMETRY], &(*j).env, ((1 as u32) << (count as u32)) - 1, &(*(*j).b).work)
+    var l: usize = 0
+    while l < count {
+        hand_on(j, l, (*(*(*j).d).plan).geometry_modes.made, to)
+        l = l + 1
+    }
+}
+
+// number: of the first primitive; grows: each primitive has a number of its own
+fn run(d: *mut bench.Draw, b: *mut bench.Bench, corners: *mut [u64; 1024], n: usize, each: usize, number: u32, grows: bool, to: *mut bench.Sink) {
+    var j: Job = Job { d: d, b: b, shape: plan.shape_of((*d).plan, plan.GEOMETRY), env: (*d).env, number: [0 as u32; 8] }
+    let bytes: usize = lower.lane_bytes(&j.shape) as usize * eval.LANES
+    j.env.shared = bench.grown(&(*b).shared, &(*b).shared_bytes, bytes)
+    if j.env.shared == 0 { return }
+    j.env.shared_len = bytes as u32
+    j.env.inputs = (*b).block
+    j.env.outputs = (*b).block + bench.INPUT_BYTES as u64
+    var invocations: u32 = (*(*d).plan).geometry_modes.invocations
+    if invocations == 0 { invocations = 1 }
+    var l: usize = 0
+    var k: usize = 0
+    while (k + 1) * each <= n {
+        var i: u32 = 0
+        while i < invocations {
+            load_lane(&j, l, corners, k * each, each, i, number + k as u32 * grows as u32)
+            l = l + 1
+            if l == eval.LANES {
+                run_lanes(&j, l, to)
+                l = 0
+            }
+            i = i + 1
+        }
+        k = k + 1
+    }
+    run_lanes(&j, l, to)
+}

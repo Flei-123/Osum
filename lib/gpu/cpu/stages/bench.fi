@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/bench.fi -- what one thread needs to run the stages of a plan, and whom it hands primitives to.
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import gpu.cpu.stages.plan
+import gpu.cpu.stages.tessellator
+
+export { Bench, Corners, Draw, Sink, bench_free, grown, corners_new, push, flush, number_lanes, INPUT_BYTES, SLOTS }
+
+const SLOTS: usize = 256
+const INPUT_BYTES: usize = 8192 // SLOTS for every lane
+const MOST: usize = 1020 // a multiple of every primitive there is
+
+// memory that stays with a thread. All zeros = nothing yet
+struct Bench {
+    patch: tessellator.Patch,
+    block: u64, // inputs and outputs of a program
+    made: u64, // vertices of a patch
+    made_bytes: usize,
+    shared: u64, // of geometry shaders
+    shared_bytes: usize,
+    work: exec.Work,
+}
+
+// take: corners of primitives with so many corners each, addresses of rows, and the number of the patch or primitive they come from
+struct Sink { ctx: u64, take: fn(u64, *mut [u64; 1024], usize, usize, u32) }
+
+struct Draw {
+    plan: *mut plan.Plan,
+    code: [*mut exec.Exec; 3],
+    env: eval.Env,
+    corners: u32, // of a patch or primitive that comes from the vertex shader
+    last_provokes: bool,
+}
+
+struct Corners { n: usize, each: usize, number: u32, at: [u64; 1024], to: *mut Sink }
+
+fn release(at: u64, bytes: usize) { if at != 0 { rt.heap_free(at, bytes) } }
+
+fn bench_free(b: *mut Bench) {
+    if (*b).patch.points != 0 { tessellator.patch_free(&(*b).patch) }
+    release((*b).block, 2 * INPUT_BYTES)
+    release((*b).made, (*b).made_bytes)
+    release((*b).shared, (*b).shared_bytes)
+    exec.work_free(&(*b).work)
+    rt.mem_set(b as u64, 0 as u8, size_of[Bench]())
+}
+
+// room for at least so many bytes; the old content is lost. 0 = no memory
+fn grown(at: *mut u64, bytes: *mut usize, wanted: usize) -> u64 {
+    if *at != 0 && *bytes >= wanted { return *at }
+    release(*at, *bytes)
+    *at = rt.heap_alloc(wanted)
+    *bytes = wanted
+    return *at
+}
+
+fn corners_new(to: *mut Sink, each: usize) -> Corners { return Corners { n: 0, each: each, number: 0, at: [0 as u64; 1024], to: to } }
+
+fn flush(c: *mut Corners) {
+    if (*c).n == 0 { return }
+    let take: fn(u64, *mut [u64; 1024], usize, usize, u32) = (*(*c).to).take
+    take((*(*c).to).ctx, &(*c).at, (*c).n, (*c).each, (*c).number)
+    (*c).n = 0
+}
+
+fn push(c: *mut Corners, vertex: u64) {
+    (*c).at[(*c).n] = vertex
+    (*c).n = (*c).n + 1
+    if (*c).n == MOST { flush(c) }
+}
+
+// the same input for every lane
+fn number_lanes(inputs: u64, slot: u32, value: u32) {
+    var l: usize = 0
+    while l < eval.LANES {
+        rt.st32(inputs, slot as usize * eval.LANES + l, value)
+        l = l + 1
+    }
+}

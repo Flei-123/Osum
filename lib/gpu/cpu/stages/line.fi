@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/line.fi -- vertices of the vertex shader -> what the stages behind it make of them.
+//
+//     line.run(&draw, &bench, &corners, n, number, &sink)      // corners: addresses of rows, see plan.Plan.input
+import std.rt
+import gpu.cpu.exec
+import gpu.cpu.stages.bench
+import gpu.cpu.stages.geometry
+import gpu.cpu.stages.patches
+import gpu.cpu.stages.plan
+import gpu.cpu.stages.tessellator
+
+export { run }
+
+struct Next { d: *mut bench.Draw, b: *mut bench.Bench, to: *mut bench.Sink }
+
+// a patch goes on to the geometry shader, and all its parts have its number
+fn take_patch(ctx: u64, corners: *mut [u64; 1024], n: usize, each: usize, number: u32) {
+    let x: *mut Next = ctx as *mut Next
+    geometry.run((*x).d, (*x).b, corners, n, each, number, false, (*x).to)
+}
+
+fn is_ready(b: *mut bench.Bench) -> bool {
+    if (*b).block == 0 {
+        (*b).block = rt.heap_alloc(2 * bench.INPUT_BYTES)
+        (*b).work = exec.work_new()
+        (*b).patch = tessellator.patch_new()
+    }
+    if (*b).block != 0 && (*b).patch.points != 0 && (*b).patch.indices != 0 { return true }
+    bench.bench_free(b)
+    return false
+}
+
+// n: corners of all primitives; number: of the first one
+fn run(d: *mut bench.Draw, b: *mut bench.Bench, corners: *mut [u64; 1024], n: usize, number: u32, to: *mut bench.Sink) {
+    if !is_ready(b) { return }
+    if !(*(*d).plan).has[plan.CONTROL] {
+        geometry.run(d, b, corners, n, (*d).corners as usize, number, true, to)
+        return
+    }
+    if !(*(*d).plan).has[plan.GEOMETRY] {
+        patches.run(d, b, corners, n, number, to)
+        return
+    }
+    var x: Next = Next { d: d, b: b, to: to }
+    var next: bench.Sink = bench.Sink { ctx: (&x) as u64, take: take_patch }
+    patches.run(d, b, corners, n, number, &next)
+}

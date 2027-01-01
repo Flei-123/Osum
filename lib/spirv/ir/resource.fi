@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/resource.fi -- the slot of a buffer, image or sampler, and addresses in buffers and shared memory.
+import std.rt
+import spirv.spv
+import spirv.parse
+import spirv.ir.types
+import spirv.ir.state
+import spirv.ir.pointer
+import gpu.ir.op
+import gpu.ir.prog
+
+export { SLOT_PUSH, SLOT_NUMBERS, SLOT_PICTURES, PICTURE_WORDS, resource_slot, first_slot_of, address }
+
+const SLOT_PUSH: u32 = 255
+const SLOT_PICTURES: u32 = 251 // PICTURE_WORDS for every slot with an image: width, height, depth or number of layers, levels
+const PICTURE_WORDS: u32 = 4
+const SLOT_NUMBERS: u32 = 252 // a word for every slot: bytes of a storage buffer
+const NO_SLOT: u32 = 0xFFFFFFFF
+
+// table: see translate.fi
+fn binding_slot(table: u64, set: u32, binding: u32) -> u32 {
+    if table == 0 { return binding }
+    var i: usize = 0
+    while i < rt.ld32(table, 0) as usize {
+        if rt.ld32(table, 1 + i * 3) == set && rt.ld32(table, 2 + i * 3) == binding { return rt.ld32(table, 3 + i * 3) }
+        i = i + 1
+    }
+    return NO_SLOT
+}
+
+fn resource_slot(f: *mut state.Fe, r: *mut pointer.Ptr) -> u32 {
+    if (*r).pick != op.NONE { state.fail(f, state.F_UNSUPPORTED) } // no feature promises to write to a buffer that is known at run time only
+    return first_slot_of(f, r)
+}
+
+fn first_slot_of(f: *mut state.Fe, r: *mut pointer.Ptr) -> u32 {
+    let id: u32 = (*r).root
+    let m: *mut parse.Module = (*f).m
+    if pointer.class_of(f, id) == spv.SC_PUSHCONSTANT { return SLOT_PUSH }
+    let set: u32 = parse.dset_of(m, id)
+    let binding: u32 = parse.binding_of(m, id)
+    var slot: u32 = NO_SLOT
+    if set != 0 && binding != 0 { slot = binding_slot((*f).slots, set - 1, binding - 1) }
+    // set 7 is left out because its last binding is the push constant slot
+    if slot < 32 { slot = slot +% (*r).element }
+    if slot >= 32 || set > 7 {
+        state.fail(f, state.F_INTERFACE)
+        return 0
+    }
+    return (set - 1) * 32 + slot
+}
+
+// byte offset of a leaf in its buffer or in shared memory
+fn address(f: *mut state.Fe, r: *mut pointer.Ptr, c: u32) -> u32 {
+    if pointer.in_buffer(pointer.class_of(f, (*r).root)) { return pointer.plus((*f).p, (*r).index, types.leaf_byte((*f).m, (*f).leaf, (*r).ty, c, (*r).mem)) }
+    let word: u32 = pointer.plus((*f).p, (*r).index, state.tab((*f).base, (*r).root) + (*r).leaf + c)
+    return prog.bin((*f).p, op.OP_SHL, word, prog.iconst((*f).p, 2))
+}

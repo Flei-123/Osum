@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/vertices.fi -- inputs and outputs of several vertices, see arrayed.fi, and the vertices a geometry shader makes.
+import spirv.parse
+import spirv.ir.types
+import spirv.ir.state
+import spirv.ir.arrayed
+import spirv.ir.slots
+import spirv.ir.pointer
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+
+export { load_leaf, store_leaf, begin, next_vertex, end_strip, tell_count }
+
+struct Place { id: u32, ty: u32, leaf: u32, vertex: u32 } // ty: of one vertex
+
+// A chain without the number of a vertex means all of them, one behind the other.
+fn place_of(f: *mut state.Fe, r: *mut pointer.Ptr, c: u32) -> Place {
+    let id: u32 = (*r).root
+    if !arrayed.is_arrayed(f, id) { return Place { id: id, ty: parse.ptr_pointee((*f).m, state.type_id(f, id)), leaf: (*r).leaf + c, vertex: op.NONE } }
+    let ty: u32 = arrayed.element(f, id)
+    let each: u32 = state.leaves(f, ty)
+    if (*r).vertex != op.NONE || each == 0 { return Place { id: id, ty: ty, leaf: (*r).leaf + c, vertex: (*r).vertex } }
+    return Place { id: id, ty: ty, leaf: ((*r).leaf + c) % each, vertex: prog.iconst((*f).p, ((*r).leaf + c) / each) }
+}
+
+fn read(f: *mut state.Fe, w: *mut Place, leaf: u32) -> u32 {
+    let kind: u32 = state.kind_of(f, (*w).ty, leaf)
+    let slot: u32 = slots.slot_of(f, (*w).id, (*w).ty, leaf)
+    if kind == op.T_B { state.fail(f, state.F_INTERFACE) }
+    if pointer.is_output(f, (*w).id) { return prog.ldout((*f).p, kind, slot, (*w).vertex) }
+    return prog.ldvert((*f).p, kind, slot, (*w).vertex)
+}
+
+// An instruction names its slot. When only the running shader knows which one it is, all are read and one is taken.
+fn load_leaf(f: *mut state.Fe, r: *mut pointer.Ptr, c: u32) -> u32 {
+    let p: *mut prog.Prog = (*f).p
+    var w: Place = place_of(f, r, c)
+    if (*r).index == op.NONE { return read(f, &w, w.leaf) }
+    let at: u32 = pointer.plus(p, (*r).index, w.leaf)
+    let kind: u32 = state.kind_of(f, w.ty, w.leaf)
+    var v: u32 = read(f, &w, w.leaf)
+    var k: u32 = 0
+    while k < state.leaves(f, w.ty) && (*f).err == 0 {
+        if k != w.leaf && state.kind_of(f, w.ty, k) == kind { v = prog.sel(p, prog.bin(p, op.OP_IEQ, at, prog.iconst(p, k)), read(f, &w, k), v) }
+        k = k + 1
+    }
+    return v
+}
+
+fn write(f: *mut state.Fe, w: *mut Place, leaf: u32, v: u32) { prog.stvert((*f).p, slots.slot_of(f, (*w).id, (*w).ty, leaf), v, (*w).vertex) }
+
+fn store_leaf(f: *mut state.Fe, r: *mut pointer.Ptr, c: u32, v: u32) {
+    let p: *mut prog.Prog = (*f).p
+    if !pointer.is_output(f, (*r).root) { state.fail(f, state.F_INTERFACE) }
+    var w: Place = place_of(f, r, c)
+    if (*r).index == op.NONE {
+        write(f, &w, w.leaf, v)
+        return
+    }
+    let at: u32 = pointer.plus(p, (*r).index, w.leaf)
+    var k: u32 = 0
+    while k < state.leaves(f, w.ty) && (*f).err == 0 {
+        if state.kind_of(f, w.ty, k) == prog.ins_ty(p, v) {
+            prog.begin_if(p, prog.bin(p, op.OP_IEQ, at, prog.iconst(p, k)))
+            write(f, &w, k, v)
+            prog.ctl(p, op.OP_ENDIF)
+        }
+        k = k + 1
+    }
+}
+
+// ---- geometry shaders count the vertices they have made
+
+fn begin(f: *mut state.Fe) { if (*f).model == stages.GEOMETRY { (*f).made = prog.var_new((*f).p, op.T_I) } }
+
+// Opens a block for the outputs of the next vertex and returns its number; there is none behind the last one the shader has declared.
+fn next_vertex(f: *mut state.Fe) -> u32 {
+    let p: *mut prog.Prog = (*f).p
+    let number: u32 = prog.vget(p, (*f).made)
+    prog.begin_if(p, prog.bin(p, op.OP_ULT, number, prog.iconst(p, (*f).most)))
+    prog.vset(p, (*f).made, prog.bin(p, op.OP_IADD, number, prog.iconst(p, 1)))
+    return number
+}
+
+fn end_strip(f: *mut state.Fe) {
+    let p: *mut prog.Prog = (*f).p
+    let number: u32 = prog.vget(p, (*f).made)
+    prog.begin_if(p, prog.bin(p, op.OP_INE, number, prog.iconst(p, 0)))
+    prog.emit(p, op.OP_CUT, op.T_NONE, prog.bin(p, op.OP_ISUB, number, prog.iconst(p, 1)), op.NONE, 0)
+    prog.ctl(p, op.OP_ENDIF)
+}
+
+fn tell_count(f: *mut state.Fe) { prog.stout((*f).p, stages.SLOT_VERTEX_COUNT, prog.vget((*f).p, (*f).made)) }

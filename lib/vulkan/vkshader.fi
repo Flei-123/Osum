@@ -9,10 +9,13 @@ import spirv.workgroup
 import spirv.ir.translate
 import spirv.ir.interface
 import spirv.ir.feedback
+import spirv.declared
+import gpu.ir.modes
 import gpu.ir.prog
+import gpu.ir.stages
 import vulkan.vkobj
 
-export { vkCreateShaderModule, vkDestroyShaderModule, translate_vertex, translate_pixel, translate_kernel }
+export { vkCreateShaderModule, vkDestroyShaderModule, translate_vertex, translate_stage, translate_pixel, translate_kernel }
 
 const VK_SUCCESS: i32 = 0
 const VK_OUT_OF_HOST_MEMORY: i32 = -1
@@ -78,15 +81,24 @@ fn translated(m: *mut parse.Module, model: u32, slots: u64, p: *mut prog.Prog) -
 // slots: vklayout.table. The caller frees p, also after a failure.
 fn translate_vertex(module: u64, constants: u64, slots: u64, p: *mut prog.Prog, captures: *mut feedback.Captures) -> bool {
     var m: parse.Module = parse.module_zero()
-    let ok: bool = open_module(module, constants, &m) && translated(&m, translate.VERTEX, slots, p) && feedback.collect(&m, captures)
+    let ok: bool = open_module(module, constants, &m) && translated(&m, stages.VERTEX, slots, p) && feedback.collect(&m, captures)
     parse.module_close(&m)
+    return ok
+}
+
+// a shader between the vertex shader and the pixels; captures: of the last one that runs
+fn translate_stage(module: u64, constants: u64, slots: u64, model: u32, p: *mut prog.Prog, m: *mut modes.Modes, captures: *mut feedback.Captures) -> bool {
+    var s: parse.Module = parse.module_zero()
+    let ok: bool = open_module(module, constants, &s) && translated(&s, model, slots, p) && (model == stages.CONTROL || feedback.collect(&s, captures))
+    if ok { *m = declared.modes_of(&s) }
+    parse.module_close(&s)
     return ok
 }
 
 // interpolation: interface.SLOTS bytes
 fn translate_pixel(module: u64, constants: u64, slots: u64, p: *mut prog.Prog, interpolation: u64) -> bool {
     var m: parse.Module = parse.module_zero()
-    let ok: bool = open_module(module, constants, &m) && translated(&m, translate.FRAGMENT, slots, p) && interface.interpolation(&m, interpolation)
+    let ok: bool = open_module(module, constants, &m) && translated(&m, stages.FRAGMENT, slots, p) && interface.interpolation(&m, interpolation)
     parse.module_close(&m)
     return ok
 }
@@ -94,7 +106,7 @@ fn translate_pixel(module: u64, constants: u64, slots: u64, p: *mut prog.Prog, i
 // a compute shader and the size of its workgroups
 fn translate_kernel(module: u64, constants: u64, slots: u64, p: *mut prog.Prog, local: *mut [u32; 3]) -> bool {
     var m: parse.Module = parse.module_zero()
-    let ok: bool = open_module(module, constants, &m) && translated(&m, translate.COMPUTE, slots, p)
+    let ok: bool = open_module(module, constants, &m) && translated(&m, stages.COMPUTE, slots, p)
     if ok { *local = workgroup.local_size(&m) }
     parse.module_close(&m)
     return ok
