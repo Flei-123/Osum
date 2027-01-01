@@ -13,7 +13,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 guest() {
     local tree=$1 out=$2 scale=$3
     ( cd "$tree" && DESIGNREBUILD=1 DESIGNBUILD="$out.build" bash tools/design/eh6.sh "$out" res=1920x1080 accel=kvm \
-        mode="$MODE" uiscale="$scale" lang=en tafel=nein extra="wigapp=/bin/dialogdemo" drehbuch="$ROOT/tools/dialogd/script.txt" moreprogs="dialogd dialogdemo" ) > "$out.log" 2>&1
+        mode="$MODE" uiscale="$scale" lang=en tafel="${BOARD:-nein}" extra="wigapp=/bin/dialogdemo" drehbuch="$ROOT/tools/dialogd/script.txt" moreprogs="dialogd dialogdemo" ) > "$out.log" 2>&1
     rm -rf "$out.build"
     [ -f "$out/msg.ppm" ] && [ -s "$out/serial.txt" ]
 }
@@ -79,8 +79,10 @@ mutant escyes kernel/user/dialogd.fi 's/} else if askwindow.confirm(title, body)
     confirm_esc_no
 mutant pathname kernel/user/dialogd/dlgpicker.fi 's/remember_name(dlgdir.name_of(row))/remember_name(dlgdir.path_of(row))/' \
     open_plain_name_and_content
-MUTANT_SCALE=2 mutant nofit kernel/user/dialogd/dlgpicker.fi 's/var cut: u64 = fuiscene.height_missing(window_h())/var cut: u64 = 0/' \
-    button_fully_visible_open_start button_fully_visible_save_start
+# The diagnostic board takes the top of the screen, which makes it the small screen this probe needs. The save
+# dialog is taller than what remains there even with the fit, so only the open dialog is evidence.
+BOARD=ja MUTANT_SCALE=2 mutant nofit kernel/user/dialogd/dlgpicker.fi 's/var cut: u64 = fuiscene.height_missing(window_h())/var cut: u64 = 0/' \
+    button_fully_visible_open_start
 
 echo "DIALOGD: $pass passed, $fail failed"
 [ "$fail" = 0 ]
