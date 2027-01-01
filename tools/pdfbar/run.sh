@@ -55,10 +55,11 @@ SA="$OUT/w-a/serial.txt"; rects "$SA" > "$OUT/a.rects"
 echo "== 1. one bar =="
 nb=$(awk '$2==7' "$OUT/a.rects" | wc -l)
 [ "$nb" -ge 10 ] && ok "$nb icon buttons in the window" || bad "only $nb icon buttons (need >= 10)"
-rows=$(awk '$2==7 {print $4+int($6/2)}' "$OUT/a.rects" | sort -u | wc -l)
-[ "$rows" = 1 ] && [ "$nb" -ge 10 ] && ok "all icon buttons share ONE centre line" || bad "icon buttons on $rows lines"
-ec=$(awk '$2==4 {print $4+int($6/2)}' "$OUT/a.rects" | head -1); bc=$(awk '$2==7 {print $4+int($6/2)}' "$OUT/a.rects" | head -1)
-[ -n "$ec" ] && [ -n "$bc" ] && [ $((ec-bc)) -le 1 ] && [ $((bc-ec)) -le 1 ] && ok "the search field sits on the same line (centre $ec vs $bc)" || bad "search field line '$ec' vs buttons '$bc'"
+# The viewer header (open, previous, next, full screen) is one line, the PDF toolbar the other.
+rows=$(awk '$2==7 {print $4+int($6/2)}' "$OUT/a.rects" | sort -nu | wc -l)
+[ "$rows" = 2 ] && [ "$nb" -ge 10 ] && ok "the icon buttons share TWO centre lines: viewer header and PDF toolbar" || bad "icon buttons on $rows lines"
+ec=$(awk '$2==4 {print $4+int($6/2)}' "$OUT/a.rects" | head -1); bc=$(awk '$2==7 {print $4+int($6/2)}' "$OUT/a.rects" | sort -n | tail -1)
+[ -n "$ec" ] && [ -n "$bc" ] && [ $((ec-bc)) -le 1 ] && [ $((bc-ec)) -le 1 ] && ok "the search field sits on the toolbar line (centre $ec vs $bc)" || bad "search field line '$ec' vs buttons '$bc'"
 over=$(awk '($3+$5)>900 {n++} END {print n+0}' "$OUT/a.rects")
 [ "$over" = 0 ] && [ "$nb" -ge 10 ] && ok "nothing sticks out of the 900-wide window" || bad "$over controls reach past the window"
 echo "== 2. tooltips =="
@@ -93,9 +94,8 @@ rects "$SB" | awk '$2==6 && $5==120' | grep -q . && ok "the page list (a list of
 echo "== 5. no document =="
 win c none
 SCN="$OUT/w-c/serial.txt"; rects "$SCN" > "$OUT/c.rects"
-nc=$(awk '$2==4' "$OUT/c.rects" | wc -l)
-[ "$nc" = 2 ] && ok "path field + search field (2 text fields)" || bad "$nc text fields without a document (expected 2)"
-grep -aq 'wlib: text .*t=Öffnen' "$SCN" && ok "the open button is there" || bad "no open button"
+grep -aq 'viewer: home rect\|vplay: rect name=open' "$SCN" && ok "the shared start screen with its open button" || bad "no open button"
+[ "$(grep -ac 'pdfview: rect' "$SCN")" = 0 ] && ok "no PDF toolbar without a document" || bad "PDF toolbar without a document"
 
 echo "== 6. Ctrl+F, type, Enter =="
 win d search 'mon=sleep 1' 'mon=sendkey ctrl-f' 'mon=sleep 1' 'mon=sendkey w' 'mon=sendkey a' 'mon=sendkey s' 'mon=sendkey s' 'mon=sendkey e' 'mon=sendkey r' 'mon=sendkey ret' 'mon=sleep 3'
