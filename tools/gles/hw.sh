@@ -3,7 +3,7 @@
 # tools/gles/hw.sh DEVICE [EVERY] -- the conformance cases of the gate on the GPU of an OrientOS device over the bridge: every EVERYth, default 1 = all.
 #   Exit 1 when a case fails, crashes or is missing for a reason that is not in not-offered.txt. hw-known.txt: cases that Mesa
 #   fails on an Intel GPU of generation 9 as well (level of detail of volumes). All 62000 take about 20 minutes.
-#   CASES: a file with other groups than functional.txt. ONLY=gpu: what the GPU path cannot do yet fails instead of going to the CPU. DEQP_BUILD: the suite for musl (tools/mesa/deqp-build.sh).
+#   CASES: a file with other groups than functional.txt, also khronos.txt. ONLY=gpu: what the GPU path cannot do yet fails instead of going to the CPU. DEQP_BUILD: the suite for musl (tools/mesa/deqp-build.sh).
 #   The suite stays on the device, the first copy takes ten minutes. Nothing else may use the GPU of the device meanwhile.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -23,27 +23,38 @@ script() { # <text> <seconds>: runs on the device
     hw_run "/bin/busybox sh $ON_DEVICE.sh" "$2"
 }
 
-lists() { # cases.gles2, cases.gles3 and cases.gles31
+lists() { # cases.gles2, cases.gles3, cases.gles31 and cases.khronos
     python3 -I - "$PWD" "$CASES" "$EVERY" "$1" <<'PYTHON'
 import sys
 root, groups, every, folder = sys.argv[1:]
 sys.path.insert(0, root + "/tools/gpuref")
 import gles
 names = gles.cases_of(groups)[::int(every)]
-for api in ("gles2", "gles3", "gles31"):
-    with open(f"{folder}/cases.{api}", "w") as out:
-        out.writelines(name + "\n" for name in names if gles.api_of(name) == api)
+def suite(name):
+    api = gles.api_of(name)
+    return "khronos" if api.startswith("khr-") else api
+for part in ("gles2", "gles3", "gles31", "khronos"):
+    with open(f"{folder}/cases.{part}", "w") as out:
+        out.writelines(name + "\n" for name in names if suite(name) == part)
 PYTHON
 }
 
-for api in gles2 gles3 gles31; do
-    hw_has "$ON_DEVICE.suite/deqp-$api" && continue
-    tar -C "$SUITE" -cJf "$D/suite" "deqp-$api" "$api"
+pack() { # <part>: its program and what that reads, without the leftovers of the build
+    if [ "$1" != khronos ]; then tar -C "$SUITE" -cJf "$D/suite" "deqp-$1" "$1"; return; fi
+    tar -C "$SUITE" --exclude=CMakeFiles --exclude='*.a' --exclude='*.cmake' --exclude=mustpass -cJf "$D/suite" glcts.d/{glcts,gl_cts,gles2,gles3,gles31,gles32}
+}
+
+mkdir "$D/round"
+lists "$D/round"
+for part in gles2 gles3 gles31 khronos; do
+    [ -s "$D/round/cases.$part" ] || continue
+    program=deqp-$part
+    [ $part != khronos ] || program=glcts.d/glcts
+    hw_has "$ON_DEVICE.suite/$program" && continue
+    pack $part
     hw_push "$D/suite" "$ON_DEVICE.txz"
     script "cd /tmp; B=/bin/busybox; \$B mkdir -p $ON_DEVICE.suite; \$B xz -dc $ON_DEVICE.txz > $ON_DEVICE.tar; cd $ON_DEVICE.suite && \$B tar -xf $ON_DEVICE.tar; \$B rm $ON_DEVICE.txz $ON_DEVICE.tar" 60
 done
-mkdir "$D/round"
-lists "$D/round"
 cp tools/gles/hwround.sh "$D/round/"
 hw_build lib/gles/libgles.fi "$D/round/libEGL.so.1"
 # links, not copies: each copy would be a library with a state of its own
