@@ -70,7 +70,8 @@ TABLE = {
 }
 # kernel/user/services is the client side of the service interface (portal calls, replies), which any program
 # links; the headless daemons are the names listed under 'services' above.
-FOLDER_LAYER = {'services': 'base'}
+# kernel/user/shell holds the parts of /bin/sh, not the desktop shell that the 'shell' layer is about.
+FOLDER_LAYER = {'services': 'base', 'shell': 'base'}
 ORDER = ['test', 'cmd', 'toolkit', 'services', 'shell', 'apps', 'base']
 
 FAMILY = {}

@@ -26,6 +26,7 @@ bash tools/sync/build.sh "$T/bin" 0 $PROGS > "$T/b.txt" 2>&1 && ok "programs bui
 cat > "$T/s.sh" <<'EOS'
 echo ==A==
 sleep 6 &
+echo "JOB $!"
 ps
 sleep hello
 echo ==B==
@@ -34,6 +35,7 @@ ps
 sleep hello
 echo ==C==
 nap 6 &
+echo "JOB $!"
 rm /bin/nap
 mv /bin/new2 /bin/nap
 ps
@@ -57,7 +59,8 @@ timeout 200 qemu-system-x86_64 -accel "$ACC" -smp 1 -kernel "$T/k0.img" -m 512 \
 tr -cd '\11\12\15\40-\176' < "$T/o.txt" > "$T/o.klar"
 cp "$T/o.klar" "${LIVESWAP_OUT:-/dev/null}" 2>/dev/null
 part() { awk -v a="==$1==" -v b="==$2==" 'index($0,a){f=1;next} index($0,b){f=0} f' "$T/o.klar"; }
-pidof_job() { grep -a -o '^\[[0-9]*\] [0-9]*' | awk '{print $2}' | head -1; }
+# A script prints no job line of its own (POSIX), so the guest echoes `$!`.
+pidof_job() { grep -a -o '^JOB [0-9]*' | awk '{print $2}' | head -1; }
 row() { awk -v p="$1" '$1==p' ; }
 PA=$(part A B | pidof_job)
 PC=$(part C W | pidof_job)

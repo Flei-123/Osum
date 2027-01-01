@@ -23,7 +23,7 @@ import services.svcrules
 import services.svcqueue
 export { u_start }
 fn u_start(args: u64) -> u64 {
-    return svcrules.store_path(args, 1, args, 1, args, 160) + svcqueue.pending()
+    return svcrules.store_path(args, args, 1, args, 1, args, 160) + svcqueue.pending()
 }
 EOK
 if FIRNLIB="$PWD/lib" "$FIRNC" --profile=kernel -c "$T/kcheck.fi" -o "$T/kcheck.o" > "$T/kcheck.build" 2>&1; then
