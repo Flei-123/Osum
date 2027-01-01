@@ -1,7 +1,7 @@
-# Video Player (`/bin/vplay`)
+# Video and music player parts (module of `/bin/viewer`)
 
-Entry point: `kernel/user/vplay.fi` (arguments, main loop, routing of every input to one action). Callers: the Explorer
-(`etc/handlers.conf`), the start menu (`assets/apps/vplay.osp`), the taskbar jump list.
+The module that drives these parts is `kernel/user/viewer/media/`; window, opening and recent files belong to
+the viewer shell (`kernel/user/viewer/README.md`).
 
 ## Media engine
 
@@ -24,11 +24,10 @@ Never add a decoder or container parser here (`tools/codec` turns red). `/bin/pl
 |---|---|
 | `vpplay.fi` | playback state: load, play/pause, seek, frame presentation |
 | `vpui.fi` | window contents of a loaded file (normal, fullscreen, mini) |
-| `vphome.fi` | screen without a file: open button, errors, recently watched |
 | `vpsound.fi` | volume, mute, tempo (speed menu) |
 | `vpview.fi` | view mode, hiding of the controls and the pointer, notices |
 | `vpinput.fi` | keys, double click, pointer movement (raw window events) |
-| `vpopen.fi` | file dialog (path mode of the Explorer picker), drop, recent list (`recentfiles.fi`) |
+| `vpopen.fi` | the file dialog for a subtitle file |
 | `vpresume.fi` | saved positions, `/var/recent/vplay.pos` |
 | `vpsession.fi` | media session: media keys and the quick settings card (`mediapub.fi`) |
 | `vptracks.fi` | the sound tracks of a film and the switch between them |

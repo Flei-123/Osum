@@ -5,7 +5,7 @@ import ulib
 import libc.io
 import namelist
 
-export { forget }
+export { forget, rename }
 
 const LIST_CAP: u64 = 24
 const NAME_STRIDE: u64 = 24
@@ -118,7 +118,23 @@ fn store_file(path: u64, data: u64, len: u64) {
     io.close(fd)
 }
 
-fn drop_bar_pin(name: u64) {
+fn line_has(b: u64, from: u64, to: u64, name: u64) -> bool {
+    var q: u64 = from
+    while q < to {
+        var e: u64 = q
+        while e < to && byte_at(b, e) != COMMA {
+            e = e + 1
+        }
+        if item_is(b, q, e, name) {
+            return true
+        }
+        q = e + 1
+    }
+    return false
+}
+
+// Takes `name` out of the task bar pins, or puts `successor` (0 = none) in its place unless already pinned.
+fn edit_bar_pin(name: u64, successor: u64) {
     let b: u64 = (&file_in[0 as usize]) as u64
     let out: u64 = (&file_out[0 as usize]) as u64
     let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path_bar[0 as usize]) as u64, 0, 0)
@@ -138,6 +154,10 @@ fn drop_bar_pin(name: u64) {
     while le < n && byte_at(b, le) != NEWLINE {
         le = le + 1
     }
+    var insert: u64 = successor
+    if insert != 0 && line_has(b, ls, le, insert) {
+        insert = 0
+    }
     var o: u64 = copy_range(out, 0, b, 0, ls)
     var q: u64 = ls
     var first: bool = true
@@ -148,15 +168,21 @@ fn drop_bar_pin(name: u64) {
             e = e + 1
         }
         if e > q {
-            if item_is(b, q, e, name) {
+            let gone: bool = item_is(b, q, e, name)
+            if gone {
                 dropped = true
-            } else {
+            }
+            if !gone || insert != 0 {
                 if !first {
                     put_byte(out, o, COMMA)
                     o = o + 1
                 }
                 first = false
-                o = copy_range(out, o, b, q, e)
+                if gone {
+                    o = o + ulib.strcpy(out + o, insert)
+                } else {
+                    o = copy_range(out, o, b, q, e)
+                }
             }
         }
         q = e + 1
@@ -171,5 +197,42 @@ fn drop_bar_pin(name: u64) {
 fn forget(name: u64) {
     drop_from_list((&path_pins[0 as usize]) as u64, (&key_pins[0 as usize]) as u64, name)
     drop_from_list((&path_use[0 as usize]) as u64, (&key_use[0 as usize]) as u64, name)
-    drop_bar_pin(name)
+    edit_bar_pin(name, 0)
+}
+
+fn has_entry(tok: u64, total: u64, name: u64) -> u64 {
+    var i: u64 = 0
+    while i < total && !entry_is(tok + i * NAME_STRIDE, name) {
+        i = i + 1
+    }
+    return i
+}
+
+// Start pins keep their place under the new name.
+fn rename_start_pin(name: u64, successor: u64) {
+    let path: u64 = (&path_pins[0 as usize]) as u64
+    let key: u64 = (&key_pins[0 as usize]) as u64
+    let tok: u64 = (&list_names[0 as usize]) as u64
+    let found: u64 = namelist.read(path, key, tok, LIST_CAP)
+    if found == namelist.MISSING {
+        return
+    }
+    let total: u64 = found - 1
+    let at: u64 = has_entry(tok, total, name)
+    if at == total {
+        return
+    }
+    if has_entry(tok, total, successor) < total {
+        drop_from_list(path, key, name)
+        return
+    }
+    let _n: u64 = ulib.strcpy(tok + at * NAME_STRIDE, successor)
+    namelist.write(path, key, tok, total)
+}
+
+// A program was replaced by another one: the person's pins follow it. Usage counts of the old one are dropped.
+fn rename(name: u64, successor: u64) {
+    rename_start_pin(name, successor)
+    drop_from_list((&path_use[0 as usize]) as u64, (&key_use[0 as usize]) as u64, name)
+    edit_bar_pin(name, successor)
 }

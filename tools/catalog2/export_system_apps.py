@@ -13,9 +13,9 @@ UNLISTED = {"installer", "welcome", "launcher", "run", "osk", "widgets"}
 CATEGORIES = {
     "certus": "internet", "firefox": "internet",
     "charmap": "tools", "cliphist": "tools", "snip": "tools", "vault": "tools",
-    "editor": "productivity", "nedit": "productivity", "pdfview": "productivity",
+    "editor": "productivity", "nedit": "productivity", 
     "terminal": "development",
-    "viewer": "media", "vplay": "media",
+    "viewer": "media",
 }
 DEFAULT_CATEGORY = "system"
 

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The open PDF and the state the painter, the search and the toolbar share.
+
+profile app
+
+import std.rt
+import fuiscene
+import fuiglyph
+import msg
+import pdfread.pdfread
+import pdfread.pdfread.prbase
+import pdfread.pdfread.prfont
+import pdfread.pdfread.prparse
+import viewer.vwtext
+
+export {
+    K_PAGE, K_FIND, K_THUMBS, q_buf, txt_buf, map_buf, init, close, load,
+    s_doc, s_file, s_open, s_err, s_npages, s_page, s_mode, s_zoom, s_scale_pct, s_px, s_side, s_dirty, s_vw, s_vh, s_scroll, s_status, s_pageinfo, s_zoominfo, s_findinfo, s_find, s_qn, s_cur, s_curpage, s_counts, s_total, s_fm, s_fmb, s_fmm, s_fms, s_fmsb, s_pages_blob,
+}
+
+const K_PAGE: u64 = 8201
+const K_FIND: u64 = 8202
+const K_THUMBS: u64 = 8203
+
+static mut s_doc: u64 = 0
+static mut s_file: u64 = 0
+static mut s_open: bool = false
+static mut s_err: u64 = 0
+static mut s_npages: u64 = 0
+static mut s_page: u64 = 0
+static mut s_mode: u64 = 1
+static mut s_zoom: u64 = 100
+static mut s_scale_pct: u64 = 100
+static mut s_px: u64 = 0
+static mut s_side: bool = false
+static mut s_dirty: bool = true
+static mut s_vw: u64 = 0
+static mut s_vh: u64 = 0
+static mut s_scroll: bool = false
+static mut s_status: [u8; 96] = [0 as u8; 96]
+static mut s_pageinfo: [u8; 40] = [0 as u8; 40]
+static mut s_zoominfo: [u8; 16] = [0 as u8; 16]
+static mut s_findinfo: [u8; 48] = [0 as u8; 48]
+static mut s_find: [u8; 128] = [0 as u8; 128]
+static mut s_qn: u64 = 0
+static mut s_cur: u32 = 4294967295
+static mut s_curpage: u64 = 0
+static mut s_counts: [u32; 1024] = [0 as u32; 1024]
+static mut s_total: u64 = 0
+static mut s_fm: u64 = 0
+static mut s_fmb: u64 = 0
+static mut s_fmm: u64 = 0
+static mut s_fms: u64 = 0
+static mut s_fmsb: u64 = 0
+static mut s_pages_blob: [u8; 12288] = [0 as u8; 12288]
+static mut s_doc_mem: [u64; 256] = [0 as u64; 256]
+static mut s_file_mem: [u64; 4] = [0 as u64; 4]
+static mut s_px_mem: [u64; 4] = [0 as u64; 4]
+static mut s_q_mem: [u64; 4] = [0 as u64; 4]
+static mut s_txt_mem: [u64; 4] = [0 as u64; 4]
+static mut s_map_mem: [u64; 4] = [0 as u64; 4]
+static mut s_ready: bool = false
+static mut T_PAGE: [u8; 14] = "pdfview.pagel\0"
+static mut E_READ: [u8; 17] = "pdfview.err.read\0"
+static mut E_FORMAT: [u8; 19] = "pdfview.err.format\0"
+static mut E_ENC: [u8; 16] = "pdfview.err.enc\0"
+static mut E_NOPAGES: [u8; 20] = "pdfview.err.nopages\0"
+
+fn q_buf() -> *mut rt.Buf {
+    return ((&s_q_mem[0 as usize]) as u64) as *mut rt.Buf
+}
+
+fn txt_buf() -> *mut rt.Buf {
+    return ((&s_txt_mem[0 as usize]) as u64) as *mut rt.Buf
+}
+
+fn map_buf() -> *mut rt.Buf {
+    return ((&s_map_mem[0 as usize]) as u64) as *mut rt.Buf
+}
+
+// Fonts and buffers, on the first PDF of this window only.
+fn init() -> bool {
+    if s_ready { return true }
+    var chk: [prbase.Doc; 2] = [pdfread.doc_new(); 2]
+    // s_doc_mem must hold one Doc.
+    if (&chk[1]) as u64 - (&chk[0]) as u64 > 2048 { return false }
+    s_doc = (&s_doc_mem[0 as usize]) as u64
+    s_file = (&s_file_mem[0 as usize]) as u64
+    s_px = (&s_px_mem[0 as usize]) as u64
+    *(s_doc as *mut prbase.Doc) = pdfread.doc_new()
+    *(s_file as *mut rt.Buf) = rt.buf_new()
+    *(s_px as *mut rt.Buf) = rt.buf_new()
+    *(q_buf()) = rt.buf_new()
+    *(txt_buf()) = rt.buf_new()
+    *(map_buf()) = rt.buf_new()
+    s_fm = fuiglyph.fontset(fuiglyph.ROLE_UI)
+    s_fmb = fuiglyph.fontset(fuiglyph.ROLE_BOLD)
+    s_fmm = fuiglyph.fontset(fuiglyph.ROLE_MONO)
+    s_fms = fuiglyph.fontset(fuiglyph.ROLE_SERIF)
+    s_fmsb = fuiglyph.fontset(fuiglyph.ROLE_SERIFB)
+    s_ready = true
+    return true
+}
+
+fn fill_pages() {
+    let b: u64 = (&s_pages_blob[0 as usize]) as u64
+    var a: u64 = 0
+    var n: u64 = 0
+    if s_open {
+        while n < s_npages && n < 1000 {
+            a = vwtext.puts(b, a, msg.get((&T_PAGE[0 as usize]) as u64))
+            a = vwtext.putn(b, a, n + 1)
+            a = vwtext.put(b, a, 10)
+            n = n + 1
+        }
+    }
+    vwtext.put(b, a, 0)
+}
+
+fn close() {
+    if s_open {
+        prfont.doc_free(s_doc as *mut prbase.Doc)
+        rt.buf_free(s_file as *mut rt.Buf)
+        s_open = false
+    }
+    s_npages = 0
+    s_page = 0
+    s_qn = 0
+    s_total = 0
+}
+
+// false: `s_err` holds the message.
+fn load(path: u64) -> bool {
+    if !init() { return false }
+    close()
+    s_err = 0
+    let fb: *mut rt.Buf = s_file as *mut rt.Buf
+    *fb = rt.buf_new()
+    if !rt.read_file(path, fb) {
+        s_err = msg.get((&E_READ[0 as usize]) as u64)
+        return false
+    }
+    let d: *mut prbase.Doc = s_doc as *mut prbase.Doc
+    *d = pdfread.doc_new()
+    if !prfont.doc_open(d, rt.buf_ptr(fb), rt.buf_len(fb) as u64) {
+        let e: u32 = prparse.doc_error(d)
+        if e == pdfread.ERR_ENCRYPTED {
+            s_err = msg.get((&E_ENC[0 as usize]) as u64)
+        } else if e == pdfread.ERR_NOPAGES {
+            s_err = msg.get((&E_NOPAGES[0 as usize]) as u64)
+        } else {
+            s_err = msg.get((&E_FORMAT[0 as usize]) as u64)
+        }
+        prfont.doc_free(d)
+        rt.buf_free(fb)
+        return false
+    }
+    s_open = true
+    s_npages = prparse.doc_pages(d)
+    s_page = 0
+    s_mode = 1
+    s_dirty = true
+    s_find[0] = 0 as u8
+    fill_pages()
+    return true
+}

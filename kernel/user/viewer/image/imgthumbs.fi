@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The overview: small pictures of the first images of the folder.
+
+profile app
+
+import fuiscene
+import viewer.vwapi
+import viewer.vwfolder
+import viewer.vwkind
+import viewer.image.imgload
+
+export { build, fill, clicked }
+
+const SIDE: u64 = 64
+const MAX: u64 = 12
+const PER_ROW: u64 = 6
+const K_THUMB0: u64 = 8120
+
+static mut s_buf: u64 = 0
+static mut s_entry: [u64; 12] = [0 as u64; 12]
+static mut s_n: u64 = 0
+
+fn pixel(i: u64) -> u64 {
+    return s_buf + i * SIDE * SIDE * 4
+}
+
+// Which folder entries are pictures.
+fn collect() {
+    s_n = 0
+    var i: u64 = 0
+    while i < vwfolder.count() && s_n < MAX {
+        if vwkind.of_name(vwfolder.name_at(i)) == vwkind.IMAGE {
+            s_entry[s_n as usize] = i
+            s_n = s_n + 1
+        }
+        i = i + 1
+    }
+}
+
+// Nearest-neighbour shrink of the decoded picture into tile `slot`.
+fn shrink(slot: u64) {
+    let target: u64 = pixel(slot)
+    var i: u64 = 0
+    while i < SIDE * SIDE {
+        __mmio_write32((target + i * 4) as *mut u32, 0 as u32)
+        i = i + 1
+    }
+    var f: u64 = imgload.bw
+    if imgload.bh > f { f = imgload.bh }
+    var y: u64 = 0
+    while y < SIDE {
+        var x: u64 = 0
+        while x < SIDE {
+            let sx: u64 = x * f / SIDE
+            let sy: u64 = y * f / SIDE
+            if sx < imgload.bw && sy < imgload.bh {
+                let c: u32 = __mmio_read32((imgload.pix + (sy * imgload.bw + sx) * 4) as *mut u32)
+                __mmio_write32((target + (y * SIDE + x) * 4) as *mut u32, c)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn build(col: usize, height: u64) {
+    var r: u64 = 0
+    while r < MAX / PER_ROW {
+        let line: usize = fuiscene.row(col)
+        fuiscene.set_gap(line, 8)
+        var c: u64 = 0
+        while c < PER_ROW {
+            let key: u64 = K_THUMB0 + r * PER_ROW + c
+            let _m: usize = fuiscene.image(line, key, SIDE + 4, SIDE + 4)
+            fuiscene.image_click(key, true)
+            c = c + 1
+        }
+        r = r + 1
+    }
+    let used: u64 = (MAX / PER_ROW) * (SIDE + 4) + 8
+    if height > used {
+        let _sp: usize = fuiscene.space(col, 4, height - used)
+    }
+}
+
+// Decodes the tiles after they were built. Overwrites the shown picture: the caller loads it again.
+fn fill() {
+    if s_buf == 0 { s_buf = imgload.map(MAX * SIDE * SIDE * 4) }
+    if s_buf == 0 { return }
+    collect()
+    var i: u64 = 0
+    while i < MAX {
+        fuiscene.image_set(K_THUMB0 + i, 0, 0, 0)
+        if i < s_n && imgload.load(vwfolder.path_of(s_entry[i as usize])) {
+            shrink(i)
+            fuiscene.image_set(K_THUMB0 + i, pixel(i), SIDE, SIDE)
+        }
+        fuiscene.image_set_zoom(K_THUMB0 + i, 100)
+        i = i + 1
+    }
+}
+
+// true: `key` was a tile, and the shell was asked to open its file.
+fn clicked(key: u64) -> bool {
+    if key < K_THUMB0 || key >= K_THUMB0 + MAX { return false }
+    let i: u64 = key - K_THUMB0
+    if i < s_n { vwapi.request_index(s_entry[i as usize]) }
+    return true
+}

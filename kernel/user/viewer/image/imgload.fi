@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one decoded picture: buffers (mapped on first use), reading the file and picking the decoder.
+
+profile app
+
+import fuiapp.hosthead
+import libc.io
+import ulib
+import tools
+import image
+import jpeg
+import gif
+
+export {
+    PIXCAP, DATCAP, ART_NONE, ART_PNG, ART_BMP, ART_JPEG, ART_GIF,
+    pix, dat, datn, bw, bh, art, n_frames, too_big,
+    map, ready, file_read, load, decode, art_name, reason,
+}
+
+const PIXCAP: u64 = 4210688
+const DATCAP: u64 = 786432
+const ART_NONE: u64 = 0
+const ART_PNG: u64 = 1
+const ART_BMP: u64 = 2
+const ART_JPEG: u64 = 3
+const ART_GIF: u64 = 4
+
+static mut pix: u64 = 0
+static mut dat: u64 = 0
+static mut datn: u64 = 0
+static mut bw: u64 = 0
+static mut bh: u64 = 0
+static mut art: u64 = 0
+static mut n_frames: u64 = 0
+// The last load failed because the file does not fit the buffers.
+static mut too_big: bool = false
+
+static mut A_PNG: [u8; 4] = "png\0"
+static mut A_BMP: [u8; 4] = "bmp\0"
+static mut A_JPG: [u8; 5] = "jpeg\0"
+static mut A_GIF: [u8; 4] = "gif\0"
+static mut A_NONE: [u8; 9] = "no image\0"
+
+// A new mapping, 0 = out of memory.
+fn map(n: u64) -> u64 {
+    let p: u64 = hosthead.map_surface(n)
+    if ulib.bad(p) { return 0 }
+    return p
+}
+
+// Maps the buffers once; false = out of memory.
+fn ready() -> bool {
+    if pix == 0 { pix = map(PIXCAP) }
+    if dat == 0 { dat = map(DATCAP) }
+    return pix != 0 && dat != 0
+}
+
+fn reset() {
+    art = ART_NONE
+    bw = 0
+    bh = 0
+    n_frames = 0
+    too_big = false
+}
+
+fn file_read(path: u64) -> u64 {
+    let fd: u64 = tools.openr(path)
+    if ulib.bad(fd) { return 0 }
+    var n: u64 = 0
+    var next: bool = true
+    while next {
+        let g: u64 = io.read(fd, dat + n, DATCAP - n)
+        if ulib.bad(g) || g == 0 {
+            next = false
+        } else {
+            n = n + g
+            next = n < DATCAP
+        }
+    }
+    io.close(fd)
+    return n
+}
+
+fn load(path: u64) -> bool {
+    reset()
+    if !ready() { return false }
+    let n: u64 = file_read(path)
+    if n == 0 { return false }
+    // A full buffer means the file goes on: a cut-off picture must not be shown as the real one.
+    if n >= DATCAP {
+        too_big = true
+        return false
+    }
+    return decode(n)
+}
+
+fn taken(kind: u64, ok: bool, w: u64, h: u64) -> bool {
+    if !ok { return false }
+    art = kind
+    bw = w
+    bh = h
+    return true
+}
+
+fn decode_gif(n: u64) -> bool {
+    if !gif.gif_read(dat, n, pix, PIXCAP) { return false }
+    n_frames = gif.frames()
+    return taken(ART_GIF, true, gif.width(), gif.height())
+}
+
+// Decodes the `n` bytes in `dat` into `pix`.
+fn decode(n: u64) -> bool {
+    reset()
+    datn = n
+    if image.ist_png(dat, n) {
+        let ok: bool = image.png_read(dat, n, pix, PIXCAP)
+        return taken(ART_PNG, ok, image.width(), image.height())
+    }
+    if image.ist_bmp(dat, n) {
+        let ok: bool = image.bmp_read(dat, n, pix, PIXCAP)
+        return taken(ART_BMP, ok, image.width(), image.height())
+    }
+    if jpeg.is_jpeg(dat, n) {
+        let ok: bool = jpeg.jpeg_read(dat, n, pix, PIXCAP)
+        return taken(ART_JPEG, ok, jpeg.width(), jpeg.height())
+    }
+    if gif.ist_gif(dat, n) { return decode_gif(n) }
+    return false
+}
+
+fn art_name() -> u64 {
+    if art == ART_PNG { return (&A_PNG[0 as usize]) as u64 }
+    if art == ART_BMP { return (&A_BMP[0 as usize]) as u64 }
+    if art == ART_JPEG { return (&A_JPG[0 as usize]) as u64 }
+    if art == ART_GIF { return (&A_GIF[0 as usize]) as u64 }
+    return (&A_NONE[0 as usize]) as u64
+}
+
+// The decoder's own words for the last failure, for the log.
+fn reason() -> u64 {
+    if art != ART_NONE { return art_name() }
+    if gif.err() != 0 { return gif.fehlertext() }
+    if jpeg.err() != 0 { return jpeg.error_text() }
+    return image.fehlertext()
+}

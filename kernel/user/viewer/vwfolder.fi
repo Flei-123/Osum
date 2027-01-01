@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The files next to the open one that the viewer can show, sorted by name: previous/next walks this list.
+// Listed by name only; the content is looked at when a file is opened.
+
+profile app
+
+import libc.io
+import libc.pathname
+import libc.text
+import ulib
+import tools
+import viewer.vwkind
+
+export { MAX, NAME_CAP, load, clear, count, current, select, name_at, path_of }
+
+const MAX: u64 = 512
+const NAME_CAP: u64 = 128
+const DIR_CAP: u64 = 320
+const PATH_CAP: u64 = 448
+const READ_CAP: u64 = 1024
+
+static mut s_dir: [u8; 320] = [0 as u8; 320]
+static mut s_names: [u8; 65536] = [0 as u8; 65536]
+static mut s_path: [u8; 448] = [0 as u8; 448]
+static mut s_n: u64 = 0
+static mut s_cur: u64 = 0
+
+fn dir_ptr() -> u64 {
+    return (&s_dir[0 as usize]) as u64
+}
+
+fn name_at(i: u64) -> u64 {
+    return (&s_names[0 as usize]) as u64 + i * NAME_CAP
+}
+
+fn count() -> u64 { return s_n }
+
+fn current() -> u64 { return s_cur }
+
+fn clear() {
+    s_n = 0
+    s_cur = 0
+}
+
+fn select(i: u64) {
+    if s_n != 0 { s_cur = i % s_n }
+}
+
+// The full path of entry `i`, valid until the next call.
+fn path_of(i: u64) -> u64 {
+    let out: u64 = (&s_path[0 as usize]) as u64
+    tools.join(out, dir_ptr(), name_at(i))
+    return out
+}
+
+fn set_dir(path: u64, base: u64) {
+    var n: u64 = base - path
+    if n > 1 { n = n - 1 }
+    if n == 0 {
+        s_dir[0] = '.' as u8
+        s_dir[1] = 0 as u8
+        return
+    }
+    if n >= DIR_CAP { n = DIR_CAP - 1 }
+    var i: u64 = 0
+    while i < n {
+        s_dir[i as usize] = *((path + i) as *mut u8)
+        i = i + 1
+    }
+    s_dir[n as usize] = 0 as u8
+}
+
+fn add(name: u64) {
+    if s_n >= MAX || text.length(name) >= NAME_CAP { return }
+    ulib.strcpy(name_at(s_n), name)
+    s_n = s_n + 1
+}
+
+fn swap(a: u64, b: u64) {
+    var t: [u8; 128] = [0 as u8; 128]
+    let tp: u64 = (&t[0 as usize]) as u64
+    ulib.strcpy(tp, name_at(a))
+    ulib.strcpy(name_at(a), name_at(b))
+    ulib.strcpy(name_at(b), tp)
+}
+
+fn sort() {
+    var i: u64 = 1
+    while i < s_n {
+        var j: u64 = i
+        while j > 0 && ulib.cmp(name_at(j), name_at(j - 1)) == 1 {
+            swap(j, j - 1)
+            j = j - 1
+        }
+        i = i + 1
+    }
+}
+
+fn read_entries(current_name: u64) {
+    let fd: u64 = io.dir_open(dir_ptr())
+    if ulib.bad(fd) { return }
+    var buf: [u8; 1024] = [0 as u8; 1024]
+    let b: u64 = (&buf[0 as usize]) as u64
+    var more: bool = true
+    while more {
+        let got: u64 = io.dir_read(fd, b, READ_CAP)
+        more = !ulib.bad(got) && got != 0
+        var off: u64 = 0
+        while more && off < got {
+            let rec: u64 = b + off
+            let name: u64 = io.dir_name(rec)
+            // The open file is listed even when its name says nothing about its content.
+            if vwkind.of_name(name) != vwkind.NONE || ulib.streq(name, current_name) {
+                add(name)
+            }
+            off = off + io.dir_reclen(rec)
+        }
+    }
+    io.close(fd)
+}
+
+fn load(path: u64) {
+    clear()
+    let base: u64 = pathname.base_name(path)
+    set_dir(path, base)
+    read_entries(base)
+    sort()
+    var i: u64 = 0
+    while i < s_n {
+        if ulib.streq(name_at(i), base) { s_cur = i }
+        i = i + 1
+    }
+}

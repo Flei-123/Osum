@@ -26,7 +26,7 @@ LIMIT3=8726286336
 KEEP=256
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
 . tools/lib/firnenv.sh
-PROGS="explorer taskbar settings installer pdfview nedit launcher"
+PROGS="explorer taskbar settings installer viewer nedit launcher"
 bash tools/sync/build.sh "$OUT" 0 $PROGS > "$OUT/b.txt" 2>&1 || { sed 's/^/    /' "$OUT/b.txt" | head; echo "PROGSIZE: build failed"; exit 1; }
 fail=0
 for p in $PROGS; do

@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Text search over all pages: hit counts and the next/previous step.
+
+profile app
+
+import std.rt
+import ulib
+import libc.text
+import fuiscene
+import msg
+import pdfread.pdfread.prbase
+import pdfread.pdftext
+import viewer.vwtext
+import viewer.pdf.pdfvdoc
+
+export { step, update_info, busy, set_query }
+
+static mut s_lastq: [u8; 128] = [0 as u8; 128]
+static mut T_OF: [u8; 14] = "viewer.pdf.of\0"
+static mut T_HITS: [u8; 16] = "viewer.pdf.hits\0"
+static mut T_NOHIT: [u8; 14] = "pdfview.nohit\0"
+static mut T_BUSY: [u8; 13] = "pdfview.busy\0"
+
+// " word " between two numbers; the message file keeps no leading blanks.
+fn spaced(buf: u64, at: u64, word: u64) -> u64 {
+    return vwtext.put(buf, vwtext.puts(buf, vwtext.put(buf, at, ' ' as u64), word), ' ' as u64)
+}
+
+fn find_info(message: u64) {
+    let fi: u64 = (&pdfvdoc.s_findinfo[0 as usize]) as u64
+    var a: u64 = 0
+    if message != 0 {
+        a = vwtext.puts(fi, 0, message)
+    }
+    vwtext.put(fi, a, 0)
+}
+
+fn update_info() {
+    if pdfvdoc.s_qn == 0 {
+        find_info(0)
+        return
+    }
+    if pdfvdoc.s_total == 0 {
+        find_info(msg.get((&T_NOHIT[0 as usize]) as u64))
+        return
+    }
+    let fi: u64 = (&pdfvdoc.s_findinfo[0 as usize]) as u64
+    var a: u64 = vwtext.put(fi, vwtext.puts(fi, 0, msg.get((&T_HITS[0 as usize]) as u64)), ' ' as u64)
+    if pdfvdoc.s_cur != 4294967295 {
+        var before: u64 = 0
+        var pg: u64 = 0
+        while pg < pdfvdoc.s_curpage && pg < 1024 {
+            before = before + (pdfvdoc.s_counts[pg as usize] as u64)
+            pg = pg + 1
+        }
+        var n: u64 = 1
+        var at: u64 = 0
+        var guard: u64 = 0
+        while guard < 100000 {
+            guard = guard + 1
+            let m: u32 = pdftext.find(pdfvdoc.txt_buf(), pdfvdoc.q_buf(), at)
+            if m == 4294967295 || m >= pdfvdoc.s_cur {
+                break
+            }
+            n = n + 1
+            at = (m as u64) + pdfvdoc.s_qn
+        }
+        a = vwtext.putn(fi, a, before + n)
+        a = spaced(fi, a, msg.get((&T_OF[0 as usize]) as u64))
+    }
+    a = vwtext.putn(fi, a, pdfvdoc.s_total)
+    vwtext.put(fi, a, 0)
+}
+
+fn find_text() -> u64 {
+    let t: u64 = fuiscene.entry_text(pdfvdoc.K_FIND)
+    if t == 0 {
+        return (&pdfvdoc.s_find[0 as usize]) as u64
+    }
+    return t
+}
+
+fn find_start() {
+    let t: u64 = find_text()
+    ulib.strncpy((&s_lastq[0 as usize]) as u64, t, 127)
+    pdftext.fold_utf8(t, text.length(t), pdfvdoc.q_buf())
+    pdfvdoc.s_qn = (rt.buf_len(pdfvdoc.q_buf()) as u64) / 4
+    pdfvdoc.s_total = 0
+    pdfvdoc.s_cur = 4294967295
+    pdfvdoc.s_curpage = pdfvdoc.s_page
+    if pdfvdoc.s_qn == 0 || !pdfvdoc.s_open {
+        pdfvdoc.s_qn = 0
+        pdfvdoc.s_dirty = true
+        update_info()
+        return
+    }
+    var pg: u64 = 0
+    while pg < pdfvdoc.s_npages && pg < 1024 {
+        var c: u64 = 0
+        if pdftext.page_text(pdfvdoc.s_doc as *mut prbase.Doc, pg, 1.0, pdfvdoc.txt_buf(), pdfvdoc.map_buf()) {
+            c = pdftext.count_in(pdfvdoc.txt_buf(), pdfvdoc.q_buf())
+        }
+        pdfvdoc.s_counts[pg as usize] = c as u32
+        pdfvdoc.s_total = pdfvdoc.s_total + c
+        pg = pg + 1
+    }
+    pdfvdoc.s_dirty = true
+}
+
+fn query_changed() -> bool {
+    let t: u64 = find_text()
+    return !ulib.streq(t, (&s_lastq[0 as usize]) as u64)
+}
+
+fn step(forward: bool) {
+    if !pdfvdoc.s_open {
+        return
+    }
+    if query_changed() {
+        find_start()
+        pdfvdoc.s_cur = 4294967295
+        pdfvdoc.s_curpage = pdfvdoc.s_page
+        if !forward {
+            pdfvdoc.s_curpage = pdfvdoc.s_page
+        }
+    }
+    if pdfvdoc.s_qn == 0 || pdfvdoc.s_total == 0 {
+        pdfvdoc.s_dirty = true
+        update_info()
+        return
+    }
+    var pg: u64 = pdfvdoc.s_curpage
+    var found: bool = false
+    var hit: u32 = 4294967295
+    var tries: u64 = 0
+    if forward {
+        var from: u64 = 0
+        if pdfvdoc.s_cur != 4294967295 {
+            from = (pdfvdoc.s_cur as u64) + pdfvdoc.s_qn
+        }
+        while tries <= pdfvdoc.s_npages && !found && tries < 1100 {
+            if pdftext.page_text(pdfvdoc.s_doc as *mut prbase.Doc, pg, 1.0, pdfvdoc.txt_buf(), pdfvdoc.map_buf()) {
+                let m: u32 = pdftext.find(pdfvdoc.txt_buf(), pdfvdoc.q_buf(), from)
+                if m != 4294967295 {
+                    hit = m
+                    found = true
+                }
+            }
+            if !found {
+                pg = (pg + 1) % pdfvdoc.s_npages
+                from = 0
+            }
+            tries = tries + 1
+        }
+    } else {
+        var limit: u64 = 0
+        var have_lim: bool = false
+        if pdfvdoc.s_cur != 4294967295 {
+            limit = pdfvdoc.s_cur as u64
+            have_lim = true
+        }
+        while tries <= pdfvdoc.s_npages && !found && tries < 1100 {
+            if pdftext.page_text(pdfvdoc.s_doc as *mut prbase.Doc, pg, 1.0, pdfvdoc.txt_buf(), pdfvdoc.map_buf()) {
+                var at: u64 = 0
+                var last: u32 = 4294967295
+                var guard: u64 = 0
+                while guard < 100000 {
+                    guard = guard + 1
+                    let m: u32 = pdftext.find(pdfvdoc.txt_buf(), pdfvdoc.q_buf(), at)
+                    if m == 4294967295 {
+                        break
+                    }
+                    if have_lim && (m as u64) >= limit {
+                        break
+                    }
+                    last = m
+                    at = (m as u64) + pdfvdoc.s_qn
+                }
+                if last != 4294967295 {
+                    hit = last
+                    found = true
+                }
+            }
+            if !found {
+                if pg == 0 {
+                    pg = pdfvdoc.s_npages - 1
+                } else {
+                    pg = pg - 1
+                }
+                have_lim = false
+            }
+            tries = tries + 1
+        }
+    }
+    if found {
+        pdfvdoc.s_curpage = pg
+        pdfvdoc.s_cur = hit
+        pdfvdoc.s_scroll = true
+        if pg != pdfvdoc.s_page {
+            pdfvdoc.s_page = pg
+        }
+    }
+    pdfvdoc.s_dirty = true
+}
+
+fn busy() {
+    find_info(msg.get((&T_BUSY[0 as usize]) as u64))
+}
+
+// The `--find <word>` argument: preset the search field.
+fn set_query(word: u64) {
+    ulib.strncpy((&pdfvdoc.s_find[0 as usize]) as u64, word, 127)
+}

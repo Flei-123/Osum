@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The PDF module: pages, zoom, page list and text search.
+
+profile app
+
+import fuiapp.hostkey
+import fuiscene
+import msg
+import libc.text
+import viewer.vwapi
+import viewer.vwbar
+import viewer.pdf.pdfvdoc
+import viewer.pdf.pdfvpaint
+import viewer.pdf.pdfvfind
+import viewer.pdf.pdfvbar
+
+export { module, preset_search }
+
+const PAN_STEP: u64 = 48
+const PAN_END: u64 = 100000000
+const FIND_WORD_CAP: u64 = 128
+
+static mut s_traced: u64 = 0
+static mut s_rseq: u64 = 0
+// The page list changes the page area: draw once more after it has its size.
+static mut s_again: bool = false
+static mut s_full: bool = false
+static mut s_preset: [u8; 128] = [0 as u8; 128]
+static mut k_trace: [u8; 8] = "pdfview\0"
+
+// The word of `--find`, searched when the next document is shown.
+fn preset_search(word: u64) {
+    let _n: u64 = text.copy_text((&s_preset[0 as usize]) as u64, word, FIND_WORD_CAP)
+}
+
+fn open(path: u64) -> bool {
+    return pdfvdoc.load(path)
+}
+
+fn fail() -> u64 {
+    return pdfvdoc.s_err
+}
+
+fn shown() {
+    let _k: u64 = fuiscene.last_key()
+    s_rseq = fuiscene.resized()
+    if s_preset[0] != 0 as u8 {
+        pdfvfind.set_query((&s_preset[0 as usize]) as u64)
+        s_preset[0] = 0 as u8
+        fuiscene.refresh()
+        fuiscene.build_now()
+        pdfvfind.step(true)
+    }
+    if pdfvdoc.s_side {
+        fuiscene.table_set_blob(pdfvdoc.K_THUMBS, (&pdfvdoc.s_pages_blob[0 as usize]) as u64)
+        fuiscene.table_set_sel(pdfvdoc.K_THUMBS, 0)
+    }
+    pdfvpaint.update_texts()
+}
+
+fn close() {
+    pdfvdoc.close()
+    pdfvpaint.set_status(0)
+}
+
+fn toggle_side() {
+    pdfvdoc.s_side = !pdfvdoc.s_side
+    pdfvdoc.s_dirty = true
+    s_again = true
+    fuiscene.refresh()
+}
+
+fn search(forward: bool) {
+    pdfvfind.busy()
+    pdfvfind.step(forward)
+}
+
+// true: the widget key belonged to the toolbar or the page list.
+fn widget(key: u64) -> bool {
+    if key == pdfvbar.K_PREV {
+        pdfvpaint.goto_page(pdfvdoc.s_page - 1)
+    } else if key == pdfvbar.K_NEXT {
+        pdfvpaint.goto_page(pdfvdoc.s_page + 1)
+    } else if key == pdfvbar.K_ZIN || key == pdfvbar.K_ZOUT {
+        pdfvpaint.zoom_by(key == pdfvbar.K_ZIN)
+    } else if key == pdfvbar.K_FITW {
+        pdfvpaint.fit_width()
+    } else if key == pdfvbar.K_FITP {
+        pdfvpaint.fit_page()
+    } else if key == pdfvdoc.K_FIND || key == pdfvbar.K_FNEXT {
+        search(true)
+    } else if key == pdfvbar.K_FPREV {
+        search(false)
+    } else if key == pdfvbar.K_SIDE {
+        toggle_side()
+    } else if key == pdfvdoc.K_THUMBS {
+        pdfvpaint.goto_page(fuiscene.table_sel(pdfvdoc.K_THUMBS))
+    } else {
+        return false
+    }
+    return true
+}
+
+fn move_key(k: u64) -> bool {
+    if k == hostkey.KEY_PGDN || k == hostkey.KEY_RIGHT || k == ' ' as u64 {
+        pdfvpaint.goto_page(pdfvdoc.s_page + 1)
+    } else if k == hostkey.KEY_PGUP || k == hostkey.KEY_LEFT {
+        pdfvpaint.goto_page(pdfvdoc.s_page - 1)
+    } else if k == hostkey.KEY_DOWN {
+        fuiscene.image_pan(pdfvdoc.K_PAGE, 0, 0 - (PAN_STEP as i64))
+    } else if k == hostkey.KEY_UP {
+        fuiscene.image_pan(pdfvdoc.K_PAGE, 0, PAN_STEP as i64)
+    } else if k == hostkey.KEY_HOME {
+        fuiscene.image_pan(pdfvdoc.K_PAGE, 0, PAN_END as i64)
+    } else if k == hostkey.KEY_END {
+        fuiscene.image_pan(pdfvdoc.K_PAGE, 0, 0 - (PAN_END as i64))
+    } else {
+        return false
+    }
+    return true
+}
+
+fn letter_key(k: u64) {
+    if k == '+' as u64 || k == '=' as u64 {
+        pdfvpaint.zoom_by(true)
+    } else if k == '-' as u64 {
+        pdfvpaint.zoom_by(false)
+    } else if k == 'n' as u64 {
+        pdfvfind.step(true)
+    } else if k == 'p' as u64 {
+        pdfvfind.step(false)
+    } else if k == 'l' as u64 {
+        toggle_side()
+    } else if k == 'b' as u64 {
+        pdfvpaint.fit_width()
+    } else if k == 's' as u64 {
+        pdfvpaint.fit_page()
+    } else if k == 'f' as u64 || (k == hostkey.KEY_ESC && vwbar.is_full()) {
+        vwbar.toggle_full()
+    }
+}
+
+fn keyboard() {
+    let k: u64 = fuiscene.last_key()
+    if k == hostkey.KEY_F4 {
+        toggle_side()
+    } else if k == hostkey.KEY_CTRL_F {
+        fuiscene.focus(pdfvdoc.K_FIND)
+    } else if k != 0 && fuiscene.focus_key() != pdfvdoc.K_FIND {
+        if !move_key(k) { letter_key(k) }
+    }
+}
+
+fn trace() {
+    if fuiscene.painted() == s_traced || !fuiscene.trace_on() { return }
+    s_traced = fuiscene.painted()
+    fuiscene.say_rects((&k_trace[0 as usize]) as u64)
+    fuiscene.say_texts()
+    fuiscene.say_tips()
+}
+
+fn turn(key: u64) {
+    if s_again && key == 0 {
+        s_again = false
+        pdfvdoc.s_dirty = true
+    }
+    trace()
+    if key != 0 { let _used: bool = widget(key) }
+    // Fullscreen also changes through the window manager's own shortcut, which is a resize too.
+    if fuiscene.resized() != s_rseq || vwbar.is_full() != s_full {
+        s_rseq = fuiscene.resized()
+        s_full = vwbar.is_full()
+        pdfvdoc.s_dirty = true
+        fuiscene.refresh()
+        fuiscene.build_now()
+    }
+    keyboard()
+    if pdfvdoc.s_dirty && pdfvdoc.s_open {
+        pdfvpaint.render()
+        pdfvpaint.update_texts()
+        pdfvfind.update_info()
+        if pdfvdoc.s_side { fuiscene.table_set_sel(pdfvdoc.K_THUMBS, pdfvdoc.s_page) }
+        fuiscene.refresh()
+    }
+}
+
+fn raw(kind: u64, x: u64, y: u64, btn: u64, key: u64) {
+}
+
+fn info(out: u64) {
+}
+
+fn no_drop(path: u64) -> bool {
+    return false
+}
+
+fn full() {
+    vwbar.toggle_full()
+}
+
+fn immersive() -> bool {
+    return vwbar.is_full()
+}
+
+fn module() -> vwapi.Module {
+    return vwapi.Module {
+        open: open, shown: shown, close: close, build: build, turn: turn, raw: raw, info: info, fail: fail,
+        drop: no_drop, full: full, immersive: immersive,
+    }
+}
+
+fn build(col: usize) {
+    pdfvbar.build(col)
+}
