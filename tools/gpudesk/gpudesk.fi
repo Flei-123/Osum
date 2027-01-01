@@ -13,7 +13,10 @@ import gpu.vk_mem
 import gpu.vk_dmabuf
 import decor
 import drm_scanout
+import blurpass
 import pictures
+import pointer
+import winglass
 import pipeline
 import rect
 import render
@@ -36,11 +39,12 @@ struct Desk {
     card: i64,
     pipe: pipeline.Pipeline,
     target: render.Target,
+    pointer: pointer.Shape,
     screen: rect.Rect,
     scene: scene.Scene,
     cache: pictures.Cache,
     decor: decor.Decor,
-    table: [u64; 432],
+    table: [u64; 464],
     page: u64,
     frames: u64,
     busy_us: u64,
@@ -72,10 +76,40 @@ fn blank_desk() -> *mut Desk {
         (*d).scene = scene.blank()
         (*d).cache = pictures.blank()
         (*d).decor = decor.blank()
+        (*d).pointer = pointer.blank()
         (*d).frames = 0
         (*d).busy_us = 0
     }
     return d
+}
+
+// The two blur rectangles of frost.fi and the cells of the software pointer.
+fn open_scratch(d: *mut Desk, bytes: u64, frame: u64) -> bool {
+    unsafe {
+        let a: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        let b: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        let cells: vk_mem.Buf = vk_mem.buf_make(&(*d).x, pointer.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+        if !a.ok || !b.ok || !cells.ok {
+            return false
+        }
+        blurpass.bind(&(*d).x, &(*d).pipe, frame, a.buf, b.buf)
+        pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.POINTER_SET, cells.buf, frame)
+        (*d).pointer.cells = cells.ptr
+    }
+    return true
+}
+
+fn open_glazier(d: *mut Desk, bytes: u64, frame: vk_mem.Buf) -> bool {
+    unsafe {
+        let out: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+        let work: u64 = rt.heap_alloc(winglass.WORK_BYTES as usize)
+        if !out.ok || work == 0 {
+            return false
+        }
+        pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.FROSTED_SET, out.buf, frame.buf)
+        (*d).target.glazier = winglass.Glazier { frame: frame.ptr, out: out.ptr, work: work }
+    }
+    return true
 }
 
 fn open_screen(d: *mut Desk) -> bool {
@@ -89,13 +123,18 @@ fn open_screen(d: *mut Desk) -> bool {
             return fail("no usable scan-out buffer")
         }
         let lit: vk_dmabuf.Import = shmimport.from_dmabuf(&(*d).x, &(*d).v, sc.fd as i64, vk_mem.U_DST)
+        // host cached: winglass.fi reads the composed frame back
         let frame: vk_mem.Buf = vk_mem.buf_make(&(*d).x, sc.pitch * sc.height, vk_mem.U_STORAGE | vk_mem.U_SRC,
-            vk_mem.MEM_DEVICE)
+            vk_mem.MEM_READBACK)
         if !lit.ok || !frame.ok {
             return fail("cannot import the scan-out or allocate the frame")
         }
-        (*d).target = render.Target { frame: frame.buf, scanout: lit.buf, pitch: sc.pitch }
         (*d).screen = rect.make(0, 0, sc.width as i64, sc.height as i64)
+        (*d).target = render.Target { frame: frame.buf, scanout: lit.buf, pitch: sc.pitch, screen: (*d).screen,
+            glazier: winglass.none() }
+        if !open_scratch(d, sc.pitch * sc.height, frame.buf) || !open_glazier(d, sc.pitch * sc.height, frame) {
+            return fail("no memory for the blur and the pointer")
+        }
         pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.BACKDROP_SET, frame.buf, frame.buf)
     }
     return true
@@ -148,6 +187,7 @@ fn compose(d: *mut Desk) -> bool {
         if !decor.snapshot((*d).page) {
             return fail("cannot read the chrome page")
         }
+        pointer.update(&(*d).pointer, (*d).scene.pointer)
         if !pictures.update(&(*d).x, &(*d).v, (*d).card, &(*d).cache, &(*d).pipe, (*d).target.frame, &(*d).scene) {
             return fail("a window picture cannot be imported")
         }

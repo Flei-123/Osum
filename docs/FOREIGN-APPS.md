@@ -112,6 +112,26 @@ for any app yet (S-010), so "same rules" includes that gap.
    (`std.safefs` refuses them: the converter must rewrite them).
 3. `.exe` through `wine`.
 
+### On-device install, current state (31.12.2026)
+
+A double-click on a `.deb` or type 2 AppImage opens `kernel/user/foreigninst.fi` (`etc/handlers.conf`). It asks with
+name, origin and size and writes an ordinary app bundle `~/apps/<name>.osp/` (`start` = `#!/bin/lxapp`, `lx.app`,
+`INFO`, `origin.meta`, `root/`) for that user only. The start menu lists `~/apps` next to `/apps`, `lxapp` starts it
+with the same code as a Store app, and it is removed from the menu's "Uninstall" or by double-clicking the package
+again. Set-id files, devices, `..`/absolute paths, escaping links, names taken by `/apps` and packages without a
+program are refused.
+
+`lxapp start` runs as the session user for every caller: a root caller prepares the session and then drops to that
+user. Per-user files live in `/run/xfx-<uid>/` (created at sign-in): the wayd record, the app's pid and log.
+
+The installer and the launcher show their windows themselves (`kernel/user/askwindow.fi`, also used by `dialogd`):
+the dialog service writes its reply below `/data`, where a person who is not the administrator cannot create the
+folder, and the kernel's trusted dialog answers root only.
+
+Limits: a `.deb` keeps its files below `root/`, so a program with compiled-in `/usr/share/...` paths does not find its
+data (AppImages are relocatable). The runtime `runtime-glibc-debian13` must be installed from the Store; the installer
+and a start from the menu say so. Icons are letter tiles, Settings > Apps does not list these bundles.
+
 ## 8. Electron apps (VSCodium)
 
 VSCodium 1.143.17232 runs for a normal user in QEMU (gate `tools/vscodium/run.sh`: terminal pty, shell

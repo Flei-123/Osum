@@ -157,7 +157,7 @@ printf '%s\n' "$lang" > "$OUT/userlocale"
 
 # 163840 blocks (80 MiB): the program set (~45 MB of ELFs plus fonts and the registry) no longer fits the old
 # 28 MiB image ("mkfs: the disk is full")
-ARGS=(build "$OUT/disk.img" ${AUDIT_DISK_BLOCKS:-163840} --v3 --inodes=512 "--time=$(date +%s)" /lib/
+ARGS=(build "$OUT/disk.img" ${AUDIT_DISK_BLOCKS:-163840} --v3 "--inodes=${AUDIT_INODES:-512}" "--time=$(date +%s)" /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" "/lib/bold.ttf=assets/osum-sans-bold.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf" /bin/)
 for p in $progs; do ARGS+=("/bin/$p=$BUILDD/$p.elf"); done
@@ -220,7 +220,8 @@ ARGS+=(/usr/ /usr/share/ /usr/share/locale/
        /usr/share/locale/de/ "/usr/share/locale/de/messages=locale/de/messages")
 [ -e locale/en/icons ] && ARGS+=("/usr/share/locale/en/icons=locale/en/icons")
 [ -e locale/de/icons ] && ARGS+=("/usr/share/locale/de/icons=locale/de/icons")
-ARGS+=(/users/ /users/tester/ /users/tester/config/
+# AUDIT_HOME_OWNER=1: the home belongs to the signed-in person, so a gate can write into it
+ARGS+=(/users/ "/users/tester/${AUDIT_HOME_OWNER:+@755:1000:1000}" /users/tester/config/
        "/users/tester/config/locale=$OUT/userlocale@0644")
 mkdir -p "$OUT/heim"
 printf 'Notizen zur Runde OBERFLAECHE.\n' > "$OUT/heim/notizen.txt"
@@ -255,6 +256,8 @@ for ex in ${AUDIT_MKFS_EXTRA:-}; do
     [ -n "$placed" ] || keep+=("$ex")
     ARGS=("${keep[@]}")
 done
+# AUDIT_SPECS: a file with one mkfs argument per line (many files); last, so it may use every directory above
+if [ -n "${AUDIT_SPECS:-}" ]; then mapfile -t specs_ < "$AUDIT_SPECS"; ARGS+=("${specs_[@]}"); fi
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs.log" 2>&1 \
     || { echo "FAILED: mkfs"; tail -25 "$OUT/mkfs.log"; exit 1; }
 echo "platte $(stat -c%s "$OUT/disk.img") Oktette"

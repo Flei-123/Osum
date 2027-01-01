@@ -6,6 +6,8 @@ import xfxio
 import xfxpath
 import xfxpack
 import xfxproc
+import lxneeds
+import lxnotice
 import lxcfg
 import lxrun
 import lxuninstall
@@ -20,31 +22,63 @@ const DIR_MODE: u64 = 493
 const MANIFEST_CAP: u64 = 16384
 static mut manifest_buf: [u8; 16384] = [0 as u8; 16384]
 static mut app_name: [u8; 48] = [0 as u8; 48]
+const BUNDLE_CAP: u64 = 80
+static mut bundle_dir: [u8; 80] = [0 as u8; 80]
+static mut foreign: bool = false
+static mut s_start: [u8; 7] = "/start\0"
+static mut s_origin: [u8; 13] = "/origin.meta\0"
 static mut s_apps: [u8; 7] = "/apps/\0"
 static mut s_lxdir: [u8; 15] = "/usr/share/lx/\0"
 
-fn name_from_path(path: u64) -> bool {
-    if !ulib.strneq(path, (&s_apps[0 as usize]) as u64, APPS_PREFIX_LEN) {
+// Path of the document to open with `start`, 0 without one.
+static mut open_file: u64 = 0
+
+// Accepts the path of a bundle's `start` file, `.../<name>.osp/start`, and remembers the bundle folder.
+fn bundle_from_path(path: u64) -> bool {
+    var tail: [u8; 11] = ".osp/start\0"
+    let len: u64 = text.length(path)
+    let tail_len: u64 = text.length((&tail[0 as usize]) as u64)
+    if len <= tail_len || len >= BUNDLE_CAP || !ulib.streq(path + len - tail_len, (&tail[0 as usize]) as u64) {
         return false
     }
-    var n: u64 = 0
-    while n < NAME_MAX {
-        let c: u8 = *((path + APPS_PREFIX_LEN + n) as *mut u8)
-        if c == 0 as u8 || c == DOT as u8 || c == SLASH as u8 {
-            break
-        }
-        __mmio_write8(((&app_name[0 as usize]) as u64 + n) as *mut u8, c)
-        n = n + 1
+    var from: u64 = len - tail_len
+    while from > 0 && *((path + from - 1) as *mut u8) != SLASH as u8 {
+        from = from - 1
     }
-    __mmio_write8(((&app_name[0 as usize]) as u64 + n) as *mut u8, 0 as u8)
-    return n > 0
+    let n: u64 = len - tail_len - from
+    if from == 0 || n == 0 || n >= NAME_MAX {
+        return false
+    }
+    ulib.strncpy((&app_name[0 as usize]) as u64, path + from, n + 1)
+    ulib.strncpy((&bundle_dir[0 as usize]) as u64, path, len - text.length((&s_start[0 as usize]) as u64) + 1)
+    foreign = !ulib.strneq(path, (&s_apps[0 as usize]) as u64, APPS_PREFIX_LEN)
+    return true
+}
+
+// A foreign bundle is user-writable, so only that user may act on it: root would follow its lx.app.
+fn load_config(name: u64) -> bool {
+    if !foreign {
+        return lxcfg.load(name)
+    }
+    var e_root: [u8; 36] = "lx: root does not run foreign apps\0\0"
+    if xfxio.is_root() {
+        xfxio.msg((&e_root[0 as usize]) as u64)
+        return false
+    }
+    return lxcfg.load_bundle((&bundle_dir[0 as usize]) as u64)
 }
 
 fn select_loaded(name: u64) -> bool {
     var e_cfg: [u8; 26] = "lx: no lx.app for package\0"
-    if !lxcfg.load(name) || !xfxpath.select_app(name, lxcfg.check_path(), lxcfg.proc_name()) {
+    if !load_config(name) || !xfxpath.select_app(name, lxcfg.check_path(), lxcfg.proc_name()) {
         xfxio.msg((&e_cfg[0 as usize]) as u64)
         return false
+    }
+    if foreign {
+        var mark: [u8; 96] = [0 as u8; 96]
+        ulib.strcpy((&mark[0 as usize]) as u64, (&bundle_dir[0 as usize]) as u64)
+        ulib.strcat((&mark[0 as usize]) as u64, (&s_origin[0 as usize]) as u64)
+        xfxpath.set_mark((&mark[0 as usize]) as u64)
     }
     return true
 }
@@ -138,7 +172,20 @@ fn start_checked() -> u64 {
         xfxio.msg((&e_rt[0 as usize]) as u64)
         return 1
     }
-    return lxrun.start()
+    let code: u64 = lxrun.start(open_file)
+    if code != 0 && !xfxio.is_root() {
+        tell_why()
+    }
+    return code
+}
+
+fn tell_why() {
+    let missing: u64 = lxneeds.first_missing()
+    if missing != 0 {
+        lxnotice.missing_runtime(missing)
+    } else {
+        lxnotice.start_failed((&app_name[0 as usize]) as u64)
+    }
 }
 
 fn u_start(args: u64) -> u64 {
@@ -148,9 +195,15 @@ fn u_start(args: u64) -> u64 {
     var ok: bool = false
     var word: u64 = (&w_st[0 as usize]) as u64
     // The `start` file of a package is the line "#!/bin/lxapp": the kernel puts its path in front of the arguments.
-    if count >= 2 && name_from_path(ulib.arg_at(args, 1)) {
+    if count >= 2 && bundle_from_path(ulib.arg_at(args, 1)) {
         ok = true
+        if count >= 3 {
+            open_file = ulib.arg_at(args, 2)
+        }
     } else if count >= 3 {
+        if count >= 4 {
+            open_file = ulib.arg_at(args, 3)
+        }
         ulib.strncpy((&app_name[0 as usize]) as u64, ulib.arg_at(args, 1), NAME_MAX)
         word = ulib.arg_at(args, 2)
         ok = true

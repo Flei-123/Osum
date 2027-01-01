@@ -612,3 +612,14 @@ Proposal: move composition into one user process
   glass / blur, radius of undecorated windows, autostart, the Firefox window kind. The host test compares against
   values computed from the kernel's formulas, **not** against a kernel screenshot. The lines "Missing" above are
   replaced by this one.
+
+### 17.6 Glass, blur and the pointer in gpudesk (31.12.)
+
+- Taskbar and menus: the box blur, grain, rim and plate of `wmd_blurmath` run as integer passes of `compose.comp`; the
+  host test compares them with the CPU functions pixel for pixel.
+- Glass windows (`WS_GLASS`, today's app windows) use `lib/fui/frost` like the kernel: the frame below is read back and
+  frosted on the CPU, so it is one extra submit per glass window and repaint. Cost on silicon: not measured.
+- New in the window table: desktop colour (word 5), radius of frameless windows (row word 11, bits 52..59), look of a
+  glass window (word 432 + slot).
+- `tools/comp/chrome.sh` reports `chrome_windows=0` because the app windows are glass windows: the client paints frame
+  and title bar, so there is no server chrome to compose. The gate needs a window that is not glass.

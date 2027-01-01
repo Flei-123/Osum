@@ -2,8 +2,9 @@ profile kernel
 
 import ulib
 import libc.text
+import xfxio
 
-export { select_app, select_base, selected, p_part, part_prefix_len, p_tar, p_man, p_js, p_mark, p_fx, p_log, p_state, p_pidf, p_tarbin, p_root, p_run, n_fx, p_ota, p_srcman, p_srcjs, p_chrome }
+export { p_runlog, set_mark, select_app, select_base, selected, p_part, part_prefix_len, p_tar, p_man, p_js, p_mark, p_fx, p_log, p_state, p_pidf, p_tarbin, p_root, p_run, n_fx, p_ota, p_srcman, p_srcjs, p_chrome }
 
 static mut P_TAR: [u8; 27] = "/usr/share/xfx/firefox.tar\0"
 static mut P_MAN: [u8; 32] = "/usr/share/xfx/firefox.manifest\0"
@@ -34,12 +35,13 @@ static mut D_MARK: [u8; 96] = [0 as u8; 96]
 static mut D_STATE: [u8; 96] = [0 as u8; 96]
 static mut D_PIDF: [u8; 96] = [0 as u8; 96]
 static mut D_LOG: [u8; 96] = [0 as u8; 96]
+static mut D_RUNLOG: [u8; 96] = [0 as u8; 96]
 static mut D_SRCMAN: [u8; 96] = [0 as u8; 96]
 static mut D_FX: [u8; 96] = [0 as u8; 96]
 static mut D_NAME: [u8; 16] = [0 as u8; 16]
+static mut S_LOGDIR: [u8; 13] = "/var/log/lx-\0"
 static mut S_LXDIR: [u8; 15] = "/usr/share/lx/\0"
 static mut S_RUN: [u8; 9] = "/run/lx-\0"
-static mut S_LOGDIR: [u8; 13] = "/var/log/lx-\0"
 static mut S_APPS: [u8; 7] = "/apps/\0"
 static mut S_OSP: [u8; 6] = ".osp/\0"
 static mut S_TAR: [u8; 5] = ".tar\0"
@@ -57,6 +59,21 @@ fn build(out: u64, head: u64, name: u64, tail: u64) {
     ulib.strcat(out, tail)
 }
 
+// The app runs as the session user, so its pid and log files live in that user's runtime directory.
+fn session_dir(out: u64) {
+    var digits: [u8; 24] = [0 as u8; 24]
+    var slash: [u8; 5] = "/lx-\0"
+    xfxio.num_text(ulib.session_owner(), (&digits[0 as usize]) as u64)
+    ulib.strcpy(out, (&P_RUN[0 as usize]) as u64)
+    ulib.strcat(out, (&digits[0 as usize]) as u64)
+    ulib.strcat(out, (&slash[0 as usize]) as u64)
+}
+
+// A bundle that was not unpacked by the package installer has no marker under /usr/share/lx.
+fn set_mark(path: u64) {
+    ulib.strncpy((&D_MARK[0 as usize]) as u64, path, LX_CHECK_MAX)
+}
+
 fn select_app(name: u64, check_path: u64, proc_name: u64) -> bool {
     if text.length(name) == 0 || text.length(name) > LX_BASE_MAX || text.length(check_path) == 0 || text.length(check_path) >= LX_CHECK_MAX || text.length(proc_name) == 0 {
         return false
@@ -65,9 +82,12 @@ fn select_app(name: u64, check_path: u64, proc_name: u64) -> bool {
     build((&D_PART[0 as usize]) as u64, (&S_LXDIR[0 as usize]) as u64, name, (&S_PART[0 as usize]) as u64)
     build((&D_MAN[0 as usize]) as u64, (&S_LXDIR[0 as usize]) as u64, name, (&S_MAN[0 as usize]) as u64)
     build((&D_MARK[0 as usize]) as u64, (&S_LXDIR[0 as usize]) as u64, name, (&S_MARK[0 as usize]) as u64)
+    var runtime: [u8; 48] = [0 as u8; 48]
+    session_dir((&runtime[0 as usize]) as u64)
     build((&D_STATE[0 as usize]) as u64, (&S_RUN[0 as usize]) as u64, name, (&S_INST[0 as usize]) as u64)
-    build((&D_PIDF[0 as usize]) as u64, (&S_RUN[0 as usize]) as u64, name, (&S_APP[0 as usize]) as u64)
+    build((&D_PIDF[0 as usize]) as u64, (&runtime[0 as usize]) as u64, name, (&S_APP[0 as usize]) as u64)
     build((&D_LOG[0 as usize]) as u64, (&S_LOGDIR[0 as usize]) as u64, name, (&S_LOG[0 as usize]) as u64)
+    build((&D_RUNLOG[0 as usize]) as u64, (&runtime[0 as usize]) as u64, name, (&S_LOG[0 as usize]) as u64)
     build((&D_SRCMAN[0 as usize]) as u64, (&S_APPS[0 as usize]) as u64, name, (&S_OSP[0 as usize]) as u64)
     ulib.strcat((&D_SRCMAN[0 as usize]) as u64, (&S_SRCMAN[0 as usize]) as u64)
     ulib.strcpy((&D_FX[0 as usize]) as u64, check_path)
@@ -140,6 +160,14 @@ fn p_fx() -> u64 {
 fn p_log() -> u64 {
     if SELECTED {
         return (&D_LOG[0 as usize]) as u64
+    }
+    return (&P_LOG[0 as usize]) as u64
+}
+
+// Where a started app logs; the install log above stays root's.
+fn p_runlog() -> u64 {
+    if SELECTED {
+        return (&D_RUNLOG[0 as usize]) as u64
     }
     return (&P_LOG[0 as usize]) as u64
 }

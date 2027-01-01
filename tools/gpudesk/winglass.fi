@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The frosted backdrop of a glass window (WS_GLASS), computed on the CPU with the library the kernel paints it with
+// (lib/fui/frost, kernel/ui/wm/wmfrost.fi): the composed frame below the window is read back, the result goes to a
+// buffer that compose.comp lays inside the window's round corners.
+
+import std.rt
+import fui.frost
+import rect
+
+export { Glazier, Look, none, look_of, frosted, WORK_BYTES }
+
+// cells and line of the largest window of a 3840x2160 screen
+const WORK_BYTES: u64 = 4194304
+const VALID_BIT: u64 = 0x8000000000000000
+const BYTE: u64 = 255
+
+struct Glazier {
+    frame: u64, // the mapped composition buffer
+    out: u64, // mapped buffer for one frosted rectangle, row by row
+    work: u64, // WORK_BYTES of cached memory
+}
+
+struct Look {
+    sigma: u64, // 0 = no glass window
+    saturation: u64, // percent
+    radius: u64,
+}
+
+fn none() -> Glazier {
+    return Glazier { frame: 0, out: 0, work: 0 }
+}
+
+// The table word ui/wm/wmcompose.fi publishes per window slot.
+fn look_of(word: u64) -> Look {
+    if (word & VALID_BIT) == 0 {
+        return Look { sigma: 0, saturation: 0, radius: 0 }
+    }
+    return Look { sigma: word & BYTE, saturation: (word >> 8) & BYTE, radius: (word >> 16) & BYTE }
+}
+
+// `area` is the part of the window on the screen. False: too small or too large to frost, as in the kernel.
+// `shut` of the library stays false: it would turn interrupts off, which only ring 0 may.
+fn frosted(g: Glazier, look: Look, area: rect.Rect, pitch: u64) -> bool {
+    let w: u64 = (area.x1 - area.x0) as u64
+    let h: u64 = (area.y1 - area.y0) as u64
+    if g.work == 0 || w < frost.CELL || h < frost.CELL
+        || frost.cells_bytes(w, h) + frost.line_bytes(w) > WORK_BYTES {
+        return false
+    }
+    let source: u64 = g.frame + (area.y0 as u64) * pitch + (area.x0 as u64) * 4
+    let _fits: bool = frost.shrink(source, pitch, w, h, g.work, false)
+    frost.soften(g.work, w, h, frost.radius_for(look.sigma), look.saturation * frost.SAT_ONE / 100, false)
+    let line: u64 = g.work + frost.cells_bytes(w, h)
+    var y: u64 = 0
+    while y < h {
+        let row: u64 = frost.grow_row(g.work, w, h, y, line, false)
+        rt.mem_copy(g.out + y * w * 4, row, (w * 4) as usize)
+        y = y + 1
+    }
+    return true
+}
