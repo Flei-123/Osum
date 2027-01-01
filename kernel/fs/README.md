@@ -9,6 +9,7 @@ Descriptor objects with their own module
 
 File systems
 - VFS (`vfs`, `mnt`, `vfsops`), the native one (`fs`, `fs/`, `ofs*`, journal in `ofsj*`), foreign ones (`ext4*`, `fat*`, `exfat*`, `ntfs*`) and the proc/dev files.
+- NTFS is read only: `ntfs.fi` is what the VFS sees, the driver lives in `ntfs/`, `volio.fi` is the block layer below it (window cache, BitLocker decryption, write guard). Gate `tools/windrive`.
 - One global lock (`sync/fslock`, spinning) guards them. Long writers (large write, fsync, sync) queue on the sleeping `sync/bulklock` first.
 - Write-back: `wbscope` wraps a write in a scope, `wbdrain` writes dirty blocks back in slices, `jsync` serves fsync, `wbtask` is the task that writes changes back on its own, `syncall` serves sync and reboot.
 - Journal order: `docs/OFS-JOURNAL.md`.

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wintest/wtwalk.fi -- touches everything on a damaged volume: lists, stats and reads. Errors are fine,
+// the kernel surviving it is the point.
+
+profile kernel
+
+import libc.octets
+import libc.kcall
+import ulib
+import wintest.wtrun
+
+export { walk }
+
+const SYS_OPEN: u64 = 2
+const SYS_CLOSE: u64 = 3
+const SYS_STAT: u64 = 4
+const SYS_GETDENTS64: u64 = 217
+const MAX_DEPTH: u64 = 3
+const PATH: u64 = 600
+const NAMES: u64 = 2048
+const BUDGET: u64 = 400
+const READ_MAX: u64 = 262144
+
+static mut paths: [u8; 2400] = [0 as u8; 2400]  // MAX_DEPTH+1 levels of PATH
+static mut dirs: [u8; 8192] = [0 as u8; 8192]   // MAX_DEPTH+1 levels of NAMES
+static mut data: [u8; 65536] = [0 as u8; 65536]
+static mut touched: u64 = 0
+
+fn read_some(p: u64) {
+    let fd: u64 = kcall.sys3(SYS_OPEN, p, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    var total: u64 = 0
+    var going: bool = true
+    while going && total < READ_MAX {
+        let n: u64 = kcall.sys3(kcall.SYS_READ, fd, (&data[0 as usize]) as u64, 65536)
+        going = !ulib.bad(n) && n != 0
+        if going {
+            total = total + n
+        }
+    }
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+}
+
+fn dotted(name: u64) -> bool {
+    return octets.ld8(name, 0) == 46 && (octets.ld8(name, 1) == 0
+        || (octets.ld8(name, 1) == 46 && octets.ld8(name, 2) == 0))
+}
+
+fn visit(parent: u64, name: u64, depth: u64) {
+    var len: u64 = 0
+    while octets.ld8(parent, len) != 0 {
+        len = len + 1
+    }
+    var nlen: u64 = 0
+    while octets.ld8(name, nlen) != 0 {
+        nlen = nlen + 1
+    }
+    if len + nlen + 2 > PATH || touched >= BUDGET {
+        return
+    }
+    touched = touched + 1
+    let child: u64 = wtrun.join_into((&paths[0 as usize]) as u64 + depth * PATH, parent, name)
+    var st: [u8; 160] = [0 as u8; 160]
+    let r: u64 = kcall.sys2(SYS_STAT, child, (&st[0 as usize]) as u64)
+    if ulib.bad(r) {
+        return
+    }
+    let is_dir: bool = (octets.le32((&st[0 as usize]) as u64 + 24) & 61440) == 16384
+    if !is_dir {
+        read_some(child)
+    } else if depth < MAX_DEPTH {
+        list(child, depth)
+    }
+}
+
+fn list(dir: u64, depth: u64) {
+    let fd: u64 = kcall.sys3(SYS_OPEN, dir, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let b: u64 = (&dirs[0 as usize]) as u64 + depth * NAMES
+    var going: bool = true
+    while going && touched < BUDGET {
+        let got: u64 = kcall.sys3(SYS_GETDENTS64, fd, b, NAMES)
+        going = !ulib.bad(got) && got != 0
+        var at: u64 = 0
+        while going && at < got {
+            if !dotted(b + at + 19) {
+                visit(dir, b + at + 19, depth + 1)
+            }
+            at = at + octets.le16(b + at + 16)
+        }
+    }
+    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
+}
+
+// Returns how many entries were touched.
+fn walk(root: u64) -> u64 {
+    touched = 0
+    list(root, 0)
+    return touched
+}

@@ -2,6 +2,7 @@
 // kernel/user/wintest.fi -- test program of tools/windrive (never part of a product image).
 //
 //   wintest <recovery password>     the whole pass
+//   wintest fuzz <recovery>         walks both drives of a damaged disk
 //   wintest control                 writes to the unmounted Windows partition (the checksum must notice)
 
 profile kernel
@@ -12,19 +13,17 @@ import libc.octets
 import libc.kcall
 import libc.clockapi
 import crypto.sha256
+import wintest.wtrun
+import wintest.wtwalk
 
 export { u_start }
 
 const SYS_OPEN: u64 = 2
 const SYS_CLOSE: u64 = 3
 const SYS_STAT: u64 = 4
-const SYS_PIPE: u64 = 22
-const SYS_DUP2: u64 = 33
 const SYS_FORK: u64 = 57
-const SYS_EXECVE: u64 = 59
 const SYS_EXIT: u64 = 60
 const SYS_UNLINK: u64 = 87
-const SYS_GETUID: u64 = 102
 const SYS_SETGID: u64 = 106
 const SYS_SETUID: u64 = 105
 const SYS_MOUNT: u64 = 165
@@ -38,80 +37,8 @@ const PART_START: u64 = 2097152   // byte offset of partition 3, fixed by tools/
 
 static mut dirbuf: [u8; 4096] = [0 as u8; 4096]
 static mut block: [u8; 65536] = [0 as u8; 65536]
-static mut path: [u8; 600] = [0 as u8; 600]
-static mut av: [u64; 8] = [0 as u64; 8]
 static mut digest: [u8; 32] = [0 as u8; 32]
 static mut text: [u8; 80] = [0 as u8; 80]
-
-fn join(a: u64, b: u64) -> u64 {
-    let out: u64 = (&path[0 as usize]) as u64
-    var n: u64 = 0
-    while octets.ld8(a, n) != 0 {
-        octets.st8(out, n, octets.ld8(a, n))
-        n = n + 1
-    }
-    if octets.ld8(b, 0) != 0 {
-        octets.st8(out, n, 47)
-        n = n + 1
-    }
-    var i: u64 = 0
-    while octets.ld8(b, i) != 0 {
-        octets.st8(out, n, octets.ld8(b, i))
-        n = n + 1
-        i = i + 1
-    }
-    octets.st8(out, n, 0)
-    return out
-}
-
-fn report(name: u64, v: u64) {
-    var head: [u8; 5] = "wt: \0"
-    var eq: [u8; 4] = " = \0"
-    ulib.say((&head[0 as usize]) as u64)
-    ulib.say(name)
-    ulib.say((&eq[0 as usize]) as u64)
-    ulib.sayn(v)
-    ulib.nl()
-}
-
-fn errno_of(r: u64) -> u64 {
-    if ulib.bad(r) {
-        return 0 -% r
-    }
-    return 0
-}
-
-fn now_ms() -> u64 {
-    var ts: [u64; 2] = [0 as u64; 2]
-    let _r: u64 = kcall.sys2(228, 1, (&ts[0 as usize]) as u64)
-    return ts[0] * 1000 + ts[1] / 1000000
-}
-
-// Runs /bin/winvol with up to three arguments, `input` on stdin; returns its exit code.
-// argv and stdin text stay alive until the child has exited
-#[allow_escape]
-fn winvol(a1: u64, a2: u64, a3: u64, input: u64) -> u64 {
-    var prog: [u8; 12] = "/bin/winvol\0"
-    var ends: [u32; 2] = [0 as u32; 2]
-    let _p: u64 = kcall.sys1(SYS_PIPE, (&ends[0 as usize]) as u64)
-    let pid: u64 = kcall.sys0(SYS_FORK)
-    if pid == 0 {
-        let _d: u64 = kcall.sys2(SYS_DUP2, ends[0] as u64, 0)
-        let _c: u64 = kcall.sys1(SYS_CLOSE, ends[1] as u64)
-        av[0 as usize] = (&prog[0 as usize]) as u64
-        av[1 as usize] = a1
-        av[2 as usize] = a2
-        av[3 as usize] = a3
-        av[4 as usize] = 0
-        var env: [u64; 1] = [0 as u64; 1]
-        let _x: u64 = kcall.sys3(SYS_EXECVE, av[0 as usize], (&av[0 as usize]) as u64, (&env[0 as usize]) as u64)
-        let _e: u64 = kcall.sys1(SYS_EXIT, 99)
-    }
-    let _r: u64 = kcall.sys1(SYS_CLOSE, ends[0] as u64)
-    let _w: u64 = io.write_text(ends[1] as u64, input)
-    let _c: u64 = kcall.sys1(SYS_CLOSE, ends[1] as u64)
-    return ulib.wait_code(pid)
-}
 
 fn count_dir(p: u64) -> u64 {
     let fd: u64 = kcall.sys3(SYS_OPEN, p, 0, 0)
@@ -158,9 +85,9 @@ fn hex(name: u64) {
 
 // Reads the whole file; prints its SHA-256. Returns the byte count.
 fn sum(root: u64, name: u64) -> u64 {
-    let fd: u64 = kcall.sys3(SYS_OPEN, join(root, name), 0, 0)
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, name), 0, 0)
     if ulib.bad(fd) {
-        report(name, errno_of(fd))
+        wtrun.report(name, wtrun.errno_of(fd))
         return 0
     }
     var s: sha256.Sha256 = sha256.sha256_new()
@@ -184,12 +111,12 @@ fn sum(root: u64, name: u64) -> u64 {
 }
 
 fn read_speed(root: u64, name: u64) {
-    let fd: u64 = kcall.sys3(SYS_OPEN, join(root, name), 0, 0)
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, name), 0, 0)
     if ulib.bad(fd) {
         return
     }
     var label: [u8; 12] = "read-kib-ms\0"
-    let t0: u64 = now_ms()
+    let t0: u64 = wtrun.now_ms()
     var total: u64 = 0
     var going: bool = true
     while going {
@@ -200,10 +127,10 @@ fn read_speed(root: u64, name: u64) {
             total = total + n
         }
     }
-    let ms: u64 = now_ms() - t0
+    let ms: u64 = wtrun.now_ms() - t0
     var bytes: [u8; 11] = "read-bytes\0"
-    report((&bytes[0 as usize]) as u64, total)
-    report((&label[0 as usize]) as u64, ms)
+    wtrun.report((&bytes[0 as usize]) as u64, total)
+    wtrun.report((&label[0 as usize]) as u64, ms)
     let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
 }
 
@@ -223,13 +150,13 @@ fn stat_field(p: u64, field: u64) -> u64 {
 fn read_errno(p: u64) -> u64 {
     let fd: u64 = kcall.sys3(SYS_OPEN, p, 0, 0)
     if ulib.bad(fd) {
-        return errno_of(fd)
+        return wtrun.errno_of(fd)
     }
     // raw system call: libc read() folds every error into -1
     let r: u64 = kcall.sys3(kcall.SYS_READ, fd, (&block[0 as usize]) as u64, 16)
     let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
     if ulib.bad(r) {
-        return errno_of(r)
+        return wtrun.errno_of(r)
     }
     return 1000 + r // read something although it must not
 }
@@ -260,8 +187,8 @@ fn big_file(root: u64) {
     var k_size: [u8; 10] = "huge-size\0"
     var k_mark: [u8; 10] = "huge-mark\0"
     var k_hole: [u8; 10] = "huge-hole\0"
-    report((&k_size[0 as usize]) as u64, stat_field(join(root, (&name[0 as usize]) as u64), ST_SIZE))
-    let fd: u64 = kcall.sys3(SYS_OPEN, join(root, (&name[0 as usize]) as u64), 0, 0)
+    wtrun.report((&k_size[0 as usize]) as u64, stat_field(wtrun.join(root, (&name[0 as usize]) as u64), ST_SIZE))
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&name[0 as usize]) as u64), 0, 0)
     if ulib.bad(fd) {
         return
     }
@@ -273,7 +200,7 @@ fn big_file(root: u64) {
     if n == 12 && ulib.strneq(b, (&want[0 as usize]) as u64, 12) {
         same = 1
     }
-    report((&k_mark[0 as usize]) as u64, same)
+    wtrun.report((&k_mark[0 as usize]) as u64, same)
     let _h: u64 = io.seek(fd, 1073741824, 0)
     let m: u64 = io.read(fd, b, 4096)
     var nonzero: u64 = 0
@@ -284,7 +211,7 @@ fn big_file(root: u64) {
         }
         i = i + 1
     }
-    report((&k_hole[0 as usize]) as u64, nonzero + m)
+    wtrun.report((&k_hole[0 as usize]) as u64, nonzero + m)
     let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
 }
 
@@ -297,20 +224,20 @@ fn lookups(root: u64) {
     var k: [u8; 11] = "lookups-ok\0"
     var miss: [u8; 13] = "missing-size\0"
     var ok: u64 = 0
-    if stat_field(join(root, (&a[0 as usize]) as u64), ST_SIZE) == 2 {
+    if stat_field(wtrun.join(root, (&a[0 as usize]) as u64), ST_SIZE) == 2 {
         ok = ok + 1
     }
-    if stat_field(join(root, (&b[0 as usize]) as u64), ST_SIZE) == 5 {
+    if stat_field(wtrun.join(root, (&b[0 as usize]) as u64), ST_SIZE) == 5 {
         ok = ok + 1
     }
-    if stat_field(join(root, (&c[0 as usize]) as u64), ST_SIZE) == 6 {
+    if stat_field(wtrun.join(root, (&c[0 as usize]) as u64), ST_SIZE) == 6 {
         ok = ok + 1
     }
-    if stat_field(join(root, (&d[0 as usize]) as u64), ST_SIZE) == 5 {
+    if stat_field(wtrun.join(root, (&d[0 as usize]) as u64), ST_SIZE) == 5 {
         ok = ok + 1
     }
-    report((&k[0 as usize]) as u64, ok)
-    report((&miss[0 as usize]) as u64, stat_field(join(root, (&e[0 as usize]) as u64), ST_SIZE) +% 1)
+    wtrun.report((&k[0 as usize]) as u64, ok)
+    wtrun.report((&miss[0 as usize]) as u64, stat_field(wtrun.join(root, (&e[0 as usize]) as u64), ST_SIZE) +% 1)
 }
 
 fn refusals(root: u64) {
@@ -327,23 +254,23 @@ fn refusals(root: u64) {
     var k6: [u8; 11] = "hello-mode\0"
     var k7: [u8; 14] = "raw-write-win\0"
     var k8: [u8; 12] = "write-errno\0"
-    let created: u64 = kcall.sys3(SYS_OPEN, join(root, (&n_new[0 as usize]) as u64), O_CREAT | O_WRONLY, 420)
-    report((&k1[0 as usize]) as u64, errno_of(created))
-    let w: u64 = kcall.sys3(SYS_OPEN, join(root, (&hello[0 as usize]) as u64), O_WRONLY, 0)
-    var we: u64 = errno_of(w)
+    let created: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&n_new[0 as usize]) as u64), O_CREAT | O_WRONLY, 420)
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.errno_of(created))
+    let w: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&hello[0 as usize]) as u64), O_WRONLY, 0)
+    var we: u64 = wtrun.errno_of(w)
     if we == 0 {
         let r: u64 = kcall.sys3(kcall.SYS_WRITE, w, (&block[0 as usize]) as u64, 4)
-        we = errno_of(r)
+        we = wtrun.errno_of(r)
         let _c: u64 = kcall.sys1(SYS_CLOSE, w)
     }
-    report((&k8[0 as usize]) as u64, we)
-    let u: u64 = kcall.sys1(SYS_UNLINK, join(root, (&hello[0 as usize]) as u64))
-    report((&k2[0 as usize]) as u64, errno_of(u))
-    report((&k3[0 as usize]) as u64, read_errno(join(root, (&cloud[0 as usize]) as u64)))
-    report((&k4[0 as usize]) as u64, read_errno(join(root, (&wof[0 as usize]) as u64)))
-    report((&k5[0 as usize]) as u64, count_dir(join(root, (&junction[0 as usize]) as u64)))
-    report((&k6[0 as usize]) as u64, stat_field(join(root, (&hello[0 as usize]) as u64), ST_MODE))
-    report((&k7[0 as usize]) as u64, raw_write(PART_START) + raw_write(PART_START + 1048576))
+    wtrun.report((&k8[0 as usize]) as u64, we)
+    let u: u64 = kcall.sys1(SYS_UNLINK, wtrun.join(root, (&hello[0 as usize]) as u64))
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(u))
+    wtrun.report((&k3[0 as usize]) as u64, read_errno(wtrun.join(root, (&cloud[0 as usize]) as u64)))
+    wtrun.report((&k4[0 as usize]) as u64, read_errno(wtrun.join(root, (&wof[0 as usize]) as u64)))
+    wtrun.report((&k5[0 as usize]) as u64, count_dir(wtrun.join(root, (&junction[0 as usize]) as u64)))
+    wtrun.report((&k6[0 as usize]) as u64, stat_field(wtrun.join(root, (&hello[0 as usize]) as u64), ST_MODE))
+    wtrun.report((&k7[0 as usize]) as u64, raw_write(PART_START) + raw_write(PART_START + 1048576))
 }
 
 #[allow_escape]
@@ -359,13 +286,13 @@ fn windows_pass(root: u64) {
     var frag: [u8; 9] = "frag.bin\0"
     var big: [u8; 8] = "big.bin\0"
     var comp: [u8; 14] = "comp/text.txt\0"
-    report((&k1[0 as usize]) as u64, count_dir(join(root, (&empty[0 as usize]) as u64)))
-    let t0: u64 = now_ms()
-    let n: u64 = count_dir(join(root, (&many[0 as usize]) as u64))
-    let ms: u64 = now_ms() - t0
-    report((&k2[0 as usize]) as u64, n)
-    report((&k3[0 as usize]) as u64, ms)
-    report((&k4[0 as usize]) as u64, count_dir(join(root, (&umlaut[0 as usize]) as u64)))
+    wtrun.report((&k1[0 as usize]) as u64, count_dir(wtrun.join(root, (&empty[0 as usize]) as u64)))
+    let t0: u64 = wtrun.now_ms()
+    let n: u64 = count_dir(wtrun.join(root, (&many[0 as usize]) as u64))
+    let ms: u64 = wtrun.now_ms() - t0
+    wtrun.report((&k2[0 as usize]) as u64, n)
+    wtrun.report((&k3[0 as usize]) as u64, ms)
+    wtrun.report((&k4[0 as usize]) as u64, count_dir(wtrun.join(root, (&umlaut[0 as usize]) as u64)))
     read_speed(root, (&big[0 as usize]) as u64)
     let _a: u64 = sum(root, (&hello[0 as usize]) as u64)
     let _b: u64 = sum(root, (&frag[0 as usize]) as u64)
@@ -396,13 +323,13 @@ fn accounts(root: u64, uid: u64) {
     let _s: u64 = kcall.sys1(SYS_SETUID, uid)
     let o: u64 = (&w_open[0 as usize]) as u64
     let s: u64 = (&src[0 as usize]) as u64
-    report((&k1[0 as usize]) as u64, winvol(o, s, 0, (&bad[0 as usize]) as u64))
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol(o, s, 0, (&bad[0 as usize]) as u64))
     let m: u64 = kcall.sys4(SYS_MOUNT, s, (&at[0 as usize]) as u64, (&ntfs[0 as usize]) as u64, 1)
-    report((&k4[0 as usize]) as u64, errno_of(m))
+    wtrun.report((&k4[0 as usize]) as u64, wtrun.errno_of(m))
     let r: u64 = kcall.sys3(SYS_OPEN, (&dev[0 as usize]) as u64, 0, 0)
-    report((&k5[0 as usize]) as u64, errno_of(r))
-    report((&k2[0 as usize]) as u64, winvol(o, s, 0, (&good[0 as usize]) as u64))
-    report((&k3[0 as usize]) as u64, read_errno(join(root, (&hello[0 as usize]) as u64)))
+    wtrun.report((&k5[0 as usize]) as u64, wtrun.errno_of(r))
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.winvol(o, s, 0, (&good[0 as usize]) as u64))
+    wtrun.report((&k3[0 as usize]) as u64, read_errno(wtrun.join(root, (&hello[0 as usize]) as u64)))
 }
 
 // Another account after the drive was opened by uid 1000.
@@ -413,9 +340,9 @@ fn stranger(root: u64) {
     var k2: [u8; 15] = "stranger-lists\0"
     let _g: u64 = kcall.sys1(SYS_SETGID, 1001)
     let _s: u64 = kcall.sys1(SYS_SETUID, 1001)
-    report((&k1[0 as usize]) as u64, read_errno(join(root, (&hello[0 as usize]) as u64)))
-    let fd: u64 = kcall.sys3(SYS_OPEN, join(root, (&empty[0 as usize]) as u64), 0, 0)
-    report((&k2[0 as usize]) as u64, errno_of(fd))
+    wtrun.report((&k1[0 as usize]) as u64, read_errno(wtrun.join(root, (&hello[0 as usize]) as u64)))
+    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&empty[0 as usize]) as u64), 0, 0)
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(fd))
 }
 
 fn in_child(which: u64, root: u64) {
@@ -429,6 +356,18 @@ fn in_child(which: u64, root: u64) {
         let _e: u64 = kcall.sys1(SYS_EXIT, 0)
     }
     let _w: u64 = ulib.wait_code(pid)
+}
+
+// winvol's stdin: an empty account password, then the secret.
+fn secret_input(out: u64, secret: u64) {
+    octets.st8(out, 0, 10)
+    var n: u64 = 0
+    while octets.ld8(secret, n) != 0 && n < 70 {
+        octets.st8(out, n + 1, octets.ld8(secret, n))
+        n = n + 1
+    }
+    octets.st8(out, n + 1, 10)
+    octets.st8(out, n + 2, 0)
 }
 
 #[allow_escape]
@@ -448,22 +387,16 @@ fn locked_volume(recovery: u64) {
     let u: u64 = (&w_unlock[0 as usize]) as u64
     let s: u64 = (&src[0 as usize]) as u64
     let k: u64 = (&kind[0 as usize]) as u64
-    report((&k1[0 as usize]) as u64, winvol(u, s, k, (&wrong[0 as usize]) as u64))
-    input[0 as usize] = 10 as u8
-    var n: u64 = 0
-    while octets.ld8(recovery, n) != 0 && n < 70 {
-        input[(n + 1) as usize] = octets.ld8(recovery, n) as u8
-        n = n + 1
-    }
-    input[(n + 1) as usize] = 10 as u8
-    let t0: u64 = now_ms()
-    report((&k2[0 as usize]) as u64, winvol(u, s, k, (&input[0 as usize]) as u64))
-    report((&k4[0 as usize]) as u64, now_ms() - t0)
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol(u, s, k, (&wrong[0 as usize]) as u64))
+    secret_input((&input[0 as usize]) as u64, recovery)
+    let t0: u64 = wtrun.now_ms()
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.winvol(u, s, k, (&input[0 as usize]) as u64))
+    wtrun.report((&k4[0 as usize]) as u64, wtrun.now_ms() - t0)
     let r: u64 = (&root[0 as usize]) as u64
     let _a: u64 = sum(r, (&hello[0 as usize]) as u64)
     let _b: u64 = sum(r, (&data[0 as usize]) as u64)
     // Partition 4 starts right behind the 200 MiB of partition 3.
-    report((&k3[0 as usize]) as u64, raw_write(PART_START + 209715200))
+    wtrun.report((&k3[0 as usize]) as u64, raw_write(PART_START + 209715200))
     let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
 }
 
@@ -478,26 +411,59 @@ fn pass(recovery: u64) {
     var k2: [u8; 9] = "after-um\0"
     var k3: [u8; 5] = "done\0"
     let r: u64 = (&root[0 as usize]) as u64
-    let _l: u64 = winvol((&w_list[0 as usize]) as u64, 0, 0, (&none[0 as usize]) as u64)
-    report((&k1[0 as usize]) as u64, winvol((&w_open[0 as usize]) as u64, (&src[0 as usize]) as u64, 0,
+    let _l: u64 = wtrun.winvol((&w_list[0 as usize]) as u64, 0, 0, (&none[0 as usize]) as u64)
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol((&w_open[0 as usize]) as u64, (&src[0 as usize]) as u64, 0,
         (&none[0 as usize]) as u64))
     windows_pass(r)
-    report((&k2[0 as usize]) as u64, errno_of(kcall.sys2(SYS_UMOUNT2, r, 0)))
+    wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(kcall.sys2(SYS_UMOUNT2, r, 0)))
     locked_volume(recovery)
     in_child(1, r)
     in_child(2, r)
     let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
-    report((&k3[0 as usize]) as u64, 1)
+    wtrun.report((&k3[0 as usize]) as u64, 1)
+}
+
+// Opens what can be opened of a damaged disk and walks it; only "done" is expected.
+#[allow_escape]
+fn fuzz(recovery: u64) {
+    var w_open: [u8; 5] = "open\0"
+    var w_unlock: [u8; 7] = "unlock\0"
+    var kind: [u8; 9] = "recovery\0"
+    var first: [u8; 10] = "/dev/hdb3\0"
+    var second: [u8; 10] = "/dev/hdb4\0"
+    var none: [u8; 3] = "\n\n\0"
+    var input: [u8; 80] = [0 as u8; 80]
+    var root: [u8; 13] = "/medien/win0\0"
+    var k1: [u8; 11] = "fuzz-first\0"
+    var k2: [u8; 12] = "fuzz-second\0"
+    var k3: [u8; 5] = "done\0"
+    let r: u64 = (&root[0 as usize]) as u64
+    if wtrun.winvol((&w_open[0 as usize]) as u64, (&first[0 as usize]) as u64, 0, (&none[0 as usize]) as u64) == 0 {
+        wtrun.report((&k1[0 as usize]) as u64, wtwalk.walk(r))
+        let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+    }
+    secret_input((&input[0 as usize]) as u64, recovery)
+    if wtrun.winvol((&w_unlock[0 as usize]) as u64, (&second[0 as usize]) as u64, (&kind[0 as usize]) as u64,
+        (&input[0 as usize]) as u64) == 0 {
+        wtrun.report((&k2[0 as usize]) as u64, wtwalk.walk(r))
+        let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+    }
+    wtrun.report((&k3[0 as usize]) as u64, 1)
 }
 
 fn u_start(args: u64) -> u64 {
+    var w_fuzz: [u8; 5] = "fuzz\0"
     var w_control: [u8; 8] = "control\0"
     var k: [u8; 14] = "control-write\0"
     if ulib.arg_count(args) < 2 {
         return 1
     }
     if ulib.streq(ulib.arg_at(args, 1), (&w_control[0 as usize]) as u64) {
-        report((&k[0 as usize]) as u64, raw_write(PART_START + 1048576))
+        wtrun.report((&k[0 as usize]) as u64, raw_write(PART_START + 1048576))
+        return 0
+    }
+    if ulib.streq(ulib.arg_at(args, 1), (&w_fuzz[0 as usize]) as u64) {
+        fuzz(ulib.arg_at(args, 2))
         return 0
     }
     pass(ulib.arg_at(args, 1))
