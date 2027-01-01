@@ -98,7 +98,7 @@ LONG=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ
     echo 'echo toomany=$?'
     echo 'su tester env | grep HOME='
     echo 'su tester env | grep PATH=/users'
-    echo 'su tester sh < /t/stdin.sh | grep -v ready'
+    echo 'su tester sh -l < /t/stdin.sh | grep -v ready'
     echo 'echo ==END=='
 } > "$T/main.sh"
 
