@@ -6,6 +6,7 @@ import gpu.cpu.state as pixels
 import vulkan.vkattach
 import vulkan.vkcpudraw
 import vulkan.vkimage
+import vulkan.vkscene
 import vulkan.vkstate
 import gles.attach
 import gles.context
@@ -55,7 +56,7 @@ fn part(c: *mut context.Context, place: usize, value: *mut [u32; 4]) {
     if place == object.PLACE_STENCIL { rt.st32(at, 5, (*value)[0]) }
     var cut: [i32; 4] = rows.box((*c).drawing, &(*c).scissor)
     rt.mem_copy(at + 32, (&cut[0]) as u64, 16)
-    rt.st32(at, 13, 1)
+    rt.st32(at, 13, (*(*c).state).attachments.layers)
     vkattach.clear_part(&(*(*c).state).attachments, at)
 }
 
@@ -76,11 +77,29 @@ fn rect_of(c: *mut context.Context) -> quad.Rect {
     return quad.Rect { x: 0, y: 0, w: (*a).w as i32, h: (*a).h as i32 }
 }
 
+// A rectangle is drawn to the first layer, so the layer in question becomes the first one.
+fn move_on(a: *mut vkattach.Attachments, layers: u32) {
+    if layers == 0 { return }
+    vkscene.finish()
+    var k: usize = 0
+    while k < object.PLACES {
+        (*a).view[k].slice = (*a).view[k].slice +% layers *% (*a).samples
+        k = k + 1
+    }
+}
+
 fn some_bits(c: *mut context.Context, program: usize, value: *mut [u32; 4], f: *mut vkstate.Fixed) {
     var q: quad.Quad = quad.Quad { program: program, from: [0.0f; 4], value: *value, view: 0, look: 0, to: rect_of(c), cut: rect_of(c) }
     let s: [i32; 4] = rows.box((*c).drawing, &(*c).scissor)
     if (*c).cuts { q.cut = quad.Rect { x: s[0], y: s[1], w: s[2], h: s[3] } }
-    if !quad.draw(c, &q, f) { context.fail(c, gl.OUT_OF_MEMORY) }
+    let a: *mut vkattach.Attachments = &(*(*c).state).attachments
+    var layer: u32 = 0
+    while layer < (*a).layers {
+        move_on(a, layer)
+        if !quad.draw(c, &q, f) { context.fail(c, gl.OUT_OF_MEMORY) }
+        move_on(a, 0 -% layer)
+        layer = layer + 1
+    }
 }
 
 fn some_colors(c: *mut context.Context, program: usize, place: usize, value: *mut [u32; 4]) {

@@ -10,7 +10,7 @@ import gles.texture
 export { Image, image_of, release, detach, changed, view_of, let_go_renderbuffer }
 
 // format: see formats.at; 0 = there are no pixels
-struct Image { picture: *mut object.Picture, level: u32, slice: u32, w: u32, h: u32, format: u32, samples: u32 }
+struct Image { picture: *mut object.Picture, level: u32, slice: u32, w: u32, h: u32, format: u32, samples: u32, layers: u32 }
 
 static mut NUMBER: u64 = 0
 
@@ -33,7 +33,7 @@ fn release(a: *mut object.Attachment) {
     picture.let_go((*a).picture)
     texture.let_go((*a).texture)
     let_go_renderbuffer((*a).renderbuffer)
-    *a = object.Attachment { kind: gl.NONE, texture: 0 as *mut object.Texture, renderbuffer: 0 as *mut object.Renderbuffer, level: 0, face: 0, layer: 0, view: 0, picture: 0 as *mut object.Picture }
+    *a = object.Attachment { kind: gl.NONE, texture: 0 as *mut object.Texture, renderbuffer: 0 as *mut object.Renderbuffer, level: 0, face: 0, layer: 0, is_layered: false, view: 0, picture: 0 as *mut object.Picture }
 }
 
 // what: texture or renderbuffer whose name was deleted. true = it was there
@@ -52,17 +52,24 @@ fn detach(f: *mut object.Framebuffer, what: u64) -> bool {
     return found
 }
 
+// that are drawn to
+fn layers_of(a: *mut object.Attachment, l: *mut object.Level) -> u32 {
+    if !(*a).is_layered { return 1 }
+    if (*(*a).texture).kind == gl.TEXTURE_CUBE_MAP { return object.FACES as u32 }
+    return (*l).d
+}
+
 fn image_of(a: *mut object.Attachment) -> Image {
-    var r: Image = Image { picture: 0 as *mut object.Picture, level: 0, slice: 0, w: 0, h: 0, format: formats.NONE, samples: 1 }
+    var r: Image = Image { picture: 0 as *mut object.Picture, level: 0, slice: 0, w: 0, h: 0, format: formats.NONE, samples: 1, layers: 1 }
     if (*a).texture as u64 != 0 {
         let l: *mut object.Level = object.level_of((*a).texture, (*a).face, (*a).level)
         if (*l).picture as u64 == 0 || (*a).layer >= (*l).d { return r }
-        r = Image { picture: (*l).picture, level: (*l).at, slice: (*l).slice + (*a).face + (*a).layer, w: (*l).w, h: (*l).h, format: (*l).format, samples: (*(*l).picture).samples }
+        r = Image { picture: (*l).picture, level: (*l).at, slice: (*l).slice + (*a).face + (*a).layer, w: (*l).w, h: (*l).h, format: (*l).format, samples: (*(*l).picture).samples, layers: layers_of(a, l) }
     }
     if (*a).renderbuffer as u64 != 0 {
         let b: *mut object.Renderbuffer = (*a).renderbuffer
         if (*b).picture as u64 == 0 { return r }
-        r = Image { picture: (*b).picture, level: (*b).at, slice: (*b).slice, w: (*b).w, h: (*b).h, format: (*b).format, samples: (*(*b).picture).samples }
+        r = Image { picture: (*b).picture, level: (*b).at, slice: (*b).slice, w: (*b).w, h: (*b).h, format: (*b).format, samples: (*(*b).picture).samples, layers: 1 }
     }
     return r
 }
@@ -77,7 +84,9 @@ fn view_of(a: *mut object.Attachment) -> u64 {
     gpu.bury_view((*a).view, gpu.now())
     picture.let_go((*a).picture)
     var order: [u32; 4] = [SAME; 4]
-    (*a).view = picture.view_new(x.picture, picture.KIND_2D, picture.aspects_of((*x.picture).stored), &order, x.level, 1, x.slice, 1)
+    var kind: u32 = picture.KIND_2D
+    if (*a).is_layered { kind = picture.KIND_ARRAY }
+    (*a).view = picture.view_new(x.picture, kind, picture.aspects_of((*x.picture).stored), &order, x.level, 1, x.slice, x.layers)
     (*a).picture = picture.hold(x.picture) // otherwise the next one could get the same address
     return (*a).view
 }
