@@ -25,7 +25,7 @@ library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 | `client.fi` `wide.fi` `pairs.fi` | pixels of the application: the short list of OpenGL ES, all others, which of them go with a format |
 | `convert.fi` `halves.fi` `unpack.fi` `pack.fi` `lines.fi` `picture.fi` | pixels in and out |
 | `blockformats.fi` `viewclass.fi` | formats of compressed blocks; which formats can lend each other their bits |
-| `texture.fi` `teximage.fi` `compressed.fi` `texparam.fi` `parameter.fi` `samplers.fi` `look.fi` `mipmap.fi` `copytex.fi` | textures |
+| `texture.fi` `teximage.fi` `texstorage.fi` `compressed.fi` `texparam.fi` `parameter.fi` `samplers.fi` `look.fi` `mipmap.fi` `copytex.fi` | textures |
 | `proxy.fi` `getimage.fi` | would a texture fit, and its pixels back |
 | `eglimage.fi` `shared.fi` | pictures that other contexts and other programs see as well |
 | `multisample.fi` `texelbuffer.fi` | textures with several samples, textures in a buffer |

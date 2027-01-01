@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Writes lib/gles/calls.fi, the functions an application calls, and lib/egl/find.fi, which finds them by name.
 
-    gencalls.py ROOT [INCLUDE]     exit 1 when a function of OpenGL ES 3.2 or of OpenGL 3.3 is missing or takes other parameters than the header says
+    gencalls.py ROOT [INCLUDE]     exit 1 when a function of OpenGL ES 3.2, of OpenGL 3.3 or of an extension in lib/gles/strings.fi is missing, or
+                                   takes other parameters than the header says
 
 Every function of lib/gles whose first parameter is the context answers the call of the same name: bind_buffer -> glBindBuffer.
 """
@@ -13,6 +14,7 @@ EXTRA = {"glMapBufferOES": "map_buffer_oes", "glEGLImageTargetTexture2DOES": "im
          "glEGLImageTargetRenderbufferStorageOES": "image_target_renderbuffer"}  # functions that are only in extensions
 DECLARED = re.compile(r"(?:GL_APICALL|GLAPI)\s+(.*?)\s*(?:GL_)?APIENTRY\s+(gl\w+)\s*\((.*?)\);", re.S)
 VERSION = re.compile(r"^#ifndef GL_VERSION_(\d)_(\d)$(.*?)^#endif /\* GL_VERSION_\1_\2 \*/$", re.S | re.M)
+EXTENSION = re.compile(r"^#ifndef (GL_[A-Z]+_\w+)$(.*?)^#endif /\* \1 \*/$", re.S | re.M)
 NEWEST = 33  # of OpenGL without ES, all of whose functions have to be there
 OURS = re.compile(r"^fn (\w+)\(c: \*mut context\.Context(?:, )?(.*?)\)(?: -> ([\w.*\s]+?))? \{", re.M)
 C_TYPES = {"GLenum": "u32", "GLuint": "u32", "GLbitfield": "u32", "GLint": "i32", "GLsizei": "i32", "GLfloat": "f32", "GLboolean": "bool",
@@ -42,6 +44,17 @@ def header_calls(include):
         needed |= set(new) if int(major + minor) <= NEWEST else set()
         calls = new | calls
     return calls, needed
+
+
+def lacks(root, include, known):
+    """Functions of the extensions we say we have that an application would not find."""
+    text = (root / "lib/gles/strings.fi").read_text()
+    lists = {"GLES2/gl2ext.h": text[text.index("LIST:"):text.index("DESKTOP:")], "GL/glext.h": text[text.index("DESKTOP:"):]}
+    for header, names in lists.items():
+        offered = set(re.findall(r'"(GL_\w+)\\0"', names))
+        for extension, declared in EXTENSION.findall((include / header).read_text()):
+            if extension in offered:
+                yield from (f"{call} of {extension} is missing" for _, call, _ in DECLARED.findall(declared) if call not in known)
 
 
 def own_functions(root):
@@ -132,6 +145,7 @@ def main():
     for call, name in EXTRA.items():
         chosen[call] = ours[name.replace("_", "")][0]
     aliases = dict(line.split() for line in (root / "tools/gles/aliases.txt").read_text().splitlines() if line and line[0] != "#")
+    wrong += lacks(root, include, set(chosen) | set(aliases))
     (root / "lib/gles/calls.fi").write_text(calls_file(chosen))
     (root / "lib/egl/find.fi").write_text(find_file(root, chosen, aliases))
     print(len(chosen), "functions,", len(aliases), "of them also by the name of an extension")

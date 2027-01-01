@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/texstorage.fi -- glTexStorage*: all levels of a texture at once, for good.
+import gles.context
+import gles.formatname
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.proxy
+import gles.teximage
+import gles.texture
+
+export { give_levels, tex_storage_1d, tex_storage_2d, tex_storage_3d }
+
+fn give_levels(t: *mut object.Texture, home: *mut object.Picture, number: u32, d: u32) {
+    var faces: u32 = 1
+    if (*t).kind == gl.TEXTURE_CUBE_MAP { faces = 6 }
+    var i: u32 = 0
+    while i < (object.FACES * object.LEVELS) as u32 {
+        let level: u32 = i % object.LEVELS as u32
+        let x: *mut object.Level = &(*t).level[i as usize]
+        let old: *mut object.Picture = (*x).picture
+        *x = object.Level { picture: 0 as *mut object.Picture, at: 0, slice: 0, w: 0, h: 0, d: 0, format: number }
+        if i / (object.LEVELS as u32) < faces && level < (*home).levels {
+            var deep: u32 = d
+            if texture.is_volume(t) { deep = texture.size_at(d, level) }
+            *x = object.Level { picture: picture.hold(home), at: level, slice: 0, w: texture.size_at((*home).w, level), h: texture.size_at((*home).h, level), d: deep, format: number }
+        }
+        picture.let_go(old)
+        i = i + 1
+    }
+}
+
+// what is wrong with so many levels of this size
+fn mistake(t: *mut object.Texture, number: u32, levels: u32, w: u32, h: u32, d: u32) -> u32 {
+    var deep: u32 = 1
+    if texture.is_volume(t) { deep = d }
+    var most: u32 = texture.chain(w, h, deep)
+    if (*t).kind == gl.TEXTURE_RECTANGLE { most = 1 }
+    if levels > most || !teximage.may_be_volume(t, number) { return gl.INVALID_OPERATION }
+    return gl.NO_ERROR
+}
+
+fn storage(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32, h: i32, d: i32) {
+    let t: *mut object.Texture = texture.bound(c, proxy.real(target))
+    let number: u32 = formatname.find(c, internal)
+    if !formatname.is_exact(internal, number) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if levels < 1 || w < 1 || h < 1 || d < 1 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if proxy.is(target) {
+        proxy.note(c, target, 0, number, w, h, d, teximage.fits_size(t, w, h, d) && mistake(t, number, levels as u32, w as u32, h as u32, d as u32) == gl.NO_ERROR)
+        return
+    }
+    if !teximage.check_size(c, t, w, h, d) { return }
+    if mistake(t, number, levels as u32, w as u32, h as u32, d as u32) != gl.NO_ERROR || (*t).fixed_levels != 0 || (*t).name == 0 || internal == gl.ETC1_RGB8_OES {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    let home: *mut object.Picture = texture.home_new(t, number, w as u32, h as u32, d as u32, levels as u32)
+    if home as u64 == 0 {
+        context.fail(c, gl.OUT_OF_MEMORY)
+        return
+    }
+    give_levels(t, home, number, d as u32)
+    picture.let_go(home)
+    (*t).fixed_levels = levels as u32
+    texture.changed(c, t)
+}
+
+fn tex_storage_1d(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32) {
+    if (*c).desktop != 0 && proxy.real(target) == gl.TEXTURE_1D { storage(c, target, levels, internal, w, 1, 1) } else { context.fail(c, gl.INVALID_ENUM) }
+}
+
+fn tex_storage_2d(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32, h: i32) {
+    let what: u32 = proxy.real(target)
+    let is_known: bool = what == gl.TEXTURE_2D || what == gl.TEXTURE_CUBE_MAP || ((*c).desktop != 0 && (what == gl.TEXTURE_RECTANGLE || what == gl.TEXTURE_1D_ARRAY))
+    if !is_known || (what != target && !teximage.may_be_proxy(c, target)) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if texture.is_lines(what) { storage(c, target, levels, internal, w, 1, h) } else { storage(c, target, levels, internal, w, h, 1) }
+}
+
+fn tex_storage_3d(c: *mut context.Context, target: u32, levels: i32, internal: u32, w: i32, h: i32, d: i32) {
+    let what: u32 = proxy.real(target)
+    if !teximage.is_deep(what) || (what != target && !teximage.may_be_proxy(c, target)) {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    storage(c, target, levels, internal, w, h, d)
+}
