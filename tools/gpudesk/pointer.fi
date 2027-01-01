@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The software pointer, for machines whose hardware has none: the arrow's cover values from the shape the kernel paints
+// (lib cursor) go into a buffer, compose.comp blends them in the kernel's order.
+
+import cursor
+import gpu.vk_mem
+import pass
+import pipeline
+import rect
+import wmd.wmd_pointer
+
+export { BYTES, Shape, blank, update, record }
+
+// the largest arrow the table word can name (one byte of cells per side)
+const BYTES: u64 = 260100
+const BYTE: u64 = 255
+const SHAPE_BITS: u64 = 0xFFFF00 // form and size in the table word
+
+struct Shape {
+    cells: u64, // mapped buffer of BYTES
+    key: u64, // the form and size in it
+}
+
+fn blank() -> Shape {
+    return Shape { cells: 0, key: 0 }
+}
+
+// Rewrites the cells when form or size changed. Between frames only.
+fn update(s: *mut Shape, word: u64) {
+    unsafe {
+        let key: u64 = word & SHAPE_BITS
+        if (word & 1) == 0 || (*s).cells == 0 || key == (*s).key {
+            return
+        }
+        let form: u64 = (word >> 8) & BYTE
+        let size: u64 = (word >> 16) & BYTE
+        cursor.build_map(form, size)
+        var r: u64 = 0
+        while r < size {
+            var c: u64 = 0
+            while c < size {
+                __mmio_write32(((*s).cells + (r * size + c) * 4) as *mut u32, cursor.cover(size, c, r) as u32)
+                c = c + 1
+            }
+            r = r + 1
+        }
+        (*s).key = key
+    }
+}
+
+fn record(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, word: u64, box: rect.Rect, damage: rect.Rect,
+    pitch: u64) {
+    if (word & 1) == 0 {
+        return
+    }
+    var q: pass.Pass = pass.over(pipeline.POINTER_SET, rect.clip(box, damage), box, pass.MODE_POINTER)
+    q.source_pitch = (word >> 16) & BYTE
+    q.extra0 = wmd_pointer.SHADOW_NUM
+    pass.dispatch(x, p, cmd, q, pitch)
+}

@@ -2,16 +2,29 @@
 // The window table of the kernel (ui/wm/wmcompose.fi `tab_publish`) as an ordered list of layers, and what of the
 // screen changed since the previous take. No GPU and no system call here: the host test runs the same code.
 
+import glass
 import rect
+import winglass
 
-export { Layer, Scene, blank, plan, TABLE_WORDS, MAX_LAYERS, CHROME_NONE, CHROME_FRAME, CHROME_CAPTION }
+export { Layer, Scene, blank, plan, TABLE_WORDS, MAX_LAYERS, CHROME_NONE, CHROME_FRAME, CHROME_CAPTION, CHROME_BUTTONS }
 
-const TABLE_WORDS: usize = 432
+const TABLE_WORDS: usize = 464
 const MAX_LAYERS: usize = 32
 const ROWS_WORD: usize = 2
 const FIRST_ROW: usize = 16
 const ROW_WORDS: usize = 12
 const DAMAGE_WORD: usize = 400
+const GLASS_WORD: usize = 432
+const DESK_WORD: usize = 5
+const DESK_VALID_BIT: u64 = 0x8000000000000000
+const BLUR_BIT: u64 = 0x400000000
+const PANEL_BIT: u64 = 0x800000000
+const ALPHA_SHIFT: u64 = 40
+const RADIUS_SHIFT: u64 = 52
+const BYTE: u64 = 255
+const POINTER_WORD: usize = 10
+const POINTER_AT_WORD: usize = 11
+const BLACK: u64 = 0xFF000000
 const LOW32: u64 = 0xFFFFFFFF
 const HIDDEN_OR_PEEK: u64 = 257
 const SHADOW_BIT: u64 = 0x200000000
@@ -29,10 +42,15 @@ const SHADOW_REACH_MAX: u64 = 16
 const CHROME_NONE: u64 = 0
 const CHROME_FRAME: u64 = 1 // the picture is the whole frame, the client goes over it
 const CHROME_CAPTION: u64 = 2 // solid frame below the client, the picture (buttons) over it
+const CHROME_BUTTONS: u64 = 3 // a glass window: only the buttons over the client
 const OPAQUE: u64 = 255
 
 struct Layer {
     used: bool,
+    look: winglass.Look, // of a glass window, sigma 0 otherwise
+    blur: bool, // painted over a frosted backdrop (blurpass.fi)
+    panel: bool,
+    surface_alpha: u64, // percent, of a blurred window
     slot: usize,
     row: usize, // row in the window table, the index into the chrome page
     window: u64, // the window id, for WM_BUFFD
@@ -63,10 +81,15 @@ struct Scene {
     before: [Layer; 32], // by slot, from the previous plan
     started: bool,
     damage: rect.Rect,
+    glass: glass.Glass,
+    desk: u64, // the colour under all windows
+    pointer: u64, // the table word of the software pointer, 0 = the hardware shows it
+    pointer_at: u64,
+    pointer_area: rect.Rect,
 }
 
 fn no_layer() -> Layer {
-    return Layer { used: false, slot: 0, row: 0, window: 0, flags: 0, order: 0, picture: 0, pitch: 0, frame: rect.none(),
+    return Layer { used: false, look: winglass.look_of(0), blur: false, panel: false, surface_alpha: 0, slot: 0, row: 0, window: 0, flags: 0, order: 0, picture: 0, pitch: 0, frame: rect.none(),
         body: rect.none(), outer: rect.none(), radius: 0, inner: 0, opacity: 0, alpha: false, decorated: false,
         focused: false, shadow_reach: 0, shadow_strength: 0, shadow_colour: 0, chrome: CHROME_NONE, chrome_opacity: 0,
         frame_colour: 0 }
@@ -74,7 +97,8 @@ fn no_layer() -> Layer {
 
 fn blank() -> Scene {
     let l: Layer = no_layer()
-    return Scene { count: 0, layers: [l; 32], before: [l; 32], started: false, damage: rect.none() }
+    return Scene { count: 0, layers: [l; 32], before: [l; 32], started: false, damage: rect.none(), glass: glass.none(),
+        desk: BLACK, pointer: 0, pointer_at: 0, pointer_area: rect.none() }
 }
 
 // Words 2 and 3 of a row are signed positions, stored as two's complement.
@@ -91,7 +115,7 @@ fn opacity_of(word: u64) -> u64 {
 }
 
 // Focused and unfocused windows have their own strength and reach; the kernel paints a percentage as 0..255.
-fn add_shadow(table: &[u64; 432], l: &Layer) -> Layer {
+fn add_shadow(table: &[u64; 464], l: &Layer) -> Layer {
     var out: Layer = *l
     let colour: u64 = (*table)[SHADOW_COLOUR_WORD]
     if (colour & SHADOW_ON_BIT) == 0 || (colour & SHADOW_OLD_BIT) != 0 {
@@ -116,7 +140,7 @@ fn add_shadow(table: &[u64; 432], l: &Layer) -> Layer {
     return out
 }
 
-fn layer_of(table: &[u64; 432], row: usize) -> Layer {
+fn layer_of(table: &[u64; 464], row: usize) -> Layer {
     let at: usize = FIRST_ROW + row * ROW_WORDS
     let inset: u64 = (*table)[at + 8]
     let flags: u64 = (*table)[at + 11]
@@ -142,9 +166,24 @@ fn layer_of(table: &[u64; 432], row: usize) -> Layer {
     l.opacity = opacity_of(flags)
     l.alpha = (flags & PIXEL_ALPHA_BIT) != 0
     l.focused = l.window == (*table)[FOCUS_WORD]
+    l.blur = (flags & BLUR_BIT) != 0
+    l.panel = (flags & PANEL_BIT) != 0
+    l.surface_alpha = (flags >> ALPHA_SHIFT) & BYTE
+    l.look = winglass.look_of((*table)[GLASS_WORD + l.slot])
+    if l.look.sigma != 0 {
+        // the client paints frame and corners itself (wmwinglass); only the shadow is the server's
+        l.blur = true
+        l.radius = l.look.radius
+        if (flags & SHADOW_BIT) != 0 {
+            return add_shadow(table, &l)
+        }
+        return l
+    }
     // glass and blur windows are not "plain": the kernel gives them no frame
     l.decorated = (flags & SHADOW_BIT) != 0 && (flags & PLAIN_BIT) != 0
     if !l.decorated {
+        l.radius = (flags >> RADIUS_SHIFT) & BYTE
+        l.inner = l.radius
         return l
     }
     l.radius = ((*table)[SHADOW_WORD] >> 32) & 255
@@ -157,7 +196,7 @@ fn layer_of(table: &[u64; 432], row: usize) -> Layer {
     return add_shadow(table, &l)
 }
 
-fn visible(table: &[u64; 432], row: usize) -> bool {
+fn visible(table: &[u64; 464], row: usize) -> bool {
     let at: usize = FIRST_ROW + row * ROW_WORDS
     let slot: u64 = (*table)[at] >> 32
     return slot < (MAX_LAYERS as u64) && (*table)[at + 9] != 0 && ((*table)[at + 7] & HIDDEN_OR_PEEK) == 0
@@ -178,7 +217,7 @@ fn insert(s: *mut Scene, l: Layer) {
 }
 
 // The damage words hold the box inside the picture: x0 | y0 << 16 | x1 << 32 | y1 << 48.
-fn content_damage(table: &[u64; 432], l: Layer) -> rect.Rect {
+fn content_damage(table: &[u64; 464], l: Layer) -> rect.Rect {
     let word: u64 = (*table)[DAMAGE_WORD + l.slot]
     let box: rect.Rect = rect.Rect { x0: (word & 0xFFFF) as i64, y0: ((word >> 16) & 0xFFFF) as i64,
         x1: ((word >> 32) & 0xFFFF) as i64, y1: (word >> 48) as i64 }
@@ -190,11 +229,13 @@ fn content_damage(table: &[u64; 432], l: Layer) -> rect.Rect {
 
 fn moved(a: Layer, b: Layer) -> bool {
     return !rect.same(a.outer, b.outer) || a.order != b.order || a.opacity != b.opacity || a.alpha != b.alpha
-        || a.radius != b.radius || a.focused != b.focused || a.shadow_reach != b.shadow_reach
+        || a.radius != b.radius || a.blur != b.blur || a.panel != b.panel
+        || a.surface_alpha != b.surface_alpha
+        || a.look.sigma != b.look.sigma || a.look.saturation != b.look.saturation || a.focused != b.focused || a.shadow_reach != b.shadow_reach
         || a.shadow_strength != b.shadow_strength || a.shadow_colour != b.shadow_colour
 }
 
-fn slot_damage(table: &[u64; 432], old: Layer, new: Layer) -> rect.Rect {
+fn slot_damage(table: &[u64; 464], old: Layer, new: Layer) -> rect.Rect {
     if !old.used && !new.used {
         return rect.none()
     }
@@ -213,8 +254,67 @@ fn slot_damage(table: &[u64; 432], old: Layer, new: Layer) -> rect.Rect {
     return content_damage(table, new)
 }
 
+// What the kernel says about the pointer arrow (ui/wm/wmcursor.fi `table_word`): bit 0 = drawn by software.
+fn pointer_box(word: u64, at: u64) -> rect.Rect {
+    if (word & 1) == 0 {
+        return rect.none()
+    }
+    let size: i64 = ((word >> 16) & BYTE) as i64
+    let left: i64 = (at & LOW32) as i64 - ((word >> 32) & BYTE) as i64
+    let top: i64 = (at >> 32) as i64 - ((word >> 40) & BYTE) as i64
+    return rect.make(left, top, size, size)
+}
+
+// The parts of the plan that belong to no window; returns what of the screen they changed.
+fn plan_desk(s: *mut Scene, table: &[u64; 464], screen: rect.Rect) -> rect.Rect {
+    unsafe {
+        var changed: rect.Rect = rect.none()
+        let look: glass.Glass = glass.of(table)
+        var desk: u64 = BLACK
+        if ((*table)[DESK_WORD] & DESK_VALID_BIT) != 0 {
+            desk = BLACK | ((*table)[DESK_WORD] & 0xFFFFFF)
+        }
+        if desk != (*s).desk || !glass.same(look, (*s).glass) {
+            changed = screen
+        }
+        (*s).desk = desk
+        (*s).glass = look
+        let word: u64 = (*table)[POINTER_WORD]
+        let at: u64 = (*table)[POINTER_AT_WORD]
+        let box: rect.Rect = pointer_box(word, at)
+        if word != (*s).pointer || at != (*s).pointer_at {
+            changed = rect.cover(changed, rect.cover((*s).pointer_area, box))
+        }
+        (*s).pointer = word
+        (*s).pointer_at = at
+        (*s).pointer_area = box
+        return changed
+    }
+}
+
+// A blurred window shows what lies under all of it, so any change there repaints the whole window.
+fn grow_over_blur(s: *mut Scene, damage: rect.Rect) -> rect.Rect {
+    var out: rect.Rect = damage
+    unsafe {
+        var grew: bool = true
+        while grew {
+            grew = false
+            var i: usize = 0
+            while i < (*s).count {
+                let l: Layer = (*s).layers[i]
+                if l.blur && !rect.empty(rect.clip(l.frame, out)) && !rect.same(rect.cover(out, l.frame), out) {
+                    out = rect.cover(out, l.frame)
+                    grew = true
+                }
+                i = i + 1
+            }
+        }
+    }
+    return out
+}
+
 // Reads one take of the table. `screen` bounds the damage; the first plan damages all of it.
-fn plan(s: *mut Scene, table: &[u64; 432], screen: rect.Rect) {
+fn plan(s: *mut Scene, table: &[u64; 464], screen: rect.Rect) {
     unsafe {
         var now: [Layer; 32] = (*s).before
         var i: usize = 0
@@ -236,7 +336,7 @@ fn plan(s: *mut Scene, table: &[u64; 432], screen: rect.Rect) {
             }
             row = row + 1
         }
-        var damage: rect.Rect = rect.none()
+        var damage: rect.Rect = plan_desk(s, table, screen)
         i = 0
         while i < MAX_LAYERS {
             damage = rect.cover(damage, slot_damage(table, (*s).before[i], now[i]))
@@ -247,6 +347,6 @@ fn plan(s: *mut Scene, table: &[u64; 432], screen: rect.Rect) {
         }
         (*s).started = true
         (*s).before = now
-        (*s).damage = rect.clip(damage, screen)
+        (*s).damage = rect.clip(grow_over_blur(s, rect.clip(damage, screen)), screen)
     }
 }

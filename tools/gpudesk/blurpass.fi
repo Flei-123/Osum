@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The frosted backdrop of one window, the steps of kernel/ui/wm/wmblur.fi and wmglass.fi on the composed frame: grab the
+// rectangle, four box passes, tint; for the panel three more passes and the plate step; lay the result back. The two
+// scratch buffers hold the rectangle row by row and have the size of the frame.
+
+import gpu.vk_mem
+import glass
+import pass
+import pipeline
+import rect
+import scene
+import wmd.wmd_blurmath
+
+export { bind, record }
+
+const COLUMNS: u64 = 1
+
+fn bind(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, frame: u64, a: u64, b: u64) {
+    pipeline.bind_buffers(x, p, pipeline.GRAB_SET, frame, a)
+    pipeline.bind_buffers(x, p, pipeline.A_TO_B_SET, a, b)
+    pipeline.bind_buffers(x, p, pipeline.B_TO_A_SET, b, a)
+    pipeline.bind_buffers(x, p, pipeline.B_TO_FRAME_SET, b, frame)
+}
+
+fn step(set: usize, area: rect.Rect, mode: u64, radius: u64, columns: u64) -> pass.Pass {
+    var q: pass.Pass = pass.over(set, area, area, mode)
+    q.radius = radius
+    q.extra0 = columns
+    return q
+}
+
+// rows and columns of one box pass pair: a -> b -> a
+fn pair(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, area: rect.Rect, radius: u64, pitch: u64) {
+    pass.dispatch(x, p, cmd, step(pipeline.A_TO_B_SET, area, pass.MODE_BOX, radius, 0), pitch)
+    pass.dispatch(x, p, cmd, step(pipeline.B_TO_A_SET, area, pass.MODE_BOX, radius, COLUMNS), pitch)
+}
+
+fn tinted(area: rect.Rect, shape: rect.Rect, g: glass.Glass) -> pass.Pass {
+    var q: pass.Pass = pass.over(pipeline.A_TO_B_SET, area, shape, pass.MODE_FROST)
+    q.body = area
+    q.radius = g.corner
+    q.tint = g.tint_colour
+    q.opacity = g.tint
+    q.extra0 = g.grain
+    q.extra1 = g.rim
+    return q
+}
+
+// the panel: rows b -> a, columns a -> b, rows b -> a, then the fixed tint a -> b
+fn plate(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, area: rect.Rect, g: glass.Glass, pitch: u64) {
+    pass.dispatch(x, p, cmd, step(pipeline.B_TO_A_SET, area, pass.MODE_CLAMPED, g.radius, 0), pitch)
+    pass.dispatch(x, p, cmd, step(pipeline.A_TO_B_SET, area, pass.MODE_CLAMPED, g.radius, COLUMNS), pitch)
+    pass.dispatch(x, p, cmd, step(pipeline.B_TO_A_SET, area, pass.MODE_CLAMPED, g.radius, 0), pitch)
+    var q: pass.Pass = step(pipeline.A_TO_B_SET, area, pass.MODE_PLATE, 0, wmd_blurmath.GLASS_TINT_STEP)
+    if glass.dark(g) {
+        q.extra1 = 1
+    }
+    pass.dispatch(x, p, cmd, q, pitch)
+}
+
+// `screen` clips the window like the kernel does; `pitch` is that of the frame.
+fn record(x: *mut vk_mem.X, p: *mut pipeline.Pipeline, cmd: u64, l: &scene.Layer, g: glass.Glass, screen: rect.Rect,
+    pitch: u64) {
+    let area: rect.Rect = rect.clip(l.frame, screen)
+    if !glass.frosts(g, area) {
+        return
+    }
+    let narrow: u64 = ((area.x1 - area.x0) as u64) * 4
+    var grab: pass.Pass = pass.over(pipeline.GRAB_SET, area, area, pass.MODE_GRAB)
+    grab.source_pitch = pitch / 4
+    pass.dispatch(x, p, cmd, grab, pitch)
+    pair(x, p, cmd, area, g.radius, narrow)
+    pair(x, p, cmd, area, g.radius, narrow)
+    pass.dispatch(x, p, cmd, tinted(area, l.frame, g), narrow)
+    if l.panel && glass.plated(l.frame, area) {
+        plate(x, p, cmd, area, g, narrow)
+    }
+    var lay: pass.Pass = pass.over(pipeline.B_TO_FRAME_SET, area, l.frame, pass.MODE_LAY)
+    lay.body = area
+    lay.radius = g.corner
+    pass.dispatch(x, p, cmd, lay, pitch)
+}

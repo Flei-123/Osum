@@ -17,7 +17,8 @@ layout(push_constant) uniform Pass {
     uint radius;
     uint opacity;     // 0..255; the strength in SHADOW mode
     uint mode;
-    uint tint;        // colour of FILL, SOLID and SHADOW
+    uint tint;        // colour of FILL, SOLID and SHADOW; tint colour in FROST, glass key in GLASS
+    uvec4 extra;      // per mode, see blurpass.fi and pointer.fi
 } p;
 
 const uint FILL = 0u;
@@ -25,6 +26,16 @@ const uint OPAQUE_PICTURE = 1u;
 const uint ALPHA_PICTURE = 2u;
 const uint SHADOW = 3u;
 const uint SOLID = 4u;
+// The frosted backdrop, in the integer maths of kernel/user/wmd/wmd_blurmath.fi (bit for bit the kernel's). `body` is
+// the blur rectangle; scratch buffers hold exactly that rectangle, row by row.
+const uint GRAB = 5u;       // frame -> scratch
+const uint BOX = 6u;        // window cut at the ends, `radius`; extra.x = 1 for a column pass
+const uint CLAMPED = 7u;    // edge pixel repeated (fui.comp blur_line), used by the glass plate
+const uint FROST = 8u;      // tint, grain (extra.x) and rim (extra.y)
+const uint PLATE = 9u;      // the fixed darkening or lightening of the glass backdrop; extra.x = step, extra.y = dark
+const uint LAY = 10u;       // scratch -> frame, inside the rounded `shape`
+const uint GLASS = 11u;     // window picture over the laid backdrop; extra.x = surface alpha, .y = plate mark, .z = gap
+const uint POINTER = 12u;   // cursor cover cells; extra.x = strength of its shadow
 
 // Signed distance of a pixel centre from the rounded `shape`, negative inside.
 float distanceToShape(ivec2 at) {
@@ -34,6 +45,147 @@ float distanceToShape(ivec2 at) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - float(p.radius);
 }
 
+uvec3 channels(uint v) {
+    return uvec3((v >> 16) & 255u, (v >> 8) & 255u, v & 255u);
+}
+
+uint colourOf(uvec3 c) {
+    return (c.r << 16) | (c.g << 8) | c.b;
+}
+
+// fui.comp `blend`: `over` with opacity `a` on `under`, rounded.
+uint mixColour(uint under, uint over, uint a) {
+    if (a == 0u)
+        return under;
+    if (a >= 255u)
+        return over;
+    return colourOf((channels(over) * a + channels(under) * (255u - a) + 127u) / 255u);
+}
+
+ivec2 blurSize() {
+    return p.body.zw - p.body.xy;
+}
+
+// One pixel of a box blur along a line of the scratch rectangle.
+uint boxPixel(ivec2 local, bool clamped) {
+    ivec2 size = blurSize();
+    bool column = p.extra.x == 1u;
+    int n = column ? size.y : size.x;
+    int i = column ? local.y : local.x;
+    int stride = column ? size.x : 1;
+    int base = column ? local.x : local.y * size.x;
+    int r = int(p.radius);
+    int from = clamped ? i - r : max(i - r, 0);
+    int to = clamped ? i + r : min(i + r, n - 1);
+    uvec3 sum = uvec3(0u);
+    for (int k = from; k <= to; k++)
+        sum += channels(source[base + clamp(k, 0, n - 1) * stride]);
+    uint count = uint(to - from + 1);
+    if (clamped)
+        return colourOf((sum * (((1u << 24) + count - 1u) / count)) >> 24);
+    uint recip = ((1u << 19) + count - 1u) / count;
+    return colourOf((sum * recip + 262144u) >> 19);
+}
+
+// The kernel's grain: a 64-bit hash of the screen position, 0 .. 2*amp.
+uint noiseOf(uvec2 at, uint amp) {
+    uvec2 a, b;
+    umulExtended(at.x, 73856093u, a.y, a.x);
+    umulExtended(at.y, 19349663u, b.y, b.x);
+    uvec2 v = a ^ b; // (low, high)
+    v ^= uvec2((v.x >> 13) | (v.y << 19), v.y >> 13);
+    uint carry, low;
+    umulExtended(v.x, 2654435761u, carry, low);
+    v = uvec2(low, carry + v.y * 2654435761u);
+    v ^= uvec2((v.x >> 15) | (v.y << 17), v.y >> 15);
+    uint m = amp * 2u + 1u;
+    uint high = (0xFFFFFFFFu % m + 1u) % m; // 2^32 mod m
+    return ((v.y % m) * high + v.x % m) % m;
+}
+
+bool inCornerSquare(ivec2 at) {
+    int r = int(p.radius);
+    return r > 0 && (at.x < p.shape.x + r || at.x >= p.shape.z - r) && (at.y < p.shape.y + r || at.y >= p.shape.w - r);
+}
+
+uint frosted(ivec2 at, uint v) {
+    uint c = v & 0xFFFFFFu;
+    if (inCornerSquare(at) && distanceToShape(at) > 0.0)
+        return c;
+    uint percent = min(p.opacity, 100u);
+    if (percent != 0u)
+        c = colourOf((channels(c) * (100u - percent) + channels(p.tint) * percent) / 100u);
+    uint amp = p.extra.x;
+    if (amp != 0u) {
+        ivec3 grain = ivec3(channels(c)) + int(noiseOf(uvec2(at), amp)) - int(amp);
+        c = colourOf(uvec3(clamp(grain, 0, 255)));
+    }
+    uint rim = p.extra.y;
+    bool top = at.y == p.shape.y && at.x >= p.shape.x + int(p.radius) && at.x < p.shape.z - int(p.radius);
+    bool side = at.y > p.shape.y + int(p.radius) && at.y < p.shape.w - int(p.radius)
+        && (at.x == p.shape.x || at.x == p.shape.z - 1);
+    if (rim != 0u && (top || side))
+        c = colourOf((channels(c) * (100u - rim) + 255u * rim) / 100u);
+    return c;
+}
+
+// wmd_blurmath `glass_mix`: the closer a plate pixel is to the key colour, the more backdrop shows through.
+uint glassMix(uint backdrop, uint plate) {
+    uint alpha = p.extra.x;
+    if (alpha >= 100u || (plate >> 24) == p.extra.y)
+        return plate & 0xFFFFFFu;
+    ivec3 gap = abs(ivec3(channels(plate)) - ivec3(channels(p.tint)));
+    uint d = min(uint(gap.r + gap.g + gap.b), p.extra.z);
+    uint a = alpha + (100u - alpha) * d / p.extra.z;
+    return mixColour(backdrop, plate & 0xFFFFFFu, a * 255u / 100u);
+}
+
+float coverageAt(ivec2 at) {
+    return p.radius == 0u ? 1.0 : clamp(0.5 - distanceToShape(at), 0.0, 1.0);
+}
+
+// The integer passes of the frosted backdrop. `local` is the position inside the blur rectangle.
+void frostPass(ivec2 at, uint index) {
+    ivec2 local = at - p.body.xy;
+    uint here = uint(local.y) * uint(blurSize().x) + uint(local.x);
+    if (p.mode == GRAB) {
+        target[here] = source[uint(at.y) * p.sourcePitch + uint(at.x)] & 0xFFFFFFu;
+    } else if (p.mode == BOX) {
+        target[here] = boxPixel(local, false);
+    } else if (p.mode == CLAMPED) {
+        target[here] = boxPixel(local, true);
+    } else if (p.mode == FROST) {
+        target[here] = frosted(at, source[here]);
+    } else if (p.mode == PLATE) {
+        ivec3 step = ivec3(p.extra.y == 1u ? -int(p.extra.x) : int(p.extra.x));
+        target[here] = colourOf(uvec3(clamp(ivec3(channels(source[here])) + step, 0, 255)));
+    } else { // LAY
+        uint cover = uint(coverageAt(at) * 255.0 + 0.5);
+        target[index] = 0xFF000000u | mixColour(target[index] & 0xFFFFFFu, source[here], cover);
+    }
+}
+
+void glassPass(ivec2 at, uint index) {
+    ivec2 inside = at - p.body.xy;
+    uint plate = source[uint(inside.y) * p.sourcePitch + uint(inside.x)];
+    uint under = target[index] & 0xFFFFFFu;
+    uint cover = uint(coverageAt(at) * float(p.opacity) + 0.5);
+    target[index] = 0xFF000000u | mixColour(under, glassMix(under, plate), cover);
+}
+
+// kernel `wmcursor.paint_cursor`: the soft shadow only beside the arrow, then body, then edge.
+void pointerPass(ivec2 at, uint index) {
+    ivec2 inside = at - p.body.xy;
+    uvec3 cell = channels(source[uint(inside.y) * p.sourcePitch + uint(inside.x)]); // edge, body, shadow
+    if (cell == uvec3(0u))
+        return;
+    uint c = target[index] & 0xFFFFFFu;
+    if (cell.b != 0u && cell.r == 0u && cell.g == 0u)
+        c = mixColour(c, 0u, cell.b * p.extra.x / 255u);
+    c = mixColour(c, 0xFFFFFFu, cell.g);
+    target[index] = 0xFF000000u | mixColour(c, 0u, cell.r);
+}
+
 void main() {
     ivec2 at = p.clip.xy + ivec2(gl_GlobalInvocationID.xy);
     if (at.x >= p.clip.z || at.y >= p.clip.w)
@@ -41,6 +193,18 @@ void main() {
     uint index = uint(at.y) * p.targetPitch + uint(at.x);
     if (p.mode == FILL) {
         target[index] = p.tint;
+        return;
+    }
+    if (p.mode >= GRAB && p.mode <= LAY) {
+        frostPass(at, index);
+        return;
+    }
+    if (p.mode == GLASS) {
+        glassPass(at, index);
+        return;
+    }
+    if (p.mode == POINTER) {
+        pointerPass(at, index);
         return;
     }
     vec4 colour;
