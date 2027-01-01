@@ -23,7 +23,7 @@ wait_for() { # <file> <text> <seconds>
 }
 
 run_app() { # <name> <marker> <dialog wait>
-    log=/var/log/lx-$1.log
+    log=/run/xfx-1000/lx-$1.log
     busybox rm -f $log
     echo "XD $2 start"
     lxapp $1 start
@@ -45,9 +45,9 @@ run_app() { # <name> <marker> <dialog wait>
 busybox mv /bin/portald /bin/portald.off
 echo "XD counter start"
 lxapp gtkdemo start
-wait_for /var/log/lx-gtkdemo.log "XDGDEMO gtk window" 60
+wait_for /run/xfx-1000/lx-gtkdemo.log "XDGDEMO gtk window" 60
 busybox sleep 10
-busybox grep -E '^(XDGDEMO|portald)' /var/log/lx-gtkdemo.log | busybox sed 's/^/XD counter-log /'
+busybox grep -E '^(XDGDEMO|portald)' /run/xfx-1000/lx-gtkdemo.log | busybox sed 's/^/XD counter-log /'
 lxapp gtkdemo stop
 busybox mv /bin/portald.off /bin/portald
 echo "XD counter done"
@@ -55,6 +55,6 @@ echo "XD counter done"
 run_app gtkdemo gtk 90
 run_app elecdemo electron 240
 # portald outlives the app that started it, so its lines are in whichever log that app had.
-busybox grep -h '^portald' /var/log/lx-gtkdemo.log /var/log/lx-elecdemo.log | busybox sed 's/^/XD log /'
+busybox grep -h '^portald' /run/xfx-1000/lx-gtkdemo.log /run/xfx-1000/lx-elecdemo.log | busybox sed 's/^/XD log /'
 busybox ls -l /etc/machine-id /run/dbus/system_bus_socket /run/xfx-1000/bus
 echo "XD end"

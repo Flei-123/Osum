@@ -9,6 +9,7 @@ import libc.text
 import lineout
 import libc.io
 import msg
+import userdata.udpath
 import symvar
 import appreg
 import libc.ascii
@@ -462,19 +463,23 @@ fn superseded(nm: u64, dir: u64) -> bool {
     return true
 }
 
-fn load(dir: u64, without_keys: bool) -> u64 {
+static mut s_system_apps: [u8; 6] = "/apps\0"
+static mut s_user_apps: [u8; 5] = "apps\0"
+const USER_DIR_CAP: u64 = 128
+
+// Next to the system's /apps a person has their own folder of installed foreign apps (`lib/foreignpkg`).
+fn user_apps(dir: u64, out: u64) -> bool {
+    return ulib.streq(dir, (&s_system_apps[0 as usize]) as u64)
+        && udpath.home_file((&s_user_apps[0 as usize]) as u64, out, USER_DIR_CAP)
+}
+
+// Appends the bundles of `dir` to the table.
+fn scan(dir: u64) {
     var eintraege: [u8; 1024] = [0 as u8; 1024]
     var full: [u8; 160] = [0 as u8; 160]
-    nap = 0
-    apos = 0
-    if without_keys {
-        nokeys = 1
-    } else {
-        nokeys = 0
-    }
     let fd: u64 = io.dir_open(dir)
     if ulib.bad(fd) {
-        return 0
+        return
     }
     var next: bool = true
     while next {
@@ -547,7 +552,9 @@ fn load(dir: u64, without_keys: bool) -> u64 {
         }
     }
     io.close(fd)
-    // nach Anzeigenamen sortieren
+}
+
+fn sort_by_name() {
     var i: u64 = 0
     while i < nap {
         seq[(i) as usize] = i
@@ -566,6 +573,22 @@ fn load(dir: u64, without_keys: bool) -> u64 {
         seq[(k) as usize] = v
         i = i + 1
     }
+}
+
+fn load(dir: u64, without_keys: bool) -> u64 {
+    nap = 0
+    apos = 0
+    if without_keys {
+        nokeys = 1
+    } else {
+        nokeys = 0
+    }
+    scan(dir)
+    var own: [u8; 128] = [0 as u8; 128]
+    if user_apps(dir, (&own[0 as usize]) as u64) {
+        scan((&own[0 as usize]) as u64)
+    }
+    sort_by_name()
     return nap
 }
 
@@ -575,10 +598,9 @@ static mut s_generation: [u8; 16] = "/system/CURRENT\0"
 
 static mut s_generation_old: [u8; 17] = "/system/AKTUELL\0\0"
 
-fn fingerprint(dir: u64) -> u64 {
+fn hash_bundles(dir: u64, seed: u64) -> u64 {
     var entries: [u8; 1024] = [0 as u8; 1024]
-    var gen: [u8; 16] = [0 as u8; 16]
-    var h: u64 = 5381
+    var h: u64 = seed
     let fd: u64 = io.dir_open(dir)
     if !ulib.bad(fd) {
         var more: bool = true
@@ -609,6 +631,16 @@ fn fingerprint(dir: u64) -> u64 {
             }
         }
         io.close(fd)
+    }
+    return h
+}
+
+fn fingerprint(dir: u64) -> u64 {
+    var gen: [u8; 16] = [0 as u8; 16]
+    var h: u64 = hash_bundles(dir, 5381)
+    var own: [u8; 128] = [0 as u8; 128]
+    if user_apps(dir, (&own[0 as usize]) as u64) {
+        h = hash_bundles((&own[0 as usize]) as u64, h)
     }
     var gf: u64 = io.open((&s_generation[0 as usize]) as u64, 0)
     if ulib.bad(gf) {
