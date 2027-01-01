@@ -1,6 +1,6 @@
-# lib/gles: OpenGL ES 3.1 on Nunatak, and most of 3.2 as extensions
+# lib/gles: OpenGL ES 3.2 on Nunatak
 
-OpenGL ES 2.0, 3.0 and 3.1 directly on the renderer of `lib/vulkan`, without Mesa and without a translation through the Vulkan API: a context
+OpenGL ES 2.0 to 3.2 directly on the renderer of `lib/vulkan`, without Mesa and without a translation through the Vulkan API: a context
 holds the renderer's state (`vkrender.State`) itself and draws at once, there are no command buffers. Together with `lib/egl` it is one
 library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 
