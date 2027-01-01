@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The compositor side of the kernel window manager: WM_COMP, the window table page and WM_BUFFD (sys/sys/sxnumwm.fi).
 
+import std.time
+
 export { attach, detach, wait, take, present, table_map, snapshot, picture_fd }
 
 const SYS_CLOSE: i64 = 3
@@ -19,6 +21,10 @@ const PROT_READ: i64 = 1
 const MAP_SHARED: i64 = 1
 const SEQUENCE_WORD: u64 = 1
 const RETRIES: usize = 64
+// E_EXHAUSTED of kernel/ipc/cap.fi, negated
+const ANSWER_BUSY: i64 = -5
+// Shorter than the 3 x 50 ms after which the kernel takes the screen back (CP_MAXMISS, CP_LIMIT_MS in wmcompose.fi).
+const BUSY_LIMIT_MS: u64 = 100
 
 fn call(number: i64, a: i64, b: i64, c: i64) -> i64 {
     return syscall(number, a, b, c, 0, 0, 0)
@@ -38,12 +44,25 @@ fn wait(seen: i64, ms: i64) -> i64 {
     return call(WM_COMP, CP_WAIT, seen, ms)
 }
 
+// The kernel holds its compose lock for some milliseconds per frame and answers "busy" instead of sleeping on it: that
+// is no refusal, only the wrong moment.
+fn call_when_free(op: i64) -> i64 {
+    var answer: i64 = call(WM_COMP, op, 0, 0)
+    var waited_ms: u64 = 0
+    while answer == ANSWER_BUSY && waited_ms < BUSY_LIMIT_MS {
+        time.sleep_ms(1)
+        waited_ms = waited_ms + 1
+        answer = call(WM_COMP, op, 0, 0)
+    }
+    return answer
+}
+
 fn take() -> i64 {
-    return call(WM_COMP, CP_TAKE, 0, 0)
+    return call_when_free(CP_TAKE)
 }
 
 fn present() -> i64 {
-    return call(WM_COMP, CP_PRESENT, 0, 0)
+    return call_when_free(CP_PRESENT)
 }
 
 // 0 = no table
@@ -81,6 +100,8 @@ fn snapshot(page: u64, out: *mut [u64; 464]) -> bool {
         if (before & 1) == 0 && word(page, SEQUENCE_WORD) == before {
             return true
         }
+        // the writer needs longer than 64 reads in a row
+        time.sleep_ms(1)
         tries = tries + 1
     }
     return false
