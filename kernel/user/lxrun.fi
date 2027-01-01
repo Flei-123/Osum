@@ -127,8 +127,8 @@ fn start(file: u64) -> u64 {
     }
     var name: [u8; 64] = [0 as u8; 64]
     var home: [u8; 120] = [0 as u8; 120]
-    let uid: u64 = ulib.session_owner()
-    if uid == 0 || !pw.name_of_uid(uid, (&name[0 as usize]) as u64, 64) || !pw.home_of_name((&name[0 as usize]) as u64, (&home[0 as usize]) as u64, 120) || home[0 as usize] != 47 as u8 {
+    let uid: u64 = session_account((&name[0 as usize]) as u64, (&home[0 as usize]) as u64)
+    if uid == 0 {
         xfxio.msg((&e_ses[0 as usize]) as u64)
         return 1
     }
@@ -208,8 +208,68 @@ fn start(file: u64) -> u64 {
     return 0
 }
 
+// The desktop session's account and its home folder; 0 without a usable one.
+fn session_account(name: u64, home: u64) -> u64 {
+    let uid: u64 = ulib.session_owner()
+    if uid == 0 || !pw.name_of_uid(uid, name, 64) || !pw.home_of_name(name, home, 120) || *(home as *mut u8) != 47 as u8 {
+        return 0
+    }
+    return uid
+}
+
+// Runs in a forked child, which gives up root for good.
+fn run_stop_command() -> u64 {
+    var name: [u8; 64] = [0 as u8; 64]
+    var home: [u8; 120] = [0 as u8; 120]
+    var rd: [u8; 48] = [0 as u8; 48]
+    var sock: [u8; 80] = [0 as u8; 80]
+    let uid: u64 = session_account((&name[0 as usize]) as u64, (&home[0 as usize]) as u64)
+    if uid == 0 {
+        return 1
+    }
+    let gid: u64 = pw.gid_of_name((&name[0 as usize]) as u64)
+    if gid == ulib.EOF {
+        return 1
+    }
+    waydsession.prepare(uid, gid, (&rd[0 as usize]) as u64, (&sock[0 as usize]) as u64)
+    if xfxio.is_root() {
+        if !userdrop.become((&name[0 as usize]) as u64, uid, gid) {
+            return 1
+        }
+    } else if ulib.sys(SYS_GETUID, 0, 0, 0) != uid {
+        return 1
+    }
+    let at: u64 = build_env((&env[0 as usize]) as u64, (&home[0 as usize]) as u64, (&rd[0 as usize]) as u64, (&sock[0 as usize]) as u64)
+    ulib.set_env((&env[0 as usize]) as u64, at)
+    var av: [u64; 9] = [0 as u64; 9]
+    var n: u64 = 0
+    while n < lxcfg.stop_argc() {
+        av[n as usize] = lxcfg.stop_argv(n)
+        n = n + 1
+    }
+    let pid: u64 = ulib.spawn_user(lxcfg.stop_argv(0), (&av[0 as usize]) as u64, n)
+    if ulib.bad(pid) {
+        return 1
+    }
+    return ulib.wait_code(pid)
+}
+
+// A failing stop command (nothing was running) is not an error: the app's processes are ended below either way.
+fn ask_to_stop() {
+    let child: u64 = ulib.sys(ulib.SYS_FORK, 0, 0, 0)
+    if child == 0 {
+        ulib.sys(ulib.SYS_EXIT, run_stop_command(), 0, 0)
+    }
+    if !ulib.bad(child) {
+        let _code: u64 = ulib.wait_code(child)
+    }
+}
+
 fn stop() -> u64 {
     var m_stop: [u8; 12] = "lx: stopped\0"
+    if lxcfg.stop_argc() != 0 {
+        ask_to_stop()
+    }
     // The pid file is user-writable: take the uid from the session, never from the file.
     xfxwatch.reap_app(ulib.session_owner())
     xfxio.msg((&m_stop[0 as usize]) as u64)

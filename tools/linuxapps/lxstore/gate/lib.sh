@@ -9,7 +9,7 @@ export FIRNLIB="$(pwd)/lib"
 
 PORT=${LXDEB_PORT:-$(( 23000 + ($$ % 900) ))}
 LIMIT=${LXDEB_TIMEOUT:-3000}
-PROGS="sh ls cat echo sleep mkdir grep tail orientbus act stored opk ota xfx tar lxapp wayd"
+PROGS="sh ls cat echo sleep mkdir grep tail orientbus act stored opk ota xfx tar lxapp wayd ps open"
 OPK=$(python3 tools/lib/opkpfad.py)
 SERVER=""
 

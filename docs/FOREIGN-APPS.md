@@ -124,9 +124,9 @@ program are refused.
 `lxapp start` runs as the session user for every caller: a root caller prepares the session and then drops to that
 user. Per-user files live in `/run/xfx-<uid>/` (created at sign-in): the wayd record, the app's pid and log.
 
-The installer and the launcher show their windows themselves (`kernel/user/askwindow.fi`, also used by `dialogd`):
-the dialog service writes its reply below `/data`, where a person who is not the administrator cannot create the
-folder, and the kernel's trusted dialog answers root only.
+The installer and `lxapp` show their messages through the dialog service (`svcosum`, answered by `dialogd`).
+Service files of an ordinary account live in `~/.appdata/<app>/services/` (private to that account), those of the
+administrator in `/data/<app>/services/` (`kernel/user/services/svcroot.fi`).
 
 Limits: a `.deb` keeps its files below `root/`, so a program with compiled-in `/usr/share/...` paths does not find its
 data (AppImages are relocatable). The runtime `runtime-glibc-debian13` must be installed from the Store; the installer

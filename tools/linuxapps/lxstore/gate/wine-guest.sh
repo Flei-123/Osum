@@ -22,16 +22,21 @@ echo ==EXE==
 lxapp wine start /users/tester/hello.exe
 echo start-rc=$?
 busybox sh /t/wait.sh line hello-from-mingw
-cat /var/log/lx-wine.log
+cat /run/xfx-1000/lx-wine.log
 lxapp wine stop
+echo ==STOPPED==
+ps
 echo ==MSI==
 lxapp wine start /users/tester/hello.msi
 echo start-rc=$?
 busybox sh /t/wait.sh installed
-cat /var/log/lx-wine.log
+cat /run/xfx-1000/lx-wine.log
 lxapp wine stop
 echo ==RUN==
 busybox sh /t/wait.sh run-installed
+lxapp wine stop
+echo ==OPEN==
+busybox sh /t/wait.sh open /users/tester/hello.exe
 echo ==REMOVE==
 lxapp wine stop
 act call store.remove name=wine

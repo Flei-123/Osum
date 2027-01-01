@@ -28,8 +28,8 @@ SKIP_PREFIXES = ("var/cache", "var/lib", "lib/apk", "etc/apk", "usr/include", "u
 REGISTRY = os.path.join(ROOT, "tools", "linuxapps", "store-apps.tsv")
 ICON_REGISTRY = os.path.join(ROOT, "tools", "svg", "apps.tsv")
 EXTRA_HOOKS = os.path.join(ROOT, "tools", "linuxapps", "store-extra")
-APP_COLUMNS = ("name", "title", "summary", "category", "icon", "keys", "command", "env")
-DEB_COLUMNS = APP_COLUMNS + ("source",)
+APP_COLUMNS = ("name", "title", "summary", "category", "icon", "keys", "command", "env", "stop")
+DEB_COLUMNS = APP_COLUMNS[:-1] + ("source",)
 
 
 def read_registry(path=REGISTRY, columns=APP_COLUMNS):
@@ -169,6 +169,9 @@ def app_config(app, needs=()):
     command = app["command"].split()[0]
     lines = ["exec=%s" % app["command"], "proc=%s" % os.path.basename(command)[:PROC_NAME_MAX],
              "check=%s" % os.path.join(BIN_DIR, command)]
+    if app.get("stop"):
+        program, _, arguments = app["stop"].partition(" ")
+        lines.append(("stop=%s %s" % (os.path.join(BIN_DIR, program), arguments)).rstrip())
     lines += ["env=%s" % item for item in app["env"].split() if item]
     lines += ["needs=%s" % name for name in needs]
     return "\n".join(lines) + "\n"

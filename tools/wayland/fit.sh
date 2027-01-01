@@ -90,5 +90,11 @@ clean | grep -aq "wayd: window c=.* w=1280 h=720" \
 clean | grep -a "wayd: window c=" | grep -avq "w=1280 " \
     && ok "the client that shrinks has a smaller window" || bad "no smaller window"
 [[ $shrink == *"released=1"* ]] && ok "its replaced buffer was released" || bad "the replaced buffer was not released: '$shrink'"
+echo "== 4. Alt+F4 on a frameless window =="
+press() { echo "sendkey alt-f4" | socat -t5 - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+press
+waitfor "wlfit: close asked 1" 60 && ok "the client is asked to close" || bad "no close request reached the client"
+press
+waitfor "wlfit: close asked 2" 60 && ok "its window survived and can be asked again" || bad "the window did not survive the request"
 [ "$fail" -eq 0 ] || clean | grep -a "wlfit\|wayd: " | grep -av wayd-trace | tail -20 | sed 's/^/        /'
-summary_emit "$pass" "$fail" 8
+summary_emit "$pass" "$fail" 10

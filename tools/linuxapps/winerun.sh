@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/libexec/winerun/busybox sh
 # Every tool is spelled `busybox <applet>`: the system's own /bin/grep and friends take other options.
 # The system has no BusyBox, so the Wine package carries its own.
 busybox() { /usr/libexec/winerun/busybox "$@"; }

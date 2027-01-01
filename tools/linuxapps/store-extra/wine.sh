@@ -13,4 +13,5 @@ install -D -m 755 "$ROOT/bin/busybox" "$ROOT/usr/libexec/winerun/busybox" || exi
 PREFIX_DEST=$TEMPLATE PREFIX_ROOT=$ROOT bash "$HERE/mkprefix.sh" "$LOGS" >&2 || { tail -5 "$LOGS/prefix.log" >&2; exit 1; }
 echo usr/bin/winerun
 echo usr/libexec/winerun/busybox
-(cd "$ROOT" && find "${TEMPLATE#/}" \( -type f -o -type l \))
+# Empty folders count: without the profile's Temp folder msiexec cannot unpack anything (exit code 91).
+(cd "$ROOT" && find "${TEMPLATE#/}" \( -type f -o -type l -o -type d -empty \))
