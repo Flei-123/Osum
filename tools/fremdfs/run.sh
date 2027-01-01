@@ -91,12 +91,13 @@ else
     ok "NEGATIVE: EXT4_OFF set to VGPU_OFF -- the map checker fires"
 fi
 
-for f in ext4 ntfs; do
+# ext4 keeps a node table in its buffer; ntfs has none (a node is the MFT record number).
+for f in ext4; do
     zahl() { grep -aE "^const $1: u64 = " "kernel/fs/$f.fi" | head -1 \
         | sed -E 's/.*= *//; s/ *\/\/.*//'; }
     no=$(( $(zahl NODE_OFF) )); nb=$(( $(zahl NODE_BYTES) ))
     mn=$(( $(zahl MAX_NODES) ))
-    if [ "$f" = ext4 ]; then pb=$(( $(zahl BLKBUF) )); else pb=$(( $(zahl MFTBUF) )); fi
+    pb=$(( $(zahl BLKBUF) ))
     ende=$(( no + nb * mn ))
     if [ "$ende" -gt 0 ] && [ "$ende" -le "$pb" ]; then
         ok "$f.fi: the node table ends at $(printf '0x%X' $ende), der Puffer beginnt bei $(printf '0x%X' $pb)"
