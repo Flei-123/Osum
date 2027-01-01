@@ -14,5 +14,6 @@ export block and one-line wrappers; the bodies live here.
 - `sysfdwrite`: write paths (checked, stream, steps) and sendto.
 - `sysfdopen`: `do_open`, named/VFS opens, fanotify reads.
 - `sysfdio`: positional/vector read and write.
+- `sysfdholes`: `lseek` with `SEEK_DATA` / `SEEK_HOLE` (block walk in `kernel/fs/fs/fscextent.fi`, test `t_holes`).
 
 Callers: the syscall table in `kernel/sys/sys.fi` and friends via the wrappers. Gates: `posix`, `handle`, `unterbau`, `fdrace`, `readvfile`.

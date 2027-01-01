@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import sys.sysevent
 import ipc.cap
 import lib.kstate
 import mm.mmframe
@@ -8,6 +9,7 @@ import sched.origin
 import ipc.perm
 import apprights.policy
 import sched.proc.procfault
+import sys.sysconst
 import sys.sys.sxnumwinfo
 import sys.sys.sxnumwm
 import sys.sysnet
@@ -70,7 +72,7 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
         var sidx: u64 = 0
         if a4 != 0 && wm.shared_ok(state) {
             let si: u64 = sysnet.shm_of(state, me, a4 - 1)
-            if si < unixsock.USHM_MAX && unixsock.shm_contig(state, si) {
+            if wm.attachable(state, si) {
                 sbase = unixsock.shm_base(state, si)
                 sbytes = unixsock.shm_pages(state, si) * mmframe.FRAME_SIZE
                 sidx = si
@@ -144,7 +146,12 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
         if sh == 0 {
             return cap.err(cap.E_INVALID)
         }
-        return sysguicomp.shm_fd(state, me, sh - 1)
+        // Only the compositor that shows the picture itself gets it writable: the module's dma-buf export asks for that.
+        var mode: u64 = 0 // read-only
+        if wm.cp_owns_screen(state, me) {
+            mode = sysconst.O_RDWR
+        }
+        return sysguicomp.shm_fd_mode(state, me, sh - 1, mode)
     }
     if number == sxnumwm.WM_COMP {
         if !perm.is_root(state, me) {
@@ -155,6 +162,9 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
     if number == sxnumwm.WM_WAIT {
         // the one call that runs without the GUI lock (gfx.sys_wm)
         return wm.wait_event(state, me, a0)
+    }
+    if number == sxnumwm.WM_EVENTFD {
+        return sysevent.do_wmeventfd(state, me)
     }
     if number == sxnumwm.WM_LIST {
         return sysguiwm.wm_list(state, me, a0, a1, a2)
@@ -414,7 +424,7 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
             return wm.client_scale_pct(state, i)
         }
         if a1 == sxnumwinfo.WI_SHARED {
-            if wm.win_shm(state, i) != 0 {
+            if wm.client_shared(state, i) {
                 return 1
             }
             return 0
@@ -459,7 +469,7 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
             return cap.err(cap.E_UNSUPPORTED)
         }
         let si: u64 = sysnet.shm_of(state, me, a1)
-        if si >= unixsock.USHM_MAX || !unixsock.shm_contig(state, si) {
+        if !wm.attachable(state, si) {
             return cap.err(cap.E_INVALID)
         }
         if !wm.attach_buf(state, i, unixsock.shm_base(state, si), unixsock.shm_pages(state, si) * mmframe.FRAME_SIZE, si) {
@@ -471,7 +481,7 @@ fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
         if !cap.rights_contains(rights, cap.R_WRITE) {
             return cap.err(cap.E_RIGHTS)
         }
-        if wm.win_shm(state, i) == 0 {
+        if !wm.client_shared(state, i) {
             return cap.err(cap.E_INVALID)
         }
         return wm.damage_rect(state, i, (a1 >> 16) & 0xFFFF, a1 & 0xFFFF, (a2 >> 16) & 0xFFFF, a2 & 0xFFFF)

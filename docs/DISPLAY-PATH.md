@@ -57,6 +57,18 @@ still to be measured: the Surface was offline on 18.12.2026 (needs entry in proj
   Not done: occlusion by other windows (a fully covered window still gets callbacks), and a real vblank clock (wayd has no vblank event;
   the window server presents at its own pace).
 
+## Subsurfaces: row blocks instead of pixel fills (29.12.)
+
+A child surface (Firefox draws its whole content in one) with an ARGB buffer was painted pixel by pixel as soon as the
+damage touched a transparent pixel, one `WM_FILL` call per colour run, followed by a whole-window `WM_FLUSH`. Now
+`wd_alphablit.paint` sends opaque runs as rectangles and blends only the other pixels, row by row; `WM_BLIT` is the
+only write path, so damage is exact. `ZC_LARGE=1` (1824x1000 window on 1920x1080, QEMU KVM, loaded server):
+
+| ARGB layer with 12 px rounded corners, per commit | before | after |
+|---|---|---|
+| full damage, commit to reply | 594 ms | 16 ms |
+| 32x32 damage, commit to reply | 17 ms | 0.23 ms |
+
 ## Not done: (b) shm buffer as compositor source without the first copy
 
 The window server already has shared window buffers (`WM_SETBUF`/`WM_DAMAGE`, `docs/COMPOSITOR.md` S3) that native apps use with no copy.

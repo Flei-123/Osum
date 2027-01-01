@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The compute pipeline of compose.comp: two storage buffers per descriptor set, one set per window slot.
+
+import std.rt
+import gpu.vk
+import gpu.vk_mem
+
+export { Pipeline, open, bind_buffers, SET_COUNT, PUSH_BYTES, BACKDROP_SET, CHROME_SET }
+
+// Window slots 0..31, one set for passes that read no picture, then the chrome picture of each slot.
+const SET_COUNT: usize = 65
+const BACKDROP_SET: usize = 32
+const CHROME_SET: usize = 33
+const PUSH_BYTES: u64 = 72
+const COMPUTE_STAGE: u32 = 0x20
+const STORAGE_BUFFER: u64 = 7
+const SHADER: str = __include_str("compose.spv")
+
+struct Pipeline {
+    ok: bool,
+    set_layout: u64,
+    layout: u64,
+    pipe: u64,
+    sets: [u64; 65],
+}
+
+fn create(x: *mut vk_mem.X, op: usize, info: u64) -> u64 {
+    unsafe {
+        let out: u64 = vk_mem.xsa(x, 8)
+        if !vk_mem.good(vk_mem.cx(x, op, (*x).dev, info, 0, out, 0, 0, 0, 0, 0, 0)) {
+            return 0
+        }
+        return vk_mem.r64(out, 0)
+    }
+}
+
+fn make_set_layout(x: *mut vk_mem.X) -> u64 {
+    unsafe {
+        (*x).top = 0
+        let bindings: u64 = vk_mem.xsa(x, 48)
+        var i: u64 = 0
+        while i < 2 {
+            let at: usize = (i as usize) * 24
+            vk_mem.w32(bindings, at, i)
+            vk_mem.w32(bindings, at + 4, STORAGE_BUFFER)
+            vk_mem.w32(bindings, at + 8, 1)
+            vk_mem.w32(bindings, at + 12, COMPUTE_STAGE as u64)
+            i = i + 1
+        }
+        let info: u64 = vk_mem.xsa(x, 32)
+        vk_mem.w32(info, 0, 32) // DESCRIPTOR_SET_LAYOUT_CREATE_INFO
+        vk_mem.w32(info, 20, 2)
+        vk_mem.w64(info, 24, bindings)
+        return create(x, vk_mem.X_CREATE_DSL, info)
+    }
+}
+
+fn make_layout(x: *mut vk_mem.X, set_layout: u64) -> u64 {
+    unsafe {
+        (*x).top = 0
+        let layouts: u64 = vk_mem.xsa(x, 8)
+        vk_mem.w64(layouts, 0, set_layout)
+        let push: u64 = vk_mem.xsa(x, 12)
+        vk_mem.w32(push, 0, COMPUTE_STAGE as u64)
+        vk_mem.w32(push, 8, PUSH_BYTES)
+        let info: u64 = vk_mem.xsa(x, 48)
+        vk_mem.w32(info, 0, 30) // PIPELINE_LAYOUT_CREATE_INFO
+        vk_mem.w32(info, 20, 1)
+        vk_mem.w64(info, 24, layouts)
+        vk_mem.w32(info, 32, 1)
+        vk_mem.w64(info, 40, push)
+        return create(x, vk_mem.X_CREATE_PLAYOUT, info)
+    }
+}
+
+fn make_module(x: *mut vk_mem.X) -> u64 {
+    let size: usize = SHADER.n
+    let copy: u64 = rt.heap_alloc(size) // pCode must be 4 byte aligned
+    if copy == 0 {
+        return 0
+    }
+    rt.mem_copy(copy, SHADER.p as u64, size)
+    unsafe {
+        (*x).top = 0
+        let info: u64 = vk_mem.xsa(x, 40)
+        vk_mem.w32(info, 0, 16) // SHADER_MODULE_CREATE_INFO
+        vk_mem.w64(info, 24, size as u64)
+        vk_mem.w64(info, 32, copy)
+        let module: u64 = create(x, vk_mem.X_CREATE_SHADER, info)
+        rt.heap_free(copy, size)
+        return module
+    }
+}
+
+fn make_compute(x: *mut vk_mem.X, module: u64, layout: u64) -> u64 {
+    unsafe {
+        (*x).top = 0
+        let entry: u64 = vk_mem.xcstr(x, "main")
+        let info: u64 = vk_mem.xsa(x, 96)
+        vk_mem.w32(info, 0, 29) // COMPUTE_PIPELINE_CREATE_INFO
+        vk_mem.w32(info, 24, 18) // PIPELINE_SHADER_STAGE_CREATE_INFO
+        vk_mem.w32(info, 44, COMPUTE_STAGE as u64)
+        vk_mem.w64(info, 48, module)
+        vk_mem.w64(info, 56, entry)
+        vk_mem.w64(info, 72, layout)
+        let out: u64 = vk_mem.xsa(x, 8)
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_CREATE_CPIPE, (*x).dev, 0, 1, info, 0, out, 0, 0, 0, 0)) {
+            return 0
+        }
+        return vk_mem.r64(out, 0)
+    }
+}
+
+fn make_sets(x: *mut vk_mem.X, p: *mut Pipeline) -> bool {
+    unsafe {
+        (*x).top = 0
+        let size: u64 = vk_mem.xsa(x, 8)
+        vk_mem.w32(size, 0, STORAGE_BUFFER)
+        vk_mem.w32(size, 4, (SET_COUNT * 2) as u64)
+        let info: u64 = vk_mem.xsa(x, 40)
+        vk_mem.w32(info, 0, 33) // DESCRIPTOR_POOL_CREATE_INFO
+        vk_mem.w32(info, 20, SET_COUNT as u64)
+        vk_mem.w32(info, 24, 1)
+        vk_mem.w64(info, 32, size)
+        let pool: u64 = create(x, vk_mem.X_CREATE_DPOOL, info)
+        if pool == 0 {
+            return false
+        }
+        var i: usize = 0
+        while i < SET_COUNT {
+            (*x).top = 0
+            let layouts: u64 = vk_mem.xsa(x, 8)
+            vk_mem.w64(layouts, 0, (*p).set_layout)
+            let alloc: u64 = vk_mem.xsa(x, 40)
+            vk_mem.w32(alloc, 0, 34) // DESCRIPTOR_SET_ALLOCATE_INFO
+            vk_mem.w64(alloc, 16, pool)
+            vk_mem.w32(alloc, 24, 1)
+            vk_mem.w64(alloc, 32, layouts)
+            let out: u64 = vk_mem.xsa(x, 8)
+            if !vk_mem.good(vk_mem.cx(x, vk_mem.X_ALLOC_DSETS, (*x).dev, alloc, out, 0, 0, 0, 0, 0, 0, 0)) {
+                return false
+            }
+            (*p).sets[i] = vk_mem.r64(out, 0)
+            i = i + 1
+        }
+        return true
+    }
+}
+
+fn open(x: *mut vk_mem.X) -> Pipeline {
+    var p: Pipeline = Pipeline { ok: false, set_layout: 0, layout: 0, pipe: 0, sets: [0; 65] }
+    p.set_layout = make_set_layout(x)
+    if p.set_layout == 0 {
+        return p
+    }
+    p.layout = make_layout(x, p.set_layout)
+    let module: u64 = make_module(x)
+    if p.layout == 0 || module == 0 {
+        return p
+    }
+    p.pipe = make_compute(x, module, p.layout)
+    p.ok = p.pipe != 0 && make_sets(x, &p)
+    return p
+}
+
+// Points a set at the picture it reads and the frame it writes. Only between frames: the set must not be in flight.
+fn bind_buffers(x: *mut vk_mem.X, p: *mut Pipeline, set: usize, source: u64, target: u64) {
+    unsafe {
+        (*x).top = 0
+        let buffers: u64 = vk_mem.xsa(x, 48)
+        vk_mem.w64(buffers, 0, source)
+        vk_mem.w64(buffers, 16, 0xFFFFFFFFFFFFFFFF) // VK_WHOLE_SIZE
+        vk_mem.w64(buffers, 24, target)
+        vk_mem.w64(buffers, 40, 0xFFFFFFFFFFFFFFFF)
+        let write: u64 = vk_mem.xsa(x, 64)
+        vk_mem.w32(write, 0, 35) // WRITE_DESCRIPTOR_SET
+        vk_mem.w64(write, 16, (*p).sets[set])
+        vk_mem.w32(write, 32, 2) // consecutive bindings 0 and 1
+        vk_mem.w32(write, 36, STORAGE_BUFFER)
+        vk_mem.w64(write, 48, buffers)
+        vk_mem.cx(x, vk_mem.X_UPDATE_DSETS, (*x).dev, 1, write, 0, 0, 0, 0, 0, 0, 0)
+    }
+}

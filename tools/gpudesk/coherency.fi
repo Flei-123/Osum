@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Device check: does the GPU see what the CPU wrote into imported window memory? Each round rewrites a shared-memory
+// object through a cached mapping, lets the GPU copy it out and compares every word. Run as root:  coherency
+
+import std.io
+import gpu.vk
+import gpu.vk_mem
+import gpu.vk_dmabuf
+import drm_scanout
+import render
+import shmimport
+
+const SYS_MMAP: i64 = 9
+const SYS_FTRUNCATE: i64 = 77
+const SYS_MEMFD_CREATE: i64 = 319
+const BYTES: u64 = 4194304
+const ROUNDS: u64 = 200
+const PROT_RW: i64 = 3
+const MAP_SHARED: i64 = 1
+
+fn say(name: str, value: u64) {
+    var f: io.Fmt = io.fmt_text(io.fmt_new(), name.p as u64, name.n)
+    f = io.fmt_number(f, value as i64)
+    io.fmt_print(f)
+    io.new_line()
+}
+
+fn record_copy(x: *mut vk_mem.X, cmd: u64, from: u64, to: u64) -> bool {
+    unsafe {
+        (*x).top = 0
+        let begin: u64 = vk_mem.xsa(x, 32)
+        vk_mem.w32(begin, 0, 42) // COMMAND_BUFFER_BEGIN_INFO
+        if !vk_mem.good(vk_mem.cx(x, vk_mem.X_BEGIN_CMD, cmd, begin, 0, 0, 0, 0, 0, 0, 0, 0)) {
+            return false
+        }
+        let region: u64 = vk_mem.xsa(x, 24)
+        vk_mem.w64(region, 16, BYTES)
+        vk_mem.cx(x, vk_mem.X_CMD_COPY_BUF, cmd, from, to, 1, region, 0, 0, 0, 0, 0)
+        return vk_mem.good(vk_mem.cx(x, vk_mem.X_END_CMD, cmd, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    }
+}
+
+fn write_round(at: u64, round: u64) {
+    var i: u64 = 0
+    while i < BYTES / 4 {
+        vk_mem.w32(at, (i * 4) as usize, (i ^ (round << 20)) & 0xFFFFFFFF)
+        i = i + 1
+    }
+}
+
+fn stale_words(at: u64, round: u64) -> u64 {
+    var i: u64 = 0
+    var stale: u64 = 0
+    while i < BYTES / 4 {
+        if vk_mem.r32(at, (i * 4) as usize) != ((i ^ (round << 20)) & 0xFFFFFFFF) {
+            stale = stale + 1
+        }
+        i = i + 1
+    }
+    return stale
+}
+
+fn run(x: *mut vk_mem.X, v: *mut vk.Vk, card: i64) -> i32 {
+    var name: [u8; 10] = "coherency\0"
+    var fd: i64 = 0
+    unsafe {
+        fd = syscall(SYS_MEMFD_CREATE, (&name[0]) as u64 as i64, 0, 0, 0, 0, 0)
+    }
+    if fd < 0 || syscall(SYS_FTRUNCATE, fd, BYTES as i64, 0, 0, 0, 0) != 0 {
+        say("no shared memory ", 0)
+        return 1
+    }
+    let at: i64 = syscall(SYS_MMAP, 0, BYTES as i64, PROT_RW, MAP_SHARED, fd, 0)
+    let source: vk_dmabuf.Import = shmimport.from_shm(x, v, card, fd, vk_mem.U_SRC)
+    let out: vk_mem.Buf = vk_mem.buf_make(x, BYTES, vk_mem.U_DST, vk_mem.MEM_READBACK)
+    if at < 0 || !source.ok || !out.ok {
+        say("import failed ", 0)
+        return 1
+    }
+    var stale: u64 = 0
+    var round: u64 = 0
+    while round < ROUNDS {
+        write_round(at as u64, round)
+        unsafe {
+            if !record_copy(x, (*v).cmd, source.buf, out.buf) || !render.submit_and_wait(x, v) {
+                say("GPU copy failed in round ", round)
+                return 1
+            }
+        }
+        stale = stale + stale_words(out.ptr, round)
+        round = round + 1
+    }
+    say("rounds ", ROUNDS)
+    say("stale words ", stale)
+    if stale != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    var v: vk.Vk = vk.vk_new()
+    var x: vk_mem.X = vk_mem.x_new()
+    var card: i64 = 0
+    unsafe {
+        card = drm_scanout.open_card()
+    }
+    if card < 0 || !vk.open(&v, false, false) || !vk_mem.x_open(&x, &v) || !vk.has_dmabuf(&v) {
+        say("no Vulkan GPU with dma-buf import ", 0)
+        return 1
+    }
+    return run(&x, &v, card)
+}

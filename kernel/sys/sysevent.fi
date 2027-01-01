@@ -18,6 +18,7 @@ import sched.time
 import sched.proc.procfault
 import lib.errno
 import fs.file
+import sync.winready
 import fs.evfd
 import fs.fanotify
 import ipc.mqueue
@@ -37,7 +38,7 @@ import gfx.drm.drmread
 import drv.video.v4l2.v4l2dev
 import gfx.drm.drmsync
 
-export {
+export { do_wmeventfd,
     ev_put_ts, ev_deadline, aio_cancel, aio_info, aio_run, aio_submit, aio_wait, do_events, do_nlsocket, do_poll, do_ppoll_masked, do_pselect, do_select, ev_number, nl_bind, nl_getsockopt, nl_setsockopt, nl_of, nl_recvmsg, nl_sendmsg, nl_sockname
 }
 
@@ -86,6 +87,12 @@ fn poll_of(state: u64, me: u64, of: u64) -> u64 {
     var r: u64 = 0
     if sysfd.ev_kind(kind) {
         return ev_poll(state, me, of, kind)
+    }
+    if kind == file.K_WMEVENT {
+        if winready.pending(file.open_off(state, of)) {
+            return POLLIN
+        }
+        return 0
     }
     if kind == file.K_MQUEUE {
         return mqueue.poll_bits(file.open_ino(state, of))
@@ -1197,6 +1204,17 @@ fn do_eventfd(state: u64, me: u64, initval: u64, flags: u64) -> u64 {
     }
     let of: u64 = evfd.efd_new(state, initval & 0xFFFFFFFF, flags & 1, flags)
     return ev_install(state, me, of, flags)
+}
+
+// ---------------------------------------------------------------- window events
+
+fn do_wmeventfd(state: u64, me: u64) -> u64 {
+    let of: u64 = file.open_alloc(state, file.K_WMEVENT, 0, 0)
+    if of < file.MAX_OPEN {
+        file.open_set_off(state, of, me)
+        winready.watch(me)
+    }
+    return ev_install(state, me, of, EV_FLAGS_CLOEXEC)
 }
 
 // ---------------------------------------------------------------- timerfd

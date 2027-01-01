@@ -121,8 +121,10 @@ def host_asm(s):
                '''fn bus5(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     return osum_bus5(op, a1, a2, a3, a4)
 }''', s, count=1, flags=re.S)
-    s = re.sub(r'let p: u64 = asm\("syscall", out\("rax"\), in\("rax"\) SYS_MMAP, in\("rdi"\) 0,\n.*?clobber\("memory"\)\)',
-               'let p: u64 = osum_map_fd(bytes, PROT_RW, MAP_SHARED_FLAG, fd, 0)', s, count=1, flags=re.S)
+    s = re.sub(r'fn shm_map\(fd: u64, bytes: u64\) -> u64 \{\n    return asm\([^}]*?\n\}',
+               '''fn shm_map(fd: u64, bytes: u64) -> u64 {
+    return osum_map_fd(bytes, PROT_RW, MAP_SHARED_FLAG, fd, 0)
+}''', s, count=1, flags=re.S)
     if 'asm(' in s:
         print('host: asm( still present', file=sys.stderr)
         sys.exit(1)

@@ -1,10 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What changed inside each window picture since the compositor last asked: one box per window slot, in window pixels.
+// Movement, stacking and a replaced picture are not recorded here; a consumer sees them in the window table.
 profile kernel
 
 import lib.kstate
 import lib.modes.words_vgpu
 import libc.regio
+import ui.wm.wmlayout
 
-export { note_rect, note_full, take, KIND_NONE, KIND_FULL }
+export { note_rect, note_full, take, packed_take, KIND_NONE, KIND_FULL }
 
 const MAX_WIN: u64 = 32
 const KIND_NONE: u64 = 0
@@ -21,7 +25,11 @@ static mut top: [u64; 32] = [0; 32]
 static mut right: [u64; 32] = [0; 32]
 static mut bottom: [u64; 32] = [0; 32]
 
+// `wmdgpunodmg` is the counter-proof of the virtio-gpu path only, it must not blind an attached compositor.
 fn tracking(state: u64) -> bool {
+    if wmlayout.gs(state, wmlayout.S_CP_TASK) != 0 {
+        return true
+    }
     return kstate.mode_on(state, words_vgpu.M_WMDGPU) && !kstate.mode_on(state, words_vgpu.M_WMDGPUNODMG)
 }
 
@@ -82,4 +90,17 @@ fn take(i: u64, out: u64) -> u64 {
         regio.write64_at(out, OUT_Y1, bottom[i as usize])
     }
     return k
+}
+
+// take() in one word for the window table: x0 | y0 << 16 | x1 << 32 | y1 << 48, 0 = unchanged.
+fn packed_take(i: u64, w: u64, h: u64) -> u64 {
+    var box: [u64; 4] = [0 as u64; 4]
+    let k: u64 = take(i, (&box[0 as usize]) as u64)
+    if k == KIND_NONE {
+        return 0
+    }
+    if k == KIND_FULL {
+        return (w << 32) | (h << 48)
+    }
+    return box[0 as usize] | (box[1 as usize] << 16) | (box[2 as usize] << 32) | (box[3 as usize] << 48)
 }

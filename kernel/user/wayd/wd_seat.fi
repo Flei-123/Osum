@@ -26,14 +26,26 @@ export { data_sync, on_seat, free_pointer, pump_input, poll_timeout_ms }
 
 static mut evb: [u64; 2] = [0 as u64; 2]
 
-// Window server events (pointer, keys) are no file descriptors, so poll() cannot wake for them: the poll timeout IS the latency
-// of an input event. While the user is working the timeout is short; without input it stays at the 10 ms that keeps wayd idle.
+// Input wakes poll() through wd_wake, so the timeouts only pace what has no descriptor: unsent output and pending
+// data transfers (10 ms), and window state wayd reads back itself, like the end of a drag (50 ms). Without the
+// descriptor (older kernel) the timeout is the input latency.
+const IDLE_MS: u64 = 200
+const WINDOW_MS: u64 = 50
 const POLL_BUSY_MS: u64 = 10
 const POLL_INPUT_MS: u64 = 2
 const INPUT_HOT_TICKS: u64 = 30 // 300 ms after the last event
 static mut last_input_tick: u64 = 0
 
-fn poll_timeout_ms() -> u64 {
+fn poll_timeout_ms(sending: bool, windows: bool, woken: bool) -> u64 {
+    if !sending && !windows {
+        return IDLE_MS
+    }
+    if woken {
+        if sending {
+            return POLL_BUSY_MS
+        }
+        return WINDOW_MS
+    }
     if clockapi.ticks() - last_input_tick < INPUT_HOT_TICKS {
         return POLL_INPUT_MS
     }
