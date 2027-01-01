@@ -5,7 +5,7 @@
 #   bash tools/gpudesk/autostart.sh [image folder]     (start it through /root/jarvis/bin/heavy)
 #
 # One image with automatic sign-in, three boots of the same disk: without /etc/gpudesk.on nothing is started (the
-# default, and the counter-proof of the third boot), a script boot sets the switch, then sign-in starts /bin/gpudesk and
+# default, and the counter-proof of the third boot), a second boot sets the switch, then sign-in starts /bin/gpudesk and
 # still brings up the desktop (QEMU has no i915, so the program gives up and the kernel keeps the screen). That the
 # kernel takes the screen back from a compositor that dies or hangs: tools/comp/present.sh 4b and 4c.
 set -uo pipefail
@@ -35,7 +35,7 @@ boot() { # boot <serial log> <kernel words> <line that ends the run>
     QEMU_PID=$!
     while kill -0 "$QEMU_PID" 2>/dev/null; do
         if grep -qaE "$3" "$1" 2>/dev/null; then
-            timeout 3 tail -f /dev/null --pid="$QEMU_PID" # lets the lines after the mark arrive
+            timeout 10 tail -f /dev/null --pid="$QEMU_PID" # later lines arrive and the disk cache is written back
             break
         fi
         timeout 1 tail -f /dev/null --pid="$QEMU_PID"
@@ -50,7 +50,8 @@ boot "$D/off" "$DESKTOP" 'glogin: guard pid='
 grep -aq 'glogin: desktop pid=' "$D/off" && ok "switch off: sign-in reaches the desktop" || bad "switch off: no desktop"
 grep -aq 'gpudesk' "$D/off" && bad "switch off: gpudesk was started" || ok "switch off (the default): gpudesk is not started"
 
-boot "$D/set" "osum nokbd vfs nopart script=echo on > /etc/gpudesk.on;sync;exit" 'osum: script done'
+# `wigapp` runs as root inside the desktop boot: the only root command the full image takes from the command line
+boot "$D/set" "$DESKTOP wigapp=/bin/touch,/etc/gpudesk.on" 'glogin: guard pid='
 boot "$D/on" "$DESKTOP" 'glogin: guard pid='
 if grep -aqE 'glogin: gpudesk pid=[0-9]+' "$D/on"; then
     ok "switch on: sign-in starts /bin/gpudesk"
