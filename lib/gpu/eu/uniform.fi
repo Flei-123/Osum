@@ -2,7 +2,7 @@
 // lib/gpu/eu/uniform.fi -- values that are the same for every lane need no register of their own.
 //
 // Two kinds: flat inputs of a pixel shader stay where the hardware puts them, and buffer words at a constant address come in blocks of eight
-// neighbours, a register each. The longest runs of blocks are pushed by the hardware (gen.Push), the others are fetched once at the start of
+// neighbours, a register each. The longest runs of blocks are pushed by the hardware (thread.Push), the others are fetched once at the start of
 // the thread. Everybody else reads all of them as scalars, see gen.src.
 
 import std.rt
@@ -10,6 +10,7 @@ import gpu.ir.op
 import gpu.ir.prog
 import gpu.eu.inst
 import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.pixel
 import gpu.eu.memory
 
@@ -81,7 +82,7 @@ fn remove(g: *mut gen.Gen, first: usize, count: usize) {
 
 // takes the longest run out of the list
 fn push_run(g: *mut gen.Gen) {
-    let o: *mut gen.Shader = (*g).out
+    let o: *mut thread.Shader = (*g).out
     var first: usize = 0
     var n: usize = 0
     while n < (*g).nblocks {
@@ -89,7 +90,7 @@ fn push_run(g: *mut gen.Gen) {
         n = n + run_at(g, n)
     }
     let count: usize = run_at(g, first)
-    (*o).push[(*o).npushes] = gen.Push { slot: (*g).block_slot[first], at: (*g).block_at[first], blocks: count as u32 }
+    (*o).push[(*o).npushes] = thread.Push { slot: (*g).block_slot[first], at: (*g).block_at[first], blocks: count as u32 }
     (*o).npushes = (*o).npushes + 1
     (*o).pushed = (*o).pushed + (count as u32)
     remove(g, first, count)
@@ -97,11 +98,11 @@ fn push_run(g: *mut gen.Gen) {
 
 // register of a pushed block, 0 = it is none
 fn pushed_at(g: *mut gen.Gen, slot: u32, at: u32) -> u32 {
-    let o: *mut gen.Shader = (*g).out
+    let o: *mut thread.Shader = (*g).out
     var reg: u32 = (*o).payload
     var n: usize = 0
     while n < (*o).npushes {
-        let p: gen.Push = (*o).push[n]
+        let p: thread.Push = (*o).push[n]
         if p.slot == slot && at >= p.at && at < p.at + p.blocks * gen.BLOCK_BYTES { return reg + (at - p.at) / gen.BLOCK_BYTES }
         reg = reg + p.blocks
         n = n + 1
@@ -122,7 +123,7 @@ fn gather(g: *mut gen.Gen) {
         }
         i = i + 1
     }
-    while (*g).o.pushes && (*g).nblocks != 0 && (*(*g).out).npushes < gen.PUSHES { push_run(g) }
+    while (*g).o.pushes && (*g).nblocks != 0 && (*(*g).out).npushes < thread.PUSHES { push_run(g) }
 }
 
 // ---- where the values are
@@ -137,7 +138,7 @@ fn note_word(g: *mut gen.Gen, i: u32) {
 }
 
 fn note_flat(g: *mut gen.Gen, i: u32) {
-    if (*g).stage != gen.PIXEL || !pixel.is_flat(g, i) { return }
+    if (*g).stage != thread.PIXEL || !pixel.is_flat(g, i) { return }
     let r: inst.Reg = pixel.plane_start(g, prog.ins_imm((*g).p, i))
     note(g, i, r.nr, r.sub)
 }

@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/geometry.fi -- geometry shaders: eight primitives at a time, one per lane.
+//
+// The thread starts with g1 = handle of the output entry and number of the invocation, then the number of the primitive if the shader wants it, then
+// a register with the handles of the entries of every vertex that goes in.
+// The output entry holds the number of vertices, a bit per vertex that ends a strip if there are strips to end, and the rows of the vertices.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.eu.corners
+import gpu.eu.entry
+import gpu.eu.gen
+import gpu.eu.inst
+import gpu.eu.slots
+import gpu.eu.thread
+
+export { layout, prolog, emit, finish, vertex_rows, first_vertex, entry_rows }
+
+const HANDLES: u32 = 1
+const INVOCATION_SHIFT: u32 = 27
+const HANDLE_MASK: u32 = 0xFFFF
+const COUNT_AT: u32 = 0 // vec4 of the output entry
+const CUTS_AT: u32 = 2
+const PAIR: u32 = 2 // vertices, count and cuts start at a multiple of so many vec4
+const LARGEST: u32 = 2048 // vec4 of an entry
+
+// ---- the output entry
+
+// vec4 from one vertex to the next
+fn vertex_rows(s: *mut thread.Shader) -> u32 { return (entry.vertex_rows(s) + 1) / PAIR * PAIR }
+
+fn first_vertex(s: *mut thread.Shader) -> u32 {
+    if (*s).cuts { return CUTS_AT + PAIR }
+    return CUTS_AT
+}
+
+fn entry_rows(s: *mut thread.Shader) -> u32 { return first_vertex(s) + (*s).between.vertices * vertex_rows(s) }
+
+// ---- the program
+
+fn layout(g: *mut gen.Gen) -> u32 {
+    let o: *mut thread.Shader = (*g).out
+    (*o).between = (*g).o.between
+    (*o).numbers = gen.wants(g, stages.SLOT_PRIMITIVE)
+    (*o).cuts = (*g).result[slots.CUTS as usize] != op.NONE
+    entry.note_outputs(g)
+    if entry_rows(o) > LARGEST { gen.refuse(g, gen.E_UNSUPPORTED) }
+    (*g).handles = HANDLES
+    (*g).arriving = HANDLES + 1 + (*o).numbers as u32
+    (*g).invocation = (*g).arriving + (*o).between.corners
+    (*o).payload = (*g).invocation
+    return (*g).invocation + gen.wants(g, stages.SLOT_INVOCATION) as u32
+}
+
+fn prolog(g: *mut gen.Gen) {
+    let handles: inst.Reg = inst.grf(HANDLES, inst.UD)
+    if gen.wants(g, stages.SLOT_INVOCATION) { gen.two(g, inst.SHR, inst.grf((*g).invocation, inst.UD), handles, inst.imm(inst.UD, INVOCATION_SHIFT)) }
+    gen.two(g, inst.AND, handles, handles, inst.imm(inst.UD, HANDLE_MASK))
+}
+
+fn load_number(g: *mut gen.Gen, i: u32) {
+    let slot: u32 = prog.ins_imm((*g).p, i)
+    var from: u32 = (*g).invocation
+    if slot == stages.SLOT_PRIMITIVE { from = HANDLES + 1 }
+    else if slot != stages.SLOT_INVOCATION { gen.refuse(g, gen.E_UNSUPPORTED) }
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), inst.grf(from, inst.UD))
+}
+
+fn store(g: *mut gen.Gen, i: u32) {
+    let o: *mut thread.Shader = (*g).out
+    var a: entry.Access = entry.access(inst.grf((*g).handles, inst.UD), first_vertex(o))
+    entry.aim_at_vertex(g, &a, prog.ins_arg((*g).p, i, 1), vertex_rows(o))
+    entry.write_group(g, i, o, false, &a)
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c == op.OP_LDIN { load_number(g, i) }
+    else if c == op.OP_LDVERT { corners.load(g, i) }
+    else if c == op.OP_STOUT { if !entry.is_done(g, i) { store(g, i) } }
+    else { return false }
+    return true
+}
+
+// what the shader left out is zero
+fn send_results(g: *mut gen.Gen, at: u32, slot: u32, count: u32, last: bool) {
+    var a: entry.Access = entry.access(inst.grf((*g).handles, inst.UD), at)
+    gen.results(g, entry.DATA, slot, count)
+    entry.write(g, &a, (1 << count) - 1, last)
+}
+
+fn finish(g: *mut gen.Gen) {
+    if (*(*g).out).cuts {
+        send_results(g, CUTS_AT, slots.CUTS, 4, false)
+        send_results(g, CUTS_AT + 1, slots.CUTS + 4, 4, false)
+    }
+    send_results(g, COUNT_AT, stages.SLOT_VERTEX_COUNT, 1, true)
+}

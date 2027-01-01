@@ -2,22 +2,34 @@
 // lib/gpu/eu/lower.fi -- last changes to a gpu.ir program that only the shader cores need:
 //   - CONT reaches the end of the loop without running CONTINUING, so every CONT gets its own copy of that part in front of it
 //   - results leave the thread in messages at its end, so every STOUT moves there. One that not all lanes reach stores to a variable first
+//   - what goes to a vertex with a number or to a patch leaves at once; the words of a vec4 come together, see held.fi
+//   - the ends of strips become bits that leave at the end
 
 import std.rt
+import gpu.ir.modes
 import gpu.ir.op
 import gpu.ir.prog
+import gpu.ir.stages
+import gpu.eu.enc
+import gpu.eu.held
+import gpu.eu.slots
+import gpu.eu.thread
 
-export { run, SLOTS }
+export { run }
 
-const SLOTS: u32 = 192
 const MAX_DEPTH: usize = 64
+const BITS: u32 = 32 // of a word
+const LANES: u32 = 8
 
 struct Pass {
     dst: *mut prog.Prog,
     src: *mut prog.Prog,
+    o: *mut thread.Options,
     map: u64, // value of src -> value of dst
-    out: [u32; 192], // variable, or value if `sure`, per output slot
-    sure: [bool; 192], // every lane that gets to the end has passed all STOUT of the slot
+    held: held.Held,
+    cuts: u32, // array with a bit per vertex, NONE = nobody wants to know
+    out: [u32; 212], // variable, or value if `sure`, per output slot
+    sure: [bool; 212], // every lane that gets to the end has passed all STOUT of the slot
     from: [u32; 64], // CONTINUING of the open loops
     to: [u32; 64], // their ENDLOOP
     depth: usize,
@@ -29,7 +41,7 @@ fn output_var(x: *mut Pass, slot: u32) -> u32 {
 }
 
 // A lane that is discarded never gets to the end, so KILL does not count. A lane that returns does.
-fn find_sure(p: *mut prog.Prog, sure: *mut [bool; 192]) {
+fn find_sure(p: *mut prog.Prog, sure: *mut [bool; 212]) {
     var depth: u32 = 0
     var returned: bool = false
     var n: u32 = 0
@@ -68,14 +80,54 @@ fn end_of_loop(x: *mut Pass, at: u32) {
     }
 }
 
+fn value(x: *mut Pass, n: u32, k: u32) -> u32 {
+    let v: u32 = prog.ins_arg((*x).src, n, k)
+    if v == op.NONE { return v }
+    return rt.ld32((*x).map, v as usize)
+}
+
+fn leaves_at_once(x: *mut Pass, n: u32) -> bool {
+    return prog.ins_op((*x).src, n) == op.OP_STOUT && ((*(*x).o).stage == thread.CONTROL || prog.ins_arg((*x).src, n, 1) != op.NONE)
+}
+
+fn cut_words(x: *mut Pass) -> u32 { return ((*(*x).o).between.vertices +% BITS - 1) / BITS }
+
+// the strip ends with this vertex
+fn cut(x: *mut Pass, vertex: u32) {
+    let p: *mut prog.Prog = (*x).dst
+    if (*x).cuts == op.NONE { return }
+    var at: u32 = prog.iconst(p, 0)
+    if cut_words(x) > 1 { at = prog.bin(p, op.OP_SHR, vertex, prog.iconst(p, 5)) }
+    let bit: u32 = prog.bin(p, op.OP_SHL, prog.iconst(p, 1), prog.bin(p, op.OP_AND, vertex, prog.iconst(p, BITS - 1)))
+    prog.aset(p, (*x).cuts, at, prog.bin(p, op.OP_OR, prog.aget(p, (*x).cuts, at), bit))
+}
+
+fn hand_out_cuts(x: *mut Pass) {
+    if (*x).cuts == op.NONE { return }
+    var k: u32 = 0
+    while k < cut_words(x) {
+        prog.stout((*x).dst, slots.CUTS + k, prog.aget((*x).dst, (*x).cuts, prog.iconst((*x).dst, k)))
+        k = k + 1
+    }
+}
+
 fn item(x: *mut Pass, n: u32) {
     let c: u32 = prog.ins_op((*x).src, n)
+    if leaves_at_once(x, n) {
+        held.add(&(*x).held, (*x).dst, prog.ins_imm((*x).src, n), value(x, n, 0), value(x, n, 1))
+        return
+    }
+    if !held.may_wait_for(c) { held.release(&(*x).held, (*x).dst) }
     if c == op.OP_LOOP { end_of_loop(x, n) }
     if c == op.OP_ENDLOOP { (*x).depth = (*x).depth - 1 }
     if c == op.OP_CONT { copy(x, (*x).from[(*x).depth] + 1, (*x).to[(*x).depth]) }
+    if c == op.OP_CUT {
+        cut(x, value(x, n, 0))
+        return
+    }
     if c == op.OP_STOUT {
         let slot: u32 = prog.ins_imm((*x).src, n)
-        let v: u32 = rt.ld32((*x).map, prog.ins_arg((*x).src, n, 0) as usize)
+        let v: u32 = value(x, n, 0)
         if (*x).sure[slot as usize] { (*x).out[slot as usize] = v } else { prog.vset((*x).dst, output_var(x, slot), as_bits((*x).dst, v)) }
         return
     }
@@ -90,30 +142,48 @@ fn copy(x: *mut Pass, from: u32, to: u32) {
     }
 }
 
-// src must be verified. Returns the index of the first STOUT; behind it there is nothing but reads of variables and STOUT in ascending
-// order of the slots.
-fn run(dst: *mut prog.Prog, src: *mut prog.Prog) -> u32 {
+// Gen9 runs the vertices of a patch eight at a time; those behind the last one must not do anything.
+fn has_idle_lanes(o: *mut thread.Options) -> bool { return (*o).stage == thread.CONTROL && (*o).gen == enc.GEN9 && (*o).between.vertices % LANES != 0 }
+
+fn body(x: *mut Pass) {
+    let p: *mut prog.Prog = (*x).dst
+    let guarded: bool = has_idle_lanes((*x).o)
+    if guarded { prog.begin_if(p, prog.bin(p, op.OP_ULT, prog.ldin(p, op.T_I, stages.SLOT_INVOCATION), prog.iconst(p, (*(*x).o).between.vertices))) }
+    copy(x, 0, (*(*x).src).n)
+    held.release(&(*x).held, p)
+    if guarded { prog.ctl(p, op.OP_ENDIF) }
+}
+
+fn hand_out(x: *mut Pass) {
+    var s: u32 = 0
+    while s < slots.COUNT {
+        var v: u32 = (*x).out[s as usize]
+        if v != op.NONE {
+            if !(*x).sure[s as usize] { v = prog.vget((*x).dst, v) }
+            prog.stout((*x).dst, s, v)
+        }
+        s = s + 1
+    }
+    hand_out_cuts(x)
+}
+
+// src must be verified. Returns the index where the results start to leave; behind it there is nothing but reads of variables and arrays and STOUT
+// in ascending order of the slots.
+fn run(dst: *mut prog.Prog, src: *mut prog.Prog, o: *mut thread.Options) -> u32 {
     let bytes: usize = ((*src).n as usize) * 4 + 4
     var x: Pass = Pass {
-        dst: dst, src: src, map: rt.heap_alloc(bytes), out: [op.NONE; 192], sure: [true; 192], from: [0 as u32; MAX_DEPTH], to: [0 as u32; MAX_DEPTH],
-        depth: 0,
+        dst: dst, src: src, o: o, map: rt.heap_alloc(bytes), held: held.held_new(), cuts: op.NONE, out: [op.NONE; slots.COUNT as usize], sure: [true; slots.COUNT as usize],
+        from: [0 as u32; MAX_DEPTH], to: [0 as u32; MAX_DEPTH], depth: 0,
     }
     if x.map == 0 {
         (*dst).full = true
         return 0
     }
+    if (*o).stage == thread.GEOMETRY && (*o).between.made != modes.POINTS && prog.contains(src, op.OP_CUT) { x.cuts = prog.array_new(dst, op.T_I, cut_words(&x)) }
     find_sure(src, &x.sure)
-    copy(&x, 0, (*src).n)
+    body(&x)
     let tail: u32 = (*dst).n
-    var s: u32 = 0
-    while s < SLOTS {
-        var v: u32 = x.out[s as usize]
-        if v != op.NONE {
-            if !x.sure[s as usize] { v = prog.vget(dst, v) }
-            prog.stout(dst, s, v)
-        }
-        s = s + 1
-    }
+    hand_out(&x)
     rt.heap_free(x.map, bytes)
     return tail
 }

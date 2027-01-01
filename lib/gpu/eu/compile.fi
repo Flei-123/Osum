@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/eu/compile.fi -- gpu.ir program -> machine code for the shader cores of an Intel GPU.
 //
-//     let s: gen.Shader = compile.compile(&p, options)      // s.fault 0 = fine; changes p
+//     let s: thread.Shader = compile.compile(&p, options)      // s.fault 0 = fine; changes p
 //     compile.release(&s)
 
 import std.rt
@@ -13,6 +13,7 @@ import gpu.ir.regs.alloc
 import gpu.eu.inst
 import gpu.eu.enc
 import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.lower
 import gpu.eu.arith
 import gpu.eu.flow
@@ -27,6 +28,10 @@ import gpu.eu.vertex
 import gpu.eu.pixel
 import gpu.eu.interpolator
 import gpu.eu.compute
+import gpu.eu.control
+import gpu.eu.evaluation
+import gpu.eu.geometry
+import gpu.eu.slots
 import gpu.eu.swsb
 import gpu.eu.target
 import gpu.eu.cost
@@ -36,33 +41,52 @@ export { compile, compile_to_list, to_machine_code, release }
 // ---- stages
 
 fn layout(g: *mut gen.Gen) -> u32 {
-    if (*g).stage == gen.VERTEX { return vertex.layout(g) }
-    if (*g).stage == gen.PIXEL { return pixel.layout(g) }
+    let t: u32 = (*g).stage
+    if t == thread.VERTEX { return vertex.layout(g) }
+    if t == thread.PIXEL { return pixel.layout(g) }
+    if t == thread.CONTROL { return control.layout(g) }
+    if t == thread.EVALUATION { return evaluation.layout(g) }
+    if t == thread.GEOMETRY { return geometry.layout(g) }
     return compute.layout(g)
 }
 
+// What the stage has before its first instruction, for the half at hand.
+fn prolog_of_stage(g: *mut gen.Gen) {
+    if (*g).stage == thread.PIXEL { pixel.prolog(g) }
+    if (*g).stage == thread.CONTROL { control.prolog(g) }
+    if (*g).stage == thread.GEOMETRY { geometry.prolog(g) }
+}
+
 fn input(g: *mut gen.Gen, i: u32) -> bool {
+    if (*g).stage == thread.CONTROL { return control.emit(g, i) }
+    if (*g).stage == thread.EVALUATION { return evaluation.emit(g, i) }
+    if (*g).stage == thread.GEOMETRY { return geometry.emit(g, i) }
     if !gen.reads_input((*g).p, i) { return false }
-    if (*g).stage == gen.VERTEX { vertex.input(g, i) }
-    else if (*g).stage == gen.PIXEL { pixel.input(g, i) }
+    if (*g).stage == thread.VERTEX { vertex.input(g, i) }
+    else if (*g).stage == thread.PIXEL { pixel.input(g, i) }
     else { compute.input(g, i) }
     return true
 }
 
 fn seats(g: *mut gen.Gen) {
-    if (*g).stage == gen.VERTEX { vertex.seats(g) }
-    if (*g).stage == gen.PIXEL { pixel.seats(g) }
+    if (*g).stage == thread.VERTEX || (*g).stage == thread.EVALUATION { vertex.seats(g) }
+    if (*g).stage == thread.PIXEL { pixel.seats(g) }
 }
 
 fn barrier(g: *mut gen.Gen, i: u32) -> bool {
-    if prog.ins_op((*g).p, i) != op.OP_BARRIER || (*g).stage != gen.COMPUTE { return false }
-    compute.barrier(g)
+    if prog.ins_op((*g).p, i) != op.OP_BARRIER { return false }
+    if (*g).stage == thread.COMPUTE { compute.barrier(g) }
+    else if (*g).stage == thread.CONTROL { control.barrier(g) }
+    else { return false }
     return true
 }
 
 fn finish(g: *mut gen.Gen) {
-    if (*g).stage == gen.VERTEX { vertex.finish(g) }
-    else if (*g).stage == gen.PIXEL { pixel.finish(g) }
+    let t: u32 = (*g).stage
+    if t == thread.VERTEX || t == thread.EVALUATION { vertex.finish(g) }
+    else if t == thread.PIXEL { pixel.finish(g) }
+    else if t == thread.CONTROL { control.finish(g) }
+    else if t == thread.GEOMETRY { geometry.finish(g) }
     else { compute.finish(g) }
 }
 
@@ -73,7 +97,7 @@ fn prepare_halves(g: *mut gen.Gen) {
     while half > 0 {
         half = half - 1
         gen.enter(g, half)
-        if (*g).stage == gen.PIXEL { pixel.prolog(g) }
+        prolog_of_stage(g)
         arrays.prolog(g)
     }
 }
@@ -89,10 +113,11 @@ fn prolog(g: *mut gen.Gen) {
     uniform.load(g)
 }
 
-// Values without a reader get no register. A texture read stays: its other components may be wanted. Results leave in finish().
+// Values without a reader get no register. A texture read stays: its other components may be wanted. Results leave in finish(), but those
+// for a vertex with a number or a patch where they are.
 fn can_skip(g: *mut gen.Gen, i: u32) -> bool {
     let c: u32 = prog.ins_op((*g).p, i)
-    if c == op.OP_STOUT { return true }
+    if c == op.OP_STOUT { return (*g).stage != thread.CONTROL && prog.ins_arg((*g).p, i, 1) == op.NONE }
     return prog.ins_ty((*g).p, i) != op.T_NONE && !op.has_effect(c) && c != op.OP_TEX && gen.is_unused(g, i)
 }
 
@@ -167,29 +192,30 @@ fn at_most(a: u32, b: u32) -> u32 {
 }
 
 // The hardware does not run 32 lanes for single samples everywhere.
-fn has_lanes(o: gen.Options) -> bool {
-    return o.lanes == 8 || (o.stage == gen.PIXEL && (o.lanes == 16 || (o.lanes == 32 && o.runs == gen.PER_PIXEL)))
+fn has_lanes(o: thread.Options) -> bool {
+    return o.lanes == 8 || (o.stage == thread.PIXEL && (o.lanes == 16 || (o.lanes == 32 && o.runs == thread.PER_PIXEL)))
 }
 
 // first register behind the values
-fn top(o: gen.Options) -> u32 {
+fn top(o: thread.Options) -> u32 {
     if o.spills { return gen.POOL - scratch.REGISTERS }
     return gen.POOL
 }
 
-fn state(l: *mut inst.List, p: *mut prog.Prog, s: *mut shape.Shape, r: *mut alloc.Alloc, out: *mut gen.Shader, o: gen.Options) -> gen.Gen {
+fn state(l: *mut inst.List, p: *mut prog.Prog, s: *mut shape.Shape, r: *mut alloc.Alloc, out: *mut thread.Shader, o: thread.Options) -> gen.Gen {
     let none: gen.Scope = gen.Scope { is_loop: false, top: 0, mid: 0, behind_mid: 0, end: 0, join: 0, in_else: false }
     return gen.Gen {
         l: l, p: p, s: s, r: r, out: out, gen: o.gen, stage: o.stage, o: o, whole: o.lanes / 8, wide: at_most(o.lanes / 8, WIDEST), half: 0, apart: 0, values: 0,
         array_at: 0, in_memory: 0, scratch: scratch.scratch_new(o.spills, top(o)),
         fixed: 0, blocks: 0, nblocks: 0, block_slot: [0 as u32; 16], block_at: [0 as u32; 16], pool: [0 as u32; 64], npool: 0, spare: 0,
         condition: gen.KEEP, scope: [none; 64], depth: 0, exit: 0, behind_exit: 0, fetched: gen.KEEP, halts: flow.uses_halt(p), weights: 0,
-        depth_reg: 0, w_reg: 0, position: 0, reads_place: false, reads_helper: false, targets: 0, result: [op.NONE; 192],
+        depth_reg: 0, w_reg: 0, position: 0, reads_place: false, reads_helper: false, targets: 0, handles: 0, arriving: 0, invocation: 0, single: false,
+        result: [op.NONE; slots.COUNT as usize],
     }
 }
 
 // what the hardware and uniform.fi fill decides where the values start, so the layout comes before the registers
-fn place(g: *mut gen.Gen, o: gen.Options) {
+fn place(g: *mut gen.Gen, o: thread.Options) {
     uniform.gather(g)
     (*g).values = arrays.place(g, uniform.plan(g, layout(g)))
     seats(g)
@@ -210,7 +236,7 @@ fn note_memory(g: *mut gen.Gen) {
     if (*(*g).out).scratch > scratch.MOST { gen.refuse(g, gen.E_REGISTERS) }
 }
 
-fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape, o: gen.Options, out: *mut gen.Shader) {
+fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape, o: thread.Options, out: *mut thread.Shader) {
     var g: gen.Gen = state(l, p, s, 0 as *mut alloc.Alloc, out, o)
     let bytes: usize = ((*p).n as usize + (*p).narrays as usize) * 4 + 4
     let fixed: u64 = rt.heap_alloc(bytes)
@@ -235,11 +261,12 @@ fn generate(l: *mut inst.List, p: *mut prog.Prog, tail: u32, s: *mut shape.Shape
 }
 
 // instructions without dependency annotations; the simulator in tools/gpueu runs these
-fn compile_to_list(p: *mut prog.Prog, o: gen.Options, l: *mut inst.List) -> gen.Shader {
-    var out: gen.Shader = gen.shader_new()
+fn compile_to_list(p: *mut prog.Prog, o: thread.Options, l: *mut inst.List) -> thread.Shader {
+    var out: thread.Shader = thread.shader_new()
+    var wishes: thread.Options = o
     out.stage = o.stage
     var low: prog.Prog = prog.prog_like(p)
-    let tail: u32 = lower.run(&low, p)
+    let tail: u32 = lower.run(&low, p, &wishes)
     var s: shape.Shape = shape.shape_new(&low)
     if s.t == 0 || low.full { out.fault = gen.E_MEMORY } else { generate(l, &low, tail, &s, o, &out) }
     shape.shape_free(&s)
@@ -247,7 +274,7 @@ fn compile_to_list(p: *mut prog.Prog, o: gen.Options, l: *mut inst.List) -> gen.
     return out
 }
 
-fn assemble(l: *mut inst.List, generation: u32, out: *mut gen.Shader) {
+fn assemble(l: *mut inst.List, generation: u32, out: *mut thread.Shader) {
     let bytes: u32 = (*l).n * enc.BYTES
     (*out).code = rt.heap_alloc(bytes as usize)
     if (*out).code != 0 { (*out).bytes = enc.encode(l, generation, (*out).code) }
@@ -259,7 +286,7 @@ fn assemble(l: *mut inst.List, generation: u32, out: *mut gen.Shader) {
 }
 
 // instructions -> machine code. The list may be exchanged for another one, the caller frees what is in it then
-fn to_machine_code(l: *mut inst.List, generation: u32, out: *mut gen.Shader) {
+fn to_machine_code(l: *mut inst.List, generation: u32, out: *mut thread.Shader) {
     if generation == enc.GEN12 {
         var with_waits: inst.List = inst.list_new()
         swsb.annotate(l, &with_waits)
@@ -269,9 +296,9 @@ fn to_machine_code(l: *mut inst.List, generation: u32, out: *mut gen.Shader) {
     assemble(l, generation, out)
 }
 
-fn attempt(p: *mut prog.Prog, o: gen.Options) -> gen.Shader {
+fn attempt(p: *mut prog.Prog, o: thread.Options) -> thread.Shader {
     var l: inst.List = inst.list_new()
-    var out: gen.Shader = compile_to_list(p, o, &l)
+    var out: thread.Shader = compile_to_list(p, o, &l)
     if out.fault == 0 {
         out.cycles = cost.cycles(&l)
         to_machine_code(&l, o.gen, &out)
@@ -280,24 +307,24 @@ fn attempt(p: *mut prog.Prog, o: gen.Options) -> gen.Shader {
     return out
 }
 
-fn compile(p: *mut prog.Prog, o: gen.Options) -> gen.Shader {
+fn compile(p: *mut prog.Prog, o: thread.Options) -> thread.Shader {
     texels.run(p)
     optimize.optimize_math(p)
     optimize.fuse_sums(p)
     var early: prog.Prog = prog.prog_copy(p)
-    var out: gen.Shader = gen.shader_new()
+    var out: thread.Shader = thread.shader_new()
     let changed: bool = optimize.read_ahead(&early)
     if changed { out = attempt(&early, o) }
     prog.prog_free(&early)
     if changed && out.fault == 0 { return out }
     out = attempt(p, o)
     if out.fault != gen.E_REGISTERS || o.lanes != 8 { return out }
-    var with_memory: gen.Options = o
+    var with_memory: thread.Options = o
     with_memory.spills = true
     return attempt(p, with_memory)
 }
 
-fn release(s: *mut gen.Shader) {
+fn release(s: *mut thread.Shader) {
     if (*s).code != 0 { rt.heap_free((*s).code, (*s).bytes as usize) }
     (*s).code = 0
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // tools/gpueu/code.fi -- machine code of random programs as hex words, for Mesa's disassembler and assembler (listing.sh).
 //
-//   code <9|12> [count] [first] [size] [room]      room: registers for values, see gen.Options; only programs with eight lanes then
+//   code <9|12> [count] [first] [size] [room]      room: registers for values, see thread.Options; only programs with eight lanes then
 
 import std.rt
 import std.io
@@ -9,17 +9,18 @@ import gpu.ir.prog
 import gpu.ir.fuzz.maker
 import gpu.eu.enc
 import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.compile
 import numbers
 
 fn limits_of(stage: u32) -> maker.Limits {
     var outputs: u32 = 0
-    if stage == gen.VERTEX { outputs = maker.SLOTS as u32 }
-    if stage == gen.PIXEL { outputs = 4 }
-    return maker.Limits { spans: false, kills: stage == gen.PIXEL, outputs: outputs, defined_only: false, ordered: false, approximate: true }
+    if stage == thread.VERTEX { outputs = maker.SLOTS as u32 }
+    if stage == thread.PIXEL { outputs = 4 }
+    return maker.Limits { spans: false, kills: stage == thread.PIXEL, outputs: outputs, defined_only: false, ordered: false, approximate: true }
 }
 
-fn print(s: *mut gen.Shader) {
+fn print(s: *mut thread.Shader) {
     var i: usize = 0
     while i < ((*s).bytes / 16) as usize {
         let c: u64 = (*s).code + (i as u64) * 16
@@ -36,14 +37,18 @@ fn main(start: u64) -> i32 {
     let room: u32 = numbers.argument(start, 5, 0)
     var i: u32 = first
     while i < first + count {
-        let stages: [u32; 2] = [gen.VERTEX, gen.PIXEL]
+        let stages: [u32; 2] = [thread.VERTEX, thread.PIXEL]
         let stage: u32 = stages[(i % 2) as usize]
         var p: prog.Prog = prog.prog_new()
         maker.make(&p, limits_of(stage), i *% 0x9E3779B1 | 1, size)
         var lanes: u32 = 8
         if i % 4 == 3 && room == 0 { lanes = 16 } // every second pixel shader, and half of these on 32
         if i % 8 == 7 && room == 0 { lanes = 32 }
-        var s: gen.Shader = compile.compile(&p, gen.Options { gen: which, stage: stage, modes: 0, local: [1, 1, 1], lanes: lanes, pushes: false, runs: gen.PER_PIXEL, spills: room != 0, room: room })
+        var o: thread.Options = thread.options(which, stage)
+        o.lanes = lanes
+        o.spills = room != 0
+        o.room = room
+        var s: thread.Shader = compile.compile(&p, o)
         if s.fault != 0 && s.fault != gen.E_REGISTERS {
             io.fmt_print(f"program {i} refused: {s.fault}\n")
             return 1

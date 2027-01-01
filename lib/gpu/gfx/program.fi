@@ -6,7 +6,7 @@ import gpu.ir.prog
 import gpu.i915.memory
 import gpu.i915.pool
 import gpu.eu.enc
-import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.compile
 import gpu.i915.chip
 import gpu.gfx.threads
@@ -16,7 +16,7 @@ export { Program, Set, load, unload, set_new, set_build, set_free, wide_of, wide
 const PREFETCH: u64 = 128 // the cores fetch ahead; behind the last program of a buffer there must be something to fetch
 
 struct Program {
-    shader: gen.Shader, // its code is gone, the copy below counts
+    shader: thread.Shader, // its code is gone, the copy below counts
     piece: pool.Piece,
     offset: u32, // start of the code, from the base the commands use
     memory: u32, // word of the commands for what every thread has for itself, see threads.ask
@@ -33,18 +33,18 @@ struct Set {
     has_widest: bool,
 }
 
-fn nothing() -> Program { return Program { shader: gen.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0, memory: 0 } }
+fn nothing() -> Program { return Program { shader: thread.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0, memory: 0 } }
 
 fn set_new() -> Set { return Set { ready: false, vertex: nothing(), pixel: nothing(), pixel_wide: nothing(), has_wide: false, pixel_widest: nothing(), has_widest: false } }
 
-fn stage_of(s: *mut gen.Shader) -> usize {
-    if (*s).stage == gen.VERTEX { return chip.VERTEX }
-    if (*s).stage == gen.PIXEL { return chip.PIXEL }
+fn stage_of(s: *mut thread.Shader) -> usize {
+    if (*s).stage == thread.VERTEX { return chip.VERTEX }
+    if (*s).stage == thread.PIXEL { return chip.PIXEL }
     return chip.COMPUTE
 }
 
 // takes the shader over; piece.map 0 = no memory
-fn load(p: *mut pool.Pool, s: *mut gen.Shader) -> Program {
+fn load(p: *mut pool.Pool, s: *mut thread.Shader) -> Program {
     var r: Program = nothing()
     r.memory = threads.ask((*p).d, stage_of(s), (*s).scratch)
     if r.memory != threads.REFUSED { r.piece = pool.take(p, (*s).bytes as u64 + PREFETCH) }
@@ -71,25 +71,28 @@ fn unload(p: *mut pool.Pool, r: *mut Program) {
 
 // ---- from the intermediate language
 
-fn translate(p: *mut pool.Pool, source: *mut prog.Prog, o: gen.Options, out: *mut Program) -> bool {
+fn translate(p: *mut pool.Pool, source: *mut prog.Prog, o: thread.Options, out: *mut Program) -> bool {
     var copy: prog.Prog = prog.prog_copy(source)
     if copy.full {
         prog.prog_free(&copy)
         return false
     }
-    var s: gen.Shader = compile.compile(&copy, o)
+    var s: thread.Shader = compile.compile(&copy, o)
     prog.prog_free(&copy)
     if s.fault != 0 { return false }
     *out = load(p, &s)
     return (*out).piece.map != 0
 }
 
-// Pushes: Gen12 has other commands for them, and compute shaders get their constants another way. Both still read them from the buffers.
-fn options(generation: u32, stage: u32) -> gen.Options {
-    return gen.Options { gen: generation, stage: stage, modes: 0, local: [1, 1, 1], lanes: 8, pushes: generation == enc.GEN9 && stage != gen.COMPUTE, runs: gen.PER_PIXEL, spills: false, room: 0 }
+// Pushes: Gen12 has other commands for them, compute shaders get their constants another way, and the stages in between have no room set aside for
+// them, see draw.start. They all read them from the buffers.
+fn options(generation: u32, stage: u32) -> thread.Options {
+    var o: thread.Options = thread.options(generation, stage)
+    o.pushes = generation == enc.GEN9 && (stage == thread.VERTEX || stage == thread.PIXEL)
+    return o
 }
 
-fn same_pushes(a: *mut gen.Shader, b: *mut gen.Shader) -> bool {
+fn same_pushes(a: *mut thread.Shader, b: *mut thread.Shader) -> bool {
     var same: bool = (*a).npushes == (*b).npushes
     var n: usize = 0
     while same && n < (*a).npushes {
@@ -100,7 +103,7 @@ fn same_pushes(a: *mut gen.Shader, b: *mut gen.Shader) -> bool {
 }
 
 // All sizes run in the same draw, so they find the same pushes and tables.
-fn reads_the_same(a: *mut gen.Shader, b: *mut gen.Shader) -> bool {
+fn reads_the_same(a: *mut thread.Shader, b: *mut thread.Shader) -> bool {
     if !same_pushes(a, b) || (*a).nsurfaces != (*b).nsurfaces || (*a).nsamplers != (*b).nsamplers { return false }
     var n: usize = 0
     while n < (*a).nsurfaces {
@@ -116,7 +119,7 @@ fn reads_the_same(a: *mut gen.Shader, b: *mut gen.Shader) -> bool {
 }
 
 // the pixel shader once more, for more pixels at a time
-fn widen(p: *mut pool.Pool, source: *mut prog.Prog, o: gen.Options, narrow: *mut Program, out: *mut Program) -> bool {
+fn widen(p: *mut pool.Pool, source: *mut prog.Prog, o: thread.Options, narrow: *mut Program, out: *mut Program) -> bool {
     if !translate(p, source, o, out) { return false }
     if reads_the_same(&(*narrow).shader, &(*out).shader) { return true }
     unload(p, out)
@@ -124,14 +127,14 @@ fn widen(p: *mut pool.Pool, source: *mut prog.Prog, o: gen.Options, narrow: *mut
 }
 
 // A shader for twice as many pixels must take less than twice as long.
-fn pays(twice: *mut gen.Shader, once: *mut gen.Shader) -> bool { return (*twice).cycles < (*once).cycles * 2.0f }
+fn pays(twice: *mut thread.Shader, once: *mut thread.Shader) -> bool { return (*twice).cycles < (*once).cycles * 2.0f }
 
-// modes: interpolation per input of the pixel shader, runs: how often it runs for a pixel, both see gen.Options. The sources stay as they are.
+// modes: interpolation per input of the pixel shader, runs: how often it runs for a pixel, both see thread.Options. The sources stay as they are.
 fn set_build(p: *mut pool.Pool, generation: u32, vertex: *mut prog.Prog, pixel: *mut prog.Prog, modes: u64, runs: u32, out: *mut Set) {
-    var o: gen.Options = options(generation, gen.VERTEX)
+    var o: thread.Options = options(generation, thread.VERTEX)
     *out = set_new()
     if !translate(p, vertex, o, &(*out).vertex) { return }
-    o.stage = gen.PIXEL
+    o.stage = thread.PIXEL
     o.modes = modes
     o.runs = runs
     (*out).ready = translate(p, pixel, o, &(*out).pixel)
@@ -139,17 +142,17 @@ fn set_build(p: *mut pool.Pool, generation: u32, vertex: *mut prog.Prog, pixel: 
     if !(*out).ready || !widen(p, pixel, o, &(*out).pixel, &(*out).pixel_wide) { return }
     (*out).has_wide = true
     o.lanes = 32
-    if runs != gen.PER_PIXEL || !widen(p, pixel, o, &(*out).pixel, &(*out).pixel_widest) { return }
+    if runs != thread.PER_PIXEL || !widen(p, pixel, o, &(*out).pixel, &(*out).pixel_widest) { return }
     if pays(&(*out).pixel_widest.shader, &(*out).pixel_wide.shader) { (*out).has_widest = true } else { unload(p, &(*out).pixel_widest) }
 }
 
 // only a vertex shader
 fn vertex_build(p: *mut pool.Pool, generation: u32, source: *mut prog.Prog, out: *mut Program) -> bool {
-    return translate(p, source, options(generation, gen.VERTEX), out)
+    return translate(p, source, options(generation, thread.VERTEX), out)
 }
 
 fn kernel_build(p: *mut pool.Pool, generation: u32, source: *mut prog.Prog, local: [u32; 3], out: *mut Program) -> bool {
-    var o: gen.Options = options(generation, gen.COMPUTE)
+    var o: thread.Options = options(generation, thread.COMPUTE)
     o.local = local
     return translate(p, source, o, out)
 }

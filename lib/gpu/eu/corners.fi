@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/corners.fi -- the vertices that go into a geometry or control shader: their handles arrive in registers, what is in them has to be read.
+
+import gpu.ir.prog
+import gpu.eu.entry
+import gpu.eu.gen
+import gpu.eu.inst
+import gpu.eu.thread
+
+export { load }
+
+const LANES: u32 = 8
+
+fn count(g: *mut gen.Gen) -> u32 {
+    if (*g).stage == thread.CONTROL { return (*g).o.corners }
+    return (*g).o.between.corners
+}
+
+// one register per vertex, or one word when all lanes work at the same patch
+fn handle(g: *mut gen.Gen, k: u32) -> inst.Reg {
+    if (*g).single { return inst.scalar((*g).arriving + k / LANES, k % LANES * 4, inst.UD) }
+    return inst.grf((*g).arriving + k, inst.UD)
+}
+
+// Every lane may mean another vertex; a number behind the last one gives some vertex.
+fn chosen(g: *mut gen.Gen, v: u32) -> inst.Reg {
+    let n: u32 = count(g)
+    if gen.is_const(g, v) {
+        let k: u32 = prog.ins_imm((*g).p, v)
+        if k < n { return handle(g, k) }
+        return handle(g, 0)
+    }
+    let to: inst.Reg = inst.grf(gen.T0, inst.UD)
+    gen.one(g, inst.MOV, to, handle(g, 0))
+    var k: u32 = 1
+    while k < n {
+        let x: *mut inst.Inst = gen.two(g, inst.CMP, inst.null_reg(inst.UD), gen.reg_src(g, v, inst.UD), inst.imm(inst.UD, k))
+        (*x).cond = inst.C_Z
+        (*x).flag = gen.FLAG
+        let m: *mut inst.Inst = gen.one(g, inst.MOV, to, handle(g, k))
+        (*m).predicated = true
+        (*m).flag = gen.FLAG
+        k = k + 1
+    }
+    (*g).condition = gen.KEEP
+    return to
+}
+
+// an input of a vertex, together with those next to it
+fn load(g: *mut gen.Gen, i: u32) {
+    if entry.is_done(g, i) { return }
+    var a: entry.Access = entry.access(chosen(g, prog.ins_arg((*g).p, i, 0)), 0)
+    entry.read_group(g, i, (*g).o.before, false, &a)
+}

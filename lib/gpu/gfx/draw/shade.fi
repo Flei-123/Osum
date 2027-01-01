@@ -3,7 +3,7 @@
 
 import std.rt
 import gpu.i915.chip
-import gpu.eu.gen
+import gpu.eu.thread
 import gpu.gfx.base
 import gpu.gfx.stream
 import gpu.gfx.program
@@ -163,7 +163,7 @@ fn windower(s: *mut stream.Stream, p: *mut program.Program, counted: bool) {
     var x: u32 = 1 << 6
     if counted { x = x | (1 << 31) }
     x = x | ((*p).shader.weights << WEIGHTS_SHIFT)
-    if (*p).shader.runs == gen.AT_SAMPLE { x = x | DEPTH_AT_SAMPLE }
+    if (*p).shader.runs == thread.AT_SAMPLE { x = x | DEPTH_AT_SAMPLE }
     if (*p).shader.early_tests { x = x | TESTS_FIRST } else if (*p).shader.writes_memory { x = x | SHADER_FIRST }
     if (*p).shader.discards || (*p).shader.writes_memory { x = x | ALWAYS_RUNS }
     put(s, WM, 1, x)
@@ -178,13 +178,13 @@ fn extra(s: *mut stream.Stream, p: *mut program.Program) {
     if (*p).shader.reads_depth { x = x | (1 << 24) }
     if (*p).shader.writes_depth { x = x | (1 << 26) }
     if (*p).shader.discards { x = x | (1 << 28) }
-    if (*p).shader.runs >= gen.PER_SAMPLE { x = x | EVERY_SAMPLE }
+    if (*p).shader.runs >= thread.PER_SAMPLE { x = x | EVERY_SAMPLE }
     put(s, PS_EXTRA, 1, x)
 }
 
 // The hardware takes only one size when the shader runs for every sample. A single one always comes first, whatever its size is.
 fn only_shader(r: *mut types.Draw) -> *mut program.Program {
-    if (*(*r).pixel).shader.runs >= gen.PER_SAMPLE && (*r).pixel_wide as u64 != 0 { return (*r).pixel_wide }
+    if (*(*r).pixel).shader.runs >= thread.PER_SAMPLE && (*r).pixel_wide as u64 != 0 { return (*r).pixel_wide }
     return (*r).pixel
 }
 
@@ -245,7 +245,7 @@ fn same_pushes(a: *mut [u64; 3], b: *mut [u64; 3]) -> bool { return (*a)[0] == (
 
 // The last buffers, because the hardware must not get a first one while the last one is empty, and the address of the first one counts from
 // another base.
-fn pushes(s: *mut stream.Stream, header: u32, x: *mut gen.Shader, at: *mut [u64; 3]) {
+fn pushes(s: *mut stream.Stream, header: u32, x: *mut thread.Shader, at: *mut [u64; 3]) {
     let c: u64 = stream.command(s, header)
     var n: usize = 0
     while n < (*x).npushes {
@@ -257,7 +257,7 @@ fn pushes(s: *mut stream.Stream, header: u32, x: *mut gen.Shader, at: *mut [u64;
 }
 
 // known: `last` still counts. New pushes only count from the next table on, so that one comes behind them.
-fn stage(s: *mut stream.Stream, tell: *mut Tell, x: *mut gen.Shader, now: *mut types.Reads, last: *mut types.Reads, known: bool) {
+fn stage(s: *mut stream.Stream, tell: *mut Tell, x: *mut thread.Shader, now: *mut types.Reads, last: *mut types.Reads, known: bool) {
     if !known || (*now).samplers != (*last).samplers { put(s, (*tell).samplers, 1, (*now).samplers) }
     let pushed: bool = !(known && same_pushes(&(*now).push, &(*last).push)) && !is_gen12(s)
     if pushed { pushes(s, (*tell).constants, x, &(*now).push) }
@@ -265,7 +265,7 @@ fn stage(s: *mut stream.Stream, tell: *mut Tell, x: *mut gen.Shader, now: *mut t
     unsafe { *last = *now }
 }
 
-fn push_stage(s: *mut stream.Stream, constants: u32, table: u32, x: *mut gen.Shader, now: *mut types.Reads, last: *mut types.Reads) {
+fn push_stage(s: *mut stream.Stream, constants: u32, table: u32, x: *mut thread.Shader, now: *mut types.Reads, last: *mut types.Reads) {
     if same_pushes(&(*now).push, &(*last).push) { return }
     pushes(s, constants, x, &(*now).push)
     put(s, table, 1, (*now).table)
