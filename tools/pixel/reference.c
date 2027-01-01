@@ -6,7 +6,7 @@
  *   0 format:  1 VkFormat, 2 hardware number, 3 VkFormatProperties -> bytes, kind, bits[4], shift[4], swapped
  *   1 place:   1 chip, 2.. image, 13 level, 14 slice, 15 stencil?  -> x, y
  *   2 surface: 1 chip, 2.. image, 15 levels, 16 slices, 17 target?, 18..21 channels, 22 MOCS, 23 red and blue swapped? -> RENDER_SURFACE_STATE
- *   3 depth:   1 chip, 2.. depth image, 15.. stencil image, 28 has depth, 29 has stencil, 30 MOCS -> both commands
+ *   3 depth:   1 chip, 2.. depth image, 15.. stencil image, 28 has depth, 29 has stencil, 30 MOCS, 31 slices -> both commands
  *   4 notes:   1 chip, 2.. image, 15 depth?, 16 MOCS, 17..20 value of the last clear -> pitch and size of the notes, then the words of 2 or 3
  *   5 samples: four per pixel. 1 chip, 2.. image, 15 target?, 16 MOCS, 17 has notes, 18 red and blue swapped? -> pitch and size of the notes, then the words of 2;
  *              or 2.. depth image, 15.. stencil image, 28 has notes, 29 31 size of the woven picture (0 = a color), 30 MOCS -> ... words of 3
@@ -183,7 +183,7 @@ static bool depth(const uint32_t *w)
     struct isl_surf d, e;
     const uint32_t *shown = w[28] ? w + 2 : w + 15;
     struct isl_view view = { .usage = ISL_SURF_USAGE_DEPTH_BIT, .format = shown[0], .base_level = shown[11], .levels = 1, .base_array_layer = shown[12],
-                             .array_len = 1, .swizzle = ISL_SWIZZLE_IDENTITY };
+                             .array_len = w[31], .swizzle = ISL_SWIZZLE_IDENTITY };
     struct isl_depth_stencil_hiz_emit_info info = { .view = &view, .mocs = w[30] };
     if (w[28]) {
         d = surf(dev, w + 2, ISL_SURF_USAGE_DEPTH_BIT);
