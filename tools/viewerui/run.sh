@@ -51,6 +51,7 @@ cp "$T/o"/*.ppm "$T/o/serial.txt" "$T/o/fahren.log" "$T/o.log" "$OUT/" 2>/dev/nu
 S="$T/o/serial.txt"
 seen() { grep -qaE "$1" "$S" 2>/dev/null && ok "$2" || bad "$2"; }
 seen 'viewer: ready' "empty start"
+seen 'viewer: refused [0-9]+ zeta.md' "unknown file type refused with a message"
 seen 'viewer: refused [0-9]+ e-broken.png' "damaged picture refused with a message"
 seen 'viewer: open kind=4 d-song.mp3' "music in the same window"
 seen 'viewer: open kind=3 c-film.mp4' "video in the same window"
