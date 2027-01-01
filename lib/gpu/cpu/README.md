@@ -13,6 +13,7 @@ into ONE pixel program (`lib/gpu/ir`) that is compiled to machine code. Used by 
 | `fill.fi` | a rectangle of one color, tile by tile: the clears of a pass |
 | `words.fi` | what `setup.fi`, `paint.fi` and `surface.fi` hand to a pixel program, and where |
 | `link.fi` | shader + state -> pixel program: coverage, interpolation, tests, texture reads, output |
+| `linkstate.fi` `linktests.fi` `linkcolors.fi` | its parts: what all of them know, depth and stencil, colors |
 | `depthstencil.fi` `blend.fi` | the parts of that program for tests and colour output |
 | `texture/` | texture reads as part of a program, for all kinds of shaders: `lower.fi` is the entry, `read.fi` one read, `write.fi` one write or atomic change, `unit.fi` what a program looks up at run time, `axis.fi` `cube.fi` `level.fi` `texel.fi` its steps |
 | `exec.fi` | optimizes and compiles a program, runs it (reference evaluator without AVX2) |

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/blockvalue.fi -- what an expression gets when it names a block of inputs or outputs, which ioblock.fi has declared.
+import std.vec
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { refer }
+
+fn decorate(u: *mut unit.Unit, ty: u32, p: *mut unit.Port) {
+    let id: u32 = shape.type_id(u, ty, shape.PLAIN)
+    module.decorate(&(*u).m, id, spv.DEC_BLOCK)
+    let into_pixel: bool = (*u).stage == unit.FRAGMENT && (*p).kind == unit.P_INPUT
+    var i: u32 = 0
+    while i < types.struct_of(&(*u).types, ty).count {
+        let flags: u32 = types.member_at(&(*u).types, ty, i).flags
+        if flags & unit.FLAT != 0 { shape.mark_member(u, id, i, spv.DEC_FLAT) }
+        if flags & unit.CENTROID != 0 { shape.mark_member(u, id, i, spv.DEC_CENTROID) }
+        if flags & unit.SAMPLE != 0 && into_pixel {
+            unit.needs(u, unit.RUNS_FOR_SAMPLES)
+            shape.mark_member(u, id, i, spv.DEC_SAMPLE)
+        }
+        if flags & unit.INVARIANT != 0 || ((*u).all_invariant && (*p).kind == unit.P_OUTPUT) { shape.mark_member(u, id, i, spv.DEC_INVARIANT) }
+        i = i + 1
+    }
+}
+
+// k: symbol of the block's instance, or of one of its members when it has none
+fn refer(u: *mut unit.Unit, k: u32) -> value.Val {
+    let s: *mut unit.Symbol = unit.symbol(u, k)
+    let p: *mut unit.Port = unit.port(u, (*s).port)
+    var class: u32 = spv.SC_OUTPUT
+    if (*p).kind == unit.P_INPUT { class = spv.SC_INPUT }
+    if (*p).id == 0 {
+        decorate(u, types.innermost(&(*u).types, (*p).ty), p)
+        (*p).id = module.variable(&(*u).m, shape.pointer(u, (*p).ty, class, shape.PLAIN), class)
+        (*u).interface.push((*p).id)
+    }
+    var v: value.Val = value.as_place((*p).ty, k, (*p).id, class)
+    if (*s).kind == unit.V_MEMBER { return value.member(u, &v, (*s).member) }
+    return v
+}

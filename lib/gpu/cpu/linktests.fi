@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/linktests.fi -- depth and stencil in a pixel program, for link.fi.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.format
+import gpu.pixel.codec
+import gpu.cpu.state
+import gpu.cpu.words
+import gpu.cpu.texture.level
+import gpu.cpu.texture.lower
+import gpu.cpu.depthstencil
+import gpu.cpu.linkstate
+
+export { run_tests, whole_quads, needs_quads, store_tested }
+
+fn stencil_at(k: *mut linkstate.Link) -> u32 { return linkstate.pixel_of(k, words.STENCIL, format.S8_UINT, 0) }
+
+fn depth_at(k: *mut linkstate.Link) -> u32 { return linkstate.pixel_of(k, words.DEPTH, (*(*k).s).depth_format, 0) }
+
+fn by_face(k: *mut linkstate.Link, front: u32, back: u32) -> u32 {
+    if front == back { return front }
+    let p: *mut prog.Prog = (*k).p
+    return prog.sel(p, prog.bin(p, op.OP_INE, linkstate.constant(k, op.T_I, words.T_FRONT), prog.iconst(p, 0)), front, back)
+}
+
+fn stencil_after(k: *mut linkstate.Link, front: u32, back: u32, stored: u32) -> u32 {
+    let s: *mut state.Pixel = (*k).s
+    return by_face(k, depthstencil.stencil_after((*k).p, &(*s).front, front, stored), depthstencil.stencil_after((*k).p, &(*s).back, back, stored))
+}
+
+// stencil of covered lanes that failed a test; the others get theirs when their colour is known
+fn store_failed(k: *mut linkstate.Link, cover: u32, pass: u32, near: u32, stored: u32) {
+    let p: *mut prog.Prog = (*k).p
+    let s: *mut state.Pixel = (*k).s
+    let failed: u32 = stencil_after(k, (*s).front.fail, (*s).back.fail, stored)
+    let hidden: u32 = stencil_after(k, (*s).front.depth_fail, (*s).back.depth_fail, stored)
+    let after: u32 = prog.sel(p, pass, prog.sel(p, near, stored, hidden), failed)
+    prog.stpix(p, stencil_at(k), prog.sel(p, cover, after, stored))
+}
+
+// what a depth buffer with 16 bits can tell apart
+fn rounded(p: *mut prog.Prog, s: *mut state.Pixel, z: u32) -> u32 {
+    if (*s).depth_format != format.D16_UNORM { return z }
+    var f: format.Format = format.of((*s).depth_format)
+    let scaled: u32 = prog.bin(p, op.OP_FMUL, codec.clamp(p, &f, z), prog.fconst(p, 65535.0f))
+    return prog.bin(p, op.OP_FDIV, prog.un(p, op.OP_FRINT, scaled), prog.fconst(p, 65535.0f))
+}
+
+fn stored_depth(k: *mut linkstate.Link) -> u32 {
+    let p: *mut prog.Prog = (*k).p
+    if (*(*k).s).depth_format != format.D16_UNORM { return prog.ldpix(p, op.T_F, depth_at(k)) }
+    return prog.bin(p, op.OP_FDIV, prog.un(p, op.OP_I2F, prog.ldpix(p, op.T_I, depth_at(k))), prog.fconst(p, 65535.0f))
+}
+
+// z: rounded
+fn store_depth(k: *mut linkstate.Link, z: u32) {
+    let p: *mut prog.Prog = (*k).p
+    var word: u32 = z
+    if (*(*k).s).depth_format == format.D16_UNORM { word = prog.un(p, op.OP_F2I, prog.un(p, op.OP_FRINT, prog.bin(p, op.OP_FMUL, z, prog.fconst(p, 65535.0f)))) }
+    prog.stpix(p, depth_at(k), word)
+}
+
+// to the range of the viewport
+fn clamped(k: *mut linkstate.Link, z: u32) -> u32 {
+    let p: *mut prog.Prog = (*k).p
+    return prog.bin(p, op.OP_FMIN, prog.bin(p, op.OP_FMAX, z, linkstate.constant(k, op.T_F, words.T_LOWEST)), linkstate.constant(k, op.T_F, words.T_HIGHEST))
+}
+
+fn run_tests(k: *mut linkstate.Link, cover: u32, exact: u32, may_leave: bool) -> linkstate.Tested {
+    let p: *mut prog.Prog = (*k).p
+    let s: *mut state.Pixel = (*k).s
+    var z: u32 = exact
+    if may_leave { z = clamped(k, exact) }
+    z = rounded(p, s, z)
+    var near: u32 = prog.bconst(p, true)
+    if (*s).depth { near = depthstencil.compare_float(p, (*s).depth_compare, z, stored_depth(k)) }
+    if !(*s).stencil { return linkstate.Tested { live: prog.bin(p, op.OP_BAND, cover, near), depth: z, stencil: op.NONE } }
+    let stored: u32 = prog.ldpix(p, op.T_I, stencil_at(k))
+    let pass: u32 = by_face(k, depthstencil.stencil_passes(p, &(*s).front, stored), depthstencil.stencil_passes(p, &(*s).back, stored))
+    store_failed(k, cover, pass, near, stored)
+    return linkstate.Tested {
+        live: prog.bin(p, op.OP_BAND, cover, prog.bin(p, op.OP_BAND, pass, near)), depth: z,
+        stencil: stencil_after(k, (*s).front.pass, (*s).back.pass, stored),
+    }
+}
+
+// lanes that must run so that differences inside a quad are defined
+fn whole_quads(p: *mut prog.Prog, live: u32) -> u32 {
+    let zero: u32 = prog.fconst(p, 0.0f)
+    let codes: [u32; 2] = [op.OP_DDX, op.OP_DDY]
+    var any: u32 = live
+    var k: usize = 0
+    while k < 2 {
+        let v: u32 = prog.sel(p, any, prog.fconst(p, 1.0f), zero)
+        any = prog.bin(p, op.OP_BOR, any, prog.bin(p, op.OP_FNE, prog.un(p, codes[k], v), zero))
+        k = k + 1
+    }
+    return any
+}
+
+fn needs_quads(src: *mut prog.Prog, u: *mut lower.Units) -> bool {
+    if linkstate.uses(src, op.OP_DDX, op.NONE) || linkstate.uses(src, op.OP_DDY, op.NONE) { return true }
+    var k: usize = 0
+    while k < (*u).n {
+        if level.needs_derivatives(&(*u).unit[k], prog.TEX_IMPLICIT) { return true }
+        k = k + 1
+    }
+    return false
+}
+
+fn count(p: *mut prog.Prog) {
+    let at: u32 = prog.pixel_at(words.PASSED, 4, 0)
+    prog.stpix(p, at, prog.bin(p, op.OP_IADD, prog.ldpix(p, op.T_I, at), prog.iconst(p, 1)))
+}
+
+fn store_tested(k: *mut linkstate.Link, t: *mut linkstate.Tested) {
+    let s: *mut state.Pixel = (*k).s
+    if (*s).counts { count((*k).p) }
+    if (*s).stencil { prog.stpix((*k).p, stencil_at(k), (*t).stencil) }
+    if (*s).depth && (*s).depth_write { store_depth(k, (*t).depth) }
+}

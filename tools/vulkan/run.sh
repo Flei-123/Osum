@@ -181,9 +181,9 @@ mutate_draw "offset in an update template ignored" vulkan/vktemplate.fi 's/at: r
 mutate_draw "a pushed descriptor drops the others" vulkan/vkbind.fi 's/if (\*b).block\[number\] != own || (\*b).own_set != number {/if true {/'
 mutate_draw "pushing drops a bound set" vulkan/vkbind.fi 's/if (\*b).block\[(\*b).own_set\] == own { \(.*\) }/\1/'
 mutate_draw "pushed texture loses the sampler of its layout" vulkan/vkpush.fi 's/rt.st64(d, 2, sampler)/rt.st64(d, 2, 0)/'
-mutate_draw "second color is the first one" gpu/cpu/link.fi 's/color_from(k, OUT_SECOND)/color_from(k, 0)/'
+mutate_draw "second color is the first one" gpu/cpu/linkcolors.fi 's/color_from(k, linkstate.OUT_SECOND)/color_from(k, 0)/'
 mutate_draw "sample mask ignored" spirv/ir/mem.fi 's/    prog.ctl(p, op.OP_KILL)$//'
-mutate_draw "depth is not clamped" gpu/cpu/link.fi 's/if may_leave { z = clamped(k, exact) }//'
+mutate_draw "depth is not clamped" gpu/cpu/linktests.fi 's/if may_leave { z = clamped(k, exact) }//'
 mutate_draw "cut off instead of clamped" gpu/cpu/clip.fi 's/if unclipped { return SIDES }//; s/|| !unclipped \&\& !(/|| !(/'
 mutate_draw "computed number of a texture ignored" spirv/ir/handle.fi 's/fixed((\*h).image + k \*/fixed((*h).image + 0 */'
 mutate_draw "barriers do not wait" spirv/ir/atomic.fi 's/== SCOPE_WORKGROUP {/== 99 {/'
@@ -195,11 +195,11 @@ mutate_draw "depth of the middle for every sample" gpu/cpu/setup.fi 's/depth + s
 mutate_draw "samples are not mixed" vulkan/vkresolve.fi 's/samples: vkimage.samples((\*w).src)/samples: 1/'
 mutate_draw "sample mask of a pipeline ignored" vulkan/vkpipe.fi 's/if rt.ld64(ms, 4) != 0 .*//'
 mutate_draw "samples a shader chose are ignored" gpu/cpu/setup.fi 's/(1 as u32) << (\*v).spots.only/1/'
-mutate_draw "depth of a sample rounded in another way" gpu/cpu/link.fi 's/return plane_from(k, words.T_DEPTH + (\*k).sample, words.T_Z)/return prog.bin((*k).p, op.OP_FMUL, plane_from(k, words.T_DEPTH + (*k).sample, words.T_Z), prog.fconst((*k).p, 1.0000001f))/'
+mutate_draw "depth of a sample rounded in another way" gpu/cpu/link.fi 's/return linkstate.plane_from(k, words.T_DEPTH + (\*k).sample, words.T_Z)/return prog.bin((*k).p, op.OP_FMUL, linkstate.plane_from(k, words.T_DEPTH + (*k).sample, words.T_Z), prog.fconst((*k).p, 1.0000001f))/'
 mutate_draw "alpha covers everything" vulkan/vkpipe.fi 's/alpha_covers = rt.ld32(ms, 10) != 0/alpha_covers = false/'
 mutate_draw "number of a sample ignored" gpu/cpu/texture/lower.fi 's/var layer: u32 = (\*c).lod/var layer: u32 = prog.fconst(p, 0.0f)/'
 mutate_draw "clears are lost" gpu/cpu/scene.fi 's/^        fill.paint(.*$//'
-mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = whole_quads(p, running) }//'
+mutate_draw "helper pixels skipped" gpu/cpu/link.fi 's/if quads { running = linktests.whole_quads(p, running) }//'
 wait
 for i in $(seq "$mutants"); do
     if read -r verdict text < "$D/verdict$i"; then ck "$text" "$verdict"; else ck "draw counter-proof $i: no verdict" no; fi

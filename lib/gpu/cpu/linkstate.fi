@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/linkstate.fi -- what link.fi and its parts know about the program they put together, and how it reads planes and constants.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.format
+import gpu.cpu.state
+import gpu.cpu.words
+import gpu.cpu.texture.lower
+
+export { VARYINGS, ANYTHING, SOLID, SOLID_EVEN, PERSPECTIVE, LINEAR, FLAT, SLOT_FRAG_COORD, SLOT_POINT_SIZE, SLOT_POINT_COORD, SLOT_FRONT_FACING, SLOT_SAMPLE_ID, SLOT_FRAG_DEPTH, SLOT_SAMPLE_BIT, SLOT_HELPER, SLOT_SAMPLE_PLACE, SLOT_SECOND_COLOR, SLOTS, OUTPUTS, ALPHA, OUT_DEPTH, OUT_SECOND, OUT_VARS, Linked, Link, pixel_of, Tested, constant, plane, plane_from, plane_at, plane_here, uses, as_type, varying_of, vertex_words, add_size }
+
+const VARYINGS: usize = 128
+const ANYTHING: u32 = 0
+const SOLID: u32 = 1
+const SOLID_EVEN: u32 = 2
+const PERSPECTIVE: u8 = 0
+const LINEAR: u8 = 1
+const FLAT: u8 = 2
+
+// interface slots of lib/spirv/ir
+const SLOT_FRAG_COORD: u32 = 148
+const SLOT_POINT_SIZE: usize = 132 // of the vertex shader
+const SLOT_POINT_COORD: usize = 152
+const SLOT_FRONT_FACING: u32 = 154
+const SLOT_SAMPLE_ID: u32 = 155
+const SLOT_FRAG_DEPTH: u32 = 156
+const SLOT_SAMPLE_BIT: u32 = 158
+const SLOT_HELPER: u32 = 159
+const SLOT_SAMPLE_PLACE: u32 = 178
+const SLOT_SECOND_COLOR: u32 = 32
+const SLOTS: usize = 256
+const OUTPUTS: u32 = 32 // color components, four per target
+const ALPHA: usize = 3 // of the first target
+const OUT_DEPTH: usize = 32
+const OUT_SECOND: u32 = 33 // the second color for target 0
+const OUT_VARS: usize = 37
+
+struct Linked {
+    p: prog.Prog,
+    n: usize, // varying components in use
+    slot: [u8; 128], // interface slot of varying k
+    sized: bool, // a vertex has the size of its point behind the varyings
+    mode: [u8; 128],
+}
+
+struct Link {
+    p: *mut prog.Prog,
+    src: *mut prog.Prog,
+    s: *mut state.Pixel,
+    units: *mut lower.Units,
+    value: [u32; 256], // interface slot -> value
+    out: [u32; 37], // variables: colors, depth, second color; NONE when the shader does not write them
+    returned: u32, // variable, NONE when the shader has no early return
+    made_for: u32,
+    sample: u32, // that is tested or stored
+    along: u32, // pixels from the start of the run to the block
+    x: u32,
+    y: u32,
+    linked: *mut Linked,
+    back: u32, // w in the middle of the pixel
+}
+
+// a word of the pixels of an attachment
+fn pixel_of(k: *mut Link, surface: u32, format_of: u32, word: u32) -> u32 {
+    return prog.pixel_at((*k).sample * words.SURFACES + surface, format.of(format_of).bytes, word)
+}
+
+struct Tested { live: u32, depth: u32, stencil: u32 }
+
+fn constant(k: *mut Link, ty: u32, word: u32) -> u32 { return prog.ldshr((*k).p, ty, prog.iconst((*k).p, word * 4)) }
+
+// y first: that part is the same for the whole run
+fn plane(k: *mut Link, word: u32) -> u32 {
+    return plane_from(k, word, word)
+}
+
+fn plane_from(k: *mut Link, origin: u32, word: u32) -> u32 {
+    let start: u32 = prog.tri((*k).p, op.OP_FMAD, constant(k, op.T_F, word + 2), (*k).y, constant(k, op.T_F, origin))
+    return prog.tri((*k).p, op.OP_FMAD, constant(k, op.T_F, word + 1), (*k).x, start)
+}
+
+// steps from the middle of the pixel
+fn plane_at(k: *mut Link, word: u32, x: u32, y: u32) -> u32 {
+    let p: *mut prog.Prog = (*k).p
+    let start: u32 = prog.tri(p, op.OP_FMAD, constant(k, op.T_F, word + 2), y, plane(k, word))
+    return prog.tri(p, op.OP_FMAD, constant(k, op.T_F, word + 1), x, start)
+}
+
+// where the program runs: for one sample or in the middle of the pixel
+fn plane_here(k: *mut Link, word: u32) -> u32 {
+    if !(*(*k).s).at_sample { return plane(k, word) }
+    return plane_at(k, word, constant(k, op.T_F, words.T_SAMPLE_X), constant(k, op.T_F, words.T_SAMPLE_Y))
+}
+
+fn uses(src: *mut prog.Prog, code: u32, slot: u32) -> bool {
+    var i: u32 = 0
+    while i < (*src).n {
+        if prog.ins_op(src, i) == code && (slot == op.NONE || prog.ins_imm(src, i) == slot) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn as_type(p: *mut prog.Prog, v: u32, ty: u32) -> u32 {
+    if prog.ins_ty(p, v) == ty { return v }
+    if ty == op.T_F { return prog.un(p, op.OP_BITF, v) }
+    return prog.un(p, op.OP_BITI, v)
+}
+
+// number of the varying in this slot
+fn varying_of(l: *mut Linked, slot: u32) -> usize {
+    var i: usize = 0
+    while i < (*l).n && (*l).slot[i] as u32 != slot { i = i + 1 }
+    return i
+}
+
+// words of a shaded vertex behind its position
+fn vertex_words(l: *mut Linked) -> usize { return (*l).n + (*l).sized as usize }
+
+// vertices bring the size of their point along
+fn add_size(l: *mut Linked) {
+    if (*l).n == VARYINGS { return }
+    (*l).slot[(*l).n] = SLOT_POINT_SIZE as u8
+    (*l).sized = true
+}

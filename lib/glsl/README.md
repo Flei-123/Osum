@@ -1,6 +1,6 @@
 # lib/glsl
 
-Translates shaders of OpenGL ES 2.0 to 3.1 (GLSL ES 1.00, 3.00 and 3.10) into SPIR-V, which then takes the way of every other shader
+Translates shaders of OpenGL ES 2.0 to 3.2 (GLSL ES 1.00, 3.00, 3.10 and 3.20, without geometry and tessellation) into SPIR-V, which then takes the way of every other shader
 (`lib/spirv`, `lib/spirv/ir`, `lib/gpu/ir`). One pass over the text, no syntax tree: every expression writes its instructions at once.
 
     var u: unit.Unit = unit.unit_new(unit.VERTEX)
@@ -16,13 +16,17 @@ Translates shaders of OpenGL ES 2.0 to 3.1 (GLSL ES 1.00, 3.00 and 3.10) into SP
 | `unit.fi` | everything known about the shader at hand; the ports are what other stages and the application connect to |
 | `types.fi` `packing.fi` `shape.fi` | types, their std140 layout, their form in SPIR-V |
 | `module.fi` `assemble.fi` | writer of instructions, the finished module |
-| `declare.fi` `qualifier.fi` `block.fi` `typing.fi` `function.fi` `call.fi` | declarations |
+| `declare.fi` `qualifier.fi` `block.fi` `ioblock.fi` `blockvalue.fi` `crossing.fi` `typing.fi` `function.fi` `call.fi` | declarations |
 | `statement.fi` `loops.fi` | statements |
 | `expr.fi` `value.fi` `refer.fi` `indexing.fi` `construct.fi` `operate.fi` `logic.fi` | expressions |
+| `conversion.fi` `overload.fi` | from one kind of number to another, and which function of a name is meant then |
 | `image.fi` `imageformat.fi` `atomic.fi` `counter.fi` | images, atomics, atomic counters |
 | `fold.fi` `foldmath.fi` | constant expressions |
 | `library.fi` `newer.fi` `builtin.fi` `texture.fi` `predefined.fi` `limits.fi` | functions, variables and limits of the language |
 | `rows.fi` | which way the rows of the picture are counted |
+| `samples.fi` `interpolate.fi` | samples of a pixel, inputs at another place of it |
+| `fetch.fi` | colors that are already there: `inout`, `gl_LastFragData` |
+| `mixing.fi` `blendmode.fi` | advanced blend equations: text in the language itself, put behind the shader |
 | `link.fi` | the two stages of a program: do they fit, which locations do they get |
 
 Rules:

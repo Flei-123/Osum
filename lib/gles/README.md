@@ -1,4 +1,4 @@
-# lib/gles: OpenGL ES 3.1 on Nunatak
+# lib/gles: OpenGL ES 3.1 on Nunatak, and most of 3.2 as extensions
 
 OpenGL ES 2.0, 3.0 and 3.1 directly on the renderer of `lib/vulkan`, without Mesa and without a translation through the Vulkan API: a context
 holds the renderer's state (`vkrender.State`) itself and draws at once, there are no command buffers. Together with `lib/egl` it is one
@@ -21,16 +21,22 @@ library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 | `uniform.fi` `programuniform.fi` `bindings.fi` `slots.fi` `imageunit.fi` | what shaders read and write; `slots.fi`: which place of the renderer each of them gets |
 | `compute.fi` `indirect.fi` `indirectdraw.fi` | compute shaders, numbers that come from a buffer |
 | `formats.fi` `client.fi` `convert.fi` `unpack.fi` `picture.fi` | formats, pixels in and out |
-| `texture.fi` `teximage.fi` `compressed.fi` `etc2.fi` `texparam.fi` `look.fi` `mipmap.fi` `copytex.fi` | textures |
+| `blockformats.fi` `viewclass.fi` | formats of compressed blocks; which formats can lend each other their bits |
+| `texture.fi` `teximage.fi` `compressed.fi` `texparam.fi` `parameter.fi` `samplers.fi` `look.fi` `mipmap.fi` `copytex.fi` | textures |
 | `eglimage.fi` `shared.fi` | pictures that other contexts and other programs see as well |
-| `multisample.fi` | textures with several samples |
+| `multisample.fi` `texelbuffer.fi` | textures with several samples, textures in a buffer |
 | `attach.fi` `framebuffer.fi` `framebufferparam.fi` `targets.fi` `renderbuffer.fi` `target.fi` `attachquery.fi` | what is drawn to |
-| `state.fi` `fixed.fi` | tests, blending, viewport; their form for the renderer |
+| `state.fi` `blending.fi` `fixed.fi` | tests, blending per target, viewport; their form for the renderer |
 | `draw.fi` | draws |
 | `rows.fi` | windows are stored top row first |
 | `clear.fi` `blit.fi` `single.fi` `readpixels.fi` `transfer.fi` `quad.fi` | clears and copies |
+| `copyimage.fi` | bits from one picture into another |
 | `query.fi` `feedback.fi` `sync.fi` | queries, transform feedback, fences |
 | `get.fi` `values.fi` `limits.fi` `limitlist.fi` `budget.fi` `levelquery.fi` `indexed.fi` `strings.fi` `names.fi` | questions |
+| `debug.fi` `journal.fi` `label.fi` `robust.fi` | messages and names for developers, a lost GPU |
+
+The advanced blend equations are code of the pixel shader: `blending.fi` checks that it is ready for them, `fixed.fi` tells it which one,
+`lib/glsl/mixing.fi` has the formulas.
 
 Rules:
 - A call `glFooBar` is the function `foo_bar(c, ...)` of the file it belongs to. `tools/gles/gencalls.py` finds it by its name.

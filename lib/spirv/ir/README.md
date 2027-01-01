@@ -20,6 +20,8 @@ Translates a parsed SPIR-V module into the shader intermediate language `lib/gpu
 | `length.fi` | size of the array at the end of a buffer |
 | `glsl.fi` `matrix.fi` | GLSL.std.450 |
 | `image.fi` `picture.fi` | reads and writes of images; their sizes and levels |
+| `target.fi` | the color that is already there |
+| `feedback.fi` | outputs that go to a buffer |
 | `flow.fi` `switch.fi` `nest.fi` `phi.fi` | control flow, exits through several loops, phis, inlined calls |
 
 ## Slots

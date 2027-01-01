@@ -35,6 +35,7 @@ produce it, back ends (CPU machine code, Intel EU) consume it. No vendor knowled
   first pixel, `LDPIX` / `STPIX` read and write one word of its pixels (1, 2, 4, 8 or 16 bytes) in place. `Env.surfaces` holds the address of
   the upper and of the lower row for each surface; lanes that are not running keep their pixel.
 - `LDINAT` reads an input as it is somewhere else in the pixel. `cpu/link.fi` turns it into arithmetic, so the evaluator and the backends never see it.
+- `LDTARGET` reads the color that is there at this pixel, which takes one run per sample. `cpu/linkcolors.fi` turns it into `LDPIX`.
 - `PACKB` holds four numbers in 0..255 and puts them together as bytes. Only programs for the CPU use it.
 - `TEX` returns red; the three `TEXC` after it are green, blue, alpha. `STTEX` writes a texel; the two `TEXC` after it carry red and green,
   blue and alpha.

@@ -19,6 +19,7 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 | `fill.fi` | the one shader with a message for clears: the same color for sixteen pixels |
 | `slots.fi` | numbers of shader inputs and outputs |
 | `inst.fi` `enc.fi` | instruction list, 128 bit encoding of both generations |
+| `aim.fi` | results computed right where the message wants them |
 | `swsb.fi` | Gen12: what every instruction has to wait for |
 | `cost.fi` | estimate of the time a thread takes, to choose between numbers of lanes |
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/glsl/run.sh -- gate glsl: lib/glsl turns shaders of OpenGL ES 2, 3 and 3.1 into SPIR-V that spirv-val and Nunatak's own way to the
+# tools/glsl/run.sh -- gate glsl: lib/glsl turns shaders of OpenGL ES 2 to 3.2 into SPIR-V that spirv-val and Nunatak's own way to the
 #   GPU take, and refuses each shader in refused/. In exact_* `invariant` must arrive. Then mutants of the translator, each of which must turn the test red.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -60,6 +60,9 @@ mutant() { # <name> <file below lib/glsl> <sed expression>
     mutant pictures image.fi 's/access \& types.READ_ONLY != 0/false/' &
     mutant formats refer.fi 's/if p.format != 0 {/if false {/' &
     mutant depth assemble.fi 's/spv.MODE_ORIGINUPPERLEFT/spv.MODE_DEPTHREPLACING/' &
+    mutant conversions extensions.fi 's/^const CONVERSIONS: u64 = .*/const CONVERSIONS: u64 = 0xFFFFFFFFFFFFFFFF/' &
+    mutant fetching fetch.fi 's/ && unit.has(u, extensions.FETCH) }$/ }/' &
+    mutant places interpolate.fi 's/(\*p).class != spv.SC_INPUT || //' &
     wait
 } > "$T/mutants"
 sort "$T/mutants"

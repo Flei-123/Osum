@@ -15,6 +15,8 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkshare.fi` `vkmodifier.fi` `vksyncfile.fi` | memory, images and semaphores other programs share with us |
 | `vkview.fi` `vksampler.fi` | views of images, samplers |
 | `vkimage.fi` | images, and the only place that knows how their pixels lie in memory; `vkimagecalls.fi` creates them |
+| `vkunpacked.fi` | images in compressed blocks for those who read single pixels |
+| `vkobj.fi` | what a handle is; every use of one is checked |
 | `vkpixel.fi` | a color as an application gives it -> the bytes of a pixel |
 | `vkpipe.fi` `vkshader.fi` `vkvariant.fi` | pipelines and shaders; `vkbatch.fi` goes through the ones of one call |
 | `vkstate.fi` | fixed state of a draw: what the pipeline says and what commands put in its place |

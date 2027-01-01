@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/linkcolors.fi -- colors in a pixel program, for link.fi: written, mixed, read back.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.pixel.format
+import gpu.pixel.codec
+import gpu.cpu.state
+import gpu.cpu.words
+import gpu.cpu.blend
+import gpu.cpu.linkstate
+
+export { read_target, store_colors }
+
+fn stored_color(k: *mut linkstate.Link, target: u32) -> codec.Raw {
+    let kind: u32 = (*(*k).s).output[target as usize].format
+    var f: format.Format = format.of(kind)
+    var r: codec.Raw = codec.Raw { w: [op.NONE; 4] }
+    var i: u32 = 0
+    while i < codec.words(&f) {
+        r.w[i as usize] = prog.ldpix((*k).p, op.T_I, linkstate.pixel_of(k, words.color_surface(target), kind, i))
+        i = i + 1
+    }
+    return r
+}
+
+// component of a color that is there before this pixel is written
+fn read_target(k: *mut linkstate.Link, i: u32) -> u32 {
+    let at: u32 = prog.ins_imm((*k).src, i)
+    let ty: u32 = prog.ins_ty((*k).src, i)
+    let kind: u32 = (*(*k).s).output[prog.target_of(at) as usize].format
+    if kind == state.NO_FORMAT { return linkstate.as_type((*k).p, prog.iconst((*k).p, 0), ty) }
+    var f: format.Format = format.of(kind)
+    var raw: codec.Raw = stored_color(k, prog.target_of(at))
+    return linkstate.as_type((*k).p, codec.decode((*k).p, &f, &raw).c[(at % 4) as usize], ty)
+}
+
+fn store_colors(k: *mut linkstate.Link) {
+    let s: *mut state.Pixel = (*k).s
+    var target: u32 = 0
+    while target < state.MAX_OUTPUTS as u32 {
+        if (*s).output[target as usize].format != state.NO_FORMAT { store_color(k, target) }
+        target = target + 1
+    }
+}
+
+fn color_from(k: *mut linkstate.Link, first: u32) -> codec.Color {
+    var c: codec.Color = codec.Color { c: [0 as u32; 4] }
+    var i: usize = 0
+    while i < 4 {
+        let v: u32 = (*k).out[(first as usize) + i]
+        if v == op.NONE { c.c[i] = prog.fconst((*k).p, 0.0f) } else { c.c[i] = prog.vget((*k).p, v) }
+        i = i + 1
+    }
+    return c
+}
+
+fn store_color(k: *mut linkstate.Link, target: u32) {
+    let p: *mut prog.Prog = (*k).p
+    let o: *mut state.Output = &(*(*k).s).output[target as usize]
+    var f: format.Format = format.of((*o).format)
+    var old: codec.Raw = stored_color(k, target)
+    var src: codec.Color = color_from(k, target * 4)
+    var second: codec.Color = color_from(k, linkstate.OUT_SECOND)
+    let fresh: codec.Raw = blend.write(p, (*k).s, o, &src, &second, &old)
+    var i: u32 = 0
+    while i < codec.words(&f) {
+        prog.stpix(p, linkstate.pixel_of(k, words.color_surface(target), (*o).format, i), fresh.w[i as usize])
+        i = i + 1
+    }
+}
