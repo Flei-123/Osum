@@ -28,9 +28,11 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkcpudraw.fi` `vkscene.fi` | a draw for the CPU: finds its programs, copies its state and lets it wait for the rest of the pass |
 | `vkunit.fi` `vktextured.fi` | textures as the programs of the CPU see them; vertex and compute shaders that read some |
 | `vkpass.fi` `vksubpass.fi` `vkrendering.fi` | render passes and their subpasses, drawing without a pass object |
+| `vkplaces.fi` | what a render pass draws to, as plain data |
 | `vkattach.fi` | the attachments that are drawn to now, and clearing them |
 | `vkvertex.fi` `vkattribute.fi` | vertex input, single attributes |
 | `vkcapture.fi` | transform feedback |
+| `vkundo.fi` | takes back what shaders wrote while they ran for transform feedback only |
 | `vktransfer.fi` `vkimagecopy.fi` `vkblit.fi` `vkcopy2.fi` | copies of buffers and images, blits with scaling |
 | `vksamples.fi` `vkresolve.fi` | how many samples a pixel may have; several samples -> one |
 | `vkqueue.fi` | submissions: which run now, which wait for a semaphore |

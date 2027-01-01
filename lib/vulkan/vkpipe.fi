@@ -15,6 +15,7 @@ import vulkan.vkobj
 import vulkan.vkkernel
 import vulkan.vklayout
 import vulkan.vkshader
+import vulkan.vkstages
 import vulkan.vkstate
 import vulkan.vktextured
 import vulkan.vkvariant
@@ -41,6 +42,8 @@ struct Pipe {
     vertex: vktextured.Shader,
     has_vertex: bool,
     captures: feedback.Captures,
+    stages: vkstages.Stages,
+    writes: bool, // a shader before the pixels writes to buffers
     source: prog.Prog, // vertex shader as the GPU compiler wants it
     programs: [program.Set; 3], // machine code of both, by how often it runs for a pixel: see gen.Options
     is_built: [bool; 3],
@@ -65,7 +68,7 @@ fn read_stage(p: *mut Pipe, stage: u64, slots: u64) -> bool {
     let module: u64 = rt.ld64(stage + 24, 0)
     let constants: u64 = rt.ld64(stage + 40, 0)
     if bit == STAGE_FRAGMENT { return vkvariant.open(&(*p).variants, module, constants, slots) }
-    if bit != STAGE_VERTEX { return false }
+    if bit != STAGE_VERTEX { return vkstages.read(&(*p).stages, vkstages.number_of(bit), module, constants, slots) }
     var v: prog.Prog = prog.prog_new()
     if !vkshader.translate_vertex(module, constants, slots, &v, &(*p).captures) {
         prog.prog_free(&v)
@@ -73,7 +76,7 @@ fn read_stage(p: *mut Pipe, stage: u64, slots: u64) -> bool {
     }
     (*p).source = prog.prog_copy(&v)
     (*p).has_vertex = true
-    return vktextured.open(&(*p).vertex, v)
+    return vktextured.open(&(*p).vertex, v, vktextured.RANGE_VERTEX)
 }
 
 fn read_stages(p: *mut Pipe, info: u64) -> bool {
@@ -84,7 +87,13 @@ fn read_stages(p: *mut Pipe, info: u64) -> bool {
         if !read_stage(p, stages + (i as u64) * 48, vklayout.table(rt.ld64(info + 104, 0))) { return false }
         i = i + 1
     }
-    return (*p).has_vertex
+    (*p).writes = prog.writes_buffers(&(*p).source) || vkstages.write_buffers(&(*p).stages)
+    (*p).variants.sized = linkstate.uses(&(*p).source, op.OP_STOUT, linkstate.SLOT_POINT_SIZE as u32)
+    if !(*p).has_vertex || !vkstages.is_there(&(*p).stages) { return (*p).has_vertex }
+    let last: usize = vkstages.last(&(*p).stages)
+    (*p).variants.sized = linkstate.uses(&(*p).stages.source[last], op.OP_STOUT, linkstate.SLOT_POINT_SIZE as u32)
+    (*p).captures = (*p).stages.captures[last]
+    return vkstages.complete(&(*p).stages)
 }
 
 fn read_divisors(p: *mut Pipe, info: u64) {
@@ -237,6 +246,7 @@ fn read_fixed_state(p: *mut Pipe, info: u64) {
         (*p).fixed.topology = rt.ld32(assembly + 20, 0)
         (*p).fixed.restart = rt.ld32(assembly + 24, 0) != 0
     }
+    (*p).fixed.patch = vkstages.read_patch(&(*p).stages, rt.ld64(info + 48, 0))
     let raster: u64 = rt.ld64(info + 64, 0)
     if raster != 0 {
         (*p).fixed.pixel.depth_clamp = rt.ld32(raster + 20, 0) != 0
@@ -268,6 +278,7 @@ fn free_pipe(p: *mut Pipe) {
         i = i + 1
     }
     vkvariant.close(&(*p).variants)
+    vkstages.close(&(*p).stages)
     rt.heap_free(p as u64, size_of[Pipe]())
 }
 
@@ -302,7 +313,6 @@ fn build(info: u64) -> u64 {
             vkvariant.open_empty(&(*p).variants)
             draw_nothing(&(*p).fixed.pixel)
         }
-        (*p).variants.sized = linkstate.uses(&(*p).source, op.OP_STOUT, linkstate.SLOT_POINT_SIZE as u32)
         programs_for(p, &(*p).fixed)
         h = vkobj.obj_new(vkobj.K_PIPELINE)
     }

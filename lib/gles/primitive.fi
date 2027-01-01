@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/primitive.fi -- kinds of primitives: which ones may be drawn with the stages at hand, and into the buffers of transform feedback.
+import glsl.stagelayout
+import glsl.unit
+import gles.context
+import gles.gl
+import gles.object
+import gles.stages
+
+export { is_mode, topology_of, error_of, is_captured, patch_parameteri, MOST_IN_PATCH }
+
+const LINE_STRIP: u32 = 2 // VkPrimitiveTopology
+const MOST_IN_PATCH: u32 = 32
+
+fn is_mode(mode: u32) -> bool { return mode <= gl.TRIANGLE_FAN || (mode >= gl.LINES_ADJACENCY && mode <= gl.PATCHES) }
+
+// GL_LINE_LOOP becomes a strip with one more index, see draw.fi
+fn topology_of(mode: u32) -> u32 {
+    if mode < gl.LINE_LOOP { return mode }
+    if mode == gl.LINE_LOOP { return LINE_STRIP }
+    if mode <= gl.TRIANGLE_FAN { return mode - 1 }
+    return mode - gl.LINES_ADJACENCY + gl.TRIANGLE_FAN
+}
+
+fn has_neighbors(mode: u32) -> bool { return mode >= gl.LINES_ADJACENCY && mode < gl.PATCHES }
+
+// vertices of a primitive without its neighbors
+fn corners_of(mode: u32) -> u32 {
+    if mode == gl.POINTS { return 1 }
+    if mode <= gl.LINE_STRIP || mode == gl.LINES_ADJACENCY || mode == gl.LINE_STRIP_ADJACENCY { return 2 }
+    return 3
+}
+
+fn unit_of(c: *mut context.Context, stage: usize) -> *mut unit.Unit {
+    if (*c).stage[stage] as u64 == 0 { return 0 as *mut unit.Unit }
+    return &(*(*(*c).stage[stage]).stage[stage].code).unit
+}
+
+// Patches are for tessellation and nothing else is. A geometry shader behind that was checked when the program was linked.
+fn error_of(c: *mut context.Context, mode: u32) -> u32 {
+    if (*c).program as u64 == 0 && (*c).pipeline as u64 != 0 && stages.is_torn((*c).pipeline) { return gl.INVALID_OPERATION }
+    if (*c).stage[object.VERTEX] as u64 == 0 && !stages.has_between(c) { return gl.NO_ERROR } // nothing is drawn
+    let divides: bool = (*c).stage[object.EVALUATION] as u64 != 0
+    if (*c).stage[object.VERTEX] as u64 == 0 || divides != ((*c).stage[object.CONTROL] as u64 != 0) { return gl.INVALID_OPERATION }
+    if divides != (mode == gl.PATCHES) { return gl.INVALID_OPERATION }
+    let geometry: *mut unit.Unit = unit_of(c, object.GEOMETRY)
+    if divides || geometry as u64 == 0 { return gl.NO_ERROR }
+    var n: u32 = corners_of(mode)
+    if has_neighbors(mode) { n = n * 2 }
+    if stagelayout.input_length(geometry) != n { return gl.INVALID_OPERATION }
+    return gl.NO_ERROR
+}
+
+// wanted: the mode of glBeginTransformFeedback
+fn is_captured(c: *mut context.Context, mode: u32, wanted: u32) -> bool {
+    let n: u32 = corners_of(wanted)
+    let geometry: *mut unit.Unit = unit_of(c, object.GEOMETRY)
+    if geometry as u64 != 0 { return stagelayout.put_out(geometry) == n }
+    let evaluation: *mut unit.Unit = unit_of(c, object.EVALUATION)
+    if evaluation as u64 != 0 { return stagelayout.made(evaluation) == n }
+    return corners_of(mode) == n
+}
+
+fn patch_parameteri(c: *mut context.Context, what: u32, x: i32) {
+    if what != gl.PATCH_VERTICES {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if x <= 0 || x as u32 > MOST_IN_PATCH {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    (*c).fixed.patch = x as u32
+    context.touch(c, context.LOOK)
+}

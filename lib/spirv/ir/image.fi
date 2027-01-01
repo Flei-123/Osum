@@ -27,6 +27,12 @@ fn as_float(f: *mut state.Fe, v: u32) -> u32 {
 
 fn component(q: *mut Reader, id: u32, c: u32) -> u32 { return as_float((*q).f, state.get((*q).f, id, c)) }
 
+// of a coordinate, a level or the number of a sample: see prog.counts_texels
+fn part_of_place(q: *mut Reader, id: u32, c: u32) -> u32 {
+    if images.is_whole((*q).o) { return state.get((*q).f, id, c) }
+    return component(q, id, c)
+}
+
 fn projected(q: *mut Reader, v: u32) -> u32 {
     if !images.is_projected((*q).o) { return v }
     return prog.bin((*(*q).f).p, op.OP_FDIV, v, component(q, (*q).r.coordinate, images.axes((*q).t.dim)))
@@ -39,16 +45,16 @@ fn place(q: *mut Reader) -> [u32; 4] {
     var at: [u32; 4] = [op.NONE; 4]
     var c: u32 = 0
     while c < n {
-        at[c as usize] = projected(q, component(q, (*q).r.coordinate, c))
-        if (*q).t.dim == DIM_SUBPASS { at[c as usize] = prog.bin(p, op.OP_FADD, at[c as usize], prog.un(p, op.OP_FFLOOR, prog.ldin(p, op.T_F, SLOT_FRAG_COORD + c))) }
+        at[c as usize] = projected(q, part_of_place(q, (*q).r.coordinate, c))
+        if (*q).t.dim == DIM_SUBPASS { at[c as usize] = prog.bin(p, op.OP_IADD, at[c as usize], prog.un(p, op.OP_F2I, prog.ldin(p, op.T_F, SLOT_FRAG_COORD + c))) }
         c = c + 1
     }
     // one row of pixels is a picture of height 1
-    if n == 1 && images.is_whole((*q).o) { at[1] = prog.fconst(p, 0.0f) }
+    if n == 1 && images.is_whole((*q).o) { at[1] = prog.iconst(p, 0) }
     if n == 1 && !images.is_whole((*q).o) { at[1] = prog.fconst(p, 0.5f) }
     if (*q).t.dim == DIM_CUBE { at[3] = prog.fconst(p, 0.0f) } // tells a cube from other pictures with three coordinates
     let layer: usize = picture.layer_at((*q).t.dim) as usize
-    if (*q).t.arrayed { at[layer] = component(q, (*q).r.coordinate, n) }
+    if (*q).t.arrayed { at[layer] = part_of_place(q, (*q).r.coordinate, n) }
     return at
 }
 
@@ -75,6 +81,10 @@ fn shift(q: *mut Reader, x: *mut prog.Texture, list: u32, first: u32) {
     }
     // The hardware only knows fixed offsets for whole draws; a texel is 1 / size of the picture.
     var c: u32 = 0
+    while c < n && images.is_whole((*q).o) {
+        (*x).at[c as usize] = prog.bin((*f).p, op.OP_IADD, (*x).at[c as usize], state.get(f, list, first + c))
+        c = c + 1
+    }
     while c < n {
         let part: u32 = prog.bin((*f).p, op.OP_FDIV, as_float(f, state.get(f, list, first + c)), prog.un((*f).p, op.OP_I2F, picture.word(f, (*x).image, c)))
         (*x).at[c as usize] = prog.bin((*f).p, op.OP_FADD, (*x).at[c as usize], part)
@@ -91,7 +101,7 @@ fn level(q: *mut Reader, x: *mut prog.Texture) {
     }
     if mask & images.LOD != 0 {
         (*x).mode = prog.TEX_LOD
-        (*x).lod = component(q, images.operand(m, &(*q).r, images.LOD, 0), 0)
+        (*x).lod = part_of_place(q, images.operand(m, &(*q).r, images.LOD, 0), 0)
     }
     if mask & images.GRAD != 0 {
         (*x).mode = prog.TEX_LOD
@@ -99,7 +109,7 @@ fn level(q: *mut Reader, x: *mut prog.Texture) {
     }
     if (*q).t.many {
         (*x).mode = prog.TEX_SAMPLE
-        (*x).lod = component(q, images.operand(m, &(*q).r, images.SAMPLE, 0), 0)
+        (*x).lod = part_of_place(q, images.operand(m, &(*q).r, images.SAMPLE, 0), 0)
         return
     }
     if images.is_whole((*q).o) {
@@ -111,7 +121,7 @@ fn level(q: *mut Reader, x: *mut prog.Texture) {
             (*x).lod = op.NONE
             return
         }
-        if (*x).lod == op.NONE { (*x).lod = prog.fconst((*(*q).f).p, 0.0f) }
+        if (*x).lod == op.NONE { (*x).lod = prog.iconst((*(*q).f).p, 0) }
     }
 }
 

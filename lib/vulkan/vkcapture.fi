@@ -1,29 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// lib/vulkan/vkcapture.fi -- transform feedback: what the vertex shader puts out goes to buffers of the application, primitive by primitive in the
+// lib/vulkan/vkcapture.fi -- transform feedback: what the last shader before the pixels puts out goes to buffers of the application, primitive by primitive in the
 //   order of the draw. The CPU does it, before the draw itself, also when a GPU draws: the order is what counts, and such draws are rare.
 import std.rt
-import gpu.ir.eval
 import gpu.cpu.exec
 import gpu.cpu.seat
+import gpu.cpu.stages.bench
+import gpu.cpu.stages.plan
+import gpu.cpu.stages.rows
 import spirv.ir.feedback
 import vulkan.vkassembly
-import vulkan.vkbind
 import vulkan.vkcmd
-import vulkan.vkcpudraw
-import vulkan.vkpipe
+import vulkan.vkfind
+import vulkan.vkfront
 import vulkan.vkquery
 import vulkan.vkres
 import vulkan.vkscene
+import vulkan.vkundo
 import vulkan.vkvertex
 import vulkan.intel.draws
 import vulkan.intel.engine
 
 export {
     vkCmdBindTransformFeedbackBuffersEXT, vkCmdBeginTransformFeedbackEXT, vkCmdEndTransformFeedbackEXT, vkCmdDrawIndirectByteCountEXT, Feedback,
-    exec_feedback, vertices_written, capture, close,
+    exec_feedback, vertices_written, capture,
 }
 
-const PRIMITIVES: u64 = 340 // of a batch, see vkvertex.MAX_VERTICES
 const EVERYTHING: u64 = 0xFFFFFFFFFFFFFFFF
 const POSITION_WORDS: usize = 4 // a shaded vertex starts with its position, see vkvertex.collect
 // what a record asks for
@@ -34,10 +35,6 @@ const SAVE: u64 = 3
 const STOP: u64 = 4
 
 struct Feedback { on: bool, buffer: [vkres.Range; 4], used: [u64; 4] } // used: bytes behind the last vertex
-
-struct Own { batch: vkvertex.Batch }
-
-static mut OWN: u64 = 0 // memory for the vertices, from the first draw on
 
 // ---- commands. record: what, number of the buffer, buffer, offset, bytes
 
@@ -120,45 +117,36 @@ fn exec_feedback(f: *mut Feedback, rec: u64) {
 // everything one draw is captured with
 struct Job {
     f: *mut Feedback,
-    r: *mut draws.Request,
     captures: *mut feedback.Captures,
-    code: *mut exec.Exec,
-    batch: *mut vkvertex.Batch,
-    env: eval.Env,
+    front: vkfront.Front,
+    word: [u32; 128], // where a vertex has what is captured
     work: *mut exec.Work,
-    topology: u32,
-    each: u64, // corners of a primitive
+    sink: bench.Sink,
+    only_counts: bool, // without running a shader
     needed: u64,
     written: u64,
 }
 
-fn release(o: *mut Own) {
-    vkvertex.batch_free(&(*o).batch)
-    rt.heap_free(o as u64, size_of[Own]())
-}
-
-// 0 = out of memory
-fn batch() -> *mut vkvertex.Batch {
-    if OWN == 0 {
-        let at: u64 = rt.heap_alloc(size_of[Own]())
-        if at == 0 { return 0 as *mut vkvertex.Batch }
-        if vkvertex.batch_new(&(*(at as *mut Own)).batch) { OWN = at } else { release(at as *mut Own) }
+// The stages behind the vertex shader leave their vertices in rows. What they never write is somewhere in the position.
+fn find_words(j: *mut Job) {
+    let p: *mut plan.Plan = (*j).front.line.plan
+    var i: usize = 0
+    while i < (*(*j).captures).n {
+        (*j).word[i] = (POSITION_WORDS + i) as u32
+        if (*j).front.has_stages {
+            (*j).word[i] = rows.column_of(&(*p).output[plan.last(p)], (*(*j).captures).slot[i] as u32)
+            if (*j).word[i] == rows.NOWHERE { (*j).word[i] = 0 }
+        }
+        i = i + 1
     }
-    if OWN == 0 { return 0 as *mut vkvertex.Batch }
-    return &(*(OWN as *mut Own)).batch
-}
-
-fn close() {
-    if OWN != 0 { release(OWN as *mut Own) }
-    OWN = 0
 }
 
 // a primitive is written as a whole or not at all
-fn has_room(j: *mut Job) -> bool {
+fn has_room(j: *mut Job, each: u64) -> bool {
     var k: usize = 0
     while k < feedback.BUFFERS {
         let stride: u64 = (*(*j).captures).stride[k] as u64
-        if stride != 0 && (*(*j).f).used[k] + (*j).each * stride > (*(*j).f).buffer[k].bytes { return false }
+        if stride != 0 && (*(*j).f).used[k] + each * stride > (*(*j).f).buffer[k].bytes { return false }
         k = k + 1
     }
     return true
@@ -170,7 +158,7 @@ fn write_vertex(j: *mut Job, vertex: u64) {
     var i: usize = 0
     while i < (*c).n {
         let k: usize = (*c).buffer[i] as usize
-        if (*c).offset[i] + 4 <= (*c).stride[k] { rt.st32((*f).buffer[k].at + (*f).used[k] + (*c).offset[i] as u64, 0, rt.ld32(vertex, POSITION_WORDS + i)) }
+        if (*c).offset[i] + 4 <= (*c).stride[k] { rt.st32((*f).buffer[k].at + (*f).used[k] + (*c).offset[i] as u64, 0, rt.ld32(vertex, (*j).word[i] as usize)) }
         i = i + 1
     }
     i = 0
@@ -180,88 +168,81 @@ fn write_vertex(j: *mut Job, vertex: u64) {
     }
 }
 
-// n: corners of all primitives
-fn write_primitives(j: *mut Job, corners: *mut [u64; 1024], n: usize) {
+fn write_primitives(ctx: u64, corners: *mut [u64; 1024], n: usize, each: usize, number: u32) {
+    let j: *mut Job = ctx as *mut Job
     var at: usize = 0
     while at < n {
         (*j).needed = (*j).needed + 1
-        if has_room(j) {
+        if (*(*j).f).on && has_room(j, each as u64) {
             (*j).written = (*j).written + 1
             var c: usize = 0
-            while c < (*j).each as usize {
+            while c < each {
                 write_vertex(j, (*corners)[at + c])
                 c = c + 1
             }
         }
-        at = at + (*j).each as usize
+        at = at + each
     }
 }
 
-// some primitives of one instance; x starts where the strip starts
-fn write_part(j: *mut Job, x: *mut vkvertex.Indices, first: u64, count: u64, instance: u64) {
-    let b: *mut vkvertex.Batch = (*j).batch
-    var corners: [u64; 1024] = [0 as u64; 1024]
-    var n: usize = 0
-    vkvertex.batch_start(b, (*(*j).captures).n)
-    vkvertex.start_instance(b, instance as u32)
-    var t: u64 = first
-    while t < first + count {
-        var c: u64 = 0
-        while c < (*j).each {
-            corners[n] = vkvertex.place(b, vkvertex.index_at(x, vkassembly.vertex_of((*j).topology, (*(*(*j).r).fixed).last_provokes, t, c)))
-            n = n + 1
-            c = c + 1
-        }
-        t = t + 1
+// x starts where the strip starts; before: see vkfront.Part. Returns its primitives.
+fn write_strip(j: *mut Job, x: *mut vkvertex.Indices, vertices: u64, before: u64, instance: u64) -> u64 {
+    let most: u64 = vkfront.primitives_at_once(&(*j).front.assembly)
+    let all: u64 = vkassembly.primitives(&(*j).front.assembly, vertices)
+    if (*j).only_counts {
+        (*j).needed = (*j).needed + all
+        return all
     }
-    vkvertex.shade(b, (*(*j).r).source, &(*x).start, (*j).code, (*(*j).captures).n, &(*(*j).captures).slot, &(*j).env, (*j).work)
-    write_primitives(j, &corners, n)
+    var p: vkfront.Part = vkfront.Part { indices: *x, before: before, first: 0, count: 0, all: all, instance: instance, instances: 1 }
+    while p.first < all {
+        p.count = all - p.first
+        if p.count > most { p.count = most }
+        vkfront.produce(&(*j).front, &p, 0, (*j).work, &(*j).sink)
+        p.first = p.first + p.count
+    }
+    return all
 }
 
-fn write_strip(j: *mut Job, x: *mut vkvertex.Indices, vertices: u64, instance: u64) {
-    let all: u64 = vkassembly.primitives((*j).topology, vertices)
-    var first: u64 = 0
-    while first < all {
-        var count: u64 = all - first
-        if count > PRIMITIVES { count = PRIMITIVES }
-        write_part(j, x, first, count, instance)
-        first = first + count
-    }
-}
-
-fn write_instance(j: *mut Job, instance: u64) {
-    let r: *mut draws.Request = (*j).r
+fn write_instance(j: *mut Job, r: *mut draws.Request, instance: u64) {
     var x: vkvertex.Indices = *(*r).indices
     let start: u64 = x.first
     let restart: bool = (*(*r).fixed).restart
+    var before: u64 = 0
     var run: vkassembly.Run = vkassembly.next_run(&x, restart, 0, (*r).count)
     while run.count != 0 {
         x.first = start + run.first
-        write_strip(j, &x, run.count, instance)
+        before = before + write_strip(j, &x, run.count, before, instance)
         x.first = start
         run = vkassembly.next_run(&x, restart, run.first + run.count, (*r).count)
     }
 }
 
-// query: that counts the primitives, 0 = none
-fn capture(f: *mut Feedback, r: *mut draws.Request, query: u64) {
-    if !(*f).on { return }
+// running: queries that count the primitives, which they do even when nobody wants the vertices.
+// alone: no pixels follow, but the shaders write to buffers
+fn capture(f: *mut Feedback, r: *mut draws.Request, running: *mut vkquery.Running, alone: bool) {
+    if !(*f).on && !vkquery.counts_primitives(running) && !alone { return }
     vkscene.finish()
     engine.finish()
-    vkbind.describe_units((*r).bindings, &(*(*r).pipe).vertex.units)
-    let code: *mut exec.Exec = vkcpudraw.vertex_of(r, &(*(*r).pipe).vertex.units)
-    let b: *mut vkvertex.Batch = batch()
+    let captures: *mut feedback.Captures = &(*(*r).pipe).captures
+    var used: [usize; 5] = [0; 5] // vkbind.RANGES
     let own: *mut seat.Seat = seat.take(0)
-    if code as u64 == 0 || b as u64 == 0 || own as u64 == 0 { return }
-    let topology: u32 = (*(*r).fixed).topology
+    if own as u64 == 0 || !vkfront.prepare() { return }
     var j: Job = Job {
-        f: f, r: r, captures: &(*(*r).pipe).captures, code: code, batch: b, env: vkcpudraw.environment((*(*r).bindings).table), work: &(*own).work,
-        topology: topology, each: vkassembly.corners(topology), needed: 0, written: 0,
+        f: f, captures: captures, front: vkfront.front_none(), word: [0; 128], work: &(*own).work, sink: bench.Sink { ctx: 0, take: write_primitives }, only_counts: false, needed: 0, written: 0,
     }
+    if !vkfind.front_of(r, &j.front, &used) { return }
+    j.sink.ctx = (&j) as u64
+    vkfind.use_table(&j.front, (*(*r).bindings).table)
+    vkfront.put_slots(&j.front, (*captures).n, &(*captures).slot)
+    find_words(&j)
+    j.only_counts = !(*f).on && !alone && !j.front.has_stages
+    var kept: vkundo.Kept = vkundo.kept_none()
+    if !alone { vkundo.keep(&kept, &j.front, (*(*r).bindings).table) }
     var i: u64 = 0
     while i < (*r).instances {
-        write_instance(&j, (*r).instance + i)
+        write_instance(&j, r, (*r).instance + i)
         i = i + 1
     }
-    vkquery.count_primitives(query, j.written, j.needed)
+    vkundo.put_back(&kept)
+    vkquery.count_primitives(running, j.written, j.needed)
 }

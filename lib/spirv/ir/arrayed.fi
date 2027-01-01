@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/arrayed.fi -- which variables of a shader belong to more than the vertex at hand.
+import spirv.spv
+import spirv.parse
+import spirv.layout
+import spirv.ir.state
+import gpu.ir.stages
+
+export { is_arrayed, is_kept, element }
+
+const BI_CLIP: u32 = 3
+const BI_CULL: u32 = 4
+
+fn is_patch(m: *mut parse.Module, id: u32, t: u32) -> bool {
+    return parse.flags_of(m, id) & parse.F_PATCH != 0 || parse.def_op(m, t) == spv.OP_TYPESTRUCT && layout.member_has(m, t, 0, spv.DEC_PATCH)
+}
+
+// built-in variables that each vertex has for itself; the others are there once
+fn is_of_vertex(m: *mut parse.Module, id: u32) -> bool {
+    if parse.builtin_of(m, id) == 0 { return true }
+    let b: u32 = parse.builtin_of(m, id) - 1
+    return b == spv.BI_POSITION || b == spv.BI_POINTSIZE || b == BI_CLIP || b == BI_CULL
+}
+
+// of the outermost array
+fn element(f: *mut state.Fe, id: u32) -> u32 { return parse.w32((*f).m, parse.def_pos((*f).m, parse.ptr_pointee((*f).m, state.type_id(f, id))) + 2) }
+
+// does the outermost array of this variable count vertices?
+fn is_arrayed(f: *mut state.Fe, id: u32) -> bool {
+    let m: *mut parse.Module = (*f).m
+    let class: u32 = parse.ptr_class(m, state.type_id(f, id))
+    let many_in: bool = class == spv.SC_INPUT && (*f).model >= stages.CONTROL && (*f).model <= stages.GEOMETRY
+    if !many_in && !(class == spv.SC_OUTPUT && (*f).model == stages.CONTROL) { return false }
+    return parse.def_op(m, parse.ptr_pointee(m, state.type_id(f, id))) == spv.OP_TYPEARRAY && is_of_vertex(m, id) && !is_patch(m, id, element(f, id))
+}
+
+// Such variables stay in the interface: other vertices or other invocations have a part in them.
+fn is_kept(f: *mut state.Fe, id: u32) -> bool {
+    return is_arrayed(f, id) || (*f).model == stages.CONTROL && parse.ptr_class((*f).m, state.type_id(f, id)) == spv.SC_OUTPUT
+}

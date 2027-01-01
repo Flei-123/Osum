@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/patches.fi -- tessellation: control shader, division and evaluation shader for one patch after the other.
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import gpu.cpu.workgroup
+import gpu.cpu.stages.bench
+import gpu.cpu.stages.lower
+import gpu.cpu.stages.plan
+import gpu.cpu.stages.rows
+import gpu.cpu.stages.tessellator
+import gpu.ir.stages
+
+export { run }
+
+struct Job {
+    d: *mut bench.Draw,
+    b: *mut bench.Bench,
+    crew: workgroup.Crew,
+    shape: lower.Shape, // of the control shader
+    env: eval.Env, // of the evaluation shader
+    invocations: u32,
+}
+
+// inputs of the control shader that are the same for all patches
+fn furnish(j: *mut Job) {
+    var k: u32 = 0
+    while k * 8 < (*j).invocations {
+        let inputs: u64 = workgroup.inputs(&(*j).crew, k as usize)
+        bench.number_lanes(inputs, stages.SLOT_PATCH_VERTICES, (*(*j).d).corners)
+        k = k + 1
+    }
+}
+
+fn load_vertices(j: *mut Job, corners: *mut [u64; 1024], first: usize) {
+    let bytes: usize = (*(*j).shape.input).n * 4
+    let to: u64 = (*j).crew.shared + lower.inputs_at(&(*j).shape) as u64 * 4
+    var c: usize = 0
+    while c < (*(*j).d).corners as usize {
+        rt.mem_copy(to + (c * bytes) as u64, (*corners)[first + c], bytes)
+        c = c + 1
+    }
+}
+
+fn control(j: *mut Job, number: u32) {
+    let c: *mut workgroup.Crew = &(*j).crew
+    var first: u32 = 0
+    while first < (*j).invocations {
+        let k: usize = (first / 8) as usize
+        let inputs: u64 = workgroup.inputs(c, k)
+        bench.number_lanes(inputs, stages.SLOT_PRIMITIVE, number)
+        var l: u32 = 0
+        while l < 8 {
+            rt.st32(inputs, (stages.SLOT_INVOCATION * 8 + l) as usize, first + l)
+            l = l + 1
+        }
+        var lanes: u32 = (*j).invocations - first
+        if lanes > 8 { lanes = 8 }
+        workgroup.start(c, k, ((1 as u32) << lanes) - 1)
+        first = first + 8
+    }
+    workgroup.join(c)
+}
+
+fn divide(j: *mut Job) {
+    var outer: [f32; 4] = [0.0f; 4]
+    var inner: [f32; 2] = [0.0f; 2]
+    rt.mem_copy((&outer[0]) as u64, (*j).crew.shared, 16)
+    rt.mem_copy((&inner[0]) as u64, (*j).crew.shared + 16, 8)
+    var how: tessellator.How = plan.divides((*(*j).d).plan)
+    tessellator.divide(&(*(*j).b).patch, &how, &outer, &inner)
+}
+
+fn load_places(inputs: u64, points: u64, count: usize) {
+    var k: usize = 0
+    while k < tessellator.POINT_WORDS {
+        var l: usize = 0
+        while l < count {
+            rt.st32(inputs, (stages.SLOT_TESS_PLACE as usize + k) * eval.LANES + l, rt.ld32(points, l * tessellator.POINT_WORDS + k))
+            l = l + 1
+        }
+        k = k + 1
+    }
+}
+
+// false = no memory
+fn evaluate(j: *mut Job, number: u32) -> bool {
+    let b: *mut bench.Bench = (*j).b
+    let out: *mut rows.Rows = &(*(*(*j).d).plan).output[plan.EVALUATION]
+    let n: usize = (*b).patch.npoints as usize
+    let to: u64 = bench.grown(&(*b).made, &(*b).made_bytes, n * (*out).n * 4)
+    if to == 0 { return false }
+    bench.number_lanes((*j).env.inputs, stages.SLOT_PRIMITIVE, number)
+    bench.number_lanes((*j).env.inputs, stages.SLOT_PATCH_VERTICES, (*j).invocations)
+    var from: usize = 0
+    while from < n {
+        var count: usize = n - from
+        if count > eval.LANES { count = eval.LANES }
+        load_places((*j).env.inputs, (*b).patch.points + (from * tessellator.POINT_WORDS * 4) as u64, count)
+        exec.run((*(*j).d).code[plan.EVALUATION], &(*j).env, ((1 as u32) << (count as u32)) - 1, &(*b).work)
+        rows.collect(out, (*j).env.outputs, to + (from * (*out).n * 4) as u64, count)
+        from = from + count
+    }
+    return true
+}
+
+fn hand_on(j: *mut Job, number: u32, to: *mut bench.Sink) {
+    let p: *mut tessellator.Patch = &(*(*j).b).patch
+    let bytes: u64 = (*(*(*j).d).plan).output[plan.EVALUATION].n as u64 * 4
+    var c: bench.Corners = bench.corners_new(to, (*p).each as usize)
+    c.number = number
+    var i: u32 = 0
+    while i < (*p).nindices {
+        bench.push(&c, (*(*j).b).made + rt.ld32((*p).indices, i as usize) as u64 * bytes)
+        i = i + 1
+    }
+    bench.flush(&c)
+}
+
+// n: corners of all patches; number: of the first patch
+fn run(d: *mut bench.Draw, b: *mut bench.Bench, corners: *mut [u64; 1024], n: usize, number: u32, to: *mut bench.Sink) {
+    let invocations: u32 = (*(*d).plan).patch_modes.vertices
+    var j: Job = Job {
+        d: d, b: b, crew: workgroup.open((*d).code[plan.CONTROL], invocations, bench.SLOTS, &(*d).env), shape: plan.shape_of((*d).plan, plan.CONTROL),
+        env: (*d).env, invocations: invocations,
+    }
+    if j.crew.memory == 0 { return }
+    j.env.inputs = (*b).block
+    j.env.outputs = (*b).block + bench.INPUT_BYTES as u64
+    j.env.shared = j.crew.shared
+    j.env.shared_len = j.crew.shared_bytes as u32
+    furnish(&j)
+    var k: usize = 0
+    while (k + 1) * (*d).corners as usize <= n {
+        let patch: u32 = number + k as u32
+        load_vertices(&j, corners, k * (*d).corners as usize)
+        control(&j, patch)
+        divide(&j)
+        if (*b).patch.nindices != 0 && evaluate(&j, patch) { hand_on(&j, patch, to) }
+        workgroup.start_over(&j.crew)
+        k = k + 1
+    }
+    workgroup.close(&j.crew)
+}

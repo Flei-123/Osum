@@ -6,44 +6,26 @@
 import std.rt
 import gpu.ir.eval
 import gpu.cpu.arena
-import gpu.cpu.bins
-import gpu.cpu.exec
 import gpu.cpu.fill
-import gpu.cpu.linkstate
-import gpu.cpu.primitives
 import gpu.cpu.raster
 import gpu.cpu.scene
 import gpu.cpu.seat
 import gpu.cpu.team
 import vulkan.vkassembly
+import vulkan.vkfront
+import vulkan.vkshape
 import vulkan.vkvertex
 
-export { Draw, room, memory, round, make_room, open, cover, add, finish, close }
+export { room, memory, round, make_room, open, cover, add, finish, close }
 
-const PRIMITIVES: u64 = 340 // of a batch; no more vertices than it has room for
 const MOST_MEMORY: u64 = 16777216 // of draws that wait
 const WORK_PER_PRIMITIVE: u64 = 2500 // instructions to clip it, set it up and find its tiles
-
-struct Draw {
-    vertex: *mut exec.Exec,
-    vertex_env: eval.Env,
-    source: vkvertex.Source,
-    linked: *mut linkstate.Linked,
-    topology: u32,
-    last_provokes: bool,
-    runs: usize,
-    raster: [*mut raster.Raster; 4], // one per run of the pixel shader
-    writes_memory: bool,
-}
-
-// some primitives of one instance, or all primitives of some instances
-struct Part { draw: *mut Draw, indices: vkvertex.Indices, first: u64, count: u64, instance: u64, instances: u64 }
+const MADE: u64 = 20 // primitives the stages behind the vertex shader make of one, roughly
 
 struct Waiting {
     scene: scene.Scene,
     memory: arena.Arena,
     round: u64, // scenes so far
-    batch: [vkvertex.Batch; 32], // per seat, team.MOST
 }
 
 static mut WAITING: u64 = 0
@@ -57,7 +39,7 @@ fn get() -> *mut Waiting {
     (*w).scene = scene.scene_new()
     (*w).memory = arena.arena_new()
     (*w).round = 1
-    if (*w).scene.batches == 0 {
+    if (*w).scene.batches == 0 || !vkfront.prepare() {
         rt.heap_free(at, size_of[Waiting]())
         return 0 as *mut Waiting
     }
@@ -78,13 +60,13 @@ fn memory() -> *mut arena.Arena {
 }
 
 // for the state of a draw, 0 = out of memory
-fn room() -> *mut Draw { return arena.take(memory(), size_of[Draw]()) as *mut Draw }
+fn room() -> *mut vkshape.Draw { return arena.take(memory(), vkshape.draw_bytes()) as *mut vkshape.Draw }
 
 // Before one more draw: a pass of many draws is carried out in several scenes, so their memory stays bounded.
 fn make_room() { if WAITING != 0 && arena.used(&(*get()).memory) > MOST_MEMORY { finish() } }
 
 // all draws of a scene have the same attachments
-fn open(w: i64, h: i64) { scene.begin(&(*get()).scene, w, h, shape) }
+fn open(w: i64, h: i64) { scene.begin(&(*get()).scene, w, h, vkshape.shape) }
 
 // pixels: 0, 0 of an attachment of the size w, h. pixel: the bytes that fill the rectangle
 fn cover(w: i64, h: i64, pixels: u64, pitch: u64, bytes: u64, rect: *mut raster.Rect, pixel: u64) {
@@ -96,39 +78,43 @@ fn cover(w: i64, h: i64, pixels: u64, pitch: u64, bytes: u64, rect: *mut raster.
     scene.cover(&(*get()).scene, fill.make(pixels, pitch, bytes, rect, pixel, pattern))
 }
 
-fn threads(d: *mut Draw) -> usize {
+fn threads(d: *mut vkshape.Draw) -> usize {
     if (*d).writes_memory { return 1 }
     return team.MOST
 }
 
-fn work_of(d: *mut Draw, primitives: u64) -> u64 {
-    let vertices: u64 = primitives * vkassembly.corners((*d).topology)
-    return primitives * WORK_PER_PRIMITIVE + vertices / (eval.LANES as u64) * ((*(*d).vertex).p.n as u64)
+fn work_of(d: *mut vkshape.Draw, primitives: u64) -> u64 {
+    let vertices: u64 = primitives * vkassembly.corners(&(*d).front.assembly)
+    var made: u64 = primitives
+    if (*d).front.has_stages { made = made * MADE }
+    return made * WORK_PER_PRIMITIVE + vertices / (eval.LANES as u64) * ((*(*d).front.vertex).p.n as u64)
 }
 
-fn add_part(p: Part) {
+fn add_part(d: *mut vkshape.Draw, p: *mut vkfront.Part) {
     let w: *mut Waiting = get()
-    if scene.is_full(&(*w).scene) { scene.finish(&(*w).scene, threads(p.draw)) }
-    let at: *mut Part = arena.take(&(*w).memory, size_of[Part]()) as *mut Part
+    if scene.is_full(&(*w).scene) { scene.finish(&(*w).scene, threads(d)) }
+    let at: *mut vkshape.Part = arena.take(&(*w).memory, vkshape.part_bytes()) as *mut vkshape.Part
     if at as u64 == 0 { return }
-    *at = p
-    scene.add(&(*w).scene, at as u64, work_of(p.draw, p.count * p.instances))
+    *at = vkshape.Part { draw: d, part: *p }
+    scene.add(&(*w).scene, at as u64, work_of(d, (*p).count * (*p).instances))
 }
 
-// each: primitives per instance
-fn add(d: *mut Draw, x: *mut vkvertex.Indices, each: u64, instance: u64, instances: u64) {
+// each: primitives per instance, before: see vkfront.Part
+fn add(d: *mut vkshape.Draw, x: *mut vkvertex.Indices, each: u64, before: u64, instance: u64, instances: u64) {
     if each == 0 { return }
     if (*d).writes_memory { finish_scene() }
-    var p: Part = Part { draw: d, indices: *x, first: 0, count: each, instance: instance, instances: 0 }
+    let most: u64 = vkfront.primitives_at_once(&(*d).front.assembly)
+    if most == 0 { return }
+    var p: vkfront.Part = vkfront.Part { indices: *x, before: before, first: 0, count: each, all: each, instance: instance, instances: 0 }
     var done: u64 = 0
     while done < instances {
         p.instance = instance + done
-        p.instances = smaller(larger(PRIMITIVES / each, 1), instances - done)
+        p.instances = smaller(larger(most / each, 1), instances - done)
         done = done + p.instances
         p.first = 0
         while p.first < each {
-            p.count = smaller(PRIMITIVES, each - p.first)
-            add_part(p)
+            p.count = smaller(most, each - p.first)
+            add_part(d, &p)
             p.first = p.first + p.count
         }
     }
@@ -159,70 +145,11 @@ fn finish() {
 fn close() {
     team.close()
     seat.free_all()
+    vkfront.close()
     if WAITING == 0 { return }
     let w: *mut Waiting = get()
-    var k: usize = 0
-    while k < team.MOST {
-        vkvertex.batch_free(&(*w).batch[k])
-        k = k + 1
-    }
     scene.scene_free(&(*w).scene)
     arena.free(&(*w).memory)
     rt.heap_free(WAITING, size_of[Waiting]())
     WAITING = 0
-}
-
-// ---- on any thread
-
-// corners of all primitives of p, which are vertices of b
-fn assemble(p: *mut Part, b: *mut vkvertex.Batch, corners: *mut [u64; 1024]) -> usize {
-    let topology: u32 = (*(*p).draw).topology
-    let each: u64 = vkassembly.corners(topology)
-    var n: usize = 0
-    var i: u64 = 0
-    while i < (*p).instances {
-        vkvertex.start_instance(b, ((*p).instance + i) as u32)
-        var t: u64 = (*p).first
-        while t < (*p).first + (*p).count {
-            var c: u64 = 0
-            while c < each {
-                (*corners)[n] = vkvertex.place(b, vkvertex.index_at(&(*p).indices, vkassembly.vertex_of(topology, (*(*p).draw).last_provokes, t, c)))
-                n = n + 1
-                c = c + 1
-            }
-            t = t + 1
-        }
-        i = i + 1
-    }
-    return n
-}
-
-// shades the vertices of a part, then finds the tiles of its primitives
-fn shape(s: *mut seat.Seat, to: *mut bins.Sink, source: u64) {
-    let p: *mut Part = source as *mut Part
-    let d: *mut Draw = (*p).draw
-    let b: *mut vkvertex.Batch = &(*get()).batch[(*s).number]
-    if (*b).map == 0 && !vkvertex.batch_new(b) { return }
-    var corners: [u64; 1024] = [0 as u64; 1024] // vkvertex.MAX_VERTICES
-    vkvertex.batch_start(b, linkstate.vertex_words((*d).linked))
-    let n: usize = assemble(p, b, &corners)
-    var env: eval.Env = (*d).vertex_env
-    vkvertex.shade(b, &(*d).source, &(*p).indices.start, (*d).vertex, linkstate.vertex_words((*d).linked), &(*(*d).linked).slot, &env, &(*s).work)
-    var run: usize = 0
-    while run < (*d).runs {
-        draw_primitives(to, (*d).raster[run], &corners, n, vkassembly.corners((*d).topology) as usize)
-        run = run + 1
-    }
-}
-
-// n: corners of all primitives
-fn draw_primitives(to: *mut bins.Sink, r: *mut raster.Raster, corners: *mut [u64; 1024], n: usize, each: usize) {
-    var k: usize = 0
-    while k < n {
-        var v: [u64; 3] = [(*corners)[k], 0, 0]
-        if each > 1 { v[1] = (*corners)[k + 1] }
-        if each > 2 { v[2] = (*corners)[k + 2] }
-        if each == 1 { primitives.point(to, r, &v) } else if each == 2 { primitives.line(to, r, &v) } else { primitives.triangle(to, r, &v) }
-        k = k + each
-    }
 }

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/lower.fi -- shaders with several vertices as plain programs: the rows of their vertices stand in shared memory.
+//
+// Tessellation: one patch for all lanes. Its own row, then the vertices of the control shader, then those that went into it.
+// Geometry: every lane has a primitive of its own. The vertices that go in, then those that come out.
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.cpu.stages.rows
+
+export { Shape, lower, patch_bytes, lane_bytes, inputs_at, outputs_at, PATCH_VERTICES, CORNERS }
+
+const PATCH_VERTICES: u32 = 32 // most of a patch
+const CORNERS: u32 = 6 // most of a primitive
+const LANES: u32 = 8
+
+// what one shader works with; patch: not for geometry
+struct Shape { stage: u32, input: *mut rows.Rows, output: *mut rows.Rows, patch: *mut rows.Rows, most: u32 } // most: vertices a geometry shader makes
+
+fn width(r: *mut rows.Rows) -> u32 { return (*r).n as u32 }
+
+// words from the start of the patch or of the lane
+fn outputs_at(s: *mut Shape) -> u32 {
+    if (*s).stage == stages.GEOMETRY { return CORNERS * width((*s).input) }
+    return width((*s).patch)
+}
+
+fn inputs_at(s: *mut Shape) -> u32 {
+    if (*s).stage == stages.GEOMETRY { return 0 }
+    if (*s).stage == stages.EVALUATION { return width((*s).patch) } // the outputs of the control shader
+    return width((*s).patch) + PATCH_VERTICES * width((*s).output)
+}
+
+fn patch_bytes(s: *mut Shape) -> u32 { return (inputs_at(s) + PATCH_VERTICES * width((*s).input)) * 4 }
+fn lane_bytes(s: *mut Shape) -> u32 { return (outputs_at(s) + (*s).most * width((*s).output)) * 4 }
+
+// byte offset of a word of a vertex; vertex: its number, NONE = first is the word
+fn address(p: *mut prog.Prog, s: *mut Shape, first: u32, each: u32, vertex: u32) -> u32 {
+    if vertex == op.NONE { return prog.iconst(p, first * 4) }
+    var at: u32 = prog.bin(p, op.OP_IADD, prog.bin(p, op.OP_IMUL, vertex, prog.iconst(p, each * 4)), prog.iconst(p, first * 4))
+    if (*s).stage == stages.GEOMETRY {
+        at = prog.bin(p, op.OP_IADD, at, prog.bin(p, op.OP_IMUL, prog.ldin(p, op.T_I, rows.SLOT_LANE), prog.iconst(p, lane_bytes(s))))
+    }
+    return at
+}
+
+fn load(p: *mut prog.Prog, s: *mut Shape, r: *mut rows.Rows, first: u32, ty: u32, slot: u32, vertex: u32) -> u32 {
+    let column: u32 = rows.column_of(r, slot)
+    if column == rows.NOWHERE { return prog.emit(p, op.OP_CONST, ty, op.NONE, op.NONE, 0) }
+    return prog.ldshr(p, ty, address(p, s, first + column, width(r), vertex))
+}
+
+fn store(p: *mut prog.Prog, s: *mut Shape, r: *mut rows.Rows, first: u32, slot: u32, vertex: u32, v: u32) -> u32 {
+    let column: u32 = rows.column_of(r, slot)
+    if column != rows.NOWHERE { prog.stshr(p, address(p, s, first + column, width(r), vertex), v) }
+    return op.NONE
+}
+
+fn is_of_patch(s: *mut Shape, slot: u32) -> bool {
+    return (*s).stage == stages.EVALUATION && (slot < stages.SLOT_POSITION || slot >= stages.SLOT_TESS_OUTER && slot < stages.SLOT_TESS_PLACE)
+}
+
+fn mapped(map: u64, v: u32) -> u32 {
+    if v == op.NONE { return v }
+    return rt.ld32(map, v as usize)
+}
+
+// the new value of instruction i
+fn replaced(p: *mut prog.Prog, s: *mut Shape, src: *mut prog.Prog, i: u32, map: u64) -> u32 {
+    let code: u32 = prog.ins_op(src, i)
+    let slot: u32 = prog.ins_imm(src, i)
+    let ty: u32 = prog.ins_ty(src, i)
+    let a: u32 = mapped(map, prog.ins_arg(src, i, 0))
+    if code == op.OP_LDVERT { return load(p, s, (*s).input, inputs_at(s), ty, slot, a) }
+    if code == op.OP_LDOUT && a == op.NONE { return load(p, s, (*s).patch, 0, ty, slot, a) }
+    if code == op.OP_LDOUT { return load(p, s, (*s).output, outputs_at(s), ty, slot, a) }
+    if code == op.OP_LDIN && is_of_patch(s, slot) { return load(p, s, (*s).patch, 0, ty, slot, op.NONE) }
+    if code == op.OP_CUT { return store(p, s, (*s).output, outputs_at(s), rows.SLOT_CUT, a, prog.iconst(p, 1)) }
+    if code != op.OP_STOUT { return prog.copy_ins(p, src, i, map) }
+    let vertex: u32 = mapped(map, prog.ins_arg(src, i, 1))
+    if vertex != op.NONE { return store(p, s, (*s).output, outputs_at(s), slot, vertex, a) }
+    if (*s).stage == stages.CONTROL { return store(p, s, (*s).patch, 0, slot, op.NONE, a) }
+    return prog.copy_ins(p, src, i, map)
+}
+
+// The caller keeps src; the result is incomplete (full) when memory ran out.
+fn lower(src: *mut prog.Prog, s: *mut Shape) -> prog.Prog {
+    var p: prog.Prog = prog.prog_like(src)
+    let bytes: usize = (*src).n as usize * 4 + 4
+    let map: u64 = rt.heap_alloc(bytes)
+    if map == 0 { p.full = true }
+    if (*s).stage == stages.GEOMETRY { p.shared = lane_bytes(s) * LANES } else { p.shared = patch_bytes(s) }
+    var i: u32 = 0
+    while i < (*src).n && !p.full {
+        rt.st32(map, i as usize, replaced(&p, s, src, i, map))
+        i = i + 1
+    }
+    if map != 0 { rt.heap_free(map, bytes) }
+    return p
+}

@@ -9,7 +9,7 @@ import gles.gpu
 export {
     CAPTURES, Span, Query, Feedback, query_new, query_free, feedback_new, feedback_free,
     Buffer, Picture, Level, Texture, Texels, RowView, Look, Sampler, ImageUnit, Renderbuffer, Attachment, Framebuffer, Array, Source, VertexArray, Code, Shader, Stage, Uniform, SamplerSlot, Block, Input, Program, Pipeline, Joined,
-    zeroed, look_new, buffer_new, buffer_free, picture_new, picture_free, texture_new, texture_free, sampler_new, sampler_free, renderbuffer_new, renderbuffer_free, framebuffer_new, framebuffer_free, vertex_array_new, vertex_array_free, shader_new, shader_free, program_new, program_free, level_of, LEVELS, FACES, ATTRIBUTES, COLORS, PLACE_DEPTH, PLACE_STENCIL, PLACES, STAGES, VERTEX, PIXEL, COMPUTE, IN_UNIFORMS, IN_STORAGE, IN_COUNTERS, BLOCK_KINDS, NOWHERE, code_new, code_let_go, pipeline_new, pipeline_free,
+    zeroed, look_new, buffer_new, buffer_free, picture_new, picture_free, texture_new, texture_free, sampler_new, sampler_free, renderbuffer_new, renderbuffer_free, framebuffer_new, framebuffer_free, vertex_array_new, vertex_array_free, shader_new, shader_free, program_new, program_copy, stage_of, program_free, level_of, LEVELS, FACES, ATTRIBUTES, COLORS, PLACE_DEPTH, PLACE_STENCIL, PLACES, STAGES, VERTEX, CONTROL, EVALUATION, GEOMETRY, PIXEL, COMPUTE, IN_UNIFORMS, IN_STORAGE, IN_COUNTERS, BLOCK_KINDS, NOWHERE, code_new, code_let_go, pipeline_new, pipeline_free,
 }
 
 const LEVELS: usize = 15
@@ -19,10 +19,14 @@ const COLORS: usize = 8
 const PLACE_DEPTH: usize = 8
 const PLACE_STENCIL: usize = 9
 const PLACES: usize = 10
-const STAGES: usize = 3
+// numbers as in glsl.unit, in the order the stages run
+const STAGES: usize = 6
 const VERTEX: usize = 0
-const PIXEL: usize = 1
-const COMPUTE: usize = 2
+const CONTROL: usize = 1
+const EVALUATION: usize = 2
+const GEOMETRY: usize = 3
+const PIXEL: usize = 4
+const COMPUTE: usize = 5
 const BLOCK_KINDS: usize = 3 // in the order of targets.fi
 const IN_UNIFORMS: usize = 0
 const IN_STORAGE: usize = 1
@@ -129,12 +133,13 @@ struct Attachment {
     level: u32,
     face: u32,
     layer: u32,
+    is_layered: bool, // all layers; face and layer are 0
     view: u64, // handle for drawing, made for `picture`
     picture: *mut Picture,
 }
 
 // what a framebuffer without any attachment is like
-struct Empty { w: u32, h: u32, samples: u32, is_regular: u32 }
+struct Empty { w: u32, h: u32, layers: u32, samples: u32, is_regular: u32 }
 
 struct Framebuffer {
     name: u32,
@@ -191,7 +196,7 @@ struct Uniform {
     count: u32, // elements, 0 = as many as the buffer has
     is_array: bool,
     stages: u32, // that use it, one bit each; of a block's members it is the block that knows
-    at: [u32; 3], // per stage, NOWHERE = not used there
+    at: [u32; 6], // per stage, NOWHERE = not used there
     stride: u32, // from element to element
     columns: u32, // of a matrix, else 1
     rows: u32, // 32 bit words in a column
@@ -209,14 +214,14 @@ struct Uniform {
 // of images as well; unit: place in Program.units, place: see opaque.fi, is_fetched: the shader asks for single texels, too
 struct SamplerSlot { stage: u32, slot: u32, unit: u32, kind: u32, place: u32, is_fetched: bool }
 
-struct Block { name: u32, length: u32, bytes: u32, binding: u32, first: u32, slot: [u32; 3] } // first: of an array of blocks, it has the members of all
+struct Block { name: u32, length: u32, bytes: u32, binding: u32, first: u32, slot: [u32; 6] } // first: of an array of blocks, it has the members of all
 
-struct Input { name: u32, length: u32, kind: u32, count: u32, location: i32, is_whole: bool, is_array: bool }
+struct Input { name: u32, length: u32, kind: u32, count: u32, location: i32, is_whole: bool, is_array: bool, is_per_patch: bool }
 
 struct Program {
     refs: u32,
     name: u32,
-    stage: [Stage; 3],
+    stage: [Stage; 6],
     number: u64, // of the last linking, no other program has it
     is_deleted: bool,
     is_linked: bool,
@@ -254,9 +259,9 @@ struct Program {
 }
 
 // Stages out of several programs. A driver wants them in one piece, so those that were drawn with are kept.
-struct Pipeline { name: u32, program: [*mut Program; 3], active: *mut Program, is_valid: bool, joined: Vec[Joined], log: rt.Buf, label: rt.Buf }
+struct Pipeline { name: u32, program: [*mut Program; 6], active: *mut Program, is_valid: bool, joined: Vec[Joined], log: rt.Buf, label: rt.Buf }
 
-struct Joined { vertex: u64, pixel: u64, pipe: u64 } // Program.number, 0 = none
+struct Joined { number: [u64; 6], pipe: u64 } // Program.number by stage, 0 = none
 
 struct Span { buffer: *mut Buffer, offset: u64, bytes: u64 } // bytes: 0 = the whole buffer
 
@@ -309,6 +314,7 @@ fn vertex_array_free(x: *mut VertexArray) { release(&(*x).label, x as u64, size_
 fn shader_free(x: *mut Shader) { release(&(*x).label, x as u64, size_of[Shader]()) }
 fn query_free(x: *mut Query) { release(&(*x).label, x as u64, size_of[Query]()) }
 fn feedback_free(x: *mut Feedback) { release(&(*x).label, x as u64, size_of[Feedback]()) }
+fn stage_of(s: *mut Shader) -> Stage { return Stage { shader: s, code: 0 as *mut Code, shadow: 0, bytes: 0, is_dirty: false, user: 0, depth_range: 0, slots: [0; 2] } }
 fn pipeline_new() -> *mut Pipeline { return zeroed(size_of[Pipeline]()) as *mut Pipeline }
 fn pipeline_free(x: *mut Pipeline) { release(&(*x).label, x as u64, size_of[Pipeline]()) }
 fn code_new() -> *mut Code { return zeroed(size_of[Code]()) as *mut Code }
@@ -320,4 +326,5 @@ fn code_let_go(x: *mut Code) {
     unit.unit_free(&(*x).unit)
     rt.heap_free(x as u64, size_of[Code]())
 }
+fn program_copy(to: *mut Program, from: *mut Program) { rt.mem_copy(to as u64, from as u64, size_of[Program]()) }
 fn program_free(x: *mut Program) { release(&(*x).label, x as u64, size_of[Program]()) }

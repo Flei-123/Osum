@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/spirv/ir/pointer.fi -- what a pointer of a shader points to.
+//
+// An access chain is resolved where it is used, not where it is defined, so its indices always come from an open scope.
+import spirv.spv
+import spirv.parse
+import spirv.ir.types
+import spirv.ir.state
+import spirv.ir.dynamic
+import spirv.ir.arrayed
+import gpu.ir.op
+import gpu.ir.prog
+
+export { Ptr, in_buffer, is_shared, is_output, class_of, param_root, resolve, plus }
+
+struct Ptr {
+    root: u32, // variable id
+    element: u32, // of an array of buffers or images, each of which has its own slot
+    ty: u32, // pointee
+    leaf: u32, // first leaf (variables, interface)
+    mem: types.MemLayout, // first byte (buffers)
+    index: u32, // runtime part, in leaves or bytes; NONE = none
+    pick: u32, // number of the element when only the running shader knows it, counted from `element`; NONE = none
+    many: u32, // elements there are to pick from
+    vertex: u32, // number of the vertex where the variable has one for each, see arrayed.fi; NONE = all of them
+}
+
+fn in_buffer(class: u32) -> bool { return class == spv.SC_UNIFORM || class == spv.SC_STORAGEBUFFER || class == spv.SC_PUSHCONSTANT }
+
+fn is_shared(f: *mut state.Fe, r: *mut Ptr) -> bool { return class_of(f, (*r).root) == spv.SC_WORKGROUP }
+
+fn is_output(f: *mut state.Fe, id: u32) -> bool { return class_of(f, id) == spv.SC_OUTPUT }
+
+fn class_of(f: *mut state.Fe, id: u32) -> u32 { return parse.ptr_class((*f).m, state.type_id(f, id)) }
+
+fn plus(p: *mut prog.Prog, index: u32, fixed: u32) -> u32 {
+    let k: u32 = prog.iconst(p, fixed)
+    if index == op.NONE { return k }
+    return prog.bin(p, op.OP_IADD, index, k)
+}
+
+fn param_root(f: *mut state.Fe, id0: u32) -> u32 {
+    var id: u32 = id0
+    while state.tab((*f).alias, id) != 0 { id = state.tab((*f).alias, id) }
+    return id
+}
+
+fn scaled(f: *mut state.Fe, r: *mut Ptr, ix: u32, unit: u32) {
+    let v: u32 = state.get(f, ix, 0)
+    let k: u32 = prog.iconst((*f).p, unit)
+    let part: u32 = prog.bin((*f).p, op.OP_IMUL, v, k)
+    if (*r).index == op.NONE { (*r).index = part }
+    else { (*r).index = prog.bin((*f).p, op.OP_IADD, (*r).index, part) }
+}
+
+// Outermost arrays of these classes hold resources; arrays inside of a buffer are behind its structure.
+fn is_resource_array(f: *mut state.Fe, r: *mut Ptr) -> bool {
+    let class: u32 = class_of(f, (*r).root)
+    if class != spv.SC_UNIFORM && class != spv.SC_STORAGEBUFFER && class != spv.SC_UNIFORMCONSTANT { return false }
+    return parse.def_op((*f).m, (*r).ty) == spv.OP_TYPEARRAY && (*r).ty == parse.ptr_pointee((*f).m, state.type_id(f, (*r).root))
+}
+
+// a constant index past the end would reach the neighbours
+fn inside(m: *mut parse.Module, t: u32, i: u32) -> u32 {
+    let n: u32 = types.members(m, t)
+    if n == 0 || i < n { return i }
+    return n - 1
+}
+
+fn select_vertex(f: *mut state.Fe, r: *mut Ptr, ix: u32) {
+    let p: *mut prog.Prog = (*f).p
+    let known: u32 = parse.known_constant((*f).m, ix)
+    if known != 0 { (*r).vertex = prog.iconst(p, inside((*f).m, (*r).ty, parse.const_word((*f).m, known))) }
+    else { (*r).vertex = prog.bin(p, op.OP_UMIN, state.get(f, ix, 0), prog.iconst(p, types.members((*f).m, (*r).ty) - 1)) }
+    (*r).ty = types.member((*f).m, (*r).ty, 0)
+}
+
+fn select(f: *mut state.Fe, r: *mut Ptr, ix: u32, buffer: bool) {
+    let m: *mut parse.Module = (*f).m
+    let t: u32 = (*r).ty
+    if (*r).vertex == op.NONE && arrayed.is_arrayed(f, (*r).root) {
+        select_vertex(f, r, ix)
+        return
+    }
+    let known: u32 = parse.known_constant(m, ix)
+    if is_resource_array(f, r) {
+        if known != 0 { (*r).element = inside(m, t, parse.const_word(m, known)) }
+        else {
+            (*r).pick = state.get(f, ix, 0)
+            (*r).many = types.members(m, t)
+        }
+        (*r).ty = types.member(m, t, 0)
+        return
+    }
+    var i: u32 = 0
+    if known != 0 { i = inside(m, t, parse.const_word(m, known)) }
+    else if buffer { scaled(f, r, ix, types.stride(m, t, (*r).mem)) }
+    else { scaled(f, r, ix, state.tab((*f).leaf, types.member(m, t, 0))) }
+    if buffer { (*r).mem = types.enter(m, t, i, (*r).mem) }
+    else { (*r).leaf = (*r).leaf +% types.leaf_start(m, (*f).leaf, t, i) }
+    if parse.def_op(m, t) == spv.OP_TYPESTRUCT { (*r).ty = types.member(m, t, i) }
+    else { (*r).ty = types.member(m, t, 0) }
+}
+
+fn resolve(f: *mut state.Fe, id0: u32) -> Ptr {
+    let m: *mut parse.Module = (*f).m
+    let id: u32 = param_root(f, id0)
+    if dynamic.is_chain(parse.def_op(m, id)) {
+        let p: usize = parse.def_pos(m, id)
+        var r: Ptr = resolve(f, parse.w32(m, p + 3))
+        let buffer: bool = in_buffer(class_of(f, id))
+        var k: usize = 4
+        while k < parse.wc_at(m, p) && (*f).err == 0 {
+            select(f, &r, parse.w32(m, p + k), buffer)
+            k = k + 1
+        }
+        return r
+    }
+    if parse.def_op(m, id) == spv.OP_COPYOBJECT { return resolve(f, parse.w32(m, parse.def_pos(m, id) + 3)) }
+    if parse.def_op(m, id) != spv.OP_VARIABLE { state.fail(f, state.F_UNSUPPORTED) }
+    return Ptr {
+        root: id, element: 0, ty: parse.ptr_pointee(m, state.type_id(f, id)), leaf: 0,
+        mem: types.MemLayout { at: 0, matrix_stride: 16, row_major: false, step: 4 }, index: op.NONE, pick: op.NONE, many: 1, vertex: op.NONE,
+    }
+}

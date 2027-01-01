@@ -7,7 +7,7 @@ import gles.link
 import gles.object
 import gles.pipeline
 
-export { choose, drawing_pipe, forget_joined, is_used, is_whole, FOR_DRAWING }
+export { choose, drawing_pipe, forget_joined, is_used, is_torn, is_whole, in_front_of_pixels, has_between, FOR_DRAWING }
 
 const FOR_DRAWING: usize = object.COMPUTE // the stages in front of it
 const MOST_JOINED: usize = 32
@@ -55,42 +55,86 @@ fn forget_joined(l: *mut object.Pipeline) {
     vec_clear[object.Joined](&(*l).joined)
 }
 
-fn joined(l: *mut object.Pipeline, vertices: *mut object.Program, pixels: *mut object.Program) -> u64 {
+// of: program of each stage
+fn joined(l: *mut object.Pipeline, of: *mut [*mut object.Program; 6]) -> u64 {
+    var number: [u64; 6] = [0; 6]
+    var k: usize = 0
+    while k <= object.PIXEL {
+        number[k] = number_of((*of)[k])
+        k = k + 1
+    }
     var i: usize = 0
     while i < (*l).joined.len() {
-        let j: object.Joined = (*l).joined[i]
-        if j.vertex == number_of(vertices) && j.pixel == number_of(pixels) { return j.pipe }
+        let j: *mut object.Joined = vec_elem_ptr[object.Joined](&(*l).joined, i)
+        if rt.mem_eq((&(*j).number[0]) as u64, (&number[0]) as u64, 48) { return (*j).pipe }
         i = i + 1
     }
     if i == MOST_JOINED { forget_joined(l) }
-    let pipe: u64 = link.join(vertices, pixels)
-    (*l).joined.push(object.Joined { vertex: number_of(vertices), pixel: number_of(pixels), pipe: pipe })
+    let pipe: u64 = link.join(of)
+    (*l).joined.push(object.Joined { number: number, pipe: pipe })
     return pipe
 }
 
-// Does every program run in all the stages it was linked with, and do the stages fit together?
-fn is_whole(l: *mut object.Pipeline) -> bool {
+// the one program behind all stages that draw, 0 = there are several. It has to be there for the vertices.
+fn only_one(of: *mut [*mut object.Program; 6]) -> *mut object.Program {
+    let p: *mut object.Program = (*of)[object.VERTEX]
+    var k: usize = 0
+    while k <= object.PIXEL {
+        if (*of)[k] != p && ((*of)[k] as u64 != 0 || has(p, k)) { return 0 as *mut object.Program }
+        k = k + 1
+    }
+    return p
+}
+
+// Does a program run in some of the stages it was linked with, but not in all, or was it linked again for running on its own only?
+fn is_torn(l: *mut object.Pipeline) -> bool {
     var k: usize = 0
     while k < object.STAGES {
         let p: *mut object.Program = (*l).program[k]
         var i: usize = 0
+        if p as u64 != 0 && !(*p).is_separable[0] { return true }
         while p as u64 != 0 && i < object.STAGES {
-            if has(p, i) && (*l).program[i] != p { return false }
+            if has(p, i) && (*l).program[i] != p { return true }
             i = i + 1
         }
         k = k + 1
     }
-    let vertices: *mut object.Program = (*l).program[object.VERTEX]
-    let pixels: *mut object.Program = (*l).program[object.PIXEL]
-    if vertices as u64 == 0 { return pixels as u64 == 0 && (*l).program[object.COMPUTE] as u64 != 0 }
-    return vertices == pixels || joined(l, vertices, pixels) != 0
+    return false
+}
+
+// Does every program run in all of its stages, and do the stages fit together?
+fn is_whole(l: *mut object.Pipeline) -> bool {
+    if is_torn(l) { return false }
+    if (*l).program[object.VERTEX] as u64 == 0 { return !draws(&(*l).program) && (*l).program[object.COMPUTE] as u64 != 0 }
+    return only_one(&(*l).program) as u64 != 0 || joined(l, &(*l).program) != 0
+}
+
+fn draws(of: *mut [*mut object.Program; 6]) -> bool {
+    var k: usize = 0
+    while k <= object.PIXEL {
+        if (*of)[k] as u64 != 0 { return true }
+        k = k + 1
+    }
+    return false
 }
 
 // of the driver, for the stages at hand; 0 = they do not fit together
 fn drawing_pipe(c: *mut context.Context) -> u64 {
-    let vertices: *mut object.Program = (*c).stage[object.VERTEX]
-    let pixels: *mut object.Program = (*c).stage[object.PIXEL]
-    if vertices as u64 == 0 || ((*c).program as u64 == 0 && !is_whole((*c).pipeline)) { return 0 }
-    if vertices == pixels || (pixels as u64 == 0 && !has(vertices, object.PIXEL)) { return (*vertices).pipe }
-    return joined((*c).pipeline, vertices, pixels)
+    if (*c).stage[object.VERTEX] as u64 == 0 || ((*c).program as u64 == 0 && !is_whole((*c).pipeline)) { return 0 }
+    let whole: *mut object.Program = only_one(&(*c).stage)
+    if whole as u64 != 0 { return (*whole).pipe }
+    return joined((*c).pipeline, &(*c).stage)
 }
+
+// The program whose shader is the last one in front of the pixels: transform feedback takes what that puts out. 0 = there is none
+fn in_front_of_pixels(c: *mut context.Context) -> *mut object.Program {
+    var k: usize = object.PIXEL
+    while k != 0 {
+        k = k - 1
+        if (*c).stage[k] as u64 != 0 { return (*c).stage[k] }
+    }
+    return 0 as *mut object.Program
+}
+
+// shaders between that of the vertices and that of the pixels
+fn has_between(c: *mut context.Context) -> bool { return (*c).stage[object.CONTROL] as u64 != 0 || (*c).stage[object.EVALUATION] as u64 != 0 || (*c).stage[object.GEOMETRY] as u64 != 0 }

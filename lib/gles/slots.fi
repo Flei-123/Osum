@@ -2,7 +2,8 @@
 // lib/gles/slots.fi -- where the shaders of a program find what they read and write: slots of descriptors, 32 in a set.
 //
 // Each stage has two sets. In one lie the uniforms outside of blocks, in slot 0, then the uniform blocks and the samplers. In the other lie
-// what shaders write as well: storage blocks, atomic counters and images. A compute shader has the numbers of its sets for itself.
+// what shaders write as well: storage blocks, atomic counters and images. The stages of tessellation and geometry keep both in a single set,
+// because there are not enough numbers for two. A compute shader has the numbers of its sets for itself.
 import std.vec
 import glsl.link
 import glsl.types
@@ -18,7 +19,7 @@ const TABLES: usize = 2 // of descriptors: for drawing, for compute
 const FIXED: usize = 0 // the two sets of a stage
 const FREE: usize = 1
 
-static NUMBERS: [usize; 6] = [0, 6, 1, 5, 0, 1] // of the sets, two for each stage
+static NUMBERS: [usize; 12] = [0, 6, 2, 2, 3, 3, 4, 4, 1, 5, 0, 1] // of the sets, two for each stage
 
 fn set_of(stage: usize, which: usize) -> usize { return NUMBERS[stage * 2 + which] }
 
@@ -49,12 +50,17 @@ fn give_kind(u: *mut unit.Unit, words: *mut Vec[u32], stage: usize, kind: u32, w
     return next
 }
 
-// Always the same slots for the same shader. used: how many in each of its sets
-fn give(u: *mut unit.Unit, words: *mut Vec[u32], stage: usize, used: *mut [usize; 2]) {
+// Always the same slots for the same shader. used: how many in each of its sets. false = more than there are
+fn give(u: *mut unit.Unit, words: *mut Vec[u32], stage: usize, used: *mut [usize; 2]) -> bool {
     if (*u).default_block != 0 { put(words, (*u).default_block, first_of(stage)) }
     let blocks: usize = give_kind(u, words, stage, unit.P_BLOCK, FIXED, 1)
     (*used)[FIXED] = give_kind(u, words, stage, unit.P_SAMPLER, FIXED, blocks)
-    let storage: usize = give_kind(u, words, stage, unit.P_STORAGE, FREE, 0)
+    let is_shared: bool = set_of(stage, FIXED) == set_of(stage, FREE)
+    var first: usize = 0
+    if is_shared { first = (*used)[FIXED] }
+    let storage: usize = give_kind(u, words, stage, unit.P_STORAGE, FREE, first)
     let counters: usize = give_kind(u, words, stage, unit.P_COUNTERS, FREE, storage)
-    (*used)[FREE] = give_kind(u, words, stage, unit.P_SAMPLER, FREE, counters)
+    let all: usize = give_kind(u, words, stage, unit.P_SAMPLER, FREE, counters)
+    if is_shared { *used = [all, 0] } else { (*used)[FREE] = all }
+    return all <= PER_SET
 }

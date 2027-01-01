@@ -7,6 +7,7 @@ import glsl.link
 import glsl.log
 import glsl.names
 import glsl.rows
+import glsl.stagerules
 import glsl.types
 import glsl.unit
 import spirv.ir.feedback
@@ -21,7 +22,7 @@ import gles.object
 import gles.pipeline
 import gles.slots
 
-export { Work, link_shaders, join, forget, fail }
+export { Work, link_shaders, join, drop_results, fail }
 
 const MOST_INPUTS: u32 = 16
 
@@ -69,15 +70,47 @@ fn forget(p: *mut object.Program) {
     vec_clear[object.Input](&(*p).colors)
 }
 
-// The stages at hand. describes: the results go into the program, false = they are there already
-struct Work { p: *mut object.Program, unit: [*mut unit.Unit; 3], words: [Vec[u32]; 3], log: log.Log, free_location: u32, describes: bool } // free_location: behind the outputs of the vertices
+// p gets other results or none at all anymore
+fn drop_results(p: *mut object.Program) {
+    forget(p)
+    vec_free[object.Uniform](&(*p).uniforms)
+    vec_free[u32](&(*p).locations)
+    var k: usize = 0
+    while k < object.BLOCK_KINDS {
+        vec_free[object.Block](&(*p).blocks[k])
+        k = k + 1
+    }
+    vec_free[object.Uniform](&(*p).variables)
+    vec_free[object.Input](&(*p).inputs)
+    vec_free[object.SamplerSlot](&(*p).samplers)
+    vec_free[object.SamplerSlot](&(*p).images)
+    vec_free[u32](&(*p).units)
+    vec_free[object.Input](&(*p).capture)
+    vec_free[object.Input](&(*p).colors)
+    rt.buf_free(&(*p).names)
+}
+
+// The stages at hand.
+struct Work {
+    p: *mut object.Program,
+    of: [*mut object.Program; 6], // the one each stage comes from
+    unit: [*mut unit.Unit; 6],
+    words: [Vec[u32]; 6],
+    log: log.Log,
+    last: usize, // the stage in front of the pixels, STAGES = none
+    free_location: u32, // behind its outputs
+    describes: bool, // the results go into the program, false = they are there already
+}
 
 fn fail(w: *mut Work, what: str) { log.fail(&(*w).log, 0, what) }
 
 fn has(w: *mut Work, stage: usize) -> bool { return (*w).unit[stage] as u64 != 0 }
 
 fn work_new(p: *mut object.Program, describes: bool) -> Work {
-    return Work { p: p, unit: [0 as *mut unit.Unit; 3], words: [Vec[u32].new(), Vec[u32].new(), Vec[u32].new()], log: log.log_new(), free_location: 0, describes: describes }
+    return Work {
+        p: p, of: [p; 6], unit: [0 as *mut unit.Unit; 6], words: [Vec[u32].new(), Vec[u32].new(), Vec[u32].new(), Vec[u32].new(), Vec[u32].new(), Vec[u32].new()],
+        log: log.log_new(), last: object.STAGES, free_location: 0, describes: describes,
+    }
 }
 
 fn work_free(w: *mut Work) {
@@ -89,8 +122,15 @@ fn work_free(w: *mut Work) {
     log.log_free(&(*w).log)
 }
 
+// to: STAGES = nothing follows
 fn pair(w: *mut Work, from: usize, to: usize) -> link.Pair {
-    return link.Pair { from: (*w).unit[from], to: (*w).unit[to], log: &(*w).log, from_words: &(*w).words[from], to_words: &(*w).words[to], is_strict: !(*w).describes }
+    var next: *mut unit.Unit = 0 as *mut unit.Unit
+    var next_words: *mut Vec[u32] = &(*w).words[from]
+    if to < object.STAGES {
+        next = (*w).unit[to]
+        next_words = &(*w).words[to]
+    }
+    return link.Pair { from: (*w).unit[from], to: next, log: &(*w).log, from_words: &(*w).words[from], to_words: next_words, is_strict: to < object.STAGES && (*w).of[from] != (*w).of[to] }
 }
 
 // uniforms outside of blocks: memory for what the application sets
@@ -197,27 +237,64 @@ fn color_outputs(w: *mut Work) {
     }
 }
 
+// the next one of those that draw, STAGES = none
+fn stage_behind(w: *mut Work, stage: usize) -> usize {
+    var k: usize = stage + 1
+    while k <= object.PIXEL {
+        if has(w, k) { return k }
+        k = k + 1
+    }
+    return object.STAGES
+}
+
 // Where the stages meet. The numbers are the same for the same shaders.
 fn meet(w: *mut Work) {
-    if has(w, object.VERTEX) {
-        var p: link.Pair = pair(w, object.VERTEX, object.PIXEL)
-        (*w).free_location = link.varyings(&p)
+    var k: usize = 0
+    while k < object.PIXEL {
+        if has(w, k) {
+            var p: link.Pair = pair(w, k, stage_behind(w, k))
+            (*w).free_location = link.varyings(&p)
+            (*w).last = k
+        }
+        k = k + 1
     }
     if has(w, object.PIXEL) { link.outputs((*w).unit[object.PIXEL], &(*w).words[object.PIXEL], &(*w).log) }
     var stage: usize = 0
     while stage < object.STAGES {
-        if has(w, stage) { slots.give((*w).unit[stage], &(*w).words[stage], stage, &(*(*w).p).stage[stage].slots) }
+        if has(w, stage) && !slots.give((*w).unit[stage], &(*w).words[stage], stage, &(*(*w).of[stage]).stage[stage].slots) { fail(w, "a shader reads and writes too many things") }
         stage = stage + 1
     }
 }
 
+// what two stages know under the same name
+fn uniforms(w: *mut Work) {
+    var k: usize = 0
+    while k < object.PIXEL {
+        var to: usize = object.STAGES
+        if has(w, k) { to = stage_behind(w, k) }
+        while to < object.STAGES {
+            var both: link.Pair = pair(w, k, to)
+            link.uniforms(&both)
+            to = stage_behind(w, to)
+        }
+        k = k + 1
+    }
+}
+
+fn stage_rules(w: *mut Work) {
+    var k: usize = 0
+    while k < object.STAGES {
+        if has(w, k) { stagerules.complete((*w).unit[k], &(*w).log) }
+        k = k + 1
+    }
+    if has(w, object.EVALUATION) && has(w, object.GEOMETRY) { stagerules.meet((*w).unit[object.EVALUATION], (*w).unit[object.GEOMETRY], &(*w).log) }
+}
+
 fn check(w: *mut Work) {
     let p: *mut object.Program = (*w).p
+    stage_rules(w)
     meet(w)
-    if has(w, object.VERTEX) && has(w, object.PIXEL) {
-        var both: link.Pair = pair(w, object.VERTEX, object.PIXEL)
-        link.uniforms(&both)
-    }
+    uniforms(w)
     budget.check(&(*w).unit, &(*w).log)
     if has(w, object.VERTEX) { inputs(w) }
     locations.reserve(p, &(*w).unit, &(*w).log)
@@ -225,19 +302,27 @@ fn check(w: *mut Work) {
     locations.give(p, &(*w).log)
 }
 
+// Only the stage in front of the pixels changes the depth and is captured.
 fn build_drawing(w: *mut Work) -> u64 {
     var c: feedback.Captures = feedback.captures_none()
-    (*(*w).unit[object.VERTEX]).captured_at = unit.NO_LOCATION
+    var k: usize = 0
+    while k <= (*w).last {
+        if has(w, k) {
+            (*(*w).unit[k]).captured_at = unit.NO_LOCATION
+            (*(*w).unit[k]).is_last = k == (*w).last
+        }
+        k = k + 1
+    }
     capture.captures(w, &c)
-    if (*w).log.failed { return 0 }
-    let pipe: u64 = pipeline.build((*w).unit[object.VERTEX], &(*w).words[object.VERTEX], (*w).unit[object.PIXEL], &(*w).words[object.PIXEL])
+    if (*w).log.failed || !has(w, object.VERTEX) || has(w, object.CONTROL) != has(w, object.EVALUATION) { return 0 }
+    let pipe: u64 = pipeline.build(&(*w).unit, &(*w).words)
     if pipe == 0 { fail(w, "the driver does not take the shaders") } else { (*vkpipe.pipe_of(pipe)).captures = c }
     return pipe
 }
 
 fn build(w: *mut Work) {
     let p: *mut object.Program = (*w).p
-    if has(w, object.VERTEX) { (*p).pipe = build_drawing(w) }
+    if (*w).last != object.STAGES { (*p).pipe = build_drawing(w) }
     if has(w, object.COMPUTE) {
         (*p).group = (*(*w).unit[object.COMPUTE]).local_size
         (*p).kernel = pipeline.build_kernel((*w).unit[object.COMPUTE], &(*w).words[object.COMPUTE])
@@ -265,10 +350,12 @@ fn choose_stages(w: *mut Work) {
         if version != 0 && version != (*(*s).code).unit.version { fail(w, "the shaders are written in different versions of the language") }
         version = (*(*s).code).unit.version
     }
-    let draws: bool = has(w, object.VERTEX) || has(w, object.PIXEL)
+    let draws: bool = has(w, object.PIXEL) || stage_behind(w, object.VERTEX) != object.STAGES || has(w, object.VERTEX)
     if version == 0 { fail(w, "the program has no shader") }
+    if has(w, object.COMPUTE) && !(*(*w).unit[object.COMPUTE]).has_local_size { fail(w, "the size of the group is missing") }
     if has(w, object.COMPUTE) && draws { fail(w, "a compute shader has to be alone") }
     if draws && !(*p).is_separable[0] && !(has(w, object.VERTEX) && has(w, object.PIXEL)) { fail(w, "a program needs a shader for the vertices and one for the pixels") }
+    if !(*p).is_separable[0] && has(w, object.CONTROL) != has(w, object.EVALUATION) { fail(w, "tessellation needs both of its shaders") }
 }
 
 fn keep_codes(p: *mut object.Program) {
@@ -283,10 +370,8 @@ fn keep_codes(p: *mut object.Program) {
     }
 }
 
-// The result is in is_linked and in the log.
-fn link_shaders(p: *mut object.Program) {
-    forget(p)
-    rt.buf_clear(&(*p).log)
+// p has nothing from a linking before.
+fn link_fresh(p: *mut object.Program) {
     (*p).is_separable[0] = (*p).is_separable[1]
     (*p).keeps_binary[0] = (*p).keeps_binary[1]
     var w: Work = work_new(p, true)
@@ -303,11 +388,68 @@ fn link_shaders(p: *mut object.Program) {
     work_free(&w)
 }
 
-// The vertices of one program and the pixels of another one, 0 = there are none. Returns 0 when they do not fit together.
-fn join(vertices: *mut object.Program, pixels: *mut object.Program) -> u64 {
-    var w: Work = work_new(vertices, false)
-    w.unit[object.VERTEX] = &(*(*vertices).stage[object.VERTEX].code).unit
-    if pixels as u64 != 0 { w.unit[object.PIXEL] = &(*(*pixels).stage[object.PIXEL].code).unit }
+// Nothing has been linked so far. The memory of what was there belongs to somebody else.
+fn empty(p: *mut object.Program) {
+    var k: usize = 0
+    while k < object.STAGES {
+        (*p).stage[k] = object.stage_of((*p).stage[k].shader)
+        k = k + 1
+    }
+    (*p).pipe = 0
+    (*p).kernel = 0
+    (*p).log = rt.buf_new()
+    (*p).names = rt.buf_new()
+    (*p).uniforms = Vec[object.Uniform].new()
+    (*p).locations = Vec[u32].new()
+    k = 0
+    while k < object.BLOCK_KINDS {
+        (*p).blocks[k] = Vec[object.Block].new()
+        k = k + 1
+    }
+    (*p).variables = Vec[object.Uniform].new()
+    (*p).inputs = Vec[object.Input].new()
+    (*p).samplers = Vec[object.SamplerSlot].new()
+    (*p).images = Vec[object.SamplerSlot].new()
+    (*p).units = Vec[u32].new()
+    (*p).capture = Vec[object.Input].new()
+    (*p).colors = Vec[object.Input].new()
+}
+
+// The result is in is_linked and in the log. When it fails, whoever is drawing with the program goes on with what the last linking made.
+fn link_shaders(p: *mut object.Program) {
+    let next: *mut object.Program = object.program_new()
+    if next as u64 == 0 { return }
+    object.program_copy(next, p)
+    empty(next)
+    link_fresh(next)
+    if (*next).is_linked {
+        drop_results(p)
+        rt.buf_free(&(*p).log)
+        object.program_copy(p, next)
+    } else {
+        rt.buf_clear(&(*p).log)
+        rt.buf_push_bytes(&(*p).log, rt.buf_ptr(&(*next).log), rt.buf_len(&(*next).log))
+        rt.buf_free(&(*next).log)
+        (*p).is_linked = false
+        (*p).is_valid = false
+        if (*p).refs == 1 { forget(p) }
+        drop_results(next)
+    }
+    (*next).label = rt.buf_new()
+    object.program_free(next)
+}
+
+// Stages out of several programs, 0 = there is none. Returns 0 when they do not fit together.
+fn join(of: *mut [*mut object.Program; 6]) -> u64 {
+    var w: Work = work_new((*of)[object.VERTEX], false)
+    var k: usize = 0
+    while k <= object.PIXEL {
+        w.of[k] = (*of)[k]
+        if w.of[k] as u64 != 0 { w.unit[k] = &(*(*w.of[k]).stage[k].code).unit }
+        k = k + 1
+    }
+    if has(&w, object.CONTROL) != has(&w, object.EVALUATION) { fail(&w, "tessellation needs both of its shaders") }
+    stage_rules(&w)
     meet(&w)
     place_inputs(&w)
     var pipe: u64 = 0

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/spacing.fi -- where the points of a divided edge lie. Both halves are mirror images to the last bit, and the points
+// depend on the level alone: patches that share an edge meet without gaps.
+import std.math
+import gpu.ir.modes
+
+export { Edge, edge, finer, third, MOST }
+
+const MOST: u32 = 64 // segments
+const A_LITTLE: f64 = 0.00000095367431640625 // less than a step: the first point inside falls on the edge
+const STEPS: f64 = 65536.0 // from 0 to 1, so that what is left of a place is a number without error, too
+
+struct Edge { n: u32, at: [f32; 65] } // n segments, from 0 to 1
+
+fn limited(level: f64, lowest: f64, highest: f64) -> f64 {
+    if !(level > lowest) { return lowest } // also what is no number
+    return math.fmin(level, highest)
+}
+
+fn up(level: f64, spacing: u32) -> u32 {
+    let n: u32 = math.ceil(level) as u32
+    if spacing == modes.EVEN { return (n + 1) & ~1 }
+    if spacing == modes.ODD { return n | 1 }
+    return n
+}
+
+fn level_for(level: f64, spacing: u32) -> f64 {
+    if spacing == modes.EVEN { return limited(level, 2.0, MOST as f64) }
+    if spacing == modes.ODD { return limited(level, 1.0, (MOST - 1) as f64) }
+    return limited(level, 1.0, MOST as f64)
+}
+
+fn without_top_bit(x: u32) -> u32 {
+    var bit: u32 = 1
+    while (bit << 1) <= x { bit = bit << 1 }
+    if x == 0 { return 0 }
+    return x - bit
+}
+
+// Which segment of the first half is the one of another length. Direct3D has defined it, graphics chips do the same, and tests rely on it: new
+// segments grow at places spread over the edge, not all at its ends.
+fn odd_one(n: u32) -> u32 {
+    if n == 3 { return 0 }
+    return 2 * without_top_bit((n + 1) / 2 - 1 - n % 2) + 1
+}
+
+// All segments have the same length but one in each half. Those two share the rest of a level that is no whole number.
+fn divided(level: f64, n: u32, is_equal: bool) -> Edge {
+    var e: Edge = Edge { n: n, at: [0.0f; 65] }
+    var step: f64 = 1.0 / (n as f64)
+    var missing: f64 = 0.0 // from the other one to a whole step
+    var other: u32 = n
+    if !is_equal && n > 2 {
+        step = 1.0 / level
+        missing = step - (1.0 - ((n - 2) as f64) * step) * 0.5
+        other = odd_one(n)
+    }
+    var i: u32 = 1
+    while i * 2 < n {
+        var place: f64 = (i as f64) * step
+        if i > other { place = place - missing }
+        e.at[i as usize] = (math.floor(place * STEPS + 0.5) / STEPS) as f32
+        e.at[(n - i) as usize] = 1.0f - e.at[i as usize]
+        i = i + 1
+    }
+    if n % 2 == 0 { e.at[(n / 2) as usize] = 0.5f }
+    e.at[n as usize] = 1.0f
+    return e
+}
+
+fn edge(level: f32, spacing: u32) -> Edge {
+    let l: f64 = level_for(level as f64, spacing)
+    return divided(l, up(l, spacing), spacing == modes.EQUAL)
+}
+
+// Of a place, never more than it really is: applications find out from the smallest of three numbers in which ring a point lies.
+fn third(place: f32) -> f32 { return (math.floor(place as f64 * STEPS / 3.0) / STEPS) as f32 }
+
+// The inside of a patch whose edges are divided has at least one point, so a level of one counts as a little more.
+fn finer(level: f32, spacing: u32) -> Edge {
+    let l: f64 = level_for(math.fmax(level as f64, 1.0 + A_LITTLE), spacing)
+    return divided(l, up(l, spacing), spacing == modes.EQUAL)
+}

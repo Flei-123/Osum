@@ -3,10 +3,12 @@
 import std.vec
 import glsl.extensions
 import glsl.fetch
+import glsl.given
 import glsl.limits
 import glsl.names
 import glsl.rows
 import glsl.samples
+import glsl.stagevars
 import glsl.types
 import glsl.unit
 import glsl.words
@@ -185,31 +187,16 @@ fn keywords(u: *mut unit.Unit) {
         reserve(u, "volatile coherent restrict readonly writeonly atomic_uint image2D iimage2D uimage2D image3D iimage3D uimage3D imageCube iimageCube uimageCube")
         reserve(u, "image2DArray iimage2DArray uimage2DArray sampler2DMS isampler2DMS usampler2DMS")
     }
-    reserve(u, "attribute varying resource noperspective patch subroutine common partition active filter")
+    reserve(u, "attribute varying resource noperspective subroutine common partition active filter")
     reserve(u, "image1D iimage1D uimage1D image1DArray iimage1DArray uimage1DArray")
     reserve(u, "sampler1DArray sampler1DArrayShadow isampler1D isampler1DArray usampler1D usampler1DArray")
     reserve(u, "isampler2DRect usampler2DRect")
     if unit.has(u, extensions.INTERPOLATION) { word(u, "sample", words.SAMPLE, 0) } else { reserve(u, "sample") }
+    if unit.has(u, extensions.TESSELLATION) { word(u, "patch", words.PATCH, 0) } else { reserve(u, "patch") }
     extended_types(u)
 }
 
 // ---- variables
-
-fn variable(u: *mut unit.Unit, name: str, kind: u32, ty: u32, class: u32, builtin: u32) {
-    var s: unit.Symbol = unit.new_symbol(names.known(&(*u).names, name), kind, ty)
-    s.class = class
-    s.member = builtin
-    s.flags = unit.BUILT_IN
-    if kind == unit.V_INPUT { s.flags = unit.BUILT_IN | unit.READ_ONLY }
-    if builtin == unit.NO_LOCATION && class == spv.SC_OUTPUT {
-        var p: unit.Port = unit.port_new(unit.P_OUTPUT, s.name, ty)
-        p.said_location = 0
-        p.flags = s.flags
-        (*u).ports.push(p)
-        s.port = (*u).ports.len() as u32
-    }
-    unit.declare(u, s)
-}
 
 const HELPER_INVOCATION: u32 = 23
 const VERTEX_INDEX: u32 = 42
@@ -217,38 +204,39 @@ const INSTANCE_INDEX: u32 = 43
 
 fn vertex_variables(u: *mut unit.Unit) {
     // its depth is still to be changed, so it goes through a variable
-    variable(u, "gl_Position", unit.V_OUTPUT, types.VEC4, spv.SC_PRIVATE, spv.BI_POSITION)
-    variable(u, "gl_PointSize", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_POINTSIZE)
+    given.variable(u, "gl_Position", unit.V_OUTPUT, types.VEC4, spv.SC_PRIVATE, spv.BI_POSITION)
+    given.variable(u, "gl_PointSize", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_POINTSIZE)
     if (*u).version < 300 { return }
-    variable(u, "gl_VertexID", unit.V_INPUT, types.INT, spv.SC_INPUT, VERTEX_INDEX)
-    variable(u, "gl_InstanceID", unit.V_INPUT, types.INT, spv.SC_INPUT, INSTANCE_INDEX)
+    given.variable(u, "gl_VertexID", unit.V_INPUT, types.INT, spv.SC_INPUT, VERTEX_INDEX)
+    given.variable(u, "gl_InstanceID", unit.V_INPUT, types.INT, spv.SC_INPUT, INSTANCE_INDEX)
 }
 
 fn sample_variables(u: *mut unit.Unit) {
     let words_of_mask: u32 = types.array_of(&(*u).types, types.INT, 1)
     samples.declare(u)
-    variable(u, "gl_SampleID", unit.V_INPUT, types.INT, spv.SC_INPUT, samples.BI_NUMBER)
-    variable(u, "gl_SamplePosition", unit.V_INPUT, types.VEC2, spv.SC_PRIVATE, samples.BI_PLACE)
-    variable(u, "gl_SampleMaskIn", unit.V_INPUT, words_of_mask, spv.SC_INPUT, samples.BI_MASK)
-    variable(u, "gl_SampleMask", unit.V_OUTPUT, words_of_mask, spv.SC_OUTPUT, samples.BI_MASK)
+    given.variable(u, "gl_SampleID", unit.V_INPUT, types.INT, spv.SC_INPUT, samples.BI_NUMBER)
+    given.variable(u, "gl_SamplePosition", unit.V_INPUT, types.VEC2, spv.SC_PRIVATE, samples.BI_PLACE)
+    given.variable(u, "gl_SampleMaskIn", unit.V_INPUT, words_of_mask, spv.SC_INPUT, samples.BI_MASK)
+    given.variable(u, "gl_SampleMask", unit.V_OUTPUT, words_of_mask, spv.SC_OUTPUT, samples.BI_MASK)
 }
 
 fn fragment_variables(u: *mut unit.Unit) {
     rows.declare(u)
     fetch.declare(u, types.array_of(&(*u).types, types.VEC4, color_outputs(u)))
     // both depend on the way the rows are counted, so they go through variables
-    variable(u, "gl_FragCoord", unit.V_INPUT, types.VEC4, spv.SC_PRIVATE, spv.BI_FRAGCOORD)
-    variable(u, "gl_FrontFacing", unit.V_INPUT, types.BOOL, spv.SC_INPUT, spv.BI_FRONTFACING)
+    given.variable(u, "gl_FragCoord", unit.V_INPUT, types.VEC4, spv.SC_PRIVATE, spv.BI_FRAGCOORD)
+    given.variable(u, "gl_FrontFacing", unit.V_INPUT, types.BOOL, spv.SC_INPUT, spv.BI_FRONTFACING)
     if unit.has(u, extensions.SAMPLE_VARIABLES) { sample_variables(u) }
-    if (*u).version >= 310 { variable(u, "gl_HelperInvocation", unit.V_INPUT, types.BOOL, spv.SC_INPUT, HELPER_INVOCATION) }
-    variable(u, "gl_PointCoord", unit.V_INPUT, types.VEC2, spv.SC_PRIVATE, rows.BI_POINTCOORD)
+    if (*u).version >= 310 { given.variable(u, "gl_HelperInvocation", unit.V_INPUT, types.BOOL, spv.SC_INPUT, HELPER_INVOCATION) }
+    given.variable(u, "gl_PointCoord", unit.V_INPUT, types.VEC2, spv.SC_PRIVATE, rows.BI_POINTCOORD)
+    if unit.has(u, extensions.GEOMETRY) { stagevars.of_pixels(u) }
     if (*u).version >= 300 {
-        variable(u, "gl_FragDepth", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_FRAGDEPTH)
+        given.variable(u, "gl_FragDepth", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_FRAGDEPTH)
         return
     }
-    if unit.has(u, extensions.FRAG_DEPTH) { variable(u, "gl_FragDepthEXT", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_FRAGDEPTH) }
-    variable(u, "gl_FragColor", unit.V_OUTPUT, types.VEC4, spv.SC_OUTPUT, unit.NO_LOCATION)
-    variable(u, "gl_FragData", unit.V_OUTPUT, types.array_of(&(*u).types, types.VEC4, color_outputs(u)), spv.SC_OUTPUT, unit.NO_LOCATION)
+    if unit.has(u, extensions.FRAG_DEPTH) { given.variable(u, "gl_FragDepthEXT", unit.V_OUTPUT, types.FLOAT, spv.SC_OUTPUT, spv.BI_FRAGDEPTH) }
+    given.variable(u, "gl_FragColor", unit.V_OUTPUT, types.VEC4, spv.SC_OUTPUT, unit.NO_LOCATION)
+    given.variable(u, "gl_FragData", unit.V_OUTPUT, types.array_of(&(*u).types, types.VEC4, color_outputs(u)), spv.SC_OUTPUT, unit.NO_LOCATION)
 }
 
 const NUM_WORKGROUPS: u32 = 24
@@ -258,11 +246,11 @@ const GLOBAL_ID: u32 = 28
 const LOCAL_INDEX: u32 = 29
 
 fn compute_variables(u: *mut unit.Unit) {
-    variable(u, "gl_NumWorkGroups", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, NUM_WORKGROUPS)
-    variable(u, "gl_WorkGroupID", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, WORKGROUP_ID)
-    variable(u, "gl_LocalInvocationID", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, LOCAL_ID)
-    variable(u, "gl_GlobalInvocationID", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, GLOBAL_ID)
-    variable(u, "gl_LocalInvocationIndex", unit.V_INPUT, types.UINT, spv.SC_INPUT, LOCAL_INDEX)
+    given.variable(u, "gl_NumWorkGroups", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, NUM_WORKGROUPS)
+    given.variable(u, "gl_WorkGroupID", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, WORKGROUP_ID)
+    given.variable(u, "gl_LocalInvocationID", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, LOCAL_ID)
+    given.variable(u, "gl_GlobalInvocationID", unit.V_INPUT, types.UVEC3, spv.SC_INPUT, GLOBAL_ID)
+    given.variable(u, "gl_LocalInvocationIndex", unit.V_INPUT, types.UINT, spv.SC_INPUT, LOCAL_INDEX)
 }
 
 // layout(local_size_x = ...) in; size: 0 where the shader says nothing
@@ -280,16 +268,7 @@ fn set_local_size(u: *mut unit.Unit, said: *mut [u32; 3]) {
     if (*u).has_local_size || unit.failed(u) { return }
     (*u).has_local_size = true
     (*u).local_size = size
-    triple(u, "gl_WorkGroupSize", types.UVEC3, size)
-}
-
-fn triple(u: *mut unit.Unit, name: str, ty: u32, x: [u32; 3]) {
-    var s: unit.Symbol = unit.new_symbol(names.known(&(*u).names, name), unit.V_CONST, ty)
-    s.known = (*u).pool.len() as u32 + 1
-    (*u).pool.push(x[0])
-    (*u).pool.push(x[1])
-    (*u).pool.push(x[2])
-    unit.declare(u, s)
+    given.triple(u, "gl_WorkGroupSize", types.UVEC3, size)
 }
 
 // length of gl_FragData
@@ -298,54 +277,47 @@ fn color_outputs(u: *mut unit.Unit) -> u32 {
     return limits.DRAW_BUFFERS
 }
 
-fn number(u: *mut unit.Unit, name: str, x: u32) {
-    var s: unit.Symbol = unit.new_symbol(names.known(&(*u).names, name), unit.V_CONST, types.INT)
-    (*u).pool.push(x)
-    s.known = (*u).pool.len() as u32
-    unit.declare(u, s)
-}
-
 fn numbers(u: *mut unit.Unit) {
-    number(u, "gl_MaxVertexAttribs", limits.VERTEX_ATTRIBS)
-    number(u, "gl_MaxVertexUniformVectors", limits.UNIFORM_VECTORS)
-    number(u, "gl_MaxFragmentUniformVectors", limits.UNIFORM_VECTORS)
-    number(u, "gl_MaxVertexTextureImageUnits", limits.STAGE_TEXTURES)
-    number(u, "gl_MaxTextureImageUnits", limits.STAGE_TEXTURES)
-    number(u, "gl_MaxCombinedTextureImageUnits", limits.ALL_TEXTURES)
-    number(u, "gl_MaxDrawBuffers", limits.DRAW_BUFFERS)
+    given.number(u, "gl_MaxVertexAttribs", limits.VERTEX_ATTRIBS)
+    given.number(u, "gl_MaxVertexUniformVectors", limits.UNIFORM_VECTORS)
+    given.number(u, "gl_MaxFragmentUniformVectors", limits.UNIFORM_VECTORS)
+    given.number(u, "gl_MaxVertexTextureImageUnits", limits.STAGE_TEXTURES)
+    given.number(u, "gl_MaxTextureImageUnits", limits.STAGE_TEXTURES)
+    given.number(u, "gl_MaxCombinedTextureImageUnits", limits.ALL_TEXTURES)
+    given.number(u, "gl_MaxDrawBuffers", limits.DRAW_BUFFERS)
     if (*u).version < 300 {
-        number(u, "gl_MaxVaryingVectors", limits.VARYING_VECTORS)
+        given.number(u, "gl_MaxVaryingVectors", limits.VARYING_VECTORS)
         return
     }
-    number(u, "gl_MaxVertexOutputVectors", limits.OUTPUT_VECTORS)
-    number(u, "gl_MaxFragmentInputVectors", limits.VARYING_VECTORS)
-    number(u, "gl_MinProgramTexelOffset", limits.MIN_OFFSET)
-    number(u, "gl_MaxProgramTexelOffset", limits.MAX_OFFSET)
+    given.number(u, "gl_MaxVertexOutputVectors", limits.OUTPUT_VECTORS)
+    given.number(u, "gl_MaxFragmentInputVectors", limits.VARYING_VECTORS)
+    given.number(u, "gl_MinProgramTexelOffset", limits.MIN_OFFSET)
+    given.number(u, "gl_MaxProgramTexelOffset", limits.MAX_OFFSET)
     if (*u).version >= 310 { newer_numbers(u) }
 }
 
 fn newer_numbers(u: *mut unit.Unit) {
-    if unit.has(u, extensions.SAMPLE_VARIABLES) { number(u, "gl_MaxSamples", limits.SAMPLES) }
-    triple(u, "gl_MaxComputeWorkGroupCount", types.IVEC3, [limits.GROUPS; 3])
-    triple(u, "gl_MaxComputeWorkGroupSize", types.IVEC3, [limits.GROUP_SIZE; 3])
-    number(u, "gl_MaxComputeUniformComponents", limits.COMPUTE_COMPONENTS)
-    number(u, "gl_MaxComputeTextureImageUnits", limits.STAGE_TEXTURES)
-    number(u, "gl_MaxImageUnits", limits.STAGE_IMAGES)
-    number(u, "gl_MaxVertexImageUniforms", limits.STAGE_IMAGES)
-    number(u, "gl_MaxFragmentImageUniforms", limits.STAGE_IMAGES)
-    number(u, "gl_MaxComputeImageUniforms", limits.STAGE_IMAGES)
-    number(u, "gl_MaxCombinedImageUniforms", limits.ALL_IMAGES)
-    number(u, "gl_MaxCombinedShaderOutputResources", limits.OUTPUT_RESOURCES)
-    number(u, "gl_MaxVertexAtomicCounters", limits.COUNTERS)
-    number(u, "gl_MaxFragmentAtomicCounters", limits.COUNTERS)
-    number(u, "gl_MaxComputeAtomicCounters", limits.COUNTERS)
-    number(u, "gl_MaxCombinedAtomicCounters", limits.COUNTERS)
-    number(u, "gl_MaxAtomicCounterBindings", limits.COUNTER_BUFFERS)
-    number(u, "gl_MaxVertexAtomicCounterBuffers", limits.COUNTER_BUFFERS)
-    number(u, "gl_MaxFragmentAtomicCounterBuffers", limits.COUNTER_BUFFERS)
-    number(u, "gl_MaxComputeAtomicCounterBuffers", limits.COUNTER_BUFFERS)
-    number(u, "gl_MaxCombinedAtomicCounterBuffers", limits.COUNTER_BUFFERS)
-    number(u, "gl_MaxAtomicCounterBufferSize", limits.COUNTERS * 4)
+    if unit.has(u, extensions.SAMPLE_VARIABLES) { given.number(u, "gl_MaxSamples", limits.SAMPLES) }
+    given.triple(u, "gl_MaxComputeWorkGroupCount", types.IVEC3, [limits.GROUPS; 3])
+    given.triple(u, "gl_MaxComputeWorkGroupSize", types.IVEC3, [limits.GROUP_SIZE; 3])
+    given.number(u, "gl_MaxComputeUniformComponents", limits.COMPUTE_COMPONENTS)
+    given.number(u, "gl_MaxComputeTextureImageUnits", limits.STAGE_TEXTURES)
+    given.number(u, "gl_MaxImageUnits", limits.STAGE_IMAGES)
+    given.number(u, "gl_MaxVertexImageUniforms", limits.STAGE_IMAGES)
+    given.number(u, "gl_MaxFragmentImageUniforms", limits.STAGE_IMAGES)
+    given.number(u, "gl_MaxComputeImageUniforms", limits.STAGE_IMAGES)
+    given.number(u, "gl_MaxCombinedImageUniforms", limits.ALL_IMAGES)
+    given.number(u, "gl_MaxCombinedShaderOutputResources", limits.OUTPUT_RESOURCES)
+    given.number(u, "gl_MaxVertexAtomicCounters", limits.COUNTERS)
+    given.number(u, "gl_MaxFragmentAtomicCounters", limits.COUNTERS)
+    given.number(u, "gl_MaxComputeAtomicCounters", limits.COUNTERS)
+    given.number(u, "gl_MaxCombinedAtomicCounters", limits.COUNTERS)
+    given.number(u, "gl_MaxAtomicCounterBindings", limits.COUNTER_BUFFERS)
+    given.number(u, "gl_MaxVertexAtomicCounterBuffers", limits.COUNTER_BUFFERS)
+    given.number(u, "gl_MaxFragmentAtomicCounterBuffers", limits.COUNTER_BUFFERS)
+    given.number(u, "gl_MaxComputeAtomicCounterBuffers", limits.COUNTER_BUFFERS)
+    given.number(u, "gl_MaxCombinedAtomicCounterBuffers", limits.COUNTER_BUFFERS)
+    given.number(u, "gl_MaxAtomicCounterBufferSize", limits.COUNTERS * 4)
 }
 
 // gl_DepthRange is a uniform the program fills by itself
@@ -373,8 +345,12 @@ fn variables(u: *mut unit.Unit) {
     match (*u).stage {
         unit.VERTEX => { vertex_variables(u) }
         unit.COMPUTE => { compute_variables(u) }
+        unit.CONTROL => { stagevars.of_control(u) }
+        unit.EVALUATION => { stagevars.of_evaluation(u) }
+        unit.GEOMETRY => { stagevars.of_geometry(u) }
         _ => { fragment_variables(u) }
     }
     numbers(u)
+    stagevars.numbers(u)
     depth_range(u)
 }

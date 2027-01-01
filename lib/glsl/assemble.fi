@@ -21,8 +21,8 @@ export { finish, words }
 
 const VERSION: u32 = 0x00010000
 // what the bits of unit.needs() are called in SPIR-V
-const NEEDS: u32 = 13
-static CAPABILITIES: [u32; 13] = [50, 29, 31, 55, 56, 25, 45, 34, 46, 47, 35, 52, spv.CAP_TARGETREAD]
+const NEEDS: u32 = 17
+static CAPABILITIES: [u32; 17] = [50, 29, 31, 55, 56, 25, 45, 34, 46, 47, 35, 52, spv.CAP_TARGETREAD, spv.CAP_GEOMETRY, spv.CAP_TESSELLATION, 24, 23]
 const HALF: u32 = 0x3F000000
 
 // ---- what stands around main()
@@ -44,7 +44,8 @@ fn end_function(u: *mut unit.Unit) {
     vec_clear[u32](&(*m).code)
 }
 
-// The depth runs from -w to w in OpenGL, from 0 to w below.
+// The depth runs from -w to w in OpenGL, from 0 to w below. Only the program knows whether this stage is the last one in front of the
+// pixels, which is where it changes, so the constant that decides is written in words().
 fn place_vertex(u: *mut unit.Unit) {
     if (*u).position == 0 { return }
     let m: *mut module.Module = &(*u).m
@@ -57,7 +58,10 @@ fn place_vertex(u: *mut unit.Unit) {
     module.two(m, spv.OP_STORE, (*u).captured, p)
     let sum: u32 = module.value2(m, spv.OP_FADD, float, value.extract(u, p, types.FLOAT, 2), value.extract(u, p, types.FLOAT, 3))
     let z: u32 = module.value2(m, spv.OP_FMUL, float, sum, shape.float_constant(u, HALF))
-    module.two(m, spv.OP_STORE, out, module.value3(m, spv.OP_COMPOSITEINSERT, shape.type_id(u, types.VEC4, shape.PLAIN), z, p, 2))
+    (*u).last = module.fresh(m)
+    let depth: u32 = module.value3(m, spv.OP_SELECT, float, (*u).last, z, value.extract(u, p, types.FLOAT, 2))
+    shape.type_id(u, types.BOOL, shape.PLAIN)
+    module.two(m, spv.OP_STORE, out, module.value3(m, spv.OP_COMPOSITEINSERT, shape.type_id(u, types.VEC4, shape.PLAIN), depth, p, 2))
 }
 
 // A picture with one sample ignores the mask in OpenGL, but not below.
@@ -72,19 +76,34 @@ fn place_mask(u: *mut unit.Unit) {
     module.two(m, spv.OP_STORE, word, module.value2(m, spv.OP_BITWISEOR, int, module.value(m, spv.OP_LOAD, int, word), all))
 }
 
-fn entry(u: *mut unit.Unit, main: u32) {
+// without parameters and without a result; end_function() closes it
+fn begin_function(u: *mut unit.Unit, id: u32) {
     let m: *mut module.Module = &(*u).m
     var none: Vec[u32] = Vec[u32].new()
     let ty: u32 = function.function_type(u, module.VOID_ID, &none)
-    (*u).entry = module.fresh(m)
     let at: usize = module.start(&(*m).functions, spv.OP_FUNCTION)
     (*m).functions.push(module.VOID_ID)
-    (*m).functions.push((*u).entry)
+    (*m).functions.push(id)
     (*m).functions.push(0)
     (*m).functions.push(ty)
     module.finish(&(*m).functions, at)
     (*m).dead = false
     module.one(m, spv.OP_LABEL, module.fresh(m))
+}
+
+// what EmitVertex() calls
+fn write_emit(u: *mut unit.Unit) {
+    if (*u).emits == 0 { return }
+    begin_function(u, (*u).emits)
+    place_vertex(u)
+    module.plain_args(&(*u).m, spv.OP_EMITVERTEX, module.args(&(*u).m))
+    end_function(u)
+}
+
+fn entry(u: *mut unit.Unit, main: u32) {
+    let m: *mut module.Module = &(*u).m
+    (*u).entry = module.fresh(m)
+    begin_function(u, (*u).entry)
     append(&(*m).code, &(*u).initial_locals)
     append(&(*m).code, &(*u).initial)
     if (*u).stage == unit.FRAGMENT {
@@ -92,7 +111,7 @@ fn entry(u: *mut unit.Unit, main: u32) {
         fetch.fill(u)
     }
     module.value(m, spv.OP_FUNCTIONCALL, module.VOID_ID, main)
-    place_vertex(u)
+    if (*u).stage != unit.GEOMETRY { place_vertex(u) }
     place_mask(u)
     mixing.finish(u)
     end_function(u)
@@ -146,10 +165,10 @@ fn is_used(u: *mut unit.Unit, name: str) -> bool {
 fn finish(u: *mut unit.Unit) {
     let main: u32 = check_functions(u)
     if is_used(u, "gl_FragColor") && is_used(u, "gl_FragData") { unit.fail(u, "gl_FragColor and gl_FragData exclude each other") }
-    if (*u).stage == unit.COMPUTE && !(*u).has_local_size { unit.fail(u, "the size of the group is missing") }
     if unit.failed(u) { return }
     function.keep_initial(u)
     entry(u, main)
+    write_emit(u)
     if (*u).default_block != 0 { shape.block_of(u, (*u).default_block, &(*u).default_members, shape.BY_COLUMNS, spv.DEC_BLOCK) }
     counter.finish(u)
 }
@@ -214,6 +233,30 @@ fn head(u: *mut unit.Unit, to: *mut Vec[u32]) {
     if (*u).sets_depth { mode(u, to, spv.MODE_DEPTHREPLACING) }
     if (*u).early_tests { mode(u, to, spv.MODE_EARLYFRAGMENTTESTS) }
     if (*u).stage == unit.COMPUTE { group_size(u, to) }
+    stage_modes(u, to)
+}
+
+// what the shader says about its primitives
+fn stage_modes(u: *mut unit.Unit, to: *mut Vec[u32]) {
+    if (*u).stage == unit.EVALUATION && (*u).layout[unit.L_SPACING] == 0 { mode(u, to, spv.MODE_SPACINGEQUAL) }
+    if (*u).stage == unit.EVALUATION && (*u).layout[unit.L_ORDER] == 0 { mode(u, to, spv.MODE_VERTEXORDERCCW) }
+    var i: usize = 0
+    while i < unit.L_VERTICES {
+        if (*u).layout[i] != 0 { mode(u, to, (*u).layout[i]) }
+        i = i + 1
+    }
+    let most: usize = unit.L_MOST
+    if (*u).layout[unit.L_VERTICES] != 0 { mode_with(u, to, spv.MODE_OUTPUTVERTICES, (*u).layout[unit.L_VERTICES] - 1) }
+    if (*u).layout[most] != 0 { mode_with(u, to, spv.MODE_OUTPUTVERTICES, (*u).layout[most] - 1) }
+    if (*u).layout[unit.L_INVOCATIONS] != 0 { mode_with(u, to, spv.MODE_INVOCATIONS, (*u).layout[unit.L_INVOCATIONS] - 1) }
+}
+
+fn mode_with(u: *mut unit.Unit, to: *mut Vec[u32], which: u32, x: u32) {
+    let at: usize = module.start(to, spv.OP_EXECUTIONMODE)
+    (*to).push((*u).entry)
+    (*to).push(which)
+    (*to).push(x)
+    module.finish(to, at)
 }
 
 fn group_size(u: *mut unit.Unit, to: *mut Vec[u32]) {
@@ -245,6 +288,17 @@ fn capture_position(u: *mut unit.Unit, to: *mut Vec[u32]) {
     module.finish(to, at)
 }
 
+// for place_vertex()
+fn last_stage(u: *mut unit.Unit, to: *mut Vec[u32]) {
+    if (*u).last == 0 { return }
+    var op: u32 = spv.OP_CONSTANTFALSE
+    if (*u).is_last { op = spv.OP_CONSTANTTRUE }
+    let at: usize = module.start(to, op)
+    (*to).push(shape.type_id(u, types.BOOL, shape.PLAIN))
+    (*to).push((*u).last)
+    module.finish(to, at)
+}
+
 // link_words: decorations that only the program with both stages can give
 fn words(u: *mut unit.Unit, link_words: *mut Vec[u32], to: *mut Vec[u32]) {
     (*to).push(spv.SPV_MAGIC)
@@ -257,5 +311,6 @@ fn words(u: *mut unit.Unit, link_words: *mut Vec[u32], to: *mut Vec[u32]) {
     append(to, link_words)
     append(to, &(*u).m.globals)
     capture_position(u, to)
+    last_stage(u, to)
     append(to, &(*u).m.functions)
 }

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/cpu/stages/plan.fi -- the shaders between the vertex shader and the pixels: what they hand to each other, and their programs for the
+// processor. Made once for a pipeline.
+import gpu.ir.prog
+import gpu.ir.modes
+import gpu.ir.stages
+import gpu.cpu.stages.lower
+import gpu.cpu.stages.rows
+import gpu.cpu.stages.tessellator
+
+export { Plan, nothing, tessellation, geometry, first, last, shape_of, program_of, divides, writes, turn, CONTROL, EVALUATION, GEOMETRY, COUNT }
+
+// numbers of the shaders in a plan
+const CONTROL: usize = 0
+const EVALUATION: usize = 1
+const GEOMETRY: usize = 2
+const COUNT: usize = 3
+
+struct Plan {
+    has: [bool; 3], // both shaders of a tessellation or none
+    input: rows.Rows, // vertices of the first of them
+    patch: rows.Rows,
+    output: [rows.Rows; 3],
+    patch_modes: modes.Modes,
+    geometry_modes: modes.Modes,
+}
+
+fn nothing(p: *mut Plan) {
+    (*p).has = [false; 3]
+    (*p).input = rows.rows_new()
+    (*p).patch = rows.patch_new()
+    (*p).output = [rows.rows_new(); 3]
+}
+
+fn tessellation(p: *mut Plan, control: *mut prog.Prog, evaluation: *mut prog.Prog, m: modes.Modes) {
+    (*p).has[CONTROL] = true
+    (*p).has[EVALUATION] = true
+    (*p).patch_modes = m
+    rows.read_of_vertices(&(*p).input, control)
+    rows.written(&(*p).output[CONTROL], control, false)
+    rows.written_of_patch(&(*p).patch, control)
+    rows.written(&(*p).output[EVALUATION], evaluation, true)
+}
+
+// after tessellation()
+fn geometry(p: *mut Plan, source: *mut prog.Prog, m: modes.Modes) {
+    (*p).has[GEOMETRY] = true
+    (*p).geometry_modes = m
+    if !(*p).has[CONTROL] { rows.read_of_vertices(&(*p).input, source) }
+    rows.written(&(*p).output[GEOMETRY], source, false)
+    rows.add(&(*p).output[GEOMETRY], rows.SLOT_CUT)
+}
+
+fn first(p: *mut Plan) -> usize {
+    if (*p).has[CONTROL] { return CONTROL }
+    return GEOMETRY
+}
+
+fn last(p: *mut Plan) -> usize {
+    if (*p).has[GEOMETRY] { return GEOMETRY }
+    return EVALUATION
+}
+
+fn input_of(p: *mut Plan, k: usize) -> *mut rows.Rows {
+    if k == first(p) { return &(*p).input }
+    if k == EVALUATION { return &(*p).output[CONTROL] }
+    return &(*p).output[EVALUATION]
+}
+
+fn shape_of(p: *mut Plan, k: usize) -> lower.Shape {
+    let stage: [u32; 3] = [stages.CONTROL, stages.EVALUATION, stages.GEOMETRY]
+    return lower.Shape { stage: stage[k], input: input_of(p, k), output: &(*p).output[k], patch: &(*p).patch, most: (*p).geometry_modes.vertices }
+}
+
+// after everything above
+fn program_of(p: *mut Plan, k: usize, source: *mut prog.Prog) -> prog.Prog {
+    var s: lower.Shape = shape_of(p, k)
+    return lower.lower(source, &s)
+}
+
+// does the last shader say this about its vertices?
+fn writes(p: *mut Plan, slot: u32) -> bool { return rows.column_of(&(*p).output[last(p)], slot) != rows.NOWHERE }
+
+fn turn(p: *mut Plan) { (*p).patch_modes.clockwise = !(*p).patch_modes.clockwise }
+
+fn divides(p: *mut Plan) -> tessellator.How {
+    let m: *mut modes.Modes = &(*p).patch_modes
+    return tessellator.How { domain: (*m).domain, spacing: (*m).spacing, clockwise: (*m).clockwise, points: (*m).points }
+}

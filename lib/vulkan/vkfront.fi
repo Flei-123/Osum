@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkfront.fi -- the front half of a draw on the CPU: the vertex shader and the stages behind it, for some primitives at a time.
+//
+//     vkfront.produce(&front, &part, seat, work, &sink)        // on any thread; the sink gets vertices, see Front.slots and bench.Sink
+import std.rt
+import gpu.ir.eval
+import gpu.cpu.exec
+import gpu.cpu.team
+import gpu.cpu.stages.bench
+import gpu.cpu.stages.line
+import gpu.cpu.stages.plan
+import gpu.cpu.stages.rows
+import vulkan.vkassembly
+import vulkan.vkvertex
+
+export { Front, Part, front_none, prepare, close, primitives_at_once, put_slots, produce }
+
+const CORNERS: u64 = 1020 // of a part, see vkvertex.MAX_VERTICES
+const PRIMITIVES: u64 = 340
+const POSITION_WORDS: usize = 4
+
+struct Front {
+    vertex: *mut exec.Exec,
+    env: eval.Env, // of the vertex shader
+    source: vkvertex.Source,
+    assembly: vkassembly.Assembly,
+    has_stages: bool, // behind the vertex shader
+    line: bench.Draw,
+    words: usize, // what the vertex shader hands on behind the position: interface slots
+    slots: *mut [u8; 128],
+}
+
+// some primitives of one instance, or all primitives of some instances; all: primitives of an instance, or of the
+// strip at hand; before: those of the strips in front of it
+struct Part { indices: vkvertex.Indices, before: u64, first: u64, count: u64, all: u64, instance: u64, instances: u64 }
+
+fn front_none() -> Front {
+    return Front {
+        vertex: 0 as *mut exec.Exec, env: eval.env_new(0, 0), source: vkvertex.source_none(), assembly: vkassembly.Assembly { topology: 0, patch: 0, last_provokes: false, neighbors: false },
+        has_stages: false, line: bench.Draw { plan: 0 as *mut plan.Plan, code: [0 as *mut exec.Exec; 3], env: eval.env_new(0, 0), corners: 0, last_provokes: false },
+        words: 0, slots: 0 as *mut [u8; 128],
+    }
+}
+
+// memory of one thread
+struct Own { batch: vkvertex.Batch, bench: bench.Bench }
+
+static mut OWN: u64 = 0
+
+fn own(number: usize) -> *mut Own { return (OWN + (number * size_of[Own]()) as u64) as *mut Own }
+
+// before any thread runs. false = no memory
+fn prepare() -> bool {
+    if OWN != 0 { return true }
+    OWN = rt.heap_alloc(team.MOST * size_of[Own]())
+    if OWN == 0 { return false }
+    rt.mem_set(OWN, 0 as u8, team.MOST * size_of[Own]())
+    return true
+}
+
+fn close() {
+    if OWN == 0 { return }
+    var k: usize = 0
+    while k < team.MOST {
+        vkvertex.batch_free(&(*own(k)).batch)
+        bench.bench_free(&(*own(k)).bench)
+        k = k + 1
+    }
+    rt.heap_free(OWN, team.MOST * size_of[Own]())
+    OWN = 0
+}
+
+// for a part of one instance, 0 = there are no primitives
+fn primitives_at_once(a: *mut vkassembly.Assembly) -> u64 {
+    let each: u64 = vkassembly.corners(a)
+    if each == 0 { return 0 }
+    if CORNERS / each < PRIMITIVES { return CORNERS / each }
+    return PRIMITIVES
+}
+
+// n slots: what the sink wants when there are no other stages
+fn put_slots(f: *mut Front, n: usize, slots: *mut [u8; 128]) {
+    (*f).words = n
+    (*f).slots = slots
+    if !(*f).has_stages { return }
+    let r: *mut rows.Rows = &(*(*f).line.plan).input
+    (*f).words = (*r).n - POSITION_WORDS
+    (*f).slots = ((&(*r).slot[0]) as u64 + POSITION_WORDS as u64) as *mut [u8; 128]
+}
+
+// corners of all primitives of p, which are vertices of b
+fn assemble(a: *mut vkassembly.Assembly, p: *mut Part, b: *mut vkvertex.Batch, corners: *mut [u64; 1024]) -> usize {
+    let each: u64 = vkassembly.corners(a)
+    var n: usize = 0
+    var i: u64 = 0
+    while i < (*p).instances {
+        vkvertex.start_instance(b, ((*p).instance + i) as u32)
+        var t: u64 = (*p).first
+        while t < (*p).first + (*p).count {
+            var c: u64 = 0
+            while c < each {
+                (*corners)[n] = vkvertex.place(b, vkvertex.index_at(&(*p).indices, vkassembly.vertex_of(a, t, (*p).all, c)))
+                n = n + 1
+                c = c + 1
+            }
+            t = t + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+// one instance after the other: the numbers of the primitives start again with each
+fn through_stages(f: *mut Front, p: *mut Part, b: *mut bench.Bench, corners: *mut [u64; 1024], to: *mut bench.Sink) {
+    let n: usize = (vkassembly.corners(&(*f).assembly) * (*p).count) as usize
+    var part: [u64; 1024] = [0 as u64; 1024]
+    var i: usize = 0
+    while i < (*p).instances as usize {
+        rt.mem_copy((&part[0]) as u64, (&(*corners)[i * n]) as u64, n * 8)
+        line.run(&(*f).line, b, &part, n, ((*p).before + (*p).first) as u32, to)
+        i = i + 1
+    }
+}
+
+fn produce(f: *mut Front, p: *mut Part, number: usize, work: *mut exec.Work, to: *mut bench.Sink) {
+    let b: *mut vkvertex.Batch = &(*own(number)).batch
+    if (*b).map == 0 && !vkvertex.batch_new(b) {
+        vkvertex.batch_free(b)
+        (*b).map = 0
+        return
+    }
+    var corners: [u64; 1024] = [0 as u64; 1024] // vkvertex.MAX_VERTICES
+    vkvertex.batch_start(b, (*f).words)
+    let n: usize = assemble(&(*f).assembly, p, b, &corners)
+    var env: eval.Env = (*f).env // of this thread: shading points it to the batch
+    vkvertex.shade(b, &(*f).source, &(*p).indices.start, (*f).vertex, (*f).words, (*f).slots, &env, work)
+    if (*f).has_stages {
+        through_stages(f, p, &(*own(number)).bench, &corners, to)
+        return
+    }
+    let take: fn(u64, *mut [u64; 1024], usize, usize, u32) = (*to).take
+    take((*to).ctx, &corners, n, vkassembly.corners(&(*f).assembly) as usize, ((*p).before + (*p).first) as u32)
+}

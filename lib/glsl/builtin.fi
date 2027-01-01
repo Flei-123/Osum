@@ -4,8 +4,10 @@ import std.vec
 import glsl.atomic
 import glsl.conversion
 import glsl.counter
+import glsl.emit
 import glsl.expr
 import glsl.foldmath
+import glsl.foldvector
 import glsl.image
 import glsl.interpolate
 import glsl.library
@@ -216,12 +218,10 @@ fn special_type(c: *mut Call) {
 
 fn known_at(c: *mut Call, i: usize, k: u32) -> u32 {
     if i >= (*c).n { return 0 }
-    let v: *mut value.Val = at(c, i)
-    if types.is_scalar((*v).ty) { return value.pool_at((*c).u, v, 0) }
-    return value.pool_at((*c).u, v, k)
+    return operate.component((*c).u, at(c, i), k)
 }
 
-fn folded(c: *mut Call) -> value.Val {
+fn by_component(c: *mut Call) -> value.Val {
     let u: *mut unit.Unit = (*c).u
     let from: usize = (*u).pool.len()
     var k: u32 = 0
@@ -238,14 +238,27 @@ fn folded(c: *mut Call) -> value.Val {
     return value.known_value((*c).ty, from)
 }
 
-fn same_size(c: *mut Call) -> bool {
+fn is_known(c: *mut Call) -> bool {
     var i: usize = 0
     while i < (*c).n {
-        let v: *mut value.Val = at(c, i)
-        if (*v).known == 0 || !(types.is_scalar((*v).ty) || types.rows((*v).ty) == types.rows((*c).ty)) { return false }
+        if (*at(c, i)).known == 0 || types.is_matrix((*at(c, i)).ty) { return false }
         i = i + 1
     }
-    return !types.is_matrix((*c).ty) && types.base((*c).ty) != types.BOOLS && (*c).number < 66
+    return true
+}
+
+const LAST_BY_COMPONENT: u32 = 53 // of GLSL.std.450
+const FIRST_OF_ALL: u32 = 66
+
+// nothing() = the shader has to find out
+fn folded(c: *mut Call, how: u32) -> value.Val {
+    if !is_known(c) { return value.nothing() }
+    if how == b'o' { return foldvector.instruction((*c).u, (*c).number, (*c).ty, (*c).list) }
+    if how == b's' && (*c).number == SELECT { return foldvector.choice((*c).u, (*c).ty, (*c).list) }
+    if how != b'x' { return value.nothing() }
+    if (*c).number >= FIRST_OF_ALL { return foldvector.extended((*c).u, (*c).number, (*c).list) }
+    if (*c).number < LAST_BY_COMPONENT { return by_component(c) }
+    return value.nothing()
 }
 
 // ---- entry point
@@ -273,10 +286,8 @@ fn is_fixed(c: *mut Call) -> bool {
 fn write(u: *mut unit.Unit, s: str, f: *mut library.Form, x: *mut Bound, list: *mut Vec[value.Val]) -> value.Val {
     var c: Call = Call { u: u, list: list, ty: type_of((*f).result, x), n: (*list).len(), number: (*f).number, args: [0; 4] }
     if (*f).how == b's' { special_type(&c) }
-    if (*f).how == b'x' && same_size(&c) {
-        let known: value.Val = folded(&c)
-        if known.known != 0 { return known }
-    }
+    let known: value.Val = folded(&c, (*f).how)
+    if known.known != 0 { return known }
     load_arguments(&c, s, f, (*x).n)
     var id: u32 = 0
     if (*f).how == b's' { id = special(&c) }
@@ -298,9 +309,10 @@ fn elsewhere(u: *mut unit.Unit, f: *mut library.Form, list: *mut Vec[value.Val],
         b'a' => { *r = atomic.memory(u, (*f).number, list) }
         b'b' => { atomic.barrier(u, (*f).number, atomic.SCOPE_DEVICE) }
         b'g' => { atomic.barrier(u, (*f).number, atomic.SCOPE_WORKGROUP) }
+        b'e' => { emit.call(u, (*f).number) }
         _ => { return false }
     }
-    if ((*f).how == b'b' || (*f).how == b'g') && (*list).len() != 0 { unit.fail(u, "no function of that name takes these arguments") }
+    if ((*f).how == b'b' || (*f).how == b'g' || (*f).how == b'e') && (*list).len() != 0 { unit.fail(u, "no function of that name takes these arguments") }
     return true
 }
 

@@ -121,7 +121,7 @@ fn most_members(p: *mut object.Program, i: *mut Interface) -> u32 {
 }
 
 fn get_program_interfaceiv(c: *mut context.Context, name: u32, interface: u32, what: u32, out: u64) {
-    let p: *mut object.Program = program.find(c, name)
+    let p: *mut object.Program = program.described(c, name)
     if p as u64 == 0 { return }
     let i: *mut Interface = interface_of(c, interface)
     if i as u64 == 0 { return }
@@ -136,7 +136,7 @@ fn get_program_interfaceiv(c: *mut context.Context, name: u32, interface: u32, w
 // ---- which one
 
 fn get_program_resource_index(c: *mut context.Context, name: u32, interface: u32, text: u64) -> u32 {
-    let p: *mut object.Program = program.find(c, name)
+    let p: *mut object.Program = program.described(c, name)
     if p as u64 == 0 { return NOT_FOUND }
     let i: *mut Interface = interface_of(c, interface)
     if i as u64 == 0 { return NOT_FOUND }
@@ -153,7 +153,7 @@ fn get_program_resource_index(c: *mut context.Context, name: u32, interface: u32
 }
 
 fn get_program_resource_name(c: *mut context.Context, name: u32, interface: u32, index: u32, room: i32, written: u64, to: u64) {
-    let p: *mut object.Program = program.find(c, name)
+    let p: *mut object.Program = program.described(c, name)
     if p as u64 == 0 { return }
     let i: *mut Interface = interface_of(c, interface)
     if i as u64 == 0 { return }
@@ -187,7 +187,8 @@ fn get_program_resource_location(c: *mut context.Context, name: u32, interface: 
     while k < count(p, i) {
         let t: Text = text_of(p, i, k)
         let has_elements: bool = t.is_open || ends_with_element(p, t)
-        if is_named(p, t, text, names.length(text)) || (has_elements && is_named(p, t, text, part.length)) { return location_of(p, i, k, part.index) }
+        if has_elements && is_named(p, t, text, part.length) { return location_of(p, i, k, part.index) }
+        if is_named(p, t, text, names.length(text)) { return location_of(p, i, k, 0) }
         k = k + 1
     }
     return -1
@@ -215,7 +216,7 @@ fn location_of(p: *mut object.Program, i: *mut Interface, k: usize, element: u32
 // what exists for which kinds of interfaces, except for is_missing()
 struct Property { name: u32, kinds: u32 }
 
-static PROPERTIES: [Property; 20] = [
+static PROPERTIES: [Property; 23] = [
     Property { name: gl.NAME_LENGTH, kinds: UNIFORMS | BLOCKS | ENDS },
     Property { name: gl.TYPE, kinds: UNIFORMS | ENDS },
     Property { name: gl.ARRAY_SIZE, kinds: UNIFORMS | ENDS },
@@ -230,6 +231,9 @@ static PROPERTIES: [Property; 20] = [
     Property { name: gl.NUM_ACTIVE_VARIABLES, kinds: BLOCKS },
     Property { name: gl.ACTIVE_VARIABLES, kinds: BLOCKS },
     Property { name: gl.REFERENCED_BY_VERTEX_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
+    Property { name: gl.REFERENCED_BY_TESS_CONTROL_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
+    Property { name: gl.REFERENCED_BY_TESS_EVALUATION_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
+    Property { name: gl.REFERENCED_BY_GEOMETRY_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
     Property { name: gl.REFERENCED_BY_FRAGMENT_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
     Property { name: gl.REFERENCED_BY_COMPUTE_SHADER, kinds: UNIFORMS | BLOCKS | ENDS },
     Property { name: gl.TOP_LEVEL_ARRAY_SIZE, kinds: UNIFORMS },
@@ -237,7 +241,7 @@ static PROPERTIES: [Property; 20] = [
     Property { name: gl.LOCATION, kinds: UNIFORMS | ENDS },
     Property { name: gl.IS_PER_PATCH, kinds: ENDS },
 ]
-const PROPERTY_COUNT: usize = 20
+const PROPERTY_COUNT: usize = 23
 
 // the exceptions of the table
 fn is_missing(i: *mut Interface, what: u32) -> bool {
@@ -250,6 +254,9 @@ fn is_missing(i: *mut Interface, what: u32) -> bool {
         gl.LOCATION => { return from == gl.BUFFER_VARIABLE || from == gl.TRANSFORM_FEEDBACK_VARYING }
         gl.IS_PER_PATCH => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
         gl.REFERENCED_BY_VERTEX_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
+        gl.REFERENCED_BY_TESS_CONTROL_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
+        gl.REFERENCED_BY_TESS_EVALUATION_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
+        gl.REFERENCED_BY_GEOMETRY_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
         gl.REFERENCED_BY_FRAGMENT_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
         gl.REFERENCED_BY_COMPUTE_SHADER => { return from == gl.TRANSFORM_FEEDBACK_VARYING }
         _ => { return false }
@@ -273,6 +280,9 @@ fn check(i: *mut Interface, what: u32) -> u32 {
 fn stage_asked(what: u32) -> usize {
     match what {
         gl.REFERENCED_BY_VERTEX_SHADER => { return object.VERTEX }
+        gl.REFERENCED_BY_TESS_CONTROL_SHADER => { return object.CONTROL }
+        gl.REFERENCED_BY_TESS_EVALUATION_SHADER => { return object.EVALUATION }
+        gl.REFERENCED_BY_GEOMETRY_SHADER => { return object.GEOMETRY }
         gl.REFERENCED_BY_FRAGMENT_SHADER => { return object.PIXEL }
         gl.REFERENCED_BY_COMPUTE_SHADER => { return object.COMPUTE }
         _ => { return object.STAGES }
@@ -343,6 +353,7 @@ fn of_end(x: *mut object.Input, what: u32) -> u32 {
         gl.TYPE => { return (*x).kind }
         gl.ARRAY_SIZE => { return (*x).count / program.columns_of((*x).kind) }
         gl.LOCATION => { return (*x).location as% u32 }
+        gl.IS_PER_PATCH => { return (*x).is_per_patch as u32 }
         _ => { return 0 }
     }
 }
@@ -365,7 +376,7 @@ fn answer(p: *mut object.Program, i: *mut Interface, k: usize, what: u32) -> u32
 }
 
 fn get_program_resourceiv(c: *mut context.Context, name: u32, interface: u32, index: u32, n: i32, list: u64, room: i32, written: u64, out: u64) {
-    let p: *mut object.Program = program.find(c, name)
+    let p: *mut object.Program = program.described(c, name)
     if p as u64 == 0 { return }
     let i: *mut Interface = interface_of(c, interface)
     if i as u64 == 0 { return }

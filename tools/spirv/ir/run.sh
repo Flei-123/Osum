@@ -43,6 +43,6 @@ mutant signed_high wide.fi 's/unsigned, if_negative(p, a, b)/unsigned, if_negati
 mutant condition uses.fi 's/var k: usize = 1 /var k: usize = 2 /'
 mutant length length.fi 's/OP_UMAX, bytes, first), first)/OP_UMAX, bytes, first), prog.iconst(p, 0))/'
 mutant same_label flow.fi 's/if yes.to == no.to { follow(f, yes, merge) }/if yes.to == no.to { go(f, yes, merge) }/'
-mutant past_end mem.fi 's/    return n - 1$/    return i/'
+mutant past_end pointer.fi 's/    return n - 1$/    return i/'
 mutant half ../../gpu/pixel/pack.fi 's/prog.iconst(p, 0xFFF)/prog.iconst(p, 0x1000)/'
 exit $rc

@@ -3,6 +3,7 @@
 // until somebody needs the pixels.
 import gpu.cpu.raster
 import vulkan.vkattach
+import vulkan.vkplaces
 import vulkan.vkcpudraw
 import vulkan.vkrender
 import gles.attach
@@ -13,7 +14,7 @@ import gles.limits
 import gles.object
 import gles.texture
 
-export { status, open, leave, carry_out_clears, is_ready, samples_of, parts_differ }
+export { status, open, leave, carry_out_clears, is_ready, samples_of, samples_told, parts_differ }
 
 const MOST: i64 = 16384
 
@@ -25,7 +26,7 @@ fn is_renderable(place: usize, x: *mut attach.Image) -> bool {
 }
 
 fn is_same_image(a: *mut object.Attachment, b: *mut object.Attachment) -> bool {
-    return (*a).texture == (*b).texture && (*a).renderbuffer == (*b).renderbuffer && (*a).level == (*b).level && (*a).face == (*b).face && (*a).layer == (*b).layer
+    return (*a).texture == (*b).texture && (*a).renderbuffer == (*b).renderbuffer && (*a).level == (*b).level && (*a).face == (*b).face && (*a).layer == (*b).layer && (*a).is_layered == (*b).is_layered
 }
 
 fn parts_differ(f: *mut object.Framebuffer) -> bool {
@@ -46,6 +47,27 @@ fn first_of(f: *mut object.Framebuffer) -> *mut object.Attachment {
 // may the samples lie elsewhere in every pixel
 fn is_irregular(a: *mut object.Attachment) -> bool { return (*a).texture as u64 != 0 && texture.has_samples((*(*a).texture).kind) && !(*(*a).texture).is_regular }
 
+// Either all attachments have layers or none has, and the colors have them in the same kind of texture.
+fn layers_match(f: *mut object.Framebuffer) -> bool {
+    let first: *mut object.Attachment = first_of(f)
+    var i: usize = 0
+    while i < object.PLACES {
+        let a: *mut object.Attachment = &(*f).at[i]
+        if (*a).kind != gl.NONE && (*a).is_layered != (*first).is_layered { return false }
+        if (*a).kind != gl.NONE && (*a).is_layered && i < object.COLORS && (*(*a).texture).kind != (*(*first).texture).kind { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// Smaller levels need all the others the texture should have, and a cube as a whole needs all its faces.
+fn is_part_of_whole(a: *mut object.Attachment) -> bool {
+    let t: *mut object.Texture = (*a).texture
+    if t as u64 == 0 || (*t).fixed_levels != 0 || !texture.has_levels((*t).kind) { return true }
+    if (*a).is_layered && !texture.has_all_faces(t, (*a).level) { return false }
+    return (*a).level <= (*t).base || texture.has_all_levels(t)
+}
+
 // what glCheckFramebufferStatus says
 fn status(c: *mut context.Context, f: *mut object.Framebuffer) -> u32 {
     if (*f).renew != 0 {
@@ -58,12 +80,13 @@ fn status(c: *mut context.Context, f: *mut object.Framebuffer) -> u32 {
         let a: *mut object.Attachment = &(*f).at[i]
         if (*a).kind != gl.NONE {
             var x: attach.Image = attach.image_of(a)
-            if x.format == formats.NONE || !is_renderable(i, &x) { return gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT }
+            if x.format == formats.NONE || !is_renderable(i, &x) || !is_part_of_whole(a) { return gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT }
             if (samples != 0 && samples != x.samples) || is_irregular(a) != is_irregular(first_of(f)) { return gl.FRAMEBUFFER_INCOMPLETE_MULTISAMPLE }
             samples = x.samples
         }
         i = i + 1
     }
+    if !layers_match(f) { return gl.FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS }
     if samples == 0 && (*f).name == 0 { return gl.FRAMEBUFFER_UNDEFINED }
     if samples == 0 && !stands_alone(f) { return gl.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT }
     if (*c).version >= 3 && (*f).name != 0 && parts_differ(f) { return gl.FRAMEBUFFER_UNSUPPORTED }
@@ -80,6 +103,13 @@ fn samples_of(f: *mut object.Framebuffer) -> u32 {
     }
     if !stands_alone(f) { return 0 }
     return limits.samples_for((*f).empty.samples)
+}
+
+// GL_SAMPLES: a pixel without several of them has none
+fn samples_told(f: *mut object.Framebuffer) -> u32 {
+    let n: u32 = samples_of(f)
+    if n > 1 { return n }
+    return 0
 }
 
 // false = the call has failed
@@ -105,14 +135,28 @@ fn leave(c: *mut context.Context) {
     context.touch(c, context.TARGET)
 }
 
+// A shader can only choose among layers that are there in all attachments.
+fn layers_of(f: *mut object.Framebuffer) -> u32 {
+    if (*first_of(f)).kind == gl.NONE && (*f).empty.layers == 0 { return 1 }
+    if (*first_of(f)).kind == gl.NONE { return (*f).empty.layers }
+    var least: u32 = 0xFFFFFFFF
+    var i: usize = 0
+    while i < object.PLACES {
+        let layers: u32 = attach.image_of(&(*f).at[i]).layers
+        if (*f).at[i].kind != gl.NONE && layers < least { least = layers }
+        i = i + 1
+    }
+    return least
+}
+
 fn attach_all(c: *mut context.Context, f: *mut object.Framebuffer) {
-    let to: *mut vkattach.Attachments = &(*(*c).state).attachments
+    let to: *mut vkplaces.Attachments = &(*(*c).state).attachments
     var area: raster.Rect = raster.Rect { x0: 0, y0: 0, x1: MOST - 1, y1: MOST - 1 }
     if (*first_of(f)).kind == gl.NONE && stands_alone(f) {
         area.x1 = (*f).empty.w as i64 - 1
         area.y1 = (*f).empty.h as i64 - 1
     }
-    vkattach.start(to, area, 1)
+    vkattach.start(to, area, layers_of(f))
     var i: usize = 0
     while i < object.PLACES {
         let view: u64 = attach.view_of(&(*f).at[i])

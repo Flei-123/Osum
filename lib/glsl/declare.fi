@@ -12,9 +12,11 @@ import glsl.image
 import glsl.ioblock
 import glsl.limits
 import glsl.module
+import glsl.pervertex
 import glsl.predefined
 import glsl.qualifier
 import glsl.shape
+import glsl.stagelayout
 import glsl.types
 import glsl.typing
 import glsl.unit
@@ -92,14 +94,21 @@ fn is_input(u: *mut unit.Unit, storage: u32) -> bool {
 // before 3.00 both shaders had to say it
 fn may_be_invariant(u: *mut unit.Unit, input: bool) -> bool { return !input || ((*u).stage == unit.FRAGMENT && (*u).version < 300) }
 
+fn is_between_stages(u: *mut unit.Unit, input: bool) -> bool {
+    if input { return (*u).stage != unit.VERTEX }
+    return (*u).stage != unit.FRAGMENT
+}
+
+// ty0: what one vertex has
 fn check_interface(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty0: u32) {
+    pervertex.check_patch(u, n, is_input(u, (*q).storage), (*q).flags)
     if (*u).stage == unit.COMPUTE { unit.fail_at(u, n, "a compute shader has no inputs and outputs of its own") }
     if (*q).storage == words.BUFFER { unit.fail_at(u, n, "a buffer is a block") }
-    if (*q).binding != unit.NO_LOCATION || (*q).offset != unit.NO_LOCATION || (*q).format != 0 || (*q).access != 0 || (*q).packing != 0 || (*q).rows != 0 { unit.fail_at(u, n, "this does not go with an input or output") }
+    if (*q).binding != unit.NO_LOCATION || (*q).offset != unit.NO_LOCATION || (*q).format != 0 || (*q).access != 0 || (*q).packing != 0 || (*q).rows != 0 || !stagelayout.is_empty(&(*q).stage) { unit.fail_at(u, n, "this does not go with an input or output") }
     let t: *mut types.Types = &(*u).types
     var ty: u32 = ty0
     if types.is_array(ty) { ty = types.element(t, ty) }
-    let inside: bool = is_input(u, (*q).storage) == ((*u).stage == unit.FRAGMENT) // between the two stages
+    let inside: bool = is_between_stages(u, is_input(u, (*q).storage))
     if inside {
         crossing.check(u, (*q).flags, n, ty0)
         if (*u).version < 310 && (*q).location != unit.NO_LOCATION { unit.fail_at(u, n, "no location is allowed here") }
@@ -110,13 +119,19 @@ fn check_interface(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty0:
     if (*q).storage == words.ATTRIBUTE && (*u).stage != unit.VERTEX { unit.fail_at(u, n, "only vertices have attributes") }
     if inside { return }
     if (*q).flags & (unit.FLAT | unit.CENTROID | unit.SAMPLE) != 0 { unit.fail_at(u, n, "nothing is interpolated here") }
-    if types.is_struct(ty) || (types.is_array(ty0) && (*u).stage == unit.VERTEX) { unit.fail_at(u, n, "this type cannot go in or out") }
+    if types.is_struct(ty) || types.is_array(ty) || (types.is_array(ty0) && (*u).stage == unit.VERTEX) { unit.fail_at(u, n, "this type cannot go in or out") }
     if types.is_matrix(ty) && (*u).stage == unit.FRAGMENT { unit.fail_at(u, n, "a pixel is no matrix") }
 }
 
-fn interface_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty: u32, p: u32) {
+fn interface_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty0: u32, p: u32) {
     let input: bool = is_input(u, (*q).storage)
-    check_interface(u, q, n, ty)
+    var ty: u32 = ty0
+    if pervertex.is_one(u, input, (*q).flags) {
+        ty = pervertex.whole(u, n, ty0, input)
+        (*q).flags = (*q).flags | unit.PER_VERTEX
+    }
+    if unit.failed(u) { return }
+    check_interface(u, q, n, pervertex.inner(&(*u).types, (*q).flags, ty))
     unit.name_is_free(u, n)
     if unit.failed(u) { return }
     var s: unit.Symbol = unit.new_symbol(n, unit.V_OUTPUT, ty)
@@ -184,9 +199,14 @@ fn uniform_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty:
     unit.declare(u, s)
 }
 
+// The layout of the stage says how long the array around the values of the vertices is.
+fn may_leave_length(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) -> bool {
+    return ((*q).storage == words.IN || (*q).storage == words.OUT) && pervertex.is_one(u, is_input(u, (*q).storage), (*q).flags)
+}
+
 fn declarator(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, ty: u32, p: u32) {
     let n: u32 = unit.name(u)
-    let may_be_open: bool = (*u).version >= 300 && ((*q).storage == 0 || (*q).storage == words.CONST)
+    let may_be_open: bool = (*u).version >= 300 && ((*q).storage == 0 || (*q).storage == words.CONST || may_leave_length(u, q))
     let of: u32 = typing.brackets(u, ty, may_be_open)
     if (*q).storage == 0 && fetch.is_known(u, n) { return }
     if (*q).storage == words.UNIFORM { uniform_variable(u, q, n, of, p) }
@@ -268,6 +288,7 @@ fn typed(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) {
         return
     }
     if unit.accept(u, b';') { return } // only a structure
+    unit.accept(u, b',') // the first of the variables may be missing
     if (*u).version >= 300 { ty = typing.brackets(u, ty, true) }
     if (*u).function == 0 && unit.kind(u) == words.NAME && unit.ahead(u, 1) == b'(' {
         if (*q).storage != 0 || (*q).flags != 0 { unit.fail(u, "this does not go with a function") }
@@ -285,6 +306,10 @@ fn whole_shader(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) {
     }
     if (*q).storage == words.OUT && (*q).mixes != 0 && (*u).stage == unit.FRAGMENT {
         (*u).mixes = (*u).mixes | (*q).mixes
+        return
+    }
+    if ((*q).storage == words.IN || (*q).storage == words.OUT) && !stagelayout.is_empty(&(*q).stage) {
+        stagelayout.apply(u, &(*q).stage, (*q).storage == words.OUT)
         return
     }
     if (*q).storage != words.IN { unit.fail(u, "a name is missing") }
