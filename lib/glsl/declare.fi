@@ -6,6 +6,7 @@ import glsl.conversion
 import glsl.counter
 import glsl.crossing
 import glsl.expr
+import glsl.fetch
 import glsl.function
 import glsl.image
 import glsl.ioblock
@@ -196,6 +197,7 @@ fn declarator(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, ty: u32, p: u32) 
     let n: u32 = unit.name(u)
     let may_be_open: bool = (*u).version >= 300 && ((*q).storage == 0 || (*q).storage == words.CONST)
     let of: u32 = typing.brackets(u, ty, may_be_open)
+    if (*q).storage == 0 && fetch.is_known(u, n) { return }
     if (*q).storage == words.UNIFORM { uniform_variable(u, q, n, of, p) }
     else if (*q).storage == words.SHARED { shared_variable(u, q, n, of, p) }
     else if (*q).storage == 0 || (*q).storage == words.CONST { plain_variable(u, q, n, of, p) }
@@ -290,10 +292,21 @@ fn whole_shader(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) {
         block.defaults(u, q)
         return
     }
+    if (*q).storage == words.OUT && (*q).mixes != 0 && (*u).stage == unit.FRAGMENT {
+        (*u).mixes = (*u).mixes | (*q).mixes
+        return
+    }
     if (*q).storage != words.IN { unit.fail(u, "a name is missing") }
     if (*q).early_tests && (*u).stage == unit.FRAGMENT { (*u).early_tests = true }
     else if (*q).size[0] | (*q).size[1] | (*q).size[2] != 0 && (*u).stage == unit.COMPUTE { predefined.set_local_size(u, &(*q).size) }
     else { unit.fail(u, "this layout does not go with the shader") }
+}
+
+// inout outside of functions: an output that begins with the color that is there
+fn start_with_color(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) {
+    if !fetch.open_output(u) { unit.fail(u, "only parameters are inout") }
+    (*q).storage = words.OUT
+    (*q).flags = (*q).flags | unit.FETCHED
 }
 
 fn global(u: *mut unit.Unit) {
@@ -303,6 +316,7 @@ fn global(u: *mut unit.Unit) {
         return
     }
     var q: qualifier.Qualifiers = qualifier.qualifiers(u)
+    if q.storage == words.INOUT { start_with_color(u, &q) }
     if is_exact_again(u, &q) { exact_names(u) }
     else if q.flags == unit.INVARIANT && q.storage == 0 && unit.kind(u) == words.NAME { invariants(u) }
     else if q.has_layout && unit.accept(u, b';') { whole_shader(u, &q) }

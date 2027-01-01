@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/mixing.fi -- a pixel shader that mixes its color with the one that is there. The formulas are written in the language itself:
+// they are put behind the last line of the shader, and what main() leaves goes through them.
+import std.rt
+import std.vec
+import glsl.blendmode
+import glsl.fetch
+import glsl.module
+import glsl.names
+import glsl.pre
+import glsl.refer
+import glsl.scan
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { append, finish }
+
+const MIX: str = "__mixed"
+
+// Two underscores in front: such names belong to the language.
+const LINES: usize = 30
+static TEXT: [str; 30] = [
+    "#version 310 es\n",
+    "precision highp float;precision highp int;\n",
+    "vec3 __hard(vec3 s,vec3 d){return mix(2.*s*d,1.-2.*(1.-s)*(1.-d),vec3(greaterThan(s,vec3(.5))));}\n",
+    "float __dodge(float s,float d){return d<=0.?0.:s>=1.?1.:min(1.,d/(1.-s));}\n",
+    "float __burn(float s,float d){return d>=1.?1.:s<=0.?0.:1.-min(1.,(1.-d)/s);}\n",
+    "float __soft(float s,float d){\n",
+    " if(s<=.5)return d-(1.-2.*s)*d*(1.-d);\n",
+    " return d+(2.*s-1.)*(d<=.25?d*((16.*d-12.)*d+3.):sqrt(d)-d);\n",
+    "}\n",
+    "float __low(vec3 c){return min(min(c.r,c.g),c.b);}\n",
+    "float __high(vec3 c){return max(max(c.r,c.g),c.b);}\n",
+    "float __light(vec3 c){return dot(c,vec3(.3,.59,.11));}\n",
+    "vec3 __shade(vec3 c,vec3 like){\n",
+    " float l=__light(like);\n",
+    " c+=l-__light(c);\n",
+    " float low=__low(c),high=__high(c);\n",
+    " if(low<0.)c=l+(c-l)*l/(l-low);\n",
+    " else if(high>1.)c=l+(c-l)*(1.-l)/(high-l);\n",
+    " return c;\n",
+    "}\n",
+    "vec3 __spread(vec3 c,vec3 like){\n",
+    " float low=__low(c),wide=__high(c)-low;\n",
+    " return wide>0.?(c-low)*(__high(like)-__low(like))/wide:vec3(0);\n",
+    "}\n",
+    "vec3 __bare(vec4 c){return c.a==0.?vec3(0):c.r==c.a&&c.g==c.a&&c.b==c.a?vec3(1):c.rgb/c.a;}\n",
+    "vec4 __mixed(vec4 a,vec4 b,int what){\n",
+    " int mode=what>>8&255;\n",
+    " if(mode==0)return a;\n",
+    " if(what>>16==0){a=clamp(a,0.,1.);b=clamp(b,0.,1.);}\n",
+    " vec3 s=__bare(a),d=__bare(b),f=vec3(0);\n",
+]
+const TAIL: str = " return vec4(f*a.a*b.a+s*a.a*(1.-b.a)+d*b.a*(1.-a.a),a.a+b.a-a.a*b.a);\n}\n"
+
+fn put(b: *mut rt.Buf, s: str) { rt.buf_push_bytes(b, s.p as u64, s.n) }
+
+fn put_number(b: *mut rt.Buf, x: usize) {
+    if x > 9 { rt.buf_push(b, b'0' + (x / 10) as u8) }
+    rt.buf_push(b, b'0' + (x % 10) as u8)
+}
+
+fn put_formulas(b: *mut rt.Buf, modes: u32) {
+    var k: usize = 0
+    while k < blendmode.COUNT {
+        if modes >> k as u32 & 1 != 0 {
+            put(b, " if(mode==")
+            put_number(b, k + 1)
+            put(b, ")f=")
+            put(b, blendmode.formula(k))
+            put(b, ";\n")
+        }
+        k = k + 1
+    }
+}
+
+// Tokens of the formulas take the place of the last one. Returns where the first of them is.
+fn append(u: *mut unit.Unit) -> usize {
+    let at: usize = (*u).tokens.len() - 1
+    vec_shorten[scan.Token](&(*u).tokens, at)
+    var b: rt.Buf = rt.buf_new()
+    var i: usize = 0
+    while i < LINES {
+        put(&b, TEXT[i])
+        i = i + 1
+    }
+    put_formulas(&b, (*u).mixes)
+    put(&b, TAIL)
+    pre.run(rt.buf_ptr(&b), rt.buf_len(&b), &(*u).names, &(*u).log, true, &(*u).tokens)
+    rt.buf_free(&b)
+    return at
+}
+
+fn function_named(u: *mut unit.Unit, name: u32) -> u32 {
+    var i: usize = 0
+    while i < (*u).functions.len() {
+        if (*u).functions[i].name == name { return (*u).functions[i].id }
+        i = i + 1
+    }
+    return 0
+}
+
+fn is_color(u: *mut unit.Unit, s: *mut unit.Symbol) -> bool {
+    if (*s).kind != unit.V_OUTPUT || (*s).port == 0 || (*s).id == 0 { return false }
+    let said: u32 = (*unit.port(u, (*s).port)).said_location
+    return said == 0 || said == unit.NO_LOCATION
+}
+
+// what main() leaves for the first picture: a vector of four floats, or an array of them
+fn output(u: *mut unit.Unit) -> value.Val {
+    var k: u32 = 1
+    while k <= (*u).symbols.len() as u32 {
+        if is_color(u, unit.symbol(u, k)) {
+            var v: value.Val = refer.refer(u, k)
+            if types.is_array(v.ty) {
+                v.ty = types.element(&(*u).types, v.ty)
+                value.deeper(u, &v.place, shape.int_constant(u, 0))
+            }
+            return v
+        }
+        k = k + 1
+    }
+    return value.nothing()
+}
+
+// behind main()
+fn finish(u: *mut unit.Unit) {
+    if (*u).mixes == 0 { return }
+    var v: value.Val = output(u)
+    if v.ty != types.VEC4 { return } // without an alpha the result is undefined
+    let m: *mut module.Module = &(*u).m
+    let there: u32 = fetch.color(u, 0, types.VEC4)
+    let from: usize = module.args(m)
+    module.arg(m, function_named(u, names.known(&(*u).names, MIX)))
+    module.arg(m, value.load(u, &v))
+    module.arg(m, there)
+    module.arg(m, fetch.state_bits(u))
+    value.store(u, &v.place, v.ty, module.with_args(m, spv.OP_FUNCTIONCALL, shape.type_id(u, types.VEC4, shape.PLAIN), from))
+}

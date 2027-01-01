@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/fetch.fi -- reading back the colors that are already there: gl_LastFragData, and outputs that are inout.
+//
+// A uniform the program fills tells what the pictures are like. Its bits: 0 to 7 = this picture has no alpha, 8 to 15 = how colors are
+// mixed (see blendmode.fi), 16 = the numbers of picture 0 go beyond 0 to 1.
+import std.vec
+import glsl.extensions
+import glsl.limits
+import glsl.module
+import glsl.names
+import glsl.refer
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { declare, is_port, is_known, open_output, color, state_bits, fill, MODE_SHIFT, WIDE }
+
+const NAME: str = "what the pictures are like" // no shader can write that
+const LAST_DATA: str = "gl_LastFragData"
+const MODE_SHIFT: u32 = 8
+const WIDE: u32 = 0x10000
+const ONE: u32 = 0x3F800000
+const K_TARGET: u32 = 140 // + base, see module.known()
+
+fn declare(u: *mut unit.Unit, last_data: u32) {
+    let name: u32 = names.known(&(*u).names, NAME)
+    var p: unit.Port = unit.port_new(unit.P_UNIFORM, name, types.INT)
+    p.flags = unit.BUILT_IN
+    p.precision = unit.HIGH
+    (*u).ports.push(p)
+    var s: unit.Symbol = unit.new_symbol(name, unit.V_UNIFORM, types.INT)
+    s.port = (*u).ports.len() as u32
+    s.flags = unit.READ_ONLY
+    unit.declare(u, s)
+    if (*u).version >= 300 || !unit.has(u, extensions.FETCH) { return }
+    var old: unit.Symbol = unit.new_symbol(names.known(&(*u).names, LAST_DATA), unit.V_INPUT, last_data)
+    old.class = spv.SC_PRIVATE
+    old.member = unit.BI_LAST_DATA
+    old.flags = unit.BUILT_IN | unit.READ_ONLY
+    unit.declare(u, old)
+}
+
+fn is_port(u: *mut unit.Unit, p: *mut unit.Port) -> bool { return (*p).kind == unit.P_UNIFORM && unit.is_named(u, (*p).name, NAME) }
+
+// a shader may name gl_LastFragData again to give it another precision
+fn is_known(u: *mut unit.Unit, n: u32) -> bool { return unit.has(u, extensions.FETCH) && unit.is_named(u, n, LAST_DATA) && unit.find(u, n) != 0 }
+
+// `inout` in front of an output. false = not allowed here
+fn open_output(u: *mut unit.Unit) -> bool { return (*u).stage == unit.FRAGMENT && (*u).version >= 300 && unit.has(u, extensions.FETCH) }
+
+// ---- in front of main() and behind it
+
+fn state_bits(u: *mut unit.Unit) -> u32 {
+    var v: value.Val = refer.refer(u, unit.find(u, names.known(&(*u).names, NAME)))
+    return value.load(u, &v)
+}
+
+fn image_of(u: *mut unit.Unit, base: u32) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    let key: u64 = module.scalar_key(K_TARGET + base, 0)
+    let there: u32 = module.known(m, key)
+    if there != 0 { return there }
+    let of: u32 = shape.type_id(u, types.vector(base, 1), shape.PLAIN)
+    let id: u32 = module.fresh(m)
+    let g: *mut Vec[u32] = &(*m).globals
+    let at: usize = module.start(g, spv.OP_TYPEIMAGE)
+    let words: [u32; 8] = [id, of, spv.DIM_TARGET, 0, 0, 0, 2, 0]
+    var i: usize = 0
+    while i < 8 {
+        (*g).push(words[i])
+        i = i + 1
+    }
+    module.finish(g, at)
+    module.keep(m, key, id)
+    return id
+}
+
+fn pointer_to(u: *mut unit.Unit, image: u32, base: u32) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    let key: u64 = module.scalar_key(K_TARGET + base, 1)
+    let there: u32 = module.known(m, key)
+    if there != 0 { return there }
+    var words: [u32; 3] = [spv.SC_TARGET, image, 0]
+    let id: u32 = module.new_type(m, spv.OP_TYPEPOINTER, 0, 2, &words)
+    module.keep(m, key, id)
+    return id
+}
+
+// the four numbers as they lie in the picture
+fn raw(u: *mut unit.Unit, location: u32, base: u32) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    unit.needs(u, unit.READS_TARGETS)
+    let image: u32 = image_of(u, base)
+    let variable: u32 = module.variable(m, pointer_to(u, image, base), spv.SC_TARGET)
+    module.decorate_value(m, variable, spv.DEC_LOCATION, location)
+    let loaded: u32 = module.value(m, spv.OP_LOAD, image, variable)
+    return module.value(m, spv.OP_TARGETREAD, shape.type_id(u, types.vector(base, 4), shape.PLAIN), loaded)
+}
+
+// The picture may keep an alpha that the format of the application does not have; it counts as 1.
+fn with_alpha(u: *mut unit.Unit, id: u32, location: u32, base: u32) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    let int: u32 = shape.type_id(u, types.INT, shape.PLAIN)
+    var one: u32 = shape.float_constant(u, ONE)
+    if base == types.INTS { one = shape.int_constant(u, 1) }
+    if base == types.UINTS { one = shape.uint_constant(u, 1) }
+    let bit: u32 = module.value2(m, spv.OP_BITWISEAND, int, state_bits(u), shape.int_constant(u, ((1 as u32) << location) as i32))
+    let is_missing: u32 = module.value2(m, spv.OP_INOTEQUAL, shape.type_id(u, types.BOOL, shape.PLAIN), bit, shape.int_constant(u, 0))
+    let of: u32 = types.vector(base, 1)
+    let alpha: u32 = module.value3(m, spv.OP_SELECT, shape.type_id(u, of, shape.PLAIN), is_missing, one, value.extract(u, id, of, 3))
+    return module.value3(m, spv.OP_COMPOSITEINSERT, shape.type_id(u, types.vector(base, 4), shape.PLAIN), alpha, id, 3)
+}
+
+// ty: a number or a vector
+fn color(u: *mut unit.Unit, location: u32, ty: u32) -> u32 {
+    let base: u32 = types.base(ty)
+    let id: u32 = raw(u, location, base)
+    if types.rows(ty) == 4 { return with_alpha(u, id, location, base) }
+    var v: value.Val = value.result(types.vector(base, 4), id)
+    return value.pick(u, &v, types.rows(ty), 0x3210 & (((1 as u32) << (4 * types.rows(ty))) - 1)).id
+}
+
+// one color, or one for each element
+fn fill_variable(u: *mut unit.Unit, v: *mut value.Val, first: u32) {
+    if !types.is_array((*v).ty) {
+        value.store(u, &(*v).place, (*v).ty, color(u, first, (*v).ty))
+        return
+    }
+    let of: u32 = types.element(&(*u).types, (*v).ty)
+    var i: u32 = 0
+    while i < types.length(&(*u).types, (*v).ty) && first + i < limits.DRAW_BUFFERS {
+        var p: value.Place = (*v).place
+        value.deeper(u, &p, shape.int_constant(u, i as i32))
+        value.store(u, &p, of, color(u, first + i, of))
+        i = i + 1
+    }
+}
+
+// An inout output keeps its color even when the shader never touches it, so all of them are filled.
+fn fill(u: *mut unit.Unit) {
+    let n: u32 = (*u).symbols.len() as u32
+    var k: u32 = 1
+    while k <= n {
+        let s: unit.Symbol = *unit.symbol(u, k)
+        let is_open: bool = s.kind == unit.V_OUTPUT && s.flags & unit.FETCHED != 0
+        let is_old: bool = s.kind == unit.V_INPUT && s.member == unit.BI_LAST_DATA && s.id != 0
+        if is_open || is_old {
+            var first: u32 = 0
+            if is_open && (*unit.port(u, s.port)).said_location != unit.NO_LOCATION { first = (*unit.port(u, s.port)).said_location }
+            var v: value.Val = refer.refer(u, k)
+            if first < limits.DRAW_BUFFERS { fill_variable(u, &v, first) }
+        }
+        k = k + 1
+    }
+}
