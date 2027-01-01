@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// "This computer" in the X-Remote window: ID and password of the host, read from the one place that owns them
+// (action bus xremote.status, served by xremoted). The window never changes them; Settings does.
+profile app
+
+import fuiscene
+import msg
+import ulib
+import actcli
+
+export { poll, lay }
+
+const POLL_MS: u64 = 3000
+const REPLY_TICKS: u64 = 50
+const VALUE_CAP: u64 = 72
+const LINE_CAP: u64 = 160
+
+static mut v_call: [u8; 20] = "call xremote.status\0"
+static mut f_id: [u8; 3] = "id\0"
+static mut f_password: [u8; 9] = "password\0"
+static mut k_head: [u8; 13] = "xr.card.head\0"
+static mut k_id: [u8; 11] = "xr.card.id\0"
+static mut k_password: [u8; 17] = "xr.card.password\0"
+static mut k_off: [u8; 12] = "xr.card.off\0"
+static mut k_where: [u8; 14] = "xr.card.where\0"
+static mut s_colon: [u8; 3] = ": \0"
+
+static mut s_id: [u8; 72] = [0 as u8; 72]
+static mut s_pw: [u8; 72] = [0 as u8; 72]
+static mut s_id_line: [u8; 160] = [0 as u8; 160]
+static mut s_pw_line: [u8; 160] = [0 as u8; 160]
+static mut s_next: u64 = 0
+static mut s_asked: bool = false
+
+fn text(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn join(out: u64, key: u64, value: u64) {
+    ulib.strncpy(out, text(key), LINE_CAP)
+    ulib.strcat(out, (&s_colon[0 as usize]) as u64)
+    ulib.strcat(out, value)
+}
+
+// Without a broker or a host both stay empty: the card then says that remote control is off.
+fn read_status(id: u64, pw: u64) {
+    *(id as *mut u8) = 0 as u8
+    *(pw as *mut u8) = 0 as u8
+    if !actcli.open() {
+        return
+    }
+    actcli.req((&v_call[0 as usize]) as u64)
+    if actcli.send(REPLY_TICKS) != actcli.R_OK {
+        return
+    }
+    let _i: bool = actcli.field((&f_id[0 as usize]) as u64, id, VALUE_CAP)
+    let _p: bool = actcli.field((&f_password[0 as usize]) as u64, pw, VALUE_CAP)
+}
+
+// True when what the card shows has changed and the window has to be built again.
+fn poll(now_ms: u64) -> bool {
+    if s_asked && now_ms < s_next {
+        return false
+    }
+    s_asked = true
+    s_next = now_ms + POLL_MS
+    var id: [u8; 72] = [0 as u8; 72]
+    var pw: [u8; 72] = [0 as u8; 72]
+    let ip: u64 = (&id[0 as usize]) as u64
+    let pp: u64 = (&pw[0 as usize]) as u64
+    read_status(ip, pp)
+    let old_id: u64 = (&s_id[0 as usize]) as u64
+    let old_pw: u64 = (&s_pw[0 as usize]) as u64
+    if ulib.streq(ip, old_id) && ulib.streq(pp, old_pw) {
+        return false
+    }
+    ulib.strncpy(old_id, ip, VALUE_CAP)
+    ulib.strncpy(old_pw, pp, VALUE_CAP)
+    return true
+}
+
+fn lay(col: usize) {
+    let card: usize = fuiscene.card(col)
+    let _h: usize = fuiscene.label_heading(card, text((&k_head[0 as usize]) as u64))
+    if s_id[0 as usize] == 0 as u8 {
+        let _o: usize = fuiscene.label_muted(card, text((&k_off[0 as usize]) as u64))
+    } else {
+        let idl: u64 = (&s_id_line[0 as usize]) as u64
+        let pwl: u64 = (&s_pw_line[0 as usize]) as u64
+        join(idl, (&k_id[0 as usize]) as u64, (&s_id[0 as usize]) as u64)
+        join(pwl, (&k_password[0 as usize]) as u64, (&s_pw[0 as usize]) as u64)
+        let _i: usize = fuiscene.label(card, idl)
+        let _p: usize = fuiscene.label(card, pwl)
+    }
+    let _w: usize = fuiscene.label_muted(card, text((&k_where[0 as usize]) as u64))
+}

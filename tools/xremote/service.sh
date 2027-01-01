@@ -54,12 +54,13 @@ grep -E '/@755$|^/(bin|sbin)/|^/usr/(bin|sbin)/[a-z0-9_.-]*->/bin/busybox|^/lib/
 OPKPY=${OPK:-$(python3 tools/lib/opkpfad.py)}
 PKGSRC="$T/pkgsrc"; PKGROOT="$T/pkgroot"
 mkdir -p "$PKGSRC/bau" "$PKGROOT"
-cp pakete/xremote/INFO pakete/xremote/start "$PKGSRC/"
+cp pakete/xremote/INFO "$PKGSRC/"
 grep -vE "^datei=(INITTAB|DEFAULTS|bin/xremoted?) " pakete/xremote/rezept > "$PKGSRC/rezept"
 cp "$HOSTBIN" "$PKGSRC/bau/freeviewer-host"
 cp "$LDMUSL" "$PKGSRC/bau/ld-musl-x86_64.so.1"
 cp "$LIBGCC" "$PKGSRC/bau/libgcc_s.so.1"
 python3 tools/k15/mksymbol.py pakete/xremote "$PKGSRC/bau/symbol" > /dev/null
+bash tools/xremote/build-ui.sh "$PKGSRC/bau/ui"
 (cd "$PKGSRC" && python3 "$OPKPY" bauen rezept -o "$T/xremote.opk") > "$T/opkbuild.log" 2>&1 || { echo "XRSERVICE: opk build failed"; cat "$T/opkbuild.log"; exit 1; }
 python3 "$OPKPY" installieren --wurzel "$PKGROOT" "$T/xremote.opk" > "$T/opkinstall.log" 2>&1 || { echo "XRSERVICE: opk install failed"; cat "$T/opkinstall.log"; exit 1; }
 APPDIR="$PKGROOT/apps/xremote.osp"

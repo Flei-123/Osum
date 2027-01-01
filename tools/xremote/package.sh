@@ -21,13 +21,14 @@ trap 'rm -rf "$T"' EXIT
 stage() {
     local dir=$1
     mkdir -p "$dir/bau"
-    cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/ACTIONS pakete/xremote/SETTINGS pakete/xremote/rezept pakete/xremote/start "$dir/"
+    cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/ACTIONS pakete/xremote/SETTINGS pakete/xremote/rezept "$dir/"
     cp "$HOSTBIN" "$dir/bau/freeviewer-host"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremoted"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremote" kernel/user/xrcli.fi
     cp "$LIBS/lib/ld-musl-x86_64.so.1" "$dir/bau/ld-musl-x86_64.so.1"
     cp "$LIBS/usr/lib/libgcc_s.so.1" "$dir/bau/libgcc_s.so.1"
     python3 tools/k15/mksymbol.py pakete/xremote "$dir/bau/symbol" > /dev/null
+    bash tools/xremote/build-ui.sh "$dir/bau/ui"
 }
 
 echo "== 1. metadata =="

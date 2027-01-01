@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# pakete/bauen.sh -- DIE PAKETE DIESES BAUMS BAUEN (wmplug x3, notes, stickwr, fvviewer, mail, jarvismini).
+# pakete/bauen.sh -- DIE PAKETE DIESES BAUMS BAUEN (wmplug x3, notes, stickwr, mail, jarvismini).
 #
 # Die Kette ist dieselbe wie bei tools/module/package.sh, nur ohne Kern:
 #
@@ -102,7 +102,6 @@ elf kernel/user/pluguhr.fi  pakete/wmplug-uhr      pluguhr
 elf kernel/user/plugregel.fi pakete/wmplug-regel   plugregel
 elf kernel/user/notes.fi    pakete/notes           notes
 elf kernel/user/stickwr.fi  pakete/stickwr         stickwr
-app kernel/user/fvviewer.fi pakete/fvviewer        fvviewer
 app kernel/user/mail.fi     pakete/mail            mail
 app kernel/user/jarvismini.fi pakete/jarvismini    jarvismini
 OSDK_FLAGS=--system app kernel/user/explorer.fi pakete/explorer explorer
@@ -126,12 +125,13 @@ if [ -f "$XR_HOST_DIR/freeviewer-host" ] && [ -f "$XR_LIBS_DIR/lib/ld-musl-x86_6
     cp "$XR_LIBS_DIR/usr/lib/libgcc_s.so.1" pakete/xremote/bau/libgcc_s.so.1
     python3 tools/sdk/osdk.py check pakete/xremote/INFO --strict | sed 's/^/   /' || exit 1
     python3 tools/k15/mksymbol.py pakete/xremote pakete/xremote/bau/symbol | sed 's/^/   /'
+    bash tools/xremote/build-ui.sh pakete/xremote/bau/ui || exit 1
 else
     echo "   xremote: host binary or musl libs missing, package skipped"
 fi
 
 echo "== die Pakete =="
-for d in pakete/wmplug-werkzeug pakete/wmplug-uhr pakete/wmplug-regel pakete/notes pakete/stickwr pakete/fvviewer pakete/mail pakete/jarvismini pakete/explorer pakete/jarvisd pakete/xremote; do
+for d in pakete/wmplug-werkzeug pakete/wmplug-uhr pakete/wmplug-regel pakete/notes pakete/stickwr pakete/mail pakete/jarvismini pakete/explorer pakete/jarvisd pakete/xremote; do
     if [ -d "$d/bau" ]; then
         paket "$d"
     else

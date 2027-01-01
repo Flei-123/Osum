@@ -54,13 +54,13 @@ stage() {
     cp pakete/xremote/INITTAB "$dir/INITTAB"
     cp pakete/xremote/DEFAULTS "$dir/DEFAULTS"
     cp pakete/xremote/ACTIONS pakete/xremote/SETTINGS "$dir/"
-    cp pakete/xremote/start "$dir/start"
     cp "$HOSTBIN" "$dir/bau/freeviewer-host"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremoted"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremote" kernel/user/xrcli.fi
     cp "$LIBS/lib/ld-musl-x86_64.so.1" "$dir/bau/ld-musl-x86_64.so.1"
     cp "$LIBS/usr/lib/libgcc_s.so.1" "$dir/bau/libgcc_s.so.1"
     python3 tools/k15/mksymbol.py pakete/xremote "$dir/bau/symbol" > /dev/null
+    bash tools/xremote/build-ui.sh "$dir/bau/ui"
     (cd "$dir" && python3 "$OPK" bauen rezept -o "$dir/xremote-$version.opk") > "$dir/build.log" 2>&1
     [ -s "$dir/xremote-$version.opk" ]
 }

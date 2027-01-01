@@ -13,11 +13,12 @@ trap 'rm -rf "$WORK"' EXIT
 PKG="$WORK/pkg"
 rm -rf "$OUT"
 mkdir -p "$PKG/bau" "$OUT"
-cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/ACTIONS pakete/xremote/SETTINGS pakete/xremote/rezept pakete/xremote/start "$PKG/"
+cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/ACTIONS pakete/xremote/SETTINGS pakete/xremote/rezept "$PKG/"
 if [ -n "${XR_VERSION:-}" ]; then
     sed -i "s/^version=.*/version=$XR_VERSION/" "$PKG/rezept" "$PKG/INFO"
 fi
 python3 tools/k15/mksymbol.py pakete/xremote "$PKG/bau/symbol" > /dev/null
+bash tools/xremote/build-ui.sh "$PKG/bau/ui"
 cp "$XR_DIR/freeviewer-host" "$XR_DIR/libgcc_s.so.1" "$PKG/bau/"
 bash tools/xremote/build-daemon.sh "$PKG/bau/xremoted"
 bash tools/xremote/build-daemon.sh "$PKG/bau/xremote" kernel/user/xrcli.fi

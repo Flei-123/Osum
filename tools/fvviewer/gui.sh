@@ -13,7 +13,7 @@
 #   opk      the window starts FROM THE INSTALLED PACKAGE: the image has NO /bin/fvviewer and no hand-copied
 #            /apps/fvviewer.osp; the signed fvviewer-1.0.0.opk is installed with the host tool (opk.py installieren)
 #            into a root tree, and store/ + apps/ + generation 1 of that tree are put into the image. Then the
-#            launcher starts /apps/fvviewer.osp/start and the same session checks as plain run
+#            launcher starts /apps/xremote.osp/start and the same session checks as plain run
 #   wprobe   `fvviewer -w 000000001` against the REAL relay (freeviewer.fleitec.com) from the guest
 # The real Windows host is never touched; everything runs on 127.0.0.1 / the guest at 10.0.2.2.
 # Env: GUI_BUILD=<dir> keeps the build cache (default: mktemp, removed at exit), GUI_RES (default 1280x800).
@@ -62,7 +62,7 @@ gui_stage() { # name tls(0|1) oldclient(0|1) [pkg(0|1)]
         rm -f "$B/fvviewer.elf"
     fi
     local TH="bash $ROOT/tools/fvviewer/th.sh $O/th"
-    local HEAD="" MORE=fvviewer EXTRA_APPS="/apps/ /apps/fvviewer.osp/ /apps/fvviewer.osp/INFO=pakete/fvviewer/INFO@0644 /apps/fvviewer.osp/start@/bin/fvviewer"
+    local HEAD="" MORE=fvviewer EXTRA_APPS="/apps/ /apps/xremote.osp/ /apps/xremote.osp/INFO=pakete/xremote/INFO@0644 /apps/xremote.osp/start@/bin/fvviewer"
     if [ "$pkg" = 1 ]; then
         local P="$O/pkg"; mkdir -p "$P"
         bash pakete/bauen.sh "$P/pk" > "$P/bauen.log" 2>&1 && [ -f "$P/pk/fvviewer-1.0.0.opk" ] || { bad "$name: pakete/bauen.sh"; tail -3 "$P/bauen.log"; bash tools/fvviewer/th.sh "$O/th" down; return; }
@@ -143,8 +143,8 @@ EOF
         timeout 1500 bash tools/design/eh6.sh "$O/out" "res=$RES" accel=kvm netz=ja moreprogs=$MORE tafel=nein "drehbuch=$O/script.txt" > "$O/eh6.log" 2>&1
     [ "$old" = 1 ] && { cp "$CLIENT_BAK" lib/fv/client.fi; CLIENT_BAK=""; }
     if [ "$pkg" = 1 ]; then
-        grep -aq 'launcher: start /apps/fvviewer.osp/start' "$O/out/serial.txt" && ok "$name: launcher started /apps/fvviewer.osp/start (from the installed package)" \
-            || bad "$name: launcher never started /apps/fvviewer.osp/start"
+        grep -aq 'launcher: start /apps/xremote.osp/start' "$O/out/serial.txt" && ok "$name: launcher started /apps/xremote.osp/start (from the installed package)" \
+            || bad "$name: launcher never started /apps/xremote.osp/start"
         bash tools/mkfsfi/mkfs.sh list "$O/out/disk.img" 2>/dev/null | grep -aq 'bin/fvviewer' && bad "$name: image already has /bin/fvviewer (not a package test)" || ok "$name: image has no /bin/fvviewer"
     fi
     # the launcher sometimes drops the Return key on a loaded host: the app never started -> caller retries
