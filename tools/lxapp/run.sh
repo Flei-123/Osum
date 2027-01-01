@@ -169,7 +169,7 @@ for app in stubapp otherapp linuxrt badapp; do
     for part in "$TMPD"/$app.part*; do PKG="$PKG /usr/share/lx/$app.tar.${part##*.}=$part@644:0:0"; done
 done
 printf '#!/bin/webapp\n' > "$TMPD/web.start"
-cp tools/webapps/bundles/onenote.web.app "$TMPD/onenote.web.app"
+awk -F"\t" '$1 == "onenote" { print "url=" $7 }' tools/webapps/apps.tsv > "$TMPD/onenote.web.app"
 printf 'url=http://example.org/\n' > "$TMPD/plain.web.app"
 for app in onenote plain; do PKG="$PKG /apps/$app.osp/start=$TMPD/web.start@755:0:0 /apps/$app.osp/web.app=$TMPD/$app.web.app@644:0:0"; done
 bash tools/mkfsfi/mkfs.sh build "$TMPD/main.img" 16384 $DIRS $BASE $PKG "/t/run.sh=$TMPD/main.sh@644:0:0" > "$TMPD/mkfs.txt" 2>&1 && ok "image built" || { bad "mkfs failed"; head -5 "$TMPD/mkfs.txt"; }
