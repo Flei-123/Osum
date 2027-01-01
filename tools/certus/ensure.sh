@@ -30,7 +30,8 @@ if [ ! -s "$elf" ]; then
         mv "$tmp" "$elf"
     else
         rm -f "$tmp"
-        { grep -E '^error|undefined reference|Error' "$CACHE/$key.log" | head -10; tail -5 "$CACHE/$key.log"
+        # grep finds nothing for the staging scripts' own messages; under set -e that must not hide the tail
+        { grep -E '^error|undefined reference|Error' "$CACHE/$key.log" | head -10 || true; tail -5 "$CACHE/$key.log"
           echo "certus: build failed, full log in $CACHE/$key.log"; } >&2
         exit 1
     fi

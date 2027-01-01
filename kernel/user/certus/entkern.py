@@ -78,6 +78,13 @@ def kcall(s):
 }''', '''fn sys4(number: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     return osum_sys4(number, a0, a1, a2, a3)
 }''', 'kcall.sys4')
+    s = ersetze(s, '''fn sys5(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
+    return asm("syscall", out("rax"), in("rax") number, in("rdi") a0,
+        in("rsi") a1, in("rdx") a2, in("r10") a3, in("r8") a4, clobber("rcx"),
+        clobber("r11"), clobber("memory"))
+}''', '''fn sys5(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
+    return osum_sys5(number, a0, a1, a2, a3, a4)
+}''', 'kcall.sys5')
     s = re.sub(r'fn aio_submit_call\(op: u64, fd: u64, buf: u64, len: u64, ud: u64\) -> u64 \{\n    return asm\([^}]*?\n\}',
                '''fn aio_submit_call(op: u64, fd: u64, buf: u64, len: u64, ud: u64) -> u64 {
     return osum_aio_submit(op, fd, buf, len, ud)
