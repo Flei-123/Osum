@@ -16,6 +16,7 @@ import vulkan.vkpipe
 import gles.budget
 import gles.capture
 import gles.describe
+import gles.initialvalues
 import gles.locations
 import gles.names as texts
 import gles.object
@@ -146,6 +147,31 @@ fn give_shadows(w: *mut Work) {
     }
 }
 
+// ---- colors of the pixels
+
+// What glBindFragDataLocation* said, for the outputs the shader gives no place to. The unit may belong to other programs, too.
+fn wish_colors(w: *mut Work) {
+    let p: *mut object.Program = (*w).of[object.PIXEL]
+    let f: *mut unit.Unit = (*w).unit[object.PIXEL]
+    var i: u32 = 1
+    while i <= (*f).ports.len() as u32 {
+        let x: *mut unit.Port = unit.port(f, i)
+        i = i + 1
+        if (*x).kind != unit.P_OUTPUT { continue }
+        (*x).location = unit.NO_LOCATION
+        (*x).index = 0
+        let name: str = names.text(&(*f).names, (*x).name)
+        var k: usize = 0
+        while k < (*p).wanted_colors.len() {
+            if texts.same(&(*p).wanted_names, (*p).wanted_colors[k], (*p).wanted_colors[k + 1], name.p as u64, name.n as u32) {
+                (*x).location = (*p).wanted_colors[k + 2]
+                (*x).index = (*p).wanted_colors[k + 3]
+            }
+            k = k + 4
+        }
+    }
+}
+
 // ---- inputs of the vertices
 
 fn wanted_location(p: *mut object.Program, name: str) -> i32 {
@@ -258,6 +284,7 @@ fn meet(w: *mut Work) {
         }
         k = k + 1
     }
+    if has(w, object.PIXEL) { wish_colors(w) }
     if has(w, object.PIXEL) { link.outputs((*w).unit[object.PIXEL], &(*w).words[object.PIXEL], &(*w).log) }
     var stage: usize = 0
     while stage < object.STAGES {
@@ -330,8 +357,14 @@ fn build(w: *mut Work) {
     }
     if (*w).log.failed { return }
     give_shadows(w)
+    initialvalues.write(p, &(*w).unit)
     if has(w, object.PIXEL) { color_outputs(w) }
 }
+
+fn is_desktop(w: *mut Work, stage: usize) -> bool { return has(w, stage) && (*(*w).unit[stage]).desktop != 0 }
+
+// Without OpenGL ES the pixels may be missing: the vertices can still go into buffers.
+fn is_enough(w: *mut Work) -> bool { return has(w, object.VERTEX) && (has(w, object.PIXEL) || is_desktop(w, object.VERTEX)) }
 
 // Which stages the program has, and whether they may be together.
 fn choose_stages(w: *mut Work) {
@@ -347,15 +380,15 @@ fn choose_stages(w: *mut Work) {
             return
         }
         (*w).unit[k - 1] = &(*(*s).code).unit
-        if version != 0 && version != (*(*s).code).unit.version { fail(w, "the shaders are written in different versions of the language") }
+        if version != 0 && version != (*(*s).code).unit.version && !is_desktop(w, k - 1) { fail(w, "the shaders are written in different versions of the language") }
         version = (*(*s).code).unit.version
     }
     let draws: bool = has(w, object.PIXEL) || stage_behind(w, object.VERTEX) != object.STAGES || has(w, object.VERTEX)
     if version == 0 { fail(w, "the program has no shader") }
     if has(w, object.COMPUTE) && !(*(*w).unit[object.COMPUTE]).has_local_size { fail(w, "the size of the group is missing") }
     if has(w, object.COMPUTE) && draws { fail(w, "a compute shader has to be alone") }
-    if draws && !(*p).is_separable[0] && !(has(w, object.VERTEX) && has(w, object.PIXEL)) { fail(w, "a program needs a shader for the vertices and one for the pixels") }
-    if !(*p).is_separable[0] && has(w, object.CONTROL) != has(w, object.EVALUATION) { fail(w, "tessellation needs both of its shaders") }
+    if draws && !(*p).is_separable[0] && !is_enough(w) { fail(w, "a program needs a shader for the vertices and one for the pixels") }
+    if !(*p).is_separable[0] && has(w, object.CONTROL) && !has(w, object.EVALUATION) || !(*p).is_separable[0] && !is_desktop(w, object.EVALUATION) && has(w, object.EVALUATION) && !has(w, object.CONTROL) { fail(w, "tessellation needs both of its shaders") }
 }
 
 fn keep_codes(p: *mut object.Program) {

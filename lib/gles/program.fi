@@ -14,7 +14,7 @@ import gles.table
 
 export {
     find, linked, described, let_go, columns_of, create_program, delete_program, is_program, attach_shader, detach_shader, get_attached_shaders, link_program, use_program, validate_program, bind_attrib_location, get_programiv,
-    get_program_info_log, get_attrib_location, get_active_attrib, transform_feedback_varyings, get_transform_feedback_varying, program_parameteri, get_frag_data_location, get_program_binary, program_binary,
+    get_program_info_log, get_attrib_location, get_active_attrib, transform_feedback_varyings, get_transform_feedback_varying, program_parameteri, get_frag_data_location, get_frag_data_index, bind_frag_data_location, bind_frag_data_location_indexed, get_program_binary, program_binary,
 }
 
 const SHADER_BIT: u64 = 1 // see shader.fi
@@ -85,6 +85,7 @@ fn let_go(c: *mut context.Context, p: *mut object.Program) {
         k = k + 1
     }
     vec_free[u32](&(*p).wanted)
+    vec_free[u32](&(*p).wanted_colors)
     vec_free[u32](&(*p).captured)
     rt.buf_free(&(*p).log)
     rt.buf_free(&(*p).wanted_names)
@@ -194,6 +195,8 @@ fn keep_name(list: *mut Vec[u32], texts: *mut rt.Buf, text: u64) {
     rt.buf_push_bytes(texts, text, n as usize)
 }
 
+fn is_of_language(text: u64) -> bool { return names.length(text) >= 3 && rt.mem_eq(text, "gl_".p as u64, 3) }
+
 fn bind_attrib_location(c: *mut context.Context, name: u32, index: u32, text: u64) {
     let p: *mut object.Program = find(c, name)
     if p as u64 == 0 { return }
@@ -201,13 +204,33 @@ fn bind_attrib_location(c: *mut context.Context, name: u32, index: u32, text: u6
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    if names.length(text) >= 3 && rt.mem_eq(text, "gl_".p as u64, 3) {
+    if is_of_language(text) {
         context.fail(c, gl.INVALID_OPERATION)
         return
     }
     keep_name(&(*p).wanted, &(*p).wanted_names, text)
     (*p).wanted.push(index)
 }
+
+const MOST_INDEXED: u32 = 1 // targets for a blend of two colors
+
+fn bind_frag_data_location_indexed(c: *mut context.Context, name: u32, color: u32, index: u32, text: u64) {
+    let p: *mut object.Program = find(c, name)
+    if p as u64 == 0 { return }
+    if index > 1 || color as usize >= object.COLORS || (index == 1 && color >= MOST_INDEXED) {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    if is_of_language(text) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
+    keep_name(&(*p).wanted_colors, &(*p).wanted_names, text)
+    (*p).wanted_colors.push(color)
+    (*p).wanted_colors.push(index)
+}
+
+fn bind_frag_data_location(c: *mut context.Context, name: u32, color: u32, text: u64) { bind_frag_data_location_indexed(c, name, color, 0, text) }
 
 fn transform_feedback_varyings(c: *mut context.Context, name: u32, n: i32, list: u64, mode: u32) {
     let p: *mut object.Program = find(c, name)
@@ -392,14 +415,20 @@ fn get_transform_feedback_varying(c: *mut context.Context, name: u32, index: u32
     give(p, &x, x.count, room, written, size, kind, to)
 }
 
-fn get_frag_data_location(c: *mut context.Context, name: u32, text: u64) -> i32 {
-    let p: *mut object.Program = linked(c, name)
-    if p as u64 == 0 { return -1 }
+fn get_frag_data_location(c: *mut context.Context, name: u32, text: u64) -> i32 { return color_of(linked(c, name), text, false) }
+fn get_frag_data_index(c: *mut context.Context, name: u32, text: u64) -> i32 { return color_of(linked(c, name), text, true) }
+
+// location or index of an output, -1 = there is none of that name
+fn color_of(p: *mut object.Program, text: u64, wants_index: bool) -> i32 {
+    if p as u64 == 0 || (*p).stage[object.PIXEL].code as u64 == 0 { return -1 }
     let part: names.Indexed = names.split_index(text, names.length(text))
     var i: usize = 0
     while i < (*p).colors.len() {
         let x: object.Input = (*p).colors[i]
-        if names.same(&(*p).names, x.name, x.length, text, part.length) && part.index < x.count { return x.location + part.index as i32 }
+        if names.same(&(*p).names, x.name, x.length, text, part.length) && part.index < x.count {
+            if wants_index { return x.index }
+            return x.location + part.index as i32
+        }
         i = i + 1
     }
     return -1

@@ -5,6 +5,7 @@ import glsl.block
 import glsl.conversion
 import glsl.counter
 import glsl.crossing
+import glsl.desktopvars
 import glsl.expr
 import glsl.fetch
 import glsl.function
@@ -36,7 +37,7 @@ fn initial_value(u: *mut unit.Unit, ty: *mut u32) -> value.Val {
     if typing.completes(t, *ty, v.ty) { *ty = v.ty }
     if !conversion.fit(u, &v, *ty) { unit.fail(u, "the value is of another type than the variable") }
     if (*u).version < 300 && types.has_array(t, v.ty) { unit.fail(u, "arrays have no initial values") }
-    if (*u).function == 0 && !v.fixed { unit.fail(u, "outside of functions the value must be a constant expression") }
+    if (*u).function == 0 && !v.fixed && (*u).desktop == 0 { unit.fail(u, "outside of functions the value must be a constant expression") }
     return v
 }
 
@@ -92,7 +93,7 @@ fn is_input(u: *mut unit.Unit, storage: u32) -> bool {
 }
 
 // before 3.00 both shaders had to say it
-fn may_be_invariant(u: *mut unit.Unit, input: bool) -> bool { return !input || ((*u).stage == unit.FRAGMENT && (*u).version < 300) }
+fn may_be_invariant(u: *mut unit.Unit, input: bool) -> bool { return !input || ((*u).stage == unit.FRAGMENT && ((*u).version < 300 || (*u).desktop != 0)) }
 
 fn is_between_stages(u: *mut unit.Unit, input: bool) -> bool {
     if input { return (*u).stage != unit.VERTEX }
@@ -104,6 +105,7 @@ fn check_interface(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty0:
     pervertex.check_patch(u, n, is_input(u, (*q).storage), (*q).flags)
     if (*u).stage == unit.COMPUTE { unit.fail_at(u, n, "a compute shader has no inputs and outputs of its own") }
     if (*q).storage == words.BUFFER { unit.fail_at(u, n, "a buffer is a block") }
+    if (*q).blend_index != unit.NO_LOCATION && ((*u).stage != unit.FRAGMENT || (*q).storage != words.OUT) { unit.fail_at(u, n, "only the color of a pixel has an index") }
     if (*q).binding != unit.NO_LOCATION || (*q).offset != unit.NO_LOCATION || (*q).format != 0 || (*q).access != 0 || (*q).packing != 0 || (*q).rows != 0 || !stagelayout.is_empty(&(*q).stage) { unit.fail_at(u, n, "this does not go with an input or output") }
     let t: *mut types.Types = &(*u).types
     var ty: u32 = ty0
@@ -111,21 +113,27 @@ fn check_interface(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty0:
     let inside: bool = is_between_stages(u, is_input(u, (*q).storage))
     if inside {
         crossing.check(u, (*q).flags, n, ty0)
-        if (*u).version < 310 && (*q).location != unit.NO_LOCATION { unit.fail_at(u, n, "no location is allowed here") }
+        if (*u).version < 310 && (*u).desktop == 0 && (*q).location != unit.NO_LOCATION { unit.fail_at(u, n, "no location is allowed here") }
     }
     else if !crossing.has_numbers(u, ty) { unit.fail_at(u, n, "this type cannot go in or out") }
     if (*u).version < 300 && !(types.is_plain(ty) && types.base(ty) == types.FLOATS) { unit.fail_at(u, n, "only floats can go in or out") }
     if (*q).flags & unit.INVARIANT != 0 && !may_be_invariant(u, is_input(u, (*q).storage)) { unit.fail_at(u, n, "an input cannot be invariant") }
     if (*q).storage == words.ATTRIBUTE && (*u).stage != unit.VERTEX { unit.fail_at(u, n, "only vertices have attributes") }
     if inside { return }
-    if (*q).flags & (unit.FLAT | unit.CENTROID | unit.SAMPLE) != 0 { unit.fail_at(u, n, "nothing is interpolated here") }
-    if types.is_struct(ty) || types.is_array(ty) || (types.is_array(ty0) && (*u).stage == unit.VERTEX) { unit.fail_at(u, n, "this type cannot go in or out") }
+    if (*q).flags & (unit.FLAT | unit.CENTROID | unit.SAMPLE | unit.LINEAR) != 0 { unit.fail_at(u, n, "nothing is interpolated here") }
+    let is_list_of_inputs: bool = types.is_array(ty0) && (*u).stage == unit.VERTEX && (*u).desktop == 0
+    if types.is_struct(ty) || types.is_array(ty) || is_list_of_inputs { unit.fail_at(u, n, "this type cannot go in or out") }
     if types.is_matrix(ty) && (*u).stage == unit.FRAGMENT { unit.fail_at(u, n, "a pixel is no matrix") }
 }
 
 fn interface_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty0: u32, p: u32) {
     let input: bool = is_input(u, (*q).storage)
     var ty: u32 = ty0
+    if desktopvars.redeclare(u, n, ty0, (*q).flags, input) {
+        if unit.is_named(u, n, "gl_FragCoord") { (*u).pixel_counts = (*q).pixel_counts }
+        return
+    }
+    if (*q).pixel_counts != 0 { unit.fail_at(u, n, "this layout is for gl_FragCoord") }
     if pervertex.is_one(u, input, (*q).flags) {
         ty = pervertex.whole(u, n, ty0, input)
         (*q).flags = (*q).flags | unit.PER_VERTEX
@@ -148,6 +156,7 @@ fn interface_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, t
     port.precision = p
     port.flags = s.flags
     port.said_location = (*q).location
+    port.blend_index = (*q).blend_index
     (*u).ports.push(port)
     s.port = (*u).ports.len() as u32
     unit.declare(u, s)
@@ -178,7 +187,18 @@ fn check_place(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty: u32)
     if !unit.failed(u) && !one_way && !image.is_atomic_format(u, (*q).format) { unit.fail_at(u, n, "an image with this format must be readonly or writeonly") }
 }
 
-fn uniform_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty: u32, p: u32) {
+// uniform float x = 1.0; -- the program starts with that value. Returns what Port.initial is.
+fn uniform_value(u: *mut unit.Unit, n: u32, ty: *mut u32) -> u32 {
+    if (*u).desktop == 0 || !unit.accept(u, b'=') { return 0 }
+    var v: value.Val = initial_value(u, ty)
+    if unit.failed(u) { return 0 }
+    if v.known == 0 { unit.fail_at(u, n, "the value must be a constant expression") }
+    return v.known
+}
+
+fn uniform_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty0: u32, p: u32) {
+    var ty: u32 = ty0
+    let initial: u32 = uniform_value(u, n, &ty)
     if (*q).flags != 0 || ((*u).version < 310 && (*q).location != unit.NO_LOCATION) || (*q).packing != 0 || (*q).rows != 0 || ty == types.VOID { unit.fail_at(u, n, "this does not go with uniform") }
     check_place(u, q, n, ty)
     unit.name_is_free(u, n)
@@ -190,6 +210,7 @@ fn uniform_variable(u: *mut unit.Unit, q: *mut qualifier.Qualifiers, n: u32, ty:
     s.access = (*q).access
     port.precision = p
     port.said_location = (*q).location
+    port.initial = initial
     port.binding = (*q).binding
     port.format = (*q).format
     (*u).ports.push(port)
@@ -267,7 +288,7 @@ fn is_exact_again(u: *mut unit.Unit, q: *mut qualifier.Qualifiers) -> bool { ret
 fn begins(u: *mut unit.Unit) -> bool {
     let k: u32 = unit.kind(u)
     if k == words.CONST || k == words.PRECISE || k == words.PRECISION || k == words.STRUCT || k == words.INVARIANT || k == words.LAYOUT || k == words.EXACT { return true }
-    if k >= words.ATTRIBUTE && k <= words.SMOOTH || k == words.BUFFER || k == words.SHARED { return true }
+    if k >= words.ATTRIBUTE && k <= words.SMOOTH || k == words.LINEAR || k == words.BUFFER || k == words.SHARED { return true }
     return typing.is_type(u) && unit.ahead(u, 1) != b'('
 }
 

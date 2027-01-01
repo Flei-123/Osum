@@ -6,6 +6,7 @@ import std.vec
 import vulkan.vkrender
 import vulkan.vkstate
 import vulkan.intel.repeats
+import gles.desktop
 import gles.gl
 import gles.journal
 import gles.object
@@ -13,13 +14,13 @@ import gles.stream
 import gles.table
 
 export {
-    Context, Share, Unit, Pixels, Test, Mixing, Stencil, Raster, context_new, context_free, share_new, share_free, enter, leave, take_turn, give_turn, bind, note_error, last_error, current, fail, touch, UNITS, SPANS, IMAGE_UNITS, KINDS, LOOK, INPUT, TARGET, TEXTURES, BLOCKS, PROGRAM, EVERYTHING,
+    Context, Share, Unit, Pixels, Test, Mixing, Stencil, Raster, context_new, context_free, share_new, share_free, enter, leave, take_turn, give_turn, bind, note_error, last_error, api, use_api, is_core, may_name, current, fail, touch, UNITS, SPANS, IMAGE_UNITS, KINDS, LOOK, INPUT, TARGET, TEXTURES, BLOCKS, PROGRAM, EVERYTHING,
 }
 
 const UNITS: usize = shader_limits.ALL_TEXTURES as usize
 const IMAGE_UNITS: usize = shader_limits.IMAGE_UNITS as usize
 const SPANS: usize = shader_limits.BLOCK_BINDINGS as usize // numbered places of each kind of block
-const KINDS: usize = 9 // of textures, see texture.fi
+const KINDS: usize = 12 // of textures, see texture.fi
 
 // what has to be told to the renderer before the next draw
 const LOOK: u32 = 1
@@ -33,9 +34,9 @@ const EVERYTHING: u32 = 63
 // objects that several contexts may see
 struct Share { refs: u32, buffers: table.Table, textures: table.Table, samplers: table.Table, renderbuffers: table.Table, programs: table.Table, unlinked: *mut object.Program, syncs: Vec[u64] } // unlinked: has nothing in it, see program.described()
 
-struct Unit { bound: [*mut object.Texture; 9], sampler: *mut object.Sampler }
+struct Unit { bound: [*mut object.Texture; 12], sampler: *mut object.Sampler }
 
-struct Pixels { alignment: u32, row: u32, height: u32, skip_pixels: u32, skip_rows: u32, skip_images: u32 }
+struct Pixels { alignment: u32, row: u32, height: u32, skip_pixels: u32, skip_rows: u32, skip_images: u32, swaps: bool, lowest_first: bool } // swaps: the bytes of every number lie the other way around
 
 struct Test { compare: u32, reference: i32, mask: u32, fail: u32, depth_fail: u32, pass: u32, write_mask: u32 }
 
@@ -66,7 +67,8 @@ struct Raster {
 
 struct Context {
     share: *mut Share,
-    version: u32, // the application asked for: 2 or 3
+    version: u32, // of OpenGL ES the application asked for: 2 or 3; the other OpenGL counts as 3
+    desktop: u32, // version of OpenGL without ES times 100, 0 = this is OpenGL ES
     config: u32, // see lib/egl/config.fi
     surface: u64, // of EGL, 0 = none
     screen: u64, // display of EGL
@@ -88,7 +90,7 @@ struct Context {
     may_repeat: bool, // nothing but uniforms has changed since the last draw
     stream: stream.Stream,
     turn: u64, // of the stream when the renderer was told where things lie in it
-    blank: [*mut object.Texture; 9], // black ones for shaders whose own texture is not complete
+    blank: [*mut object.Texture; 12], // black ones for shaders whose own texture is not complete
     index_type: u32,
     // state of the application
     viewport: [i32; 4],
@@ -118,7 +120,7 @@ struct Context {
     unit: [Unit; 96],
     active: u32,
     image: [object.ImageUnit; 8],
-    nothing: [*mut object.Texture; 9], // textures with the name 0
+    nothing: [*mut object.Texture; 12], // textures with the name 0
     program: *mut object.Program, // of glUseProgram
     pipelines: table.Table,
     pipeline: *mut object.Pipeline, // bound, 0 = none
@@ -133,13 +135,14 @@ struct Context {
     unpack: Pixels,
     // queries and transform feedback, see query.fi and feedback.fi
     queries: table.Table,
-    query: [*mut object.Query; 3], // that run: samples, primitives written, primitives made
+    query: [*mut object.Query; 4], // that run: samples, primitives written, primitives made, time
     feedbacks: table.Table,
     feedback: *mut object.Feedback, // bound
     plain_feedback: *mut object.Feedback, // name 0
     captures: bool, // the bound one runs and is not paused
     hint_mipmap: u32,
     hint_derivative: u32,
+    desk: desktop.State, // what OpenGL ES does not have
 }
 
 // ---- memory: all zeros, 0 = there is none
@@ -172,9 +175,9 @@ fn share_free(s: *mut Share) {
 
 const THREADS: usize = 1024 // a power of two
 
-struct Seat { thread: u64, context: u64, mistake: u32 } // mistake: of EGL, 0 = none
+struct Seat { thread: u64, context: u64, mistake: u32, api: u32 } // both of EGL: 0 = none, 0 = nothing was said
 
-static mut SEATS: [Seat; 1024] = [Seat { thread: 0, context: 0, mistake: 0 }; 1024]
+static mut SEATS: [Seat; 1024] = [Seat { thread: 0, context: 0, mistake: 0, api: 0 }; 1024]
 static mut USERS: u32 = 0 // contexts that are current somewhere
 static mut BUSY: u64 = 0
 
@@ -223,6 +226,16 @@ fn last_error() -> u32 {
     return (*s).mistake
 }
 
+// eglBindAPI: which OpenGL the contexts this thread makes are for
+fn use_api(x: u32) { (*own_seat()).api = x }
+
+fn api() -> u32 {
+    let id: u64 = thread()
+    let s: *mut Seat = seat_of(id)
+    if (*s).thread != id { return 0 }
+    return (*s).api
+}
+
 fn bind(c: *mut Context) {
     let s: *mut Seat = own_seat()
     if (*s).context == 0 && c as u64 != 0 { USERS = USERS + 1 }
@@ -267,6 +280,12 @@ fn give_turn(by_context: bool) {
 }
 
 // ---- for the calls
+
+// OpenGL 3.1 took away what 3.0 had declared old
+fn is_core(c: *mut Context) -> bool { return (*c).desktop >= 310 }
+
+// names come from glGen* only, except in the old versions of OpenGL and in OpenGL ES
+fn may_name(c: *mut Context, t: *mut table.Table, name: u32) -> bool { return name == 0 || !is_core(c) || table.is_taken(t, name) }
 
 fn fail(c: *mut Context, code: u32) {
     if (*c).failure == gl.NO_ERROR { (*c).failure = code }

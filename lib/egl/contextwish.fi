@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/egl/contextwish.fi -- what the attributes of eglCreateContext ask for.
+import egl.lists
+import egl.number as khr
+import gles.context
+import gles.gl
+import gles.life
+
+export { read }
+
+const DEBUG: u32 = 1 // bits of EGL_CONTEXT_FLAGS_KHR
+const FORWARD: u32 = 2 // without what is declared old
+const ROBUST: u32 = 4
+
+const NEWEST: u32 = 330 // of OpenGL without ES
+
+fn flags_of(list: u64) -> u32 {
+    let bits: u32 = lists.wish(list, khr.CONTEXT_FLAGS_KHR, 0)
+    var flags: u32 = 0
+    if bits & DEBUG != 0 || lists.wish(list, khr.CONTEXT_OPENGL_DEBUG, 0) != 0 { flags = flags | gl.CONTEXT_FLAG_DEBUG_BIT }
+    if bits & FORWARD != 0 || lists.wish(list, khr.CONTEXT_OPENGL_FORWARD_COMPATIBLE, 0) != 0 { flags = flags | gl.CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT }
+    if bits & ROBUST != 0 || lists.wish(list, khr.CONTEXT_OPENGL_ROBUST_ACCESS, 0) != 0 || lists.wish(list, khr.CONTEXT_OPENGL_ROBUST_ACCESS_EXT, 0) != 0 {
+        flags = flags | gl.CONTEXT_FLAG_ROBUST_ACCESS_BIT
+    }
+    return flags
+}
+
+// The same wish has one name in version 1.5 and another in an extension. 0 = there is no such strategy
+fn strategy_of(list: u64) -> u32 {
+    let own: u32 = lists.wish(list, khr.CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT, khr.NO_RESET_NOTIFICATION)
+    match lists.wish(list, khr.CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY, own) {
+        khr.LOSE_CONTEXT_ON_RESET => { return gl.LOSE_CONTEXT_ON_RESET }
+        khr.NO_RESET_NOTIFICATION => { return gl.NO_RESET_NOTIFICATION }
+        _ => { return 0 }
+    }
+}
+
+// What a context can be that knows nothing of the first OpenGL: 3.0 as it is, everything after it as the newest one. 0 = none fits
+fn desktop_of(major: u32, minor: u32, profiles: u32) -> u32 {
+    let asked: u32 = major * 100 + minor * 10
+    if minor > 9 || asked < 300 || asked > NEWEST { return 0 }
+    if asked == 300 { return asked }
+    if asked >= 320 && profiles & khr.CONTEXT_OPENGL_CORE_PROFILE_BIT == 0 { return 0 }
+    return NEWEST
+}
+
+fn is_of_es(major: u32, minor: u32) -> bool { return major == 2 && minor == 0 || major == 3 && minor <= 2 }
+
+// Returns an error of EGL or SUCCESS
+fn read(list: u64, w: *mut life.Wish) -> u32 {
+    let is_desktop: bool = context.api() == khr.OPENGL_API
+    let major: u32 = lists.wish(list, khr.CONTEXT_MAJOR_VERSION, 1)
+    let minor: u32 = lists.wish(list, khr.CONTEXT_MINOR_VERSION, 0)
+    *w = life.Wish { version: major, desktop: 0, flags: flags_of(list), strategy: strategy_of(list) }
+    var known: u32 = DEBUG | ROBUST
+    if is_desktop { known = known | FORWARD }
+    if (*w).strategy == 0 || lists.wish(list, khr.CONTEXT_FLAGS_KHR, 0) & ~known != 0 { return khr.BAD_ATTRIBUTE }
+    if !is_desktop {
+        if is_of_es(major, minor) { return khr.SUCCESS }
+        return khr.BAD_MATCH
+    }
+    (*w).version = 3
+    (*w).desktop = desktop_of(major, minor, lists.wish(list, khr.CONTEXT_OPENGL_PROFILE_MASK, khr.CONTEXT_OPENGL_CORE_PROFILE_BIT))
+    if (*w).desktop == 0 { return khr.BAD_MATCH }
+    return khr.SUCCESS
+}

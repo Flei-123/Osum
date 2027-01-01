@@ -142,7 +142,7 @@ fn check(p: *mut Pair, from: *mut unit.Port, to: *mut unit.Port) {
     let ty: u32 = type_of((*p).from, from)
     if !same_type((*p).from, ty, (*p).to, type_of((*p).to, to)) { fail((*p).log, (*p).to, (*to).name, "has another type in the stage before it") }
     if (*p).is_strict && ((*from).precision != (*to).precision || !same_precisions((*p).from, ty, (*p).to, type_of((*p).to, to))) { fail((*p).log, (*p).to, (*to).name, "has another precision in the stage before it") }
-    if (*(*p).from).version >= 300 && (*from).flags & unit.FLAT != (*to).flags & unit.FLAT { fail((*p).log, (*p).to, (*to).name, "is interpolated in another way in the stage before it") }
+    if (*(*p).from).version >= 300 && ((*from).flags ^ (*to).flags) & (unit.FLAT | unit.LINEAR) != 0 { fail((*p).log, (*p).to, (*to).name, "is interpolated in another way in the stage before it") }
 }
 
 fn is_varying(x: *mut unit.Port, kind: u32) -> bool { return (*x).kind == kind && (*x).flags & unit.BUILT_IN == 0 }
@@ -237,28 +237,55 @@ fn unread(p: *mut Pair, places: *mut Places) -> u32 {
 
 // ---- pixels
 
-fn outputs(f: *mut unit.Unit, words: *mut Vec[u32], l: *mut log.Log) {
-    var used: u32 = 0
-    var without: u32 = 0
-    var i: usize = 0
-    while i < (*f).ports.len() {
-        let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*f).ports, i)
-        i = i + 1
-        if (*x).kind != unit.P_OUTPUT { continue }
-        // the two old ones exclude each other, but only if both are used
-        if (*x).flags & unit.BUILT_IN != 0 && (*x).id == 0 { continue }
-        var at: u32 = (*x).said_location
-        if at == unit.NO_LOCATION {
-            at = 0
-            without = without + 1
-        }
-        let mask: u32 = ((1 as u32) << slots(&(*f).types, (*x).ty)) - 1
-        if at > 8 || used & (mask << at) != 0 { fail(l, f, (*x).name, "shares its location with another output") }
-        if at <= 8 { used = used | (mask << at) }
-        (*x).location = at
-        if (*x).id != 0 { decorate(words, (*x).id, spv.DEC_LOCATION, at) }
+// What the program wants for the outputs the shader gives no place to stands in their location and index already.
+fn color_place(f: *mut unit.Unit, x: *mut unit.Port) {
+    if (*x).said_location != unit.NO_LOCATION {
+        (*x).location = (*x).said_location
+        (*x).index = ((*x).blend_index == 1) as u32
     }
-    if used >> 8 != 0 { log.fail(l, 0, "an output is beyond the last buffer") }
+    if (*x).location == unit.NO_LOCATION && ((*f).desktop == 0 || (*x).flags & unit.BUILT_IN != 0) { (*x).location = 0 }
+}
+
+// first location where n free ones lie side by side
+fn free_color(used: u32, n: u32) -> u32 {
+    let mask: u32 = ((1 as u32) << n) - 1
+    var at: u32 = 0
+    while at < limits.DRAW_BUFFERS && used & (mask << at) != 0 { at = at + 1 }
+    return at
+}
+
+// the two old outputs exclude each other, but only if both are used
+fn is_color(x: *mut unit.Port) -> bool { return (*x).kind == unit.P_OUTPUT && ((*x).flags & unit.BUILT_IN == 0 || (*x).id != 0) }
+
+fn take_colors(f: *mut unit.Unit, x: *mut unit.Port, used: *mut [u32; 2], l: *mut log.Log) {
+    let n: u32 = slots(&(*f).types, (*x).ty)
+    if (*x).location == unit.NO_LOCATION { (*x).location = free_color((*used)[0], n) }
+    let at: u32 = (*x).location
+    let mask: u32 = ((1 as u32) << n) - 1
+    let taken: *mut u32 = &(*used)[(*x).index as usize]
+    if at > limits.DRAW_BUFFERS || *taken & (mask << at) != 0 { fail(l, f, (*x).name, "shares its location with another output") }
+    if at <= limits.DRAW_BUFFERS { *taken = *taken | (mask << at) }
+}
+
+// Every output of the pixels finds its place: first those that have one, then the others.
+fn outputs(f: *mut unit.Unit, words: *mut Vec[u32], l: *mut log.Log) {
+    var used: [u32; 2] = [0, 0]
+    var round: u32 = 0
+    while round < 2 {
+        var i: usize = 0
+        while i < (*f).ports.len() {
+            let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*f).ports, i)
+            i = i + 1
+            if !is_color(x) { continue }
+            if round == 0 { color_place(f, x) }
+            if round == 0 && (*x).location == unit.NO_LOCATION || round == 1 && (*x).id == 0 { continue }
+            if round == 0 || (*x).location == unit.NO_LOCATION { take_colors(f, x, &used, l) }
+            if (*x).id != 0 && round == 1 { decorate(words, (*x).id, spv.DEC_LOCATION, (*x).location) }
+            if (*x).id != 0 && round == 1 && (*x).index != 0 { decorate(words, (*x).id, spv.DEC_INDEX, (*x).index) }
+        }
+        round = round + 1
+    }
+    if (used[0] | used[1]) >> limits.DRAW_BUFFERS != 0 { log.fail(l, 0, "an output is beyond the last buffer") }
 }
 
 // ---- uniforms

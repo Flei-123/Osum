@@ -12,8 +12,8 @@ import glsl.words
 
 export {
     Unit, has, unit_new, unit_free, new_symbol, port_new, port, Symbol, Function, Param, Port, Exits, BlockRules, VERTEX, CONTROL, EVALUATION, GEOMETRY, FRAGMENT, COMPUTE, V_LOCAL, V_CONST, V_TYPE, V_FUNCTION, V_UNIFORM, V_BLOCK, V_MEMBER, V_INPUT, V_OUTPUT, V_BLOCK_NAME, P_INPUT, P_OUTPUT, P_UNIFORM,
-    P_SAMPLER, P_BLOCK, P_STORAGE, P_COUNTERS, READ_ONLY, FETCHED, FLAT, CENTROID, SAMPLE, GROUPED, PATCH, PER_VERTEX, INVARIANT, BUILT_IN, WRITTEN, ROWS, FIXED, NO_LOCATION, STD140, STD430, SHARED, PACKED, LOW, MEDIUM, HIGH, kind, ahead, next, accept, expect, failed, fail, fail_at, line, name, token, before, effect, is_named, open_scope, close_scope, declare,
-    find, symbol, is_new, name_is_free, block_name_is_free, D_IN, D_OUT, D_INOUT, needs, ASKS_FOR_SIZE, INDEXES_TEXTURES, INDEXES_IMAGES, IMAGE_FORMATS, READS_ANY_FORMAT, WRITES_ANY_FORMAT, MOVES_GATHERING, READS_CUBE_ARRAYS, KEEPS_CUBE_ARRAYS, READS_ROWS, KEEPS_ROWS, RUNS_FOR_SAMPLES, INTERPOLATES, READS_TARGETS, KNOWS_GEOMETRY, KNOWS_TESSELLATION, SIZES_GEOMETRY, SIZES_TESSELLATION, BI_LAST_DATA, BI_BOUNDS, L_KIND, L_SPACING, L_ORDER, L_POINTS, L_MADE, L_VERTICES, L_MOST, L_INVOCATIONS,
+    P_SAMPLER, P_BLOCK, P_STORAGE, P_COUNTERS, READ_ONLY, FETCHED, FLAT, CENTROID, SAMPLE, GROUPED, PATCH, PER_VERTEX, LINEAR, INVARIANT, BUILT_IN, WRITTEN, ROWS, FIXED, NO_LOCATION, STD140, STD430, SHARED, PACKED, LOW, MEDIUM, HIGH, kind, ahead, next, accept, expect, failed, fail, fail_at, line, name, token, before, effect, is_named, open_scope, close_scope, declare,
+    find, symbol, is_new, name_is_free, block_name_is_free, D_IN, D_OUT, D_INOUT, needs, ASKS_FOR_SIZE, INDEXES_TEXTURES, INDEXES_IMAGES, IMAGE_FORMATS, READS_ANY_FORMAT, WRITES_ANY_FORMAT, MOVES_GATHERING, READS_CUBE_ARRAYS, KEEPS_CUBE_ARRAYS, READS_ROWS, KEEPS_ROWS, RUNS_FOR_SAMPLES, INTERPOLATES, READS_TARGETS, KNOWS_GEOMETRY, KNOWS_TESSELLATION, SIZES_GEOMETRY, SIZES_TESSELLATION, CLIPS, BI_LAST_DATA, BI_BOUNDS, L_KIND, L_SPACING, L_ORDER, L_POINTS, L_MADE, L_VERTICES, L_MOST, L_INVOCATIONS,
 }
 
 // as SPIR-V numbers them
@@ -48,6 +48,7 @@ const SAMPLE: u32 = 512 // interpolated where each sample lies
 const GROUPED: u32 = 1024 // a block of inputs or outputs
 const PATCH: u32 = 2048 // one value for the whole patch
 const PER_VERTEX: u32 = 4096 // an array with one element per vertex, see pervertex.fi
+const LINEAR: u32 = 8192 // interpolated on the screen, whatever the depth
 const FETCHED: u32 = 256 // P_SAMPLER: the shader asks for single texels; P_OUTPUT: it starts with the color that is there
 const READ_ONLY: u32 = 1
 const FLAT: u32 = 2
@@ -93,6 +94,7 @@ const KNOWS_GEOMETRY: u32 = 0x2000
 const KNOWS_TESSELLATION: u32 = 0x4000
 const SIZES_GEOMETRY: u32 = 0x8000 // points, by the shader of that stage
 const SIZES_TESSELLATION: u32 = 0x10000
+const CLIPS: u32 = 0x20000 // by planes of its own
 
 const BI_LAST_DATA: u32 = 0xFFFFFFFE // gl_LastFragData, which SPIR-V does not have
 const BI_BOUNDS: u32 = 0xFFFFFFFD // gl_BoundingBox, a hint nobody reads
@@ -147,6 +149,9 @@ struct Port {
     binding: u32, // as the shader says it, else NO_LOCATION
     format: u32, // P_SAMPLER of images: the word in the layout, 0 = none
     access: u32, // P_STORAGE, P_SAMPLER of images: see types.Member
+    initial: u32, // P_UNIFORM: place in the pool of the value the shader gives it + 1, 0 = zeros
+    blend_index: u32, // P_OUTPUT: 1 = the second color of a blend with two, NO_LOCATION = not said
+    index: u32, // and what the program makes of it
 }
 
 struct Precisions { of: [u32; 8], samplers: usize }
@@ -158,7 +163,8 @@ struct Exits { on_break: u32, on_continue: u32 }
 
 struct Unit {
     stage: u32,
-    version: u32,
+    version: u32, // of GLSL ES; for a shader of the other OpenGL the one whose rules are the nearest
+    desktop: u32, // version of GLSL without ES, 0 = this is GLSL ES; whoever calls compile() says with any other number which of the two it is
     extensions: u64, // that are in force, those of the version among them
     names: names.Names,
     log: log.Log,
@@ -205,6 +211,7 @@ struct Unit {
     all_invariant: bool, // #pragma STDGL invariant(all)
     point: u32,
     pixel: u32,
+    pixel_counts: u32, // how the shader wants gl_FragCoord, see rows.fi
     spot: u32,
     mask: u32, // variable of gl_SampleMask, 0 = not used
     builtins: Vec[u32], // by name: the first function of the language with that name + 1
@@ -221,9 +228,9 @@ struct Unit {
 
 fn unit_new(stage: u32) -> Unit {
     return Unit {
-        stage: stage, version: 100, extensions: 0, names: names.names_new(), log: log.log_new(), tokens: Vec[scan.Token].new(), at: 0, types: types.types_new(), m: module.module_new(), pool: Vec[u32].new(),
+        stage: stage, version: 100, desktop: 0, extensions: 0, names: names.names_new(), log: log.log_new(), tokens: Vec[scan.Token].new(), at: 0, types: types.types_new(), m: module.module_new(), pool: Vec[u32].new(),
         symbols: Vec[Symbol].new(), top: Vec[u32].new(), scopes: Vec[u32].new(), joined: 0, functions: Vec[Function].new(), params: Vec[Param].new(), calls: Vec[u32].new(), ports: Vec[Port].new(), precision: [0; 8], sampler_precisions: Vec[u32].new(), outer: Vec[Precisions].new(), said: 0,
-        blocks: [BlockRules { by_rows: false, packing: SHARED }; 2], default_type: 0, default_block: 0, default_bytes: 0, default_members: Vec[u32].new(), interface: Vec[u32].new(), local_size: [1; 3], has_local_size: false, layout: [0; 8], ahead: [0; 8], emits: 0, is_last: true, last: 0, early_tests: false, mixes: 0, needed: 0, sets_depth: false, entry: 0, captured_at: NO_LOCATION, captured: 0, is_exact: false, position: 0, position_invariant: false, all_invariant: false, point: 0, pixel: 0, spot: 0, mask: 0, builtins: Vec[u32].new(), initial: Vec[u32].new(), initial_locals: Vec[u32].new(), effects: 0, function: 0, returned: false, nested: 0, exits: Exits { on_break: 0, on_continue: 0 }, in_switch: false,
+        blocks: [BlockRules { by_rows: false, packing: SHARED }; 2], default_type: 0, default_block: 0, default_bytes: 0, default_members: Vec[u32].new(), interface: Vec[u32].new(), local_size: [1; 3], has_local_size: false, layout: [0; 8], ahead: [0; 8], emits: 0, is_last: true, last: 0, early_tests: false, mixes: 0, needed: 0, sets_depth: false, entry: 0, captured_at: NO_LOCATION, captured: 0, is_exact: false, position: 0, position_invariant: false, all_invariant: false, point: 0, pixel: 0, pixel_counts: 0, spot: 0, mask: 0, builtins: Vec[u32].new(), initial: Vec[u32].new(), initial_locals: Vec[u32].new(), effects: 0, function: 0, returned: false, nested: 0, exits: Exits { on_break: 0, on_continue: 0 }, in_switch: false,
     }
 }
 
@@ -371,7 +378,7 @@ fn new_symbol(name: u32, k: u32, ty: u32) -> Symbol {
 }
 
 fn port_new(k: u32, name: u32, ty: u32) -> Port {
-    return Port { kind: k, name: name, ty: ty, precision: 0, flags: 0, id: 0, location: NO_LOCATION, said_location: NO_LOCATION, offset: 0, owner: 0, leaf: 0, count: 0, instance: 0, packing: 0, binding: NO_LOCATION, format: 0, access: 0 }
+    return Port { kind: k, name: name, ty: ty, precision: 0, flags: 0, id: 0, location: NO_LOCATION, said_location: NO_LOCATION, offset: 0, owner: 0, leaf: 0, count: 0, instance: 0, packing: 0, binding: NO_LOCATION, format: 0, access: 0, initial: 0, blend_index: NO_LOCATION, index: 0 }
 }
 
 // k: as symbols keep it

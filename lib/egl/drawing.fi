@@ -3,6 +3,7 @@
 import std.rt
 import std.vec
 import egl.config
+import egl.contextwish
 import egl.lists
 import egl.status
 import egl.surface
@@ -21,33 +22,14 @@ static mut CONTEXTS: Vec[u64] = Vec[u64].new()
 
 fn is_context(x: u64) -> bool { return lists.is_in(&CONTEXTS, x) }
 
-fn is_version(major: u32, minor: u32) -> bool { return major == 2 && minor == 0 || major == 3 && minor <= 2 }
-
-const DEBUG: u32 = 1 // bits of EGL_CONTEXT_FLAGS_KHR
-const ROBUST: u32 = 4
-
-// The same wish has a name in version 1.5 and one or two in extensions. strategy: 0 = there is no such one
-fn wish_of(list: u64) -> life.Wish {
-    let bits: u32 = lists.wish(list, khr.CONTEXT_FLAGS_KHR, 0)
-    var flags: u32 = 0
-    if bits & DEBUG != 0 || lists.wish(list, khr.CONTEXT_OPENGL_DEBUG, 0) != 0 { flags = flags | gl.CONTEXT_FLAG_DEBUG_BIT }
-    if bits & ROBUST != 0 || lists.wish(list, khr.CONTEXT_OPENGL_ROBUST_ACCESS, 0) != 0 || lists.wish(list, khr.CONTEXT_OPENGL_ROBUST_ACCESS_EXT, 0) != 0 {
-        flags = flags | gl.CONTEXT_FLAG_ROBUST_ACCESS_BIT
-    }
-    let own: u32 = lists.wish(list, khr.CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT, khr.NO_RESET_NOTIFICATION)
-    var strategy: u32 = lists.wish(list, khr.CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY, own)
-    if strategy == khr.LOSE_CONTEXT_ON_RESET { strategy = gl.LOSE_CONTEXT_ON_RESET } else if strategy == khr.NO_RESET_NOTIFICATION { strategy = gl.NO_RESET_NOTIFICATION } else { strategy = 0 }
-    return life.Wish { version: lists.wish(list, khr.CONTEXT_MAJOR_VERSION, 1), flags: flags, strategy: strategy }
-}
-
 #[export_c]
 fn eglCreateContext(screen: u64, which: u64, other: u64, list: u64) -> u64 {
     if !status.is_display(screen) { return 0 }
     if which != 0 && !config.is_config(which) { return status.fail(khr.BAD_CONFIG) }
     if other != 0 && !is_context(other) { return status.fail(khr.BAD_CONTEXT) }
-    var w: life.Wish = wish_of(list)
-    if w.strategy == 0 || lists.wish(list, khr.CONTEXT_FLAGS_KHR, 0) & ~(DEBUG | ROBUST) != 0 { return status.fail(khr.BAD_ATTRIBUTE) }
-    if !is_version(w.version, lists.wish(list, khr.CONTEXT_MINOR_VERSION, 0)) { return status.fail(khr.BAD_MATCH) }
+    var w: life.Wish = life.Wish { version: 0, desktop: 0, flags: 0, strategy: 0 }
+    let mistake: u32 = contextwish.read(list, &w)
+    if mistake != khr.SUCCESS { return status.fail(mistake) }
     let c: *mut context.Context = life.context_new(&w, other as *mut context.Context)
     if c as u64 == 0 { return status.fail(khr.BAD_ALLOC) }
     (*c).config = which as u32
@@ -78,7 +60,7 @@ fn eglQueryContext(screen: u64, x: u64, what: u32, out: u64) -> u32 {
     let c: *mut context.Context = x as *mut context.Context
     match what {
         khr.CONFIG_ID => { rt.st32(out, 0, (*c).config) }
-        khr.CONTEXT_CLIENT_TYPE => { rt.st32(out, 0, khr.OPENGL_ES_API) }
+        khr.CONTEXT_CLIENT_TYPE => { if (*c).desktop != 0 { rt.st32(out, 0, khr.OPENGL_API) } else { rt.st32(out, 0, khr.OPENGL_ES_API) } }
         khr.CONTEXT_CLIENT_VERSION => { rt.st32(out, 0, (*c).version) }
         khr.RENDER_BUFFER => { if (*c).surface == 0 { rt.st32(out, 0, khr.NONE) } else { rt.st32(out, 0, khr.BACK_BUFFER) } }
         _ => { return status.fail(khr.BAD_ATTRIBUTE) as u32 }

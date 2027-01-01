@@ -3,6 +3,7 @@
 import std.rt
 import std.vec
 import glsl.condition
+import glsl.desktopversion
 import glsl.extensions
 import glsl.log
 import glsl.macros
@@ -12,7 +13,7 @@ import glsl.words
 
 export { Result, run }
 
-struct Result { version: u32, extensions: u64, all_invariant: bool }
+struct Result { version: u32, desktop: u32, extensions: u64, all_invariant: bool } // the first two: see unit.Unit
 
 struct Condition { outside: bool, taken: bool, last: bool } // may its lines count at all, has one part been used, was #else seen
 
@@ -142,10 +143,22 @@ fn undefine(p: *mut Pre) {
     else { macros.undefine(&(*p).m, (*p).line[1].line, (*p).line[1].value) }
 }
 
+// what may stand behind the version of a desktop shader: nothing or, from 1.50 on, the profile
+fn is_profile(p: *mut Pre, n: u32) -> bool {
+    if (*p).line[2].kind == words.END { return true }
+    return n >= desktopversion.FIRST_WITH_PROFILE && is(p, &(*p).line[2], "core") && (*p).line[3].kind == words.END
+}
+
+fn language(p: *mut Pre) -> u32 { return extensions.language((*p).r.version, (*p).r.desktop) }
+
 fn version(p: *mut Pre) {
     if (*p).begun { fail(p, "#version must come first") }
     let n: u32 = (*p).line[1].value
     if (*p).line[1].kind != words.INT { fail(p, "#version needs a number") }
+    else if (*p).r.desktop != 0 {
+        (*p).r.desktop = n
+        if !desktopversion.is_there(n) || !is_profile(p, n) { fail(p, "this version of the language is not there") }
+    }
     else if n == 100 && (*p).line[2].kind == words.END { (*p).r.version = 100 }
     else if (n == 300 || n == 310 || n == 320) && is(p, &(*p).line[2], "es") && (*p).line[3].kind == words.END { (*p).r.version = n }
     else { fail(p, "this version of the language is not there") }
@@ -166,7 +179,7 @@ fn extension(p: *mut Pre) {
         all_extensions(p)
         return
     }
-    let bit: u64 = extensions.bit_of((*p).names, (*p).line[1].value, (*p).r.version)
+    let bit: u64 = extensions.bit_of((*p).names, (*p).line[1].value, language(p))
     if is(p, &(*p).line[3], "require") || is(p, &(*p).line[3], "enable") || is(p, &(*p).line[3], "warn") {
         if bit == 0 && is(p, &(*p).line[3], "require") { log.fail_at((*p).log, (*p).line[1].line, (*p).line[1].value, (*p).names, "this extension is not there") }
         (*p).r.extensions = (*p).r.extensions | bit
@@ -244,19 +257,24 @@ fn give(p: *mut Pre, name: str, kind: u32, value: u32) {
     macros.define(&(*p).m, &(*p).line, 0, kind)
 }
 
-fn give_all(p: *mut Pre, is_fragment: bool) {
+fn give_all(p: *mut Pre) {
     give(p, "__LINE__", macros.LINE_MACRO, 0)
     give(p, "__FILE__", macros.FILE_MACRO, 0)
-    give(p, "GL_ES", macros.TOKENS, 1)
-    give(p, "GL_FRAGMENT_PRECISION_HIGH", macros.TOKENS, 1)
 }
 
 // these depend on the version, which is the first thing a source may say
 fn give_versioned(p: *mut Pre) {
-    give(p, "__VERSION__", macros.TOKENS, (*p).r.version)
+    if (*p).r.desktop == 0 {
+        give(p, "__VERSION__", macros.TOKENS, (*p).r.version)
+        give(p, "GL_ES", macros.TOKENS, 1)
+        give(p, "GL_FRAGMENT_PRECISION_HIGH", macros.TOKENS, 1)
+    } else {
+        give(p, "__VERSION__", macros.TOKENS, (*p).r.desktop)
+        if (*p).r.desktop >= desktopversion.FIRST_WITH_PROFILE { give(p, "GL_core_profile", macros.TOKENS, 1) }
+    }
     var i: usize = 0
     while i < extensions.COUNT {
-        if extensions.is_there(i, (*p).r.version) { give(p, extensions.name_of(i), macros.TOKENS, 1) }
+        if extensions.is_there(i, language(p)) { give(p, extensions.name_of(i), macros.TOKENS, 1) }
         i = i + 1
     }
 }
@@ -268,15 +286,15 @@ fn read_version(p: *mut Pre) {
     }
 }
 
-// out: ends with END
-fn run(at: u64, n: usize, known: *mut names.Names, l: *mut log.Log, is_fragment: bool, out: *mut Vec[scan.Token]) -> Result {
+// out: ends with END; desktop: 0 = GLSL ES, else the version of the other GLSL a source has that says nothing
+fn run(at: u64, n: usize, known: *mut names.Names, l: *mut log.Log, desktop: u32, out: *mut Vec[scan.Token]) -> Result {
     var p: Pre = Pre {
         log: l, names: known, source: Vec[scan.Token].new(), at: 0, line: Vec[scan.Token].new(), m: macros.macros_new(l, known), conditions: Vec[Condition].new(), active: true, shift: 0,
-        begun: false, tokens: false, r: Result { version: 100, extensions: 0, all_invariant: false },
+        begun: false, tokens: false, r: Result { version: 100, desktop: desktop, extensions: 0, all_invariant: false },
     }
     scan.scan(at, n, known, &p.source)
     read_version(&p)
-    give_all(&p, is_fragment)
+    give_all(&p)
     give_versioned(&p)
     while !(*l).failed {
         var t: scan.Token = scan.end_token(0)
