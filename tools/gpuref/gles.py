@@ -6,6 +6,7 @@
 
 LIBRARY is our libEGL.so.1, or our libvulkan.so.1 below Zink. --groups: lines "gles3 pattern", by default the groups of tools/mesa. --cases: single cases instead.
 --every takes each Nth of them. --strict: exit 1 when a case fails or is missing for a reason that is not one of the lines of the file.
+Lines with "khr-gles32 pattern" are for the suite of Khronos itself, which has other cases.
 --against names the cases that failed here and passed there, for example on lavapipe. Needs the root of tools/gpuref/zink.sh.
 """
 import argparse
@@ -45,11 +46,18 @@ def sandbox(library):
             words += ["--ro-bind", os.path.abspath(library), f"/tmp/driver/{place}"]
     for name, value in SETTINGS.items():
         words += ["--setenv", name, value]
-    return words + ["--chdir", "/opt/gles"]
+    return words
+
+
+def program(api):
+    """Where to start the suite, and as what."""
+    if api.startswith("khr-"):
+        return ["--chdir", "/opt/gles/glcts.d", "/opt/gles/glcts.d/glcts"]
+    return ["--chdir", "/opt/gles", f"/opt/gles/deqp-{api}"]
 
 
 def starter(library, api):
-    return lambda work: sandbox(library) + ["--bind", work, "/tmp/work", f"/opt/gles/deqp-{api}"] + screen(library)
+    return lambda work: sandbox(library) + ["--bind", work, "/tmp/work"] + program(api) + screen(library)
 
 
 def api_of(name):
@@ -60,7 +68,9 @@ def every_case(api):
     """The names of all cases, kept beside the programs."""
     kept = ROOT / "opt/gles" / f"{api}-cases.txt"
     if not kept.exists():
-        words = sandbox("lavapipe") + [f"/opt/gles/deqp-{api}"] + screen("lavapipe") + ["--deqp-runmode=stdout-caselist", "--deqp-log-filename=/tmp/log"]
+        words = sandbox("lavapipe") + program(api) + screen("lavapipe") + ["--deqp-runmode=stdout-caselist", "--deqp-log-filename=/tmp/log"]
+        if api.startswith("khr-"):  # all packages are in one program
+            words += ["-n", api.upper() + ".*"]
         lines = subprocess.run(words, capture_output=True, check=True, text=True).stdout.splitlines()
         kept.write_text("".join(line.removeprefix("TEST: ") + "\n" for line in lines if line.startswith("TEST: ")))
     return kept.read_text().split()
