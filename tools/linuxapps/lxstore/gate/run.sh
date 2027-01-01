@@ -39,7 +39,7 @@ for app in $APPS; do
     expect "START-$app" "SHOT-$app" 'state=running pid=[0-9]+' "$app keeps running after start"
     expect "START-$app" "SHOT-$app" 'proc [^ ]+ +uid=1000' "$app runs as the session user"
     expect "STOP-$app" "REMOVE-$app" 'state=stopped' "$app stops"
-    part "REMOVE-$app" "KEPT-$app" | grep -q "^$app " && bad "$app is still listed by opk" || ok "$app left the package list"
+    part "REMOVE-$app" "KEPT-$app" | grep "^$app " > /dev/null && bad "$app is still listed by opk" || ok "$app left the package list"
     [ "$(part "REMOVE-$app" "KEPT-$app" | grep -c 'exists=no')" -ge 1 ] && ok "$app payload removed" || bad "$app payload still there"
     [ "$(part "KEPT-$app" "END-$app" | grep -c 'exists=yes')" = 2 ] && ok "the runtime survives removing $app" || bad "removing $app damaged the runtime"
 done

@@ -45,7 +45,7 @@ expect INSTALL EXE 'installed=yes install=done' "wine installed through the stor
 expect EXE MSI 'hello-from-mingw' "the .exe given to the starter ran"
 expect MSI RUN 'found=yes' "the .msi given to the starter installed its program"
 expect RUN REMOVE 'hello-from-mingw' "the installed program ran"
-part REMOVE END | grep -q '^wine ' && bad "wine is still listed by opk" || ok "wine left the package list"
+part REMOVE END | grep '^wine ' > /dev/null && bad "wine is still listed by opk" || ok "wine left the package list"
 [ "$(part REMOVE END | grep -c 'exists=no')" = 3 ] && ok "wine payload removed" || bad "wine payload still there"
 [ "$fail" -eq 0 ] || grep -vE '^(elf: |osum: |execas: |sys: )' "$T/guest.clean" | tail -60 | sed 's/^/        /'
 echo "$GATE: $pass passed, $fail failed"

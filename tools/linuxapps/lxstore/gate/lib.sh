@@ -18,7 +18,8 @@ fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 part() { awk -v a="==$1==" -v b="==$2==" '$0==a {f=1; next} $0==b {f=0} f' "$T/guest.clean"; }
-expect() { part "$1" "$2" | grep -qE -- "$3" && ok "$4" || bad "$4 (no '$3' in $1)"; }
+# No `grep -q` behind a pipe: it leaves early, awk dies of SIGPIPE and pipefail turns a match into a failure.
+expect() { part "$1" "$2" | grep -E -- "$3" > /dev/null && ok "$4" || bad "$4 (no '$3' in $1)"; }
 skip() { echo "$GATE: skipped, $1"; exit 0; }
 die() { bad "$1"; tail -15 "$2" | sed 's/^/        /'; echo "$GATE: $pass passed, $fail failed"; exit 1; }
 
