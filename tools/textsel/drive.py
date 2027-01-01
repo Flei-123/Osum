@@ -128,6 +128,12 @@ def scenarios(demo):
         demo.key("Backspace")
         return demo.fields()[0]
 
+    def delete_word():
+        demo.click(demo.point(ENTRY_ONE_ID, PAST_TEXT_PX))
+        demo.text(" two")
+        demo.key("Backspace", "ctrl")
+        return demo.fields()[0]
+
     def copy_paste():
         demo.click(demo.point(ENTRY_ONE_ID, PAST_TEXT_PX))
         demo.key("a", "ctrl")
@@ -145,6 +151,7 @@ def scenarios(demo):
     case("double click selects the word, typing replaces it", double_click_word, "X")
     case("drag selects, typing replaces the selection", drag_select, True)
     case("Shift+Left x2 selects, Backspace deletes it", shift_arrows, "Copy")
+    case("Ctrl+Backspace deletes the word before the cursor", delete_word, "CopyMe ")
     case("Ctrl+A, Ctrl+C, Ctrl+V into the second entry", copy_paste, "CopyMe")
     case("Ctrl+A, Ctrl+X empties the entry", cut_all, "")
     results.append(highlight_case(demo))

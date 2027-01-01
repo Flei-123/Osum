@@ -12,30 +12,53 @@ import wayd.wd_scale
 
 export { send_configure, resize_sync, surface_of_xdg, window_of_surface, popup_of, geom_origin, local_pos, commit_geometry, str_arg }
 
-// xdg_toplevel.configure with the states the client needs to draw itself right (CSD clients pick icons and
-// shadows from them): maximized and activated. w and h are window pixels; the event carries logical size.
-fn send_configure(c: u64, tl: u64, xs: u64, w: u64, h: u64, maximized: bool, activated: bool) {
+// Arguments of the event: width, height, octets of the states array, then the states.
+const STATES_AT: u64 = 3
+
+const STATE_OCTETS: u64 = 4
+
+// Window states a client draws itself by. They share one word with the packed size (resize_sync), above its 32 bits.
+const STATE_FULLSCREEN: u64 = 1 << 39
+
+const STATE_MAXIMIZED: u64 = 1 << 40
+
+const STATE_ACTIVATED: u64 = 1 << 41
+
+fn state_count(states: u64) -> u64 {
+    var n: u64 = 0
+    if (states & STATE_MAXIMIZED) != 0 {
+        n = n + 1
+    }
+    if (states & STATE_FULLSCREEN) != 0 {
+        n = n + 1
+    }
+    if (states & STATE_ACTIVATED) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+fn state_arg(c: u64, pt: u64, at: u64, states: u64, bit: u64, code: u64) -> u64 {
+    if (states & bit) == 0 {
+        return at
+    }
+    wd_wire.ev_arg(c, pt, at, code)
+    return at + 1
+}
+
+// xdg_toplevel.configure with the states the client needs to draw itself right (CSD clients pick icons and shadows from
+// them, a video player its controls). w and h are window pixels; the event carries logical size.
+fn send_configure(c: u64, tl: u64, xs: u64, w: u64, h: u64, states: u64) {
     let s: u64 = wd_scale.of_surface(c, surface_of_xdg(c, xs))
     let pt: u64 = wd_wire.ev_begin(c, tl, 0)
     wd_wire.ev_arg(c, pt, 0, wd_scale.to_logical(w, s))
     wd_wire.ev_arg(c, pt, 1, wd_scale.to_logical(h, s))
-    var n: u64 = 0
-    if maximized {
-        n = n + 1
-    }
-    if activated {
-        n = n + 1
-    }
-    wd_wire.ev_arg(c, pt, 2, n * 4)
-    var at: u64 = 3
-    if maximized {
-        wd_wire.ev_arg(c, pt, at, wd_wmcall.XDG_STATE_MAXIMIZED)
-        at = at + 1
-    }
-    if activated {
-        wd_wire.ev_arg(c, pt, at, wd_wmcall.XDG_STATE_ACTIVATED)
-        at = at + 1
-    }
+    // ev_arg appends, so the length of the array has to go out before its entries.
+    wd_wire.ev_arg(c, pt, STATES_AT - 1, state_count(states) * STATE_OCTETS)
+    var at: u64 = STATES_AT
+    at = state_arg(c, pt, at, states, STATE_MAXIMIZED, wd_wmcall.XDG_STATE_MAXIMIZED)
+    at = state_arg(c, pt, at, states, STATE_FULLSCREEN, wd_wmcall.XDG_STATE_FULLSCREEN)
+    at = state_arg(c, pt, at, states, STATE_ACTIVATED, wd_wmcall.XDG_STATE_ACTIVATED)
     wd_wire.ev_end(c, pt, at)
     let ps: u64 = wd_wire.ev_begin(c, xs, 0)
     wd_wire.ev_arg(c, ps, 0, wd_state.next_serial)
@@ -43,13 +66,22 @@ fn send_configure(c: u64, tl: u64, xs: u64, w: u64, h: u64, maximized: bool, act
     wd_state.next_serial = wd_state.next_serial + 1
 }
 
-// Bits above the packed size: a state change alone also needs a configure.
-const STATE_MAXIMIZED_BIT: u64 = 1 << 40
-
-const STATE_ACTIVATED_BIT: u64 = 1 << 41
-
-// So does another scale: the logical size of the same window changes.
+// Another scale needs a configure too: the logical size of the same window changes.
 const PERCENT_SHIFT: u64 = 42
+
+fn window_states(win: u64) -> u64 {
+    var states: u64 = 0
+    if ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_MAXIMIZED, 0) != 0 {
+        states = states | STATE_MAXIMIZED
+    }
+    if ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_FULLSCREEN, 0) == 1 {
+        states = states | STATE_FULLSCREEN
+    }
+    if ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_FOCUS, 0) == 1 {
+        states = states | STATE_ACTIVATED
+    }
+    return states
+}
 
 fn resize_sync(c: u64, sid: u64, win: u64) {
     let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
@@ -62,21 +94,14 @@ fn resize_sync(c: u64, sid: u64, win: u64) {
     }
     let w: u64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_W, 0)
     let h: u64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_H, 0)
-    let maximized: bool = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_MAXIMIZED, 0) != 0
-    let activated: bool = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_FOCUS, 0) == 1
-    var size: u64 = (wd_scale.of_surface(c, sid) << PERCENT_SHIFT) | (w << 16) | h
-    if maximized {
-        size = size | STATE_MAXIMIZED_BIT
-    }
-    if activated {
-        size = size | STATE_ACTIVATED_BIT
-    }
+    let states: u64 = window_states(win)
+    let size: u64 = (wd_scale.of_surface(c, sid) << PERCENT_SHIFT) | states | (w << 16) | h
     let known: u64 = wd_objtab.obj_get(c, tl, wd_state.O_B)
     wd_objtab.obj_set(c, tl, wd_state.O_B, size)
     if known == 0 || known == size {
         return
     }
-    send_configure(c, tl, xs, w, h, maximized, activated)
+    send_configure(c, tl, xs, w, h, states)
 }
 
 fn surface_of_xdg(c: u64, xs: u64) -> u64 {
