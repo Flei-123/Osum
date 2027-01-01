@@ -18,7 +18,7 @@ GUEST_SKIP = {
 }
 STRING_VALUE = {"remote.fixedpw": "gatepass1234"}
 # Secrets read back empty over the bus by design: check the file instead.
-WRITE_ONLY_FILE = {"remote.fixedpw": "/etc/xremote.secret"}
+WRITE_ONLY_FILE = {"remote.fixedpw": "/etc/xremote.secret", "backup.password": "/etc/backup.conf"}
 
 
 def parse(path):

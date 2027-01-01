@@ -7,6 +7,8 @@ Linux GUI is not shipped: it needs a Mesa/LLVM runtime of about 80 MB that packa
 Entry points: `publish.sh` (release to the store), `stage.sh` (build the package tree/opk),
 `store.sh`, `guest*.sh`, `fps.sh`, `relayloss.sh` (gates `xrstore`, `xremote*`, `xrfps`, `xrrelayloss`).
 
+Who may read the remote password over the action bus: `kernel/user/secretgate.fi`, gate `xrsecrets` (`secrets.sh`).
+
 ## For Nexus: publish a new version
 
     bash tools/xremote/publish.sh <path-to-freeviewer-host> <package-version> ["note"]

@@ -43,6 +43,7 @@ import scaleput
 import clickput
 import wallput
 import secretput
+import secretgate
 import libc.octets
 import libc.clockapi
 import netdiag.dnsguard
@@ -60,6 +61,8 @@ export { u_start }
 static mut svc_bus: u64 = 0xFFFFFFFF
 static mut evt_no: u64 = 1
 static mut P_SCHEMA: [u8; 21] = "/etc/settings.schema\0"
+const SYS_CHMOD: u64 = 90
+const MODE_PRIVATE: u64 = 384
 static mut P_DB: [u8; 17] = "/etc/settings.db\0"
 static mut P_JOURNAL: [u8; 26] = "/var/log/settings.journal\0"
 
@@ -250,10 +253,6 @@ fn stored_get(i: u64, out: u64) -> bool {
 // False when nothing is stored and `out` is only the schema default.
 fn value_of(i: u64, out: u64) -> bool {
     var found: bool = false
-    if secretput.handles(setschema.key(i)) {
-        __mmio_write8(out as *mut u8, 0 as u8)
-        return true
-    }
     if audio_ready() && is_key(i, (&K_VOL[0 as usize]) as u64) {
         let v: u64 = ulib.sys(1850, 4, 0, 0)
         if !ulib.bad(v) {
@@ -444,6 +443,11 @@ fn restore_stored() {
 
 // ------------------------------------------------ the journal
 
+// Root only: rights per caller are decided by settings.history, not by the file.
+fn private_journal() {
+    let _c: u64 = ulib.sys(SYS_CHMOD, (&P_JOURNAL[0 as usize]) as u64, MODE_PRIVATE, 0)
+}
+
 fn journal(no: u64, client: u64, k: u64, old: u64, new: u64, verb: u64) -> bool {
     var s_n: [u8; 3] = "n=\0"
     var s_t: [u8; 4] = " t=\0"
@@ -470,6 +474,7 @@ fn journal(no: u64, client: u64, k: u64, old: u64, new: u64, verb: u64) -> bool 
     actwire.ob_ch(10)
     let r: u64 = actwire.append_file((&P_JOURNAL[0 as usize]) as u64,
         actwire.ob_ptr(), actwire.ob_len())
+    private_journal()
     return !ulib.bad(r)
 }
 
@@ -566,6 +571,15 @@ fn r_err(code: u64, detail: u64) {
     r_ch(10)
 }
 
+// What the caller may see of key `i`: empty for a secret that is not theirs.
+fn shown_value(msg: u64, i: u64, out: u64) -> bool {
+    if !secretgate.may_read_key(msg, setschema.key(i)) {
+        __mmio_write8(out as *mut u8, 0 as u8)
+        return true
+    }
+    return value_of(i, out)
+}
+
 fn do_list(msg: u64) {
     var k_area: [u8; 5] = "area\0"
     var area: [u8; 32] = [0 as u8; 32]
@@ -593,7 +607,7 @@ fn do_list(msg: u64) {
     i = 0
     while i < setschema.count() {
         if setschema.in_area(i, arp) {
-            let _known: bool = value_of(i, (&v[0 as usize]) as u64)
+            let _known: bool = shown_value(msg, i, (&v[0 as usize]) as u64)
             r_str(setschema.key(i))
             r_ch(61)
             r_str((&v[0 as usize]) as u64)
@@ -624,6 +638,15 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
     var s_ok: [u8; 4] = "ok\n\0"
     var s_old: [u8; 5] = "old=\0"
     var s_new: [u8; 5] = "new=\0"
+    // A dry run and the event reach callers who must not learn a secret.
+    var blank: [u8; 1] = "\0"
+    let secret: bool = secretgate.is_secret(setschema.key(i))
+    var logged_old: u64 = op
+    var logged_new: u64 = v
+    if secret {
+        logged_old = (&blank[0 as usize]) as u64
+        logged_new = (&blank[0 as usize]) as u64
+    }
     if dry {
         var s_d: [u8; 16] = "ok\ndry=1\nwould=\0"
         var s_fr: [u8; 7] = " from \0"
@@ -632,7 +655,7 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
         r_str((&s_d[0 as usize]) as u64)
         r_str(setschema.key(i))
         r_str((&s_fr[0 as usize]) as u64)
-        r_str(op)
+        r_str(logged_old)
         r_str((&s_to[0 as usize]) as u64)
         r_str(v)
         r_ch(10)
@@ -655,7 +678,7 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
         r_reset()
         r_str((&s_ok[0 as usize]) as u64)
         r_str((&s_old[0 as usize]) as u64)
-        r_str(op)
+        r_str(logged_old)
         r_ch(10)
         r_str((&s_un[0 as usize]) as u64)
         r_ch(10)
@@ -663,7 +686,7 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
     }
     let no: u64 = ch_next
     // write-ahead: the journal first, then the value
-    if !journal(no, client, setschema.key(i), op, v, verb) {
+    if !journal(no, client, setschema.key(i), logged_old, logged_new, verb) {
         var e: [u8; 20] = "journal_unavailable\0"
         r_err((&e[0 as usize]) as u64, setschema.key(i))
         return false
@@ -674,14 +697,14 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
         return false
     }
     ch_next = ch_next + 1
-    remember(no, client, setschema.key(i), op, v)
+    remember(no, client, setschema.key(i), logged_old, logged_new)
     var s_c: [u8; 8] = "change=\0"
     var s_u: [u8; 11] = "@undo key=\0"
     var s_uv: [u8; 8] = " value=\0"
     r_reset()
     r_str((&s_ok[0 as usize]) as u64)
     r_str((&s_old[0 as usize]) as u64)
-    r_str(op)
+    r_str(logged_old)
     r_ch(10)
     r_str((&s_new[0 as usize]) as u64)
     r_str(v)
@@ -689,13 +712,15 @@ fn change(i: u64, v: u64, client: u64, dry: bool, verb: u64) -> bool {
     r_str((&s_c[0 as usize]) as u64)
     r_num(no)
     r_ch(10)
-    // the inverse: settings.set (fixed by the manifest) with the old value
-    r_str((&s_u[0 as usize]) as u64)
-    r_str(setschema.key(i))
-    r_str((&s_uv[0 as usize]) as u64)
-    r_str(op)
-    r_ch(10)
-    event(setschema.key(i), v, client)
+    // the inverse: settings.set (fixed by the manifest) with the old value; a secret has none
+    if !secret {
+        r_str((&s_u[0 as usize]) as u64)
+        r_str(setschema.key(i))
+        r_str((&s_uv[0 as usize]) as u64)
+        r_str(op)
+        r_ch(10)
+    }
+    event(setschema.key(i), logged_new, client)
     return true
 }
 
@@ -1566,7 +1591,7 @@ fn handle(msg: u64) -> bool {
     }
     if actwire.str_eq(np, (&a_get[0 as usize]) as u64) {
         var v: [u8; 64] = [0 as u8; 64]
-        let _known: bool = value_of(i, (&v[0 as usize]) as u64)
+        let _known: bool = shown_value(msg, i, (&v[0 as usize]) as u64)
         r_reset()
         r_str((&s_ok[0 as usize]) as u64)
         r_str((&s_val[0 as usize]) as u64)
@@ -1599,6 +1624,11 @@ fn handle(msg: u64) -> bool {
         let c: u64 = ch((no - 1) % CH_MAX)
         if !actwire.str_eq(c + CH_KEY, kp) {
             r_err((&e_no[0 as usize]) as u64, (&cb[0 as usize]) as u64)
+            return false
+        }
+        var e_secret: [u8; 15] = "not_revertible\0"
+        if secretgate.is_secret(kp) {
+            r_err((&e_secret[0 as usize]) as u64, kp)
             return false
         }
         var cur: [u8; 64] = [0 as u8; 64]
@@ -1653,6 +1683,7 @@ fn serve(limit: u64) -> u64 {
     actwire.outnum(setschema.count())
     nl()
 
+    private_journal()
     modeapply.restore()
     restore_stored()
 
