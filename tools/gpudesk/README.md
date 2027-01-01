@@ -16,6 +16,7 @@ The desktop compositor on the graphics card (roadmap r5, `docs/GPU-PLAN.md` 17.5
 | `decor.fi` | frames, title bars and caption buttons, painted by `kernel/user/wmd` (`wmd_chwin`) into one picture per window |
 | `composer.fi` | one frame from a window table: buffers and step order, shared by gpudesk and the replay |
 | `replay.sh`, `replay.fi`, `replay_dump.fi`, `replay_diff.py` | gate: `wmd dumpshown=N` in QEMU, composed again on the host, compared pixel for pixel |
+| `autostart.sh` | gate: the sign-in switch, default off |
 | `takeover.fi` | attach again after the lock screen / magnifier; give up after three short runs |
 | `stage.sh` | builds need the sources on top of `kernel/user` (shared painters) |
 | `gpudesk.fi` | the program |

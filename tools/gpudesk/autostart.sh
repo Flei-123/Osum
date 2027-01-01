@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# tools/gpudesk/autostart.sh -- the switch for the GPU compositor at sign-in.
+#
+#   bash tools/gpudesk/autostart.sh [image folder]     (start it through /root/jarvis/bin/heavy)
+#
+# One image with automatic sign-in, three boots of the same disk: without /etc/gpudesk.on nothing is started (the
+# default, and the counter-proof of the third boot), a script boot sets the switch, then sign-in starts /bin/gpudesk and
+# still brings up the desktop (QEMU has no i915, so the program gives up and the kernel keeps the screen). That the
+# kernel takes the screen back from a compositor that dies or hangs: tools/comp/present.sh 4b and 4c.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+D=$(mktemp -d)
+. tools/lib/summary.sh; summary_begin AUTOSTART
+trap 'summary_guard; [ -z "${QEMU_PID:-}" ] || kill "$QEMU_PID" 2>/dev/null; rm -rf "$D"; summary_exit_status || exit 1' EXIT
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+finish() { summary_emit "$pass" "$fail" 0; exit; }
+
+IMAGE=${1:-}
+if [ -z "$IMAGE" ]; then
+    IMAGE=$D/image
+    AUTOLOGIN=1 bash tools/usbimg/build.sh "$IMAGE" > "$D/build.log" 2>&1 \
+        || { bad "the image does not build"; tail -15 "$D/build.log"; finish; }
+fi
+cp "$IMAGE/root.img" "$D/disk.img"
+KVM=(-accel tcg); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
+
+boot() { # boot <serial log> <kernel words> <line that ends the run>
+    timeout 240 qemu-system-x86_64 "${KVM[@]}" -m 512 -kernel "$IMAGE/osum.mb" -append "$2" \
+        -serial "file:$1" -display none -no-reboot -device VGA,edid=on,xres=1024,yres=768,vgamem_mb=32 \
+        -drive "file=$D/disk.img,format=raw,if=ide,index=0" -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+        > /dev/null 2>&1 &
+    QEMU_PID=$!
+    while kill -0 "$QEMU_PID" 2>/dev/null; do
+        if grep -qaE "$3" "$1" 2>/dev/null; then
+            timeout 3 tail -f /dev/null --pid="$QEMU_PID" # lets the lines after the mark arrive
+            break
+        fi
+        timeout 1 tail -f /dev/null --pid="$QEMU_PID"
+    done
+    kill "$QEMU_PID" 2>/dev/null
+    wait "$QEMU_PID" 2>/dev/null
+    QEMU_PID=""
+}
+DESKTOP="gfx fbres=1024x768 wm wig desk wmshell wmdauer herz anmeldung nosched noproc nofs lang=en"
+
+boot "$D/off" "$DESKTOP" 'glogin: guard pid='
+grep -aq 'glogin: desktop pid=' "$D/off" && ok "switch off: sign-in reaches the desktop" || bad "switch off: no desktop"
+grep -aq 'gpudesk' "$D/off" && bad "switch off: gpudesk was started" || ok "switch off (the default): gpudesk is not started"
+
+boot "$D/set" "osum nokbd vfs nopart script=echo on > /etc/gpudesk.on;sync;exit" 'osum: script done'
+boot "$D/on" "$DESKTOP" 'glogin: guard pid='
+grep -aqE 'glogin: gpudesk pid=[0-9]+' "$D/on" && ok "switch on: sign-in starts /bin/gpudesk" || bad "switch on: gpudesk was not started"
+grep -aq 'glogin: desktop pid=' "$D/on" && ok "switch on, no usable GPU: the desktop still comes up" || bad "switch on: no desktop"
+grep -a '^gpudesk:\|glogin: gpudesk' "$D/on" | sed 's/^/        /' | head -5
+finish
