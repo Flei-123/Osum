@@ -41,10 +41,31 @@ def second_window_checks(serial):
     ]
 
 
+def attack_checks(serial):
+    # layer 1 is the normal one; a popup still raised reports 4 (menu) or 6 (tooltip)
+    def state(what):
+        found = re.search(rf"popupattack: {what} layer=(\d+) hidden=(\d+)", serial)
+        return found.groups() if found else None
+
+    def refused(what):
+        found = re.search(rf"popupattack: {what} rc=(\d+)", serial)
+        return bool(found) and found.group(1) != "0"
+
+    brought_back = [(name, state(name)) for name in ("hidden-menu", "armed-tip", "armed-menu")]
+    keys_up, keys_left = state("keys-up"), state("keys-left")
+    return [(f"attack: {name} comes back on the normal layer {got}", got == ("1", "0"))
+            for name, got in brought_back] + [
+        ("attack: a new menu without the focus is refused", refused("retry")),
+        ("attack: the program cannot set the menu layer itself", refused("relayer")),
+        (f"attack: a menu that was clicked goes with the focus {keys_up} -> {keys_left}",
+         keys_up == ("4", "0") and keys_left == ("1", "1")),
+    ]
+
+
 def main():
     try:
         serial = open(f"{sys.argv[1]}/serial.txt", errors="replace").read()
-        results = checks(serial) + second_window_checks(serial)
+        results = checks(serial) + second_window_checks(serial) + attack_checks(serial)
     except (OSError, IndexError) as error:
         results = [(f"evidence missing: {error}", False)]
     for name, ok in results:

@@ -19,7 +19,7 @@ count() { # file of PASS/FAIL lines
         esac
     done < "$1"
 }
-PROGS="desktop taskbar settings launcher explorer edit sh echo ls cat theme popupdemo calc"
+PROGS="desktop taskbar settings launcher explorer edit sh echo ls cat theme popupdemo popupattack calc"
 for scale in 1 2; do
     dir="$OUT/s$scale"
     mkdir -p "$dir"
@@ -32,10 +32,10 @@ for scale in 1 2; do
 done
 dir="$OUT/session"
 mkdir -p "$dir"
-AUDIT_MKFS_EXTRA="/bin/explorer=$DESIGNBUILD/popupdemo.elf" bash tools/design/audit.sh "$dir" accel=kvm \
-    uitrace=yes halt="${HALT:-600}" progs="glogin $PROGS" autologin=tester extra="anmeldung wmshell" \
+AUDIT_MKFS_EXTRA="/bin/explorer=$DESIGNBUILD/popupdemo.elf /bin/calc=$DESIGNBUILD/popupattack.elf" \
+    bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes halt="${HALT:-600}" progs="glogin $PROGS" autologin=tester extra="anmeldung wmshell" \
     drehbuch="$(pwd)/tools/popups/session.txt" > "$dir.log" 2>&1
 python3 -I tools/popups/check_session.py "$dir" | tee "$dir.checks"
 count "$dir.checks"
-# 16 checks per scale and 8 of the session: fewer means a run was cut short
-summary_emit "$pass" "$fail" 40
+# 16 checks per scale and 14 of the session: fewer means a run was cut short
+summary_emit "$pass" "$fail" 46
