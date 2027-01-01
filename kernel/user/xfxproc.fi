@@ -80,13 +80,60 @@ fn kill_pid(path: u64, want: u64) {
     ulib.sys(ulib.SYS_UNLINK, path, 0, 0)
 }
 
+const CMD_BYTES: u64 = 256
+const ANCESTORS: u64 = 6
+
+// Static: user stacks are small.
+static mut cmd: [u8; 256] = [0 as u8; 256]
+
+// The mark of a web app's browser is its profile folder on the command line (webapp.fi).
+fn cmdline_marked(slot: u64) -> bool {
+    var mark: [u8; 11] = "/.webapps/\0"
+    var w: u64 = 0
+    while w < CMD_BYTES / 8 {
+        let v: u64 = ulib.sys(ulib.SYS_PSTAT, slot, ulib.P_CMD0 + w, 0)
+        var b: u64 = 0
+        while b < 8 {
+            cmd[(w * 8 + b) as usize] = ((v >> (b * 8)) & 255) as u8
+            b = b + 1
+        }
+        w = w + 1
+    }
+    var i: u64 = 0
+    while i + 10 <= CMD_BYTES {
+        var k: u64 = 0
+        while k < 10 && cmd[(i + k) as usize] == mark[k as usize] {
+            k = k + 1
+        }
+        if k == 10 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// A web app's own browser and its helper processes: same program name as Firefox, but not Firefox.
+fn web_app_process(slot: u64) -> bool {
+    var at: u64 = slot
+    var step: u64 = 0
+    while step < ANCESTORS && at != ulib.EOF {
+        if cmdline_marked(at) {
+            return true
+        }
+        at = find_slot(ulib.sys(ulib.SYS_PSTAT, at, ulib.P_PPID, 0))
+        step = step + 1
+    }
+    return false
+}
+
 fn kill_matching(want: u64, uid: u64) -> u64 {
     var hit: u64 = 0
     var i: u64 = 0
     while i < SLOT_COUNT {
         let st: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_STATE, 0)
         if !ulib.bad(st) && st != 0 && st != 5 && st != 9 && slot_named(i, want)
-            && ulib.sys(ulib.SYS_PSTAT, i, ulib.P_UID, 0) == uid {
+            && ulib.sys(ulib.SYS_PSTAT, i, ulib.P_UID, 0) == uid && !web_app_process(i) {
             ulib.sys(ulib.SYS_KILL, ulib.sys(ulib.SYS_PSTAT, i, ulib.P_PID, 0), 143, 0)
             hit = hit + 1
         }

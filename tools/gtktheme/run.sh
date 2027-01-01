@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 python3 -I tools/gtktheme/gen.py check || exit 1
 echo "PASS themes match palette sources"
 SHEET_BYTES=$(stat -c %s assets/xfx/userChrome.css)
-BUFFER_BYTES=$(sed -n 's/^const CHROME_CSS_MAX: u64 = \([0-9]*\)$/\1/p' kernel/user/xfxrun.fi)
+BUFFER_BYTES=$(sed -n 's/^const CHROME_CSS_MAX: u64 = \([0-9]*\)$/\1/p' kernel/user/fxprofile.fi)
 [ -n "$BUFFER_BYTES" ] && [ "$SHEET_BYTES" -lt "$BUFFER_BYTES" ] || { echo "FAIL userChrome.css ($SHEET_BYTES B) does not fit the launcher buffer ($BUFFER_BYTES B)"; exit 1; }
 echo "PASS userChrome.css $SHEET_BYTES B fits the launcher buffer $BUFFER_BYTES B"
 python3 -I tools/gtktheme/tabstrip_check.py sheet assets/xfx/userChrome.css || exit 1

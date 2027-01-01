@@ -22,12 +22,22 @@ ACCEL=""
 
 echo "== 1. build =="
 bash tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/b0.txt" 2>&1 && ok "kernel builds" || { bad "kernel build failed"; head -12 "$TMPD/b0.txt"; }
-[ -f "$TMPD/k0.img" ] || { echo "LXAPP: $pass passed, $((fail+1)) failed"; exit 1; }
+[ -f "$TMPD/k0.img" ] || { # A web app is the system's Firefox with a window and a profile of its own (webapp.fi).
+has "$M" web 'webapp: started' "a web app starts from its bundle"
+has "$M" web 'proc firefox +uid=1000' "its browser runs as the session user"
+has "$M" web 'aboutwelcome.enabled", false' "its profile has the window's preferences"
+has "$M" web '#nav-bar' "its window has no address bar"
+has "$M" webtwice 'open here' "a second start does not open a second browser on the profile"
+[ "$(seg "$M" webfx | grep -acE 'proc firefox ')" = 2 ] && ok "starting Firefox leaves the web app running" || bad "Firefox start and web app do not run side by side"
+[ "$(seg "$M" webalone | grep -acE 'proc firefox ')" = 1 ] && ok "stopping Firefox leaves the web app running" || bad "stopping Firefox ended the web app, or did not stop"
+has "$M" webalone 'last=https://www.onenote.com/notebooks' "the browser got the address of the bundle"
+has "$M" webplain 'no https:// address' "a plain http address is refused"
+echo "LXAPP: $pass passed, $((fail+1)) failed"; exit 1; }
 SRC="$TMPD/src"
 mkdir -p "$SRC"
 cp -r kernel/user/. "$SRC/"; cp tools/xfx/*.fi "$SRC/"
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s does not assemble"
-PROGS="sh echo cat sleep tar lxapp xfx xfxt xfxstub"
+PROGS="sh echo cat sleep tar lxapp webapp xfx xfxt xfxstub"
 for p in $PROGS; do
     "$FIRNC" "$SRC/$p.fi" -o "$TMPD/$p.o" >"$TMPD/e$p" 2>&1 || { bad "firnc fails on $p.fi"; head -6 "$TMPD/e$p"; continue; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F0.u_start" -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null || { bad "ld fails on $p"; continue; }
@@ -113,6 +123,26 @@ echo @@closed
 /bin/xfx stop
 /bin/lxapp otherapp stop
 /bin/xfxt procs
+echo @@web
+/apps/onenote.osp/start
+echo rc=$?
+/bin/xfxt procs
+cat /home/tester/.webapps/onenote/user.js
+cat /home/tester/.webapps/onenote/chrome/userChrome.css
+echo @@webtwice
+/apps/onenote.osp/start
+echo rc=$?
+echo @@webfx
+/bin/xfx start
+echo rc=$?
+/bin/xfxt procs
+echo @@webalone
+/bin/xfx stop
+/bin/xfxt procs
+cat /run/xfx-1000/web-onenote.log
+echo @@webplain
+/apps/plain.osp/start
+echo rc=$?
 echo @@stale
 /bin/echo 99999 1000 > /run/xfx-1000/wayd.pid
 /bin/lxapp otherapp start
@@ -128,9 +158,9 @@ cat /var/log/xfx.log
 echo @@end
 SCRIPT
 
-DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /lib/ /usr/lib/ /usr/lib/firefox/ /usr/share/xfx/ /apps/ /apps/stubapp.osp/ /apps/otherapp.osp/ /apps/linuxrt.osp/ /apps/badapp.osp/ /home/@755:0:0 /home/tester/@700:1000:1000"
+DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /lib/ /usr/lib/ /usr/lib/firefox/ /usr/share/xfx/ /apps/ /apps/stubapp.osp/ /apps/otherapp.osp/ /apps/linuxrt.osp/ /apps/badapp.osp/ /apps/onenote.osp/ /apps/plain.osp/ /home/@755:0:0 /home/tester/@700:1000:1000"
 BASE=""
-for p in sh echo cat sleep tar lxapp xfx xfxt; do BASE="$BASE /bin/$p=$TMPD/$p.elf"; done
+for p in sh echo cat sleep tar lxapp webapp xfx xfxt; do BASE="$BASE /bin/$p=$TMPD/$p.elf"; done
 BASE="$BASE /bin/wayd=$TMPD/xfxstub.elf /etc/passwd=$TMPD/passwd@644:0:0 /etc/group=$TMPD/group@644:0:0"
 BASE="$BASE /usr/lib/firefox/firefox=$TMPD/xfxstub.elf /usr/share/xfx/installed=$TMPD/xfx.installed@644:0:0 /usr/share/xfx/user.js=$TMPD/user.js@644:0:0"
 PKG=""
@@ -138,6 +168,10 @@ for app in stubapp otherapp linuxrt badapp; do
     PKG="$PKG /apps/$app.osp/lx.app=$TMPD/$app.lx.app@644:0:0 /apps/$app.osp/lx.manifest=$TMPD/$app.manifest@644:0:0"
     for part in "$TMPD"/$app.part*; do PKG="$PKG /usr/share/lx/$app.tar.${part##*.}=$part@644:0:0"; done
 done
+printf '#!/bin/webapp\n' > "$TMPD/web.start"
+awk -F"\t" '$1 == "onenote" { print "url=" $7 }' tools/webapps/apps.tsv > "$TMPD/onenote.web.app"
+printf 'url=http://example.org/\n' > "$TMPD/plain.web.app"
+for app in onenote plain; do PKG="$PKG /apps/$app.osp/start=$TMPD/web.start@755:0:0 /apps/$app.osp/web.app=$TMPD/$app.web.app@644:0:0"; done
 bash tools/mkfsfi/mkfs.sh build "$TMPD/main.img" 16384 $DIRS $BASE $PKG "/t/run.sh=$TMPD/main.sh@644:0:0" > "$TMPD/mkfs.txt" 2>&1 && ok "image built" || { bad "mkfs failed"; head -5 "$TMPD/mkfs.txt"; }
 
 echo "== 3. run =="
@@ -195,5 +229,15 @@ strays=$(grep -lE '"(/bin/)?wayd\\0"' kernel/user/*.fi | grep -vx 'kernel/user/w
 has "$M" applog 'xfxstub: stubapp uid=1000 home=/home/tester xdg=/run/xfx-1000 args=3' "app got argv from lx.app and the session env"
 has "$M" applog 'xfxstub: stubapp .* tz=Europe/Vienna' "the app knows the time zone of the desktop"
 has "$M" xfxlog 'xfxstub: /usr/lib/firefox/firefox .* tz=Europe/Vienna' "Firefox knows the time zone of the desktop"
+# A web app is the system's Firefox with a window and a profile of its own (webapp.fi).
+has "$M" web 'webapp: started' "a web app starts from its bundle"
+has "$M" web 'proc firefox +uid=1000' "its browser runs as the session user"
+has "$M" web 'aboutwelcome.enabled", false' "its profile has the window's preferences"
+has "$M" web '#nav-bar' "its window has no address bar"
+has "$M" webtwice 'open here' "a second start does not open a second browser on the profile"
+[ "$(seg "$M" webfx | grep -acE 'proc firefox ')" = 2 ] && ok "starting Firefox leaves the web app running" || bad "Firefox start and web app do not run side by side"
+[ "$(seg "$M" webalone | grep -acE 'proc firefox ')" = 1 ] && ok "stopping Firefox leaves the web app running" || bad "stopping Firefox ended the web app, or did not stop"
+has "$M" webalone 'last=https://www.onenote.com/notebooks' "the browser got the address of the bundle"
+has "$M" webplain 'no https:// address' "a plain http address is refused"
 echo "LXAPP: $pass passed, $fail failed"
 [ "$fail" = 0 ]

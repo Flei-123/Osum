@@ -1,0 +1,229 @@
+// /bin/webapp: a web page as an app of its own. The bundle names the page (`web.app`, line `url=https://...`),
+// the system's Firefox shows it in a window without address bar, with a profile (and so a sign-in) of its own
+// under `<home>/.webapps/<name>`. Started by a bundle's `#!/bin/webapp`, as the session user or root.
+profile kernel
+
+import ulib
+import libc.clockapi
+import libc.text
+import pw
+import userdrop
+import ospath
+import xfxio
+import xfxpath
+import xfxproc
+import xfxwatch
+import xdgsession
+import waydsession
+import fxenv
+import fxprofile
+import lxnotice
+
+export { u_start }
+
+const SYS_GETUID: u64 = 102
+const DMODE: u64 = 448
+const FMODE: u64 = 420
+const O_LOG: u64 = 1089
+const SETTLE_MS: u64 = 1500
+const FIELD_MAX: u64 = 256
+const PRINTABLE_FIRST: u8 = 33
+const PRINTABLE_LAST: u8 = 126
+
+static mut P_FX: [u8; 25] = "/usr/lib/firefox/firefox\0"
+static mut N_FX: [u8; 8] = "firefox\0"
+static mut P_INSTALLED: [u8; 25] = "/usr/share/xfx/installed\0"
+// Only the tab strip stays: it carries the window buttons. No tabs, no address bar.
+static mut S_CSS: [u8; 151] = "#nav-bar, #PersonalToolbar, #alltabs-button, #new-tab-button { visibility: collapse !important; } #tabbrowser-tabs { visibility: hidden !important; }\n\0"
+static mut S_PREFS: [u8; 249] = "user_pref(\"browser.aboutwelcome.enabled\", false);\nuser_pref(\"trailhead.firstrun.didSeeAboutWelcome\", true);\nuser_pref(\"browser.sessionstore.resume_from_crash\", false);\nuser_pref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);\n\0"
+
+// Static: the environment has to outlive the frame that fills it (`ulib.set_env`).
+static mut env: [u8; 2048] = [0 as u8; 2048]
+static mut app_name: [u8; 40] = [0 as u8; 40]
+static mut bundle: [u8; 80] = [0 as u8; 80]
+static mut url: [u8; 256] = [0 as u8; 256]
+static mut account: [u8; 64] = [0 as u8; 64]
+static mut home: [u8; 120] = [0 as u8; 120]
+static mut profile_dir: [u8; 200] = [0 as u8; 200]
+static mut pid_file: [u8; 120] = [0 as u8; 120]
+static mut log_file: [u8; 120] = [0 as u8; 120]
+
+// A start from the desktop has no terminal to read the line in, so the session user also gets a window.
+fn fail(text_ptr: u64) -> u64 {
+    xfxio.msg(text_ptr)
+    if !xfxio.is_root() && app_name[0 as usize] != 0 as u8 {
+        lxnotice.start_failed((&app_name[0 as usize]) as u64)
+    }
+    return 1
+}
+
+fn join(out: u64, a: u64, b: u64, c: u64) {
+    ulib.strcpy(out, a)
+    ulib.strcat(out, b)
+    ulib.strcat(out, c)
+}
+
+// Only https, and nothing a command line or the log could be confused by.
+fn acceptable(address: u64) -> bool {
+    var scheme: [u8; 9] = "https://\0"
+    let len: u64 = text.length(address)
+    if len <= 8 || !ulib.strneq(address, (&scheme[0 as usize]) as u64, 8) {
+        return false
+    }
+    var i: u64 = 0
+    while i < len {
+        let c: u8 = *((address + i) as *mut u8)
+        if c < PRINTABLE_FIRST || c > PRINTABLE_LAST {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn read_url() -> bool {
+    var s_file: [u8; 9] = "/web.app\0"
+    var s_key: [u8; 5] = "url=\0"
+    var path: [u8; 96] = [0 as u8; 96]
+    var body: [u8; 512] = [0 as u8; 512]
+    ulib.strcpy((&path[0 as usize]) as u64, (&bundle[0 as usize]) as u64)
+    ulib.strcat((&path[0 as usize]) as u64, (&s_file[0 as usize]) as u64)
+    let len: u64 = xfxio.read_text((&path[0 as usize]) as u64, (&body[0 as usize]) as u64, 512)
+    if len == ulib.EOF || len < 4 || !ulib.strneq((&body[0 as usize]) as u64, (&s_key[0 as usize]) as u64, 4) {
+        return false
+    }
+    var i: u64 = 4
+    while i < len && body[i as usize] != 10 as u8 && i - 4 + 1 < FIELD_MAX {
+        url[(i - 4) as usize] = body[i as usize]
+        i = i + 1
+    }
+    url[(i - 4) as usize] = 0 as u8
+    return acceptable((&url[0 as usize]) as u64)
+}
+
+fn ensure_dir(path: u64) -> bool {
+    ulib.sys(ulib.SYS_MKDIR, path, DMODE, 0)
+    return ulib.is_dir(path)
+}
+
+// `<home>/.webapps/<name>`; runs as the account.
+fn make_profile() -> bool {
+    var s_root: [u8; 10] = "/.webapps\0"
+    var s_sep: [u8; 2] = "/\0"
+    var parent: [u8; 160] = [0 as u8; 160]
+    ulib.strcpy((&parent[0 as usize]) as u64, (&home[0 as usize]) as u64)
+    ulib.strcat((&parent[0 as usize]) as u64, (&s_root[0 as usize]) as u64)
+    join((&profile_dir[0 as usize]) as u64, (&parent[0 as usize]) as u64, (&s_sep[0 as usize]) as u64, (&app_name[0 as usize]) as u64)
+    if !ensure_dir((&parent[0 as usize]) as u64) || !ensure_dir((&profile_dir[0 as usize]) as u64) {
+        return false
+    }
+    return fxprofile.write((&profile_dir[0 as usize]) as u64, (&S_PREFS[0 as usize]) as u64, (&S_CSS[0 as usize]) as u64) == 0
+}
+
+fn name_state_files(runtime_dir: u64) {
+    var s_web: [u8; 6] = "/web-\0"
+    var s_pid: [u8; 5] = ".pid\0"
+    var s_log: [u8; 5] = ".log\0"
+    join((&pid_file[0 as usize]) as u64, runtime_dir, (&s_web[0 as usize]) as u64, (&app_name[0 as usize]) as u64)
+    ulib.strcat((&pid_file[0 as usize]) as u64, (&s_pid[0 as usize]) as u64)
+    join((&log_file[0 as usize]) as u64, runtime_dir, (&s_web[0 as usize]) as u64, (&app_name[0 as usize]) as u64)
+    ulib.strcat((&log_file[0 as usize]) as u64, (&s_log[0 as usize]) as u64)
+}
+
+fn spawn_browser(uid: u64) -> u64 {
+    var a_nr: [u8; 12] = "--no-remote\0"
+    var a_pr: [u8; 10] = "--profile\0"
+    var av: [u64; 6] = [0 as u64; 6]
+    av[0] = (&P_FX[0 as usize]) as u64
+    av[1] = (&a_nr[0 as usize]) as u64
+    av[2] = (&a_pr[0 as usize]) as u64
+    av[3] = (&profile_dir[0 as usize]) as u64
+    av[4] = (&url[0 as usize]) as u64
+    let out: u64 = ulib.sys(ulib.SYS_DUP, 1, 0, 0)
+    let err: u64 = ulib.sys(ulib.SYS_DUP, 2, 0, 0)
+    let log: u64 = ulib.sys(ulib.SYS_OPEN, (&log_file[0 as usize]) as u64, O_LOG, FMODE)
+    if !ulib.bad(log) {
+        ulib.sys(ulib.SYS_DUP2, log, 1, 0)
+        ulib.sys(ulib.SYS_DUP2, log, 2, 0)
+        ulib.sys(ulib.SYS_CLOSE, log, 0, 0)
+    }
+    let pid: u64 = xfxwatch.spawn_watched((&P_FX[0 as usize]) as u64, (&av[0 as usize]) as u64, 5, uid, (&pid_file[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_DUP2, out, 1, 0)
+    ulib.sys(ulib.SYS_DUP2, err, 2, 0)
+    ulib.sys(ulib.SYS_CLOSE, out, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, err, 0, 0)
+    return pid
+}
+
+fn open_window() -> u64 {
+    var e_ses: [u8; 35] = "webapp: no desktop session for you\0"
+    var e_wayd: [u8; 41] = "webapp: the display server did not start\0"
+    var e_prof: [u8; 35] = "webapp: cannot prepare the profile\0"
+    var e_fx: [u8; 53] = "webapp: Firefox did not start, see the web app's log\0"
+    var e_open: [u8; 30] = "webapp: this app is open here\0"
+    var m_ok: [u8; 16] = "webapp: started\0"
+    var rd: [u8; 48] = [0 as u8; 48]
+    var sock: [u8; 80] = [0 as u8; 80]
+    let uid: u64 = ulib.session_owner()
+    let root: bool = xfxio.is_root()
+    if uid == 0 || (!root && ulib.sys(SYS_GETUID, 0, 0, 0) != uid) || !pw.name_of_uid(uid, (&account[0 as usize]) as u64, 64) || !pw.home_of_name((&account[0 as usize]) as u64, (&home[0 as usize]) as u64, 120) {
+        return fail((&e_ses[0 as usize]) as u64)
+    }
+    let gid: u64 = pw.gid_of_name((&account[0 as usize]) as u64)
+    if gid == ulib.EOF {
+        return fail((&e_ses[0 as usize]) as u64)
+    }
+    if root {
+        xdgsession.prepare_system()
+    }
+    waydsession.prepare(uid, gid, (&rd[0 as usize]) as u64, (&sock[0 as usize]) as u64)
+    // From here on there is one path: a root caller becomes the session user too.
+    if root && !userdrop.become((&account[0 as usize]) as u64, uid, gid) {
+        return fail((&e_ses[0 as usize]) as u64)
+    }
+    name_state_files((&rd[0 as usize]) as u64)
+    if xfxproc.proc_ok(xfxio.pid_field((&pid_file[0 as usize]) as u64, 0), (&N_FX[0 as usize]) as u64) {
+        return fail((&e_open[0 as usize]) as u64)
+    }
+    ulib.sys(ulib.SYS_UNLINK, (&pid_file[0 as usize]) as u64, 0, 0)
+    if !make_profile() {
+        return fail((&e_prof[0 as usize]) as u64)
+    }
+    var at: u64 = fxenv.append((&env[0 as usize]) as u64, (&home[0 as usize]) as u64, (&rd[0 as usize]) as u64, (&sock[0 as usize]) as u64)
+    at = xdgsession.start((&env[0 as usize]) as u64, at, uid, (&rd[0 as usize]) as u64, (&home[0 as usize]) as u64)
+    ulib.set_env((&env[0 as usize]) as u64, at)
+    if waydsession.ensure(uid, (&sock[0 as usize]) as u64) != waydsession.OK {
+        return fail((&e_wayd[0 as usize]) as u64)
+    }
+    let pid: u64 = spawn_browser(uid)
+    if ulib.bad(pid) {
+        return fail((&e_fx[0 as usize]) as u64)
+    }
+    clockapi.sleep_ms(SETTLE_MS)
+    if xfxproc.find_slot(pid) == ulib.EOF {
+        return fail((&e_fx[0 as usize]) as u64)
+    }
+    ulib.say((&m_ok[0 as usize]) as u64)
+    ulib.nl()
+    return 0
+}
+
+fn u_start(args: u64) -> u64 {
+    var use: [u8; 28] = "usage: <name>.osp/start ...\0"
+    var e_url: [u8; 42] = "webapp: web.app names no https:// address\0"
+    var e_fx: [u8; 48] = "webapp: install Firefox from the store at first\0"
+    if ulib.arg_count(args) < 2 || !ospath.split(ulib.arg_at(args, 1), (&app_name[0 as usize]) as u64, (&bundle[0 as usize]) as u64) {
+        return fail((&use[0 as usize]) as u64)
+    }
+    if !read_url() {
+        return fail((&e_url[0 as usize]) as u64)
+    }
+    if !xfxio.exists((&P_INSTALLED[0 as usize]) as u64) || !xfxio.exists((&P_FX[0 as usize]) as u64) {
+        xfxio.msg((&e_fx[0 as usize]) as u64)
+        if !xfxio.is_root() {
+            lxnotice.missing_runtime((&N_FX[0 as usize]) as u64)
+        }
+        return 1
+    }
+    return open_window()
+}
