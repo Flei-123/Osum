@@ -63,10 +63,10 @@ passes() { # <name> <command ...>
 }
 notices() { if "${@:2}" > "$D/program.log" 2>&1; then ck "counter-proof: mutant $1 is noticed" no; else ck "counter-proof: mutant $1 is noticed" ok; fi; } # <mutant> <command ...>
 passes "images of EGL" program images "$D/ours"
-passes "what only OpenGL without ES has" program desktop "$D/ours"
+passes "what only OpenGL without ES has" program opengl "$D/ours"
 passes "windows of EGL" bash tools/gles/windows.sh "$D/ours"
 notices layers program images "$D/layers/out"
-notices forms program desktop "$D/forms/out"
+notices forms program opengl "$D/forms/out"
 notices rows bash tools/gles/windows.sh "$D/rows/out"
 for m in "loops:gles3 dEQP-GLES3.functional.draw.draw_arrays.line_loop.*" "offsets:gles3 dEQP-GLES3.functional.polygon_offset.*" "stale:khr-gles31 KHR-GLES31.core.program_interface_query.link-failure"; do
     echo "${m#*:}" > "$D/group"

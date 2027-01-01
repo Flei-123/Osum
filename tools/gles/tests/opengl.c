@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* tools/gles/tests/desktop.c -- what only OpenGL without ES has and the suite of Khronos does not draw with: edges and corners of triangles,
+/* tools/gles/tests/opengl.c -- what only OpenGL without ES has and the suite of Khronos does not draw with: edges and corners of triangles,
  * points of one size, arrays of doubles and of colors that start with blue, clamping of numbers that are read,
  * one color for all buffers. */
 #include "check.h"
@@ -211,6 +211,6 @@ int main(void)
     test_clamping();
     test_old_color();
     check("no call failed by surprise", glGetError() == GL_NO_ERROR);
-    printf("desktop: %d failed\n", failures);
+    printf("opengl: %d failed\n", failures);
     return failures != 0;
 }
