@@ -55,7 +55,7 @@ d = sys.argv[1]
 roh = open(os.path.join(d, "g-tafel.gif"), "rb").read()
 open(os.path.join(d, "k-kurz.gif"), "wb").write(roh[:len(roh) // 2])
 b = bytearray(roh)
-b[6] = 160; b[7] = 15; b[8] = 160; b[9] = 15
+b[6:10] = b"\xff\xff\xff\xff"  # 65535 x 65535: far beyond what the loader accepts
 open(os.path.join(d, "k-luege.gif"), "wb").write(bytes(b))
 open(os.path.join(d, "k-kein.gif"), "wb").write(b"das ist kein GIF\n" * 4)
 print("broken files: 3")
@@ -107,7 +107,7 @@ hat "$S" "viewer: art=gif w=160 h=120" \
 
 hat "$S" "viewer: file k-kurz.gif" "die abgeschnittene Datei wurde versucht"
 hat "$S" "viewer: failed: " "und abgelehnt, mit einem Grund"
-hat_nicht "$S" "art=gif w=4000" "die erlogene Groesse wird nicht geglaubt"
+hat_nicht "$S" "art=gif w=65535" "die erlogene Groesse wird nicht geglaubt"
 
 echo
 echo "== 3. save: as PNG (lossless) and as JPEG (new) =="
