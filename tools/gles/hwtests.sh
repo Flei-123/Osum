@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 DEVICE=${1:?device}
 GLES_INCLUDE=${GLES_INCLUDE:-/usr/include}
 GBM_INCLUDE=${GBM_INCLUDE:-${GPUREF:-/root/jarvis/data/gpuref}/root/build/mesa-26.1.6/src/gbm/main}
-PROGRAMS=${PROGRAMS:-images buffers gbm windows}
+PROGRAMS=${PROGRAMS:-images buffers gbm desktop windows}
 WAYLAND_INCLUDE=${WAYLAND_INCLUDE:-/usr/include}
 SHELL_PROTOCOL=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
 GREEN=4278255360 # the middle of the last window belongs to its lower right quarter, when it stands upright
