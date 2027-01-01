@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// What kind of file this is: by its first bytes, and by its name only when the bytes say nothing
+// (a damaged file still reaches the module that can explain what is wrong with it).
+// A new format is one line here plus, for a new kind, its module in vwreg.fi.
+
+profile app
+
+export { NONE, IMAGE, PDF, VIDEO, AUDIO, HEAD_LEN, of_bytes, of_name }
+
+const NONE: u64 = 0
+const IMAGE: u64 = 1
+const PDF: u64 = 2
+const VIDEO: u64 = 3
+const AUDIO: u64 = 4
+
+// A PDF header may be preceded by junk within this window (ISO 32000 implementation note).
+const HEAD_LEN: u64 = 1024
+
+const EXT_CAP: u64 = 8
+
+fn at(p: u64, i: u64) -> u64 {
+    return (*((p + i) as *mut u8)) as u64
+}
+
+// `magic` is a str literal compared at offset `off`.
+fn has(p: u64, n: u64, off: u64, magic: str) -> bool {
+    if off + (magic.n as u64) > n { return false }
+    var i: u64 = 0
+    while i < magic.n as u64 {
+        if at(p, off + i) != at(magic.p as u64, i) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn is_image(p: u64, n: u64) -> bool {
+    if n >= 4 && at(p, 0) == 0x89 && has(p, n, 1, "PNG") { return true }
+    if n >= 3 && at(p, 0) == 0xFF && at(p, 1) == 0xD8 && at(p, 2) == 0xFF { return true }
+    return has(p, n, 0, "GIF8") || has(p, n, 0, "BM")
+}
+
+fn has_pdf_header(p: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i + 5 <= n {
+        if has(p, n, i, "%PDF-") { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn is_mp3(p: u64, n: u64) -> bool {
+    if has(p, n, 0, "ID3") { return true }
+    // MPEG audio frame sync: eleven set bits, and a layer that is not the reserved one.
+    return n >= 2 && at(p, 0) == 0xFF && (at(p, 1) & 0xE0) == 0xE0 && (at(p, 1) & 0x06) != 0
+}
+
+fn media_kind(p: u64, n: u64) -> u64 {
+    if has(p, n, 4, "ftyp") {
+        if has(p, n, 8, "M4A ") || has(p, n, 8, "M4B ") { return AUDIO }
+        return VIDEO
+    }
+    // EBML: Matroska and WebM.
+    if n >= 4 && at(p, 0) == 0x1A && at(p, 1) == 0x45 && at(p, 2) == 0xDF && at(p, 3) == 0xA3 { return VIDEO }
+    if has(p, n, 0, "RIFF") && has(p, n, 8, "WAVE") { return AUDIO }
+    if has(p, n, 0, "fLaC") || has(p, n, 0, "OggS") || is_mp3(p, n) { return AUDIO }
+    return NONE
+}
+
+fn of_bytes(p: u64, n: u64) -> u64 {
+    if is_image(p, n) { return IMAGE }
+    let media: u64 = media_kind(p, n)
+    if media != NONE { return media }
+    if has_pdf_header(p, n) { return PDF }
+    return NONE
+}
+
+// Lower-cased extension of a NUL-terminated name into `out` (EXT_CAP bytes), 0 length = none or too long.
+fn extension(name: u64, out: u64) -> u64 {
+    var end: u64 = 0
+    var dot: u64 = 0
+    while at(name, end) != 0 {
+        if at(name, end) == '.' as u64 { dot = end + 1 }
+        if at(name, end) == '/' as u64 { dot = 0 }
+        end = end + 1
+    }
+    if dot == 0 || end - dot >= EXT_CAP { return 0 }
+    var i: u64 = 0
+    while dot + i < end {
+        var c: u64 = at(name, dot + i)
+        if c >= 'A' as u64 && c <= 'Z' as u64 { c = c + 32 }
+        *((out + i) as *mut u8) = c as u8
+        i = i + 1
+    }
+    *((out + i) as *mut u8) = 0 as u8
+    return i
+}
+
+fn one_of(ext: u64, n: u64, list: str) -> bool {
+    let l: u64 = list.p as u64
+    var start: u64 = 0
+    var i: u64 = 0
+    while i <= list.n as u64 {
+        if i == list.n as u64 || at(l, i) == ' ' as u64 {
+            var k: u64 = 0
+            while k < n && start + k < i && at(ext, k) == at(l, start + k) { k = k + 1 }
+            if k == n && start + k == i { return true }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn of_name(name: u64) -> u64 {
+    var ext: [u8; 8] = [0 as u8; 8]
+    let e: u64 = (&ext[0 as usize]) as u64
+    let n: u64 = extension(name, e)
+    if n == 0 { return NONE }
+    if one_of(e, n, "png bmp jpg jpeg gif") { return IMAGE }
+    if one_of(e, n, "pdf") { return PDF }
+    if one_of(e, n, "mp4 mov m4v mkv webm") { return VIDEO }
+    if one_of(e, n, "mp3 flac wav ogg opus m4a") { return AUDIO }
+    return NONE
+}

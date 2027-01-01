@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Draws the current page at the wanted zoom, with the search hits marked, and the toolbar texts.
+
+profile app
+
+import std.rt
+import fuiscene
+import msg
+import pdfread.pdfread.prbase
+import pdfread.pdfpage
+import pdfread.pdfread.prpage
+import pdfread.pdftext
+import viewer.vwtext
+import viewer.pdf.pdfvdoc
+
+export { render, update_texts, set_status, goto_page, prev_page, zoom_by, fit_width, fit_page }
+
+const ZOOM_MIN: u64 = 10
+const ZOOM_MAX: u64 = 800
+const MODE_FREE: u64 = 0
+const MODE_WIDTH: u64 = 1
+const MODE_PAGE: u64 = 2
+
+static mut T_PAGE: [u8; 14] = "pdfview.pagel\0"
+static mut T_OF: [u8; 14] = "viewer.pdf.of\0"
+static mut T_PCT: [u8; 2] = "%\0"
+static mut E_BIG: [u8; 16] = "pdfview.err.big\0"
+
+// " word " between two numbers; the message file keeps no leading blanks.
+fn spaced(buf: u64, at: u64, word: u64) -> u64 {
+    return vwtext.put(buf, vwtext.puts(buf, vwtext.put(buf, at, ' ' as u64), word), ' ' as u64)
+}
+
+fn update_texts() {
+    let pi: u64 = (&pdfvdoc.s_pageinfo[0 as usize]) as u64
+    var a: u64 = 0
+    if pdfvdoc.s_open {
+        a = vwtext.puts(pi, a, msg.get((&T_PAGE[0 as usize]) as u64))
+        a = vwtext.putn(pi, a, pdfvdoc.s_page + 1)
+        a = spaced(pi, a, msg.get((&T_OF[0 as usize]) as u64))
+        a = vwtext.putn(pi, a, pdfvdoc.s_npages)
+    }
+    vwtext.put(pi, a, 0)
+    let zi: u64 = (&pdfvdoc.s_zoominfo[0 as usize]) as u64
+    a = 0
+    if pdfvdoc.s_open {
+        a = vwtext.putn(zi, a, pdfvdoc.s_scale_pct)
+        a = vwtext.puts(zi, a, (&T_PCT[0 as usize]) as u64)
+    }
+    vwtext.put(zi, a, 0)
+}
+
+fn set_status(message: u64) {
+    let st: u64 = (&pdfvdoc.s_status[0 as usize]) as u64
+    var a: u64 = 0
+    if message != 0 {
+        a = vwtext.puts(st, 0, message)
+    }
+    vwtext.put(st, a, 0)
+}
+
+fn want_pct() -> u64 {
+    if pdfvdoc.s_mode == 0 {
+        return pdfvdoc.s_zoom
+    }
+    var w: f64 = 0.0
+    var h: f64 = 0.0
+    if !prpage.doc_page_size(pdfvdoc.s_doc as *mut prbase.Doc, pdfvdoc.s_page, &w, &h) || w < 1.0 || h < 1.0 {
+        return 100
+    }
+    var vw: u64 = pdfvdoc.s_vw
+    var vh: u64 = pdfvdoc.s_vh
+    if vw < 100 {
+        vw = 600
+    }
+    if vh < 100 {
+        vh = 400
+    }
+    var pct: u64 = (((vw as f64) - 4.0) / w * 100.0) as u64
+    if pdfvdoc.s_mode == 2 {
+        let ph: u64 = (((vh as f64) - 4.0) / h * 100.0) as u64
+        if ph < pct {
+            pct = ph
+        }
+    }
+    if pct < 10 {
+        pct = 10
+    }
+    if pct > 800 {
+        pct = 800
+    }
+    return pct
+}
+
+fn render() {
+    if !pdfvdoc.s_open {
+        return
+    }
+    let pct: u64 = want_pct()
+    var w: u64 = 0
+    var h: u64 = 0
+    let px: *mut rt.Buf = pdfvdoc.s_px as *mut rt.Buf
+    if pdfpage.render_page(pdfvdoc.s_doc as *mut prbase.Doc, pdfvdoc.s_page, (pct as f64) / 100.0, pdfvdoc.s_fm, pdfvdoc.s_fmb, pdfvdoc.s_fmm, pdfvdoc.s_fms, pdfvdoc.s_fmsb, px, &w, &h) {
+        pdfvdoc.s_scale_pct = pct
+        var fy: i64 = 0 - 1
+        if pdfvdoc.s_qn != 0 {
+            var cur: u32 = 4294967295
+            if pdfvdoc.s_curpage == pdfvdoc.s_page {
+                cur = pdfvdoc.s_cur
+            }
+            let _n: u64 = pdftext.highlight(pdfvdoc.s_doc as *mut prbase.Doc, pdfvdoc.s_page, (pct as f64) / 100.0,
+                rt.buf_ptr(px), w, h, pdfvdoc.q_buf(), cur, pdfvdoc.txt_buf(), pdfvdoc.map_buf(), &fy)
+        }
+        fuiscene.image_set(pdfvdoc.K_PAGE, rt.buf_ptr(px), w, h)
+        fuiscene.image_set_zoom(pdfvdoc.K_PAGE, 100)
+        fuiscene.image_pan(pdfvdoc.K_PAGE, 0, 100000000)
+        if pdfvdoc.s_scroll && fy > ((pdfvdoc.s_vh as i64) / 3) {
+            fuiscene.image_pan(pdfvdoc.K_PAGE, 0, 0 - (fy - ((pdfvdoc.s_vh as i64) / 3)))
+        }
+        pdfvdoc.s_scroll = false
+        set_status(0)
+    } else {
+        set_status(msg.get((&E_BIG[0 as usize]) as u64))
+    }
+    pdfvdoc.s_dirty = false
+}
+
+fn goto_page(p: u64) {
+    if !pdfvdoc.s_open || p >= pdfvdoc.s_npages || p == pdfvdoc.s_page {
+        return
+    }
+    pdfvdoc.s_page = p
+    pdfvdoc.s_dirty = true
+}
+
+fn zoom_by(up: bool) {
+    var pct: u64 = pdfvdoc.s_scale_pct
+    if up {
+        pct = pct + pct / 4
+        if pct == pdfvdoc.s_scale_pct {
+            pct = pct + 1
+        }
+    } else {
+        pct = pct - pct / 5
+    }
+    if pct < 10 {
+        pct = 10
+    }
+    if pct > 800 {
+        pct = 800
+    }
+    pdfvdoc.s_zoom = pct
+    pdfvdoc.s_mode = 0
+    pdfvdoc.s_dirty = true
+}
+
+// Pages are unsigned: there is nothing before the first one.
+fn prev_page() {
+    if pdfvdoc.s_page > 0 { goto_page(pdfvdoc.s_page - 1) }
+}
+
+fn fit_width() {
+    pdfvdoc.s_mode = MODE_WIDTH
+    pdfvdoc.s_dirty = true
+}
+
+fn fit_page() {
+    pdfvdoc.s_mode = MODE_PAGE
+    pdfvdoc.s_dirty = true
+}

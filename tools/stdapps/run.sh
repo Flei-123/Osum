@@ -13,7 +13,7 @@ summary_begin STDAPPS
 trap summary_guard EXIT
 . tools/usbimg/stdapps.sh
 # snip is a hidden helper (the screenshot key starts it), so it is not part of the menu list.
-BASE_APPS="explorer settings store taskmgr terminal trashbin editor pdfview vplay"
+BASE_APPS="explorer settings store taskmgr terminal trashbin editor viewer"
 MENU_APPS="$BASE_APPS $STANDARD_APPS"
 # A fresh window repaints far more than the clock and the resource widgets (~1000 pixels).
 MIN_NEW_WINDOW_PX=3000

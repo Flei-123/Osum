@@ -16,7 +16,7 @@ TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 . tools/taskislands/lib.sh
 PROGS="desktop taskbar settings launcher explorer term sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
-MEDIA_PROGS="$PROGS vplay mediad act orientbus notify"
+MEDIA_PROGS="$PROGS viewer mediad act orientbus notify"
 command -v ffmpeg >/dev/null || { echo "FULLSCREEN: skipped, ffmpeg is missing"; exit 0; }
 stripes "$TMPD/stripes.png" 1280 800
 ffmpeg -y -v error -f lavfi -i "color=c=0x10a040:size=320x200:rate=10" -c:v libx264 -profile:v baseline \
@@ -61,7 +61,7 @@ taste meta_l
 warte 6
 tippe video
 taste ret
-warteauf 'vplay: ready' || 120
+warteauf 'viewer: ready' || 120
 warte 4
 marke explorer: ready
 taste o

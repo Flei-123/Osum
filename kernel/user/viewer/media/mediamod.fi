@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The video and music module: one open media file and the loop turn that keeps it playing.
+// The player's parts live in kernel/user/vplay/ (see its README).
+
+profile app
+
+import msg
+import fuiscene
+import fuiapp
+import libc.text
+import viewer.vwapi
+import viewer.media.mediaact
+import vplay.vpmedia
+import vplay.vpplay
+import vplay.vpui
+import vplay.vpview
+import vplay.vpinput
+import vplay.vpsession
+import vplay.vpsubs
+import vplay.vptracks
+import vplay.vpthumb
+import vplay.vpoverlay
+import vplay.vpresume
+import vplay.vptrace
+import vplay.vpkeys
+
+export { module }
+
+const UI_TICK_MS: u64 = 200
+const SAVE_MS: u64 = 5000
+const PATH_CAP: u64 = 320
+// vpmedia.media_open_error codes.
+const OPEN_UNREADABLE: u64 = 1
+const OPEN_UNSUPPORTED: u64 = 2
+
+static mut k_unreadable: [u8; 17] = "vplay.unreadable\0"
+static mut k_unsupported: [u8; 18] = "vplay.unsupported\0"
+static mut k_damaged: [u8; 14] = "vplay.damaged\0"
+static mut t_ready: [u8; 13] = "vplay: ready\0"
+
+static mut s_path: [u8; 320] = [0 as u8; 320]
+// Set after a load: the first frame is shown once the window contents exist.
+static mut s_start_due: bool = false
+static mut s_installed: bool = false
+static mut s_ready: bool = false
+static mut s_ui_at: u64 = 0
+static mut s_saved_at: u64 = 0
+static mut s_builds: u64 = 0
+
+fn path_ptr() -> u64 {
+    return (&s_path[0 as usize]) as u64
+}
+
+// Media session and overlay hook exist only once a film or a song was opened.
+fn install() {
+    if s_installed { return }
+    s_installed = true
+    vpsession.init()
+    vpoverlay.install()
+}
+
+fn save_position() {
+    if vpplay.loaded() {
+        vpresume.remember(path_ptr(), vpplay.position_ms(), vpplay.duration_ms())
+    }
+}
+
+// The words for why the engine refused a file (vpmedia.media_open_error).
+fn fail() -> u64 {
+    let reason: u64 = vpmedia.media_open_error()
+    var key: u64 = (&k_damaged[0 as usize]) as u64
+    if reason == OPEN_UNREADABLE { key = (&k_unreadable[0 as usize]) as u64 }
+    if reason == OPEN_UNSUPPORTED { key = (&k_unsupported[0 as usize]) as u64 }
+    return msg.get(key)
+}
+
+fn open(path: u64) -> bool {
+    let _n: u64 = text.copy_text(path_ptr(), path, PATH_CAP)
+    install()
+    if !vpplay.load(path_ptr()) {
+        vpview.leave()
+        return false
+    }
+    vptracks.open()
+    vpsubs.open(path_ptr())
+    vpsession.opened(path_ptr())
+    s_start_due = true
+    return true
+}
+
+fn shown() {
+    s_builds = fuiscene.builds()
+    vptrace.say_rects()
+    if !s_ready {
+        s_ready = true
+        vptrace.say_line((&t_ready[0 as usize]) as u64)
+    }
+}
+
+fn close() {
+    save_position()
+    vpsession.end()
+    // Both read through the open file, so they go first.
+    vpthumb.close()
+    vpsubs.close()
+    vpplay.close()
+    // Full screen stays for the next file; the mini window is the player's alone.
+    if vpview.mini() { vpview.leave() }
+    s_start_due = false
+    mediaact.say_summary()
+}
+
+fn periodic(now: u64) {
+    if !vpplay.loaded() { return }
+    if now - s_ui_at >= UI_TICK_MS {
+        s_ui_at = now
+        vpui.sync()
+    }
+    if vpplay.playing() && now - s_saved_at >= SAVE_MS {
+        s_saved_at = now
+        save_position()
+    }
+}
+
+// One turn of the main loop after the window has handled its events.
+fn turn(key: u64) {
+    if s_start_due && fuiscene.key_geom(vpkeys.K_IMG) != 0 {
+        s_start_due = false
+        mediaact.start(path_ptr())
+    }
+    if fuiscene.builds() != s_builds {
+        s_builds = fuiscene.builds()
+        vptrace.say_rects()
+    }
+    mediaact.widget(key)
+    mediaact.run(vpinput.take())
+    let now: u64 = fuiapp.now_ms()
+    mediaact.run(vpsession.poll(now))
+    vpplay.tick()
+    vpoverlay.tick(now)
+    vpsession.update(vpplay.loaded() && !vpplay.failed(), vpplay.playing())
+    vpview.tick(now, vpplay.playing())
+    if !vpplay.playing() && vpplay.loaded() && mediaact.take_unsaved() { save_position() }
+    periodic(now)
+}
+
+fn info(out: u64) {
+}
+
+fn build(col: usize) {
+    vpui.build(col)
+}
+
+fn drop_subtitles(path: u64) -> bool {
+    return mediaact.drop_subtitles(path)
+}
+
+fn full() {
+    mediaact.run(vpkeys.A_FULL)
+}
+
+fn immersive() -> bool {
+    return vpview.full() || vpview.mini()
+}
+
+fn module() -> vwapi.Module {
+    return vwapi.Module {
+        open: open, shown: shown, close: close, build: build, turn: turn, raw: vpinput.raw, info: info, fail: fail,
+        drop: drop_subtitles, full: full, immersive: immersive,
+    }
+}

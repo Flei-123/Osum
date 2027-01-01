@@ -15,7 +15,7 @@ Now: ONE entry **Editor** = `assets/apps/editor.osp` -> `/bin/nedit` (Notepad-li
 
 ## PDF viewer: Certus or own viewer? (decision)
 Checked `/root/certus-ui` (read only): Certus has no PDF reader (hits for "pdf" are only bidi tables, sha1 and docs).
-**Decision: the own viewer `/bin/pdfview` stays** (`kernel/user/pdfview.fi`, `docs/PDFVIEW.md`): own parser, zoom, fit width/page,
+**Decision: the own viewer stays** (now the PDF module of `/bin/viewer`, `kernel/user/viewer/pdf/`, `docs/PDFVIEW.md`): own parser, zoom, fit width/page,
 page navigation, search with highlighting, panning. The Explorer already opens `.pdf` with it.
 Open (roadmap): Edge-like single toolbar (open / page n of N / zoom / search in one row), page thumbnails side panel,
 Ctrl+F / Ctrl+scroll zoom. Not done in this round: the layout change needs the 111-check PDF gates re-run on the Dell image.

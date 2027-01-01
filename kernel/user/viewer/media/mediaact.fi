@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Routing of every player input (buttons, keys, media session, popups) to one action, and the command line
+// options of the engine.
+
+profile app
+
+import msg
+import ulib
+import fuiscene
+import libc.text
+import viewer.vwapi
+import vplay.vpaudio
+import vplay.vpkeys
+import vplay.vpplay
+import vplay.vpui
+import vplay.vpview
+import vplay.vpopen
+import vplay.vpresume
+import vplay.vpsound
+import vplay.vptime
+import vplay.vptrace
+import vplay.vpsubs
+import vplay.vpmenu
+
+export { set_trace_option, paused_start, start, run, widget, drop_subtitles, say_summary, take_unsaved }
+
+const NOTICE_CAP: u64 = 96
+
+static mut k_resumed: [u8; 14] = "vplay.resumed\0"
+static mut k_bad_subs: [u8; 15] = "vplay.subs_bad\0"
+static mut k_bad_audio: [u8; 16] = "vplay.audio_bad\0"
+static mut arg_trace: [u8; 3] = "-t\0"
+static mut arg_nosync: [u8; 3] = "-n\0"
+static mut arg_paused: [u8; 3] = "-p\0"
+static mut arg_quiet: [u8; 3] = "-q\0"
+static mut arg_gap: [u8; 3] = "-g\0"
+static mut arg_stall: [u8; 3] = "-w\0"
+static mut t_resume: [u8; 18] = "vplay: resume ms=\0"
+static mut t_bad_subs: [u8; 23] = "vplay: subs unreadable\0"
+
+static mut s_picked: [u8; 320] = [0 as u8; 320]
+static mut s_paused: bool = false
+static mut s_nosync: bool = false
+static mut s_stall_ms: u64 = 0
+// An action ran that may have moved the position.
+static mut s_unsaved: bool = false
+
+fn picked_ptr() -> u64 {
+    return (&s_picked[0 as usize]) as u64
+}
+
+// Takes argument `i` if it is a player option; returns how many arguments it used, 0 = not one.
+fn set_trace_option(args: u64, i: u64) -> u64 {
+    let a: u64 = ulib.arg_at(args, i)
+    if ulib.streq(a, (&arg_trace[0 as usize]) as u64) {
+        vptrace.set_on(true)
+    } else if ulib.streq(a, (&arg_nosync[0 as usize]) as u64) {
+        s_nosync = true
+    } else if ulib.streq(a, (&arg_quiet[0 as usize]) as u64) {
+        vpaudio.audio_disable()
+    } else if ulib.streq(a, (&arg_gap[0 as usize]) as u64) {
+        vpaudio.audio_no_gapless()
+    } else if ulib.streq(a, (&arg_paused[0 as usize]) as u64) {
+        s_paused = true
+    } else if ulib.streq(a, (&arg_stall[0 as usize]) as u64) && i + 1 < ulib.arg_count(args) {
+        s_stall_ms = ulib.to_num(ulib.arg_at(args, i + 1))
+        vpplay.set_options(s_nosync, s_stall_ms)
+        return 2
+    } else {
+        return 0
+    }
+    vpplay.set_options(s_nosync, s_stall_ms)
+    return 1
+}
+
+// `-p` holds the first file only.
+fn paused_start() -> bool {
+    let was: bool = s_paused
+    s_paused = false
+    return was
+}
+
+fn say_resumed(at_ms: u64) {
+    var line: [u8; 96] = [0 as u8; 96]
+    let dst: u64 = (&line[0 as usize]) as u64
+    var n: u64 = text.copy_text(dst, msg.get((&k_resumed[0 as usize]) as u64), NOTICE_CAP - 24)
+    line[n as usize] = ' ' as u8
+    n = n + 1
+    let _len: u64 = vptime.put(at_ms, dst + n)
+    vpview.notify(dst)
+    vptrace.say_value((&t_resume[0 as usize]) as u64, at_ms)
+}
+
+// The first frame of a new file, at the saved place if there is one.
+fn start(path: u64) {
+    let at_ms: u64 = vpresume.lookup(path)
+    vpplay.seek_ms(at_ms)
+    if at_ms > 0 { say_resumed(at_ms) }
+    if !paused_start() { vpplay.play() }
+    vpui.sync()
+}
+
+fn notify_key(k: u64) {
+    vpview.notify(msg.get(k))
+}
+
+// A subtitle file picked or dropped while a film is open.
+fn add_subtitles(path: u64) {
+    if !vpsubs.add_file(path) {
+        vptrace.say_line((&t_bad_subs[0 as usize]) as u64)
+        notify_key((&k_bad_subs[0 as usize]) as u64)
+    }
+    fuiscene.refresh()
+}
+
+fn drop_subtitles(path: u64) -> bool {
+    if !vpplay.loaded() || !vpsubs.is_subtitle_path(path) { return false }
+    add_subtitles(path)
+    return true
+}
+
+fn pick_track_row() {
+    let result: u64 = vpmenu.pick()
+    if result == vpmenu.RESULT_FAILED {
+        notify_key((&k_bad_audio[0 as usize]) as u64)
+    } else if result == vpmenu.RESULT_OPEN_FILE {
+        let was_playing: bool = vpplay.playing()
+        vpplay.pause()
+        vpview.leave()
+        if vpopen.ask_subtitle(picked_ptr()) { add_subtitles(picked_ptr()) }
+        if was_playing { vpplay.play() }
+    }
+    fuiscene.refresh()
+}
+
+// Loudness and tempo; true = the action was one of these.
+fn run_sound(action: u64) -> bool {
+    if action == vpkeys.A_VOL_UP || action == vpkeys.A_VOL_DOWN {
+        vpsound.step_volume(action == vpkeys.A_VOL_UP)
+    } else if action == vpkeys.A_MUTE {
+        vpsound.toggle_mute()
+    } else if action == vpkeys.A_FASTER || action == vpkeys.A_SLOWER {
+        vpsound.step_speed(action == vpkeys.A_FASTER)
+    } else {
+        return false
+    }
+    return true
+}
+
+fn run(action: u64) {
+    if action == vpkeys.A_OPEN {
+        // The dialog covers the film: stop the sound before it opens.
+        vpplay.pause()
+        vpview.leave()
+        vwapi.request(vwapi.R_OPEN_DIALOG)
+        return
+    }
+    if action == vpkeys.A_ESCAPE {
+        vpview.leave()
+        return
+    }
+    if action == vpkeys.A_NONE || !vpplay.loaded() { return }
+    if run_sound(action) || vpmenu.run_key(action) { return }
+    if action == vpkeys.A_TOGGLE {
+        vpplay.toggle()
+    } else if action == vpkeys.A_PLAY {
+        vpplay.play()
+    } else if action == vpkeys.A_PAUSE {
+        vpplay.pause()
+    } else if action == vpkeys.A_BACK || action == vpkeys.A_FWD {
+        vpplay.seek_relative(action == vpkeys.A_FWD)
+    } else if action == vpkeys.A_FULL {
+        vpview.toggle_full()
+    } else if action == vpkeys.A_MINI {
+        vpview.toggle_mini()
+    }
+    s_unsaved = true
+    vpui.sync()
+}
+
+fn take_unsaved() -> bool {
+    let was: bool = s_unsaved
+    s_unsaved = false
+    return was
+}
+
+fn action_of(key: u64) -> u64 {
+    if key == vpkeys.K_PLAY { return vpkeys.A_TOGGLE }
+    if key == vpkeys.K_BACK { return vpkeys.A_BACK }
+    if key == vpkeys.K_FWD { return vpkeys.A_FWD }
+    if key == vpkeys.K_FULL { return vpkeys.A_FULL }
+    if key == vpkeys.K_MINI { return vpkeys.A_MINI }
+    if key == vpkeys.K_MUTE { return vpkeys.A_MUTE }
+    return vpkeys.A_NONE
+}
+
+fn widget(key: u64) {
+    if key == 0 { return }
+    if key == vpkeys.K_SPEED {
+        vpmenu.forget()
+        vpsound.open_speed_menu(vpui.speed_node())
+    } else if key == vpkeys.K_TRACKS {
+        vpmenu.open(vpui.tracks_node())
+    } else if key == fuiscene.KEY_POPUP {
+        if vpmenu.is_open_request() { pick_track_row() } else { vpsound.pick_speed() }
+    } else if key == vpkeys.K_VOL {
+        let percent: i64 = vpui.volume_target()
+        if percent >= 0 { vpsound.set_volume(percent as u64) }
+    } else if key == vpkeys.K_SEEK {
+        let permille: i64 = vpui.slider_target()
+        if permille >= 0 { vpplay.seek_to_permille(permille as u64) }
+    } else {
+        run(action_of(key))
+    }
+}
+
+fn say_summary() {
+    vptrace.say_summary(vpplay.shown_count(), vpplay.dropped_count())
+}

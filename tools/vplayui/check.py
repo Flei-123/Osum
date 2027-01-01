@@ -26,7 +26,7 @@ def image_rects():
     return [(int(w), int(h)) for w, h in found]
 
 
-check("start screen offers Open", "vplay: rect name=open" in serial.split("vplay: ready")[0])
+check("start screen offers Open", "vplay: rect name=open" in serial.split("vplay: open ")[0])
 check("file dialog answered with a choice", "explorer: pick answer=1 name=" in serial)
 check("the chosen file opened and plays", after("explorer: pick answer=1", r"vplay: open w=176 h=144"))
 check("space pauses and resumes", after("vplay: state paused", r"vplay: state playing"))

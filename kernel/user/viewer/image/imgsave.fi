@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Writing the shown picture as PNG or JPEG.
+
+profile app
+
+import libc.io
+import libc.text
+import ulib
+import tools
+import image
+import jpegenc.jenc
+import viewer.image.imgload
+
+export { JPEG_Q, save_png, save_jpeg, target_path }
+
+const ROHCAP: u64 = 65536
+const KOMPCAP: u64 = 98304
+const JPEG_Q: u64 = 90
+const PATH_CAP: u64 = 400
+
+static mut s_raw: u64 = 0
+static mut s_packed: u64 = 0
+
+// Maps the encoder buffers on the first save; false = out of memory.
+fn ready() -> bool {
+    if imgload.art == imgload.ART_NONE || imgload.bw == 0 || imgload.bh == 0 { return false }
+    if s_raw == 0 { s_raw = imgload.map(ROHCAP) }
+    if s_packed == 0 { s_packed = imgload.map(KOMPCAP) }
+    return s_raw != 0 && s_packed != 0
+}
+
+// `source` with its extension replaced by `ext` (with the dot) into `dst` (512 bytes).
+fn target_path(dst: u64, source: u64, ext: u64) {
+    ulib.strncpy(dst, source, PATH_CAP)
+    let len: u64 = text.length(dst)
+    var dot: u64 = len
+    var i: u64 = 0
+    while i < len {
+        let c: u8 = *((dst + i) as *mut u8)
+        if c == '.' as u8 { dot = i }
+        if c == '/' as u8 { dot = len }
+        i = i + 1
+    }
+    __mmio_write8((dst + dot) as *mut u8, 0 as u8)
+    ulib.strcat(dst, ext)
+}
+
+fn save_png(path: u64) -> bool {
+    if !ready() { return false }
+    let fd: u64 = tools.openw(path)
+    if ulib.bad(fd) { return false }
+    let ok: bool = image.png_file(fd, imgload.pix, imgload.bw, imgload.bh, s_raw, ROHCAP, s_packed, KOMPCAP)
+    io.close(fd)
+    return ok
+}
+
+fn save_jpeg(path: u64) -> bool {
+    if !ready() { return false }
+    let n: u64 = jenc.encode(imgload.pix, imgload.bw, imgload.bh, JPEG_Q, s_packed, KOMPCAP)
+    if n == 0 { return false }
+    let fd: u64 = tools.openw(path)
+    if ulib.bad(fd) { return false }
+    let g: u64 = io.write_all(fd, s_packed, n)
+    io.close(fd)
+    return g == n
+}

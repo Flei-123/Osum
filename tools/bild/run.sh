@@ -79,7 +79,7 @@ for f in k-kurz.gif k-luege.gif k-kein.gif; do
 done
 
 timeout 560 bash "$B" "$ARB/r1" script='sh /vt.sh;exit' \
-    progs="viewer sh echo ls cat" desk=no shot=no themes=no bloecke=8192 \
+    progs="viewer sh echo ls cat" desk=no shot=no themes=no bloecke=24576 \
     xfile=/vt.sh="$ARB/vt1.sh" $XF > "$ARB/r1.log" 2>&1
 RC=$?
 S="$ARB/r1/serial.txt"
@@ -99,7 +99,7 @@ VON=$(grep -aoE 'bildref: [0-9]+ of [0-9]+' "$ARB/ref.txt" | grep -oE '[0-9]+' |
 sed 's/^/    /' "$ARB/ref.txt" | grep -aE 'OK|FAIL' || true
 num "Bilder, die mit Pillow uebereinstimmen" "${GUT:-0}" eq "${VON:-12}"
 
-hat "$S" "viewer: art=gif w=48 h=32 bilder=4" \
+hat "$S" "viewer: art=gif w=48 h=32 frames=4" \
     "das animierte GIF: erstes Vollbild, vier Teilbilder erkannt"
 hat "$S" "viewer: art=gif w=64 h=48" "das verschachtelte GIF wird gelesen"
 hat "$S" "viewer: art=gif w=160 h=120" \
@@ -122,7 +122,7 @@ viewer -s /s-gif.jpg /b/g-tafel.gif
 EOF
 
 timeout 560 bash "$B" "$ARB/r2" script='sh /vt.sh;exit' \
-    progs="viewer sh echo ls cat" desk=no shot=no themes=no bloecke=8192 \
+    progs="viewer sh echo ls cat" desk=no shot=no themes=no bloecke=24576 \
     keep=yes xfile=/vt.sh="$ARB/vt2.sh" $XF > "$ARB/r2.log" 2>&1
 S2="$ARB/r2/serial.txt"
 num "auch dieser Lauf beendet sich sauber" \
@@ -173,7 +173,7 @@ echo
 echo "== 5. the window: the GIF file arrives, and the bar fits =="
 
 timeout 560 bash "$B" "$ARB/r3" progs="viewer sh echo ls cat theme" \
-    desk=no shot=no themes=no bloecke=8192 \
+    desk=no shot=no themes=no bloecke=24576 \
     xdir=/b xfile=/b/g-anim.gif="$BILDER/g-anim.gif" \
     extra="wigapp=/bin/viewer,/b/g-anim.gif" > "$ARB/r3.log" 2>&1
 S3="$ARB/r3/serial.txt"

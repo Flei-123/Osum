@@ -212,6 +212,31 @@ is "die Rechte von /bin/init im Abbild" "$m" "/bin/init 755 0 0"
 m=$(bash tools/mkfsfi/mkfs.sh meta "$TMPD/d0.img" /etc/inittab)
 is "und die von /etc/inittab" "$m" "/etc/inittab 644 0 0"
 
+# Programs merged into the viewer: pins, bundle and command name follow at boot (kernel/user/retired.fi).
+cat > "$TMPD/retired.sh" <<'SCRIPT'
+echo ==BEGIN==
+sleep 2
+echo --START--
+cat /etc/startpins.conf
+echo --BAR--
+cat /etc/taskbar.conf
+echo --APPS--
+ls /apps
+/bin/pdfview
+echo old-pdf-rc=$?
+/bin/vplay
+echo old-vplay-rc=$?
+echo ==END==
+SCRIPT
+printf 'pins=calc,pdfview,vplay\n' > "$TMPD/startpins"
+printf 'pins=explorer,vplay,viewer\n' > "$TMPD/taskbar"
+bash tools/mkfsfi/mkfs.sh build "$TMPD/d4.img" $BLOCKS $DIRS /apps/ /apps/pdfview.osp/ $SPEC $DATA \
+    "/t/retired.sh=$TMPD/retired.sh@644:0:0" "/bin/viewer=$TMPD/true0.elf@755:0:0" \
+    "/apps/pdfview.osp/INFO=$TMPD/startpins@644:0:0" "/etc/startpins.conf=$TMPD/startpins@644:0:0" \
+    "/etc/taskbar.conf=$TMPD/taskbar@644:0:0" "/etc/inittab=$TMPD/inittab2@644:0:0" "/etc/ziel=$TMPD/ziel@644:0:0" \
+    > "$TMPD/mkfs.txt" 2>&1 && ok "an image with pins and a bundle of the retired viewers" \
+    || { bad "mkfs.py failed (retired)"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
+
 # ---------------------------------------------------------- 3. die Laeufe
 
 run_case() { # name abbild anhang zeitlimit [weitere qemu-argumente]
@@ -386,6 +411,15 @@ b=$(grep -ac 'osum: pid1 init' "$W" 2>/dev/null || true)
 if [ "${b:-0}" -ge 2 ]; then
     ok "the kernel came up $b times -- the restart was a real restart"
 else bad "the kernel came up only ${b:-0} times; a 'halt' saehe genauso aus"; fi
+
+echo "== retired viewers =="
+rc=$(run_case retired "$TMPD/d4.img" "osum $BASE script=sh /t/retired.sh" 200 -no-reboot)
+R="$TMPD/retired.txt"
+part() { sed -n "/^--$1--/,/^--$2--/p" "$R" | tr -d '\r'; }
+part START BAR | grep -qx 'pins=calc,viewer' && ok "start pins follow the viewer, no duplicate" || bad "start pins: $(part START BAR | head -3)"
+part BAR APPS | grep -qx 'pins=explorer,viewer' && ok "task bar pins follow the viewer, no duplicate" || bad "task bar pins: $(part BAR APPS | head -3)"
+grep -a 'pdfview.osp' "$R" >/dev/null && bad "the old bundle is still there" || ok "the old bundle is gone"
+grep -aq 'old-pdf-rc=0' "$R" && grep -aq 'old-vplay-rc=0' "$R" && ok "the old command names start the successor" || bad "old command names do not run"
 
 echo "== 6. die Gegenproben =="
 rc=$(run_case noacpi "$TMPD/d0.img" "osum noacpi $BASE script=shutdown" 300 -no-reboot)

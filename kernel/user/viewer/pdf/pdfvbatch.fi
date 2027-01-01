@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// `viewer --info <file>` and `viewer --render <file> <page> <percent> [query]`: read a PDF without a window.
+
+profile app
+
+import ulib
+import lineout
+import std.rt
+import libc.text
+import fuiglyph
+import pdfread.pdfread
+import pdfread.pdfread.prbase
+import pdfread.pdfpage
+import pdfread.pdftext
+import pdfread.pdfread.prfont
+import pdfread.pdfread.prparse
+
+export { run }
+
+static mut S_RENDER: [u8; 22] = "pdfview: rendered \0\0\0\0"
+static mut S_CRC: [u8; 8] = " crc=\0\0\0"
+static mut S_PAGES: [u8; 16] = "pdfview: pages=\0"
+static mut S_ERR: [u8; 16] = "pdfview: error=\0"
+static mut S_FACES: [u8; 16] = "pdfview: serif=\0"
+static mut S_FACESB: [u8; 9] = " serifb=\0"
+static mut S_X: [u8; 2] = "x\0"
+static mut S_MATCHES: [u8; 18] = "pdfview: matches=\0"
+
+fn crc32_of(p: u64, n: u64) -> u64 {
+    var crc: u64 = 0xFFFFFFFF
+    var i: u64 = 0
+    while i < n {
+        crc = crc ^ (rt.ld8(p, i as usize) as u64)
+        var k: u64 = 0
+        while k < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc = crc >> 1
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return crc ^ 0xFFFFFFFF
+}
+
+fn say_hex(v: u64) {
+    var b: [u8; 12] = [0 as u8; 12]
+    let h: str = "0123456789abcdef"
+    var i: u64 = 0
+    while i < 8 {
+        b[i as usize] = rt.ld8(h.p as u64, ((v >> (28 - i * 4)) & 15) as usize)
+        i = i + 1
+    }
+    lineout.add_text((&b[0 as usize]) as u64)
+}
+
+fn run(args: u64) -> u64 {
+    var fb: rt.Buf = rt.buf_new()
+    let path: u64 = ulib.arg_at(args, 2)
+    if !rt.read_file(path, &fb) {
+        lineout.add_text((&S_ERR[0 as usize]) as u64)
+        lineout.add_unum(100)
+        lineout.end_line()
+        return 2
+    }
+    var d: prbase.Doc = pdfread.doc_new()
+    if !prfont.doc_open(&d, rt.buf_ptr(&fb), rt.buf_len(&fb) as u64) {
+        lineout.add_text((&S_ERR[0 as usize]) as u64)
+        lineout.add_unum(prparse.doc_error(&d) as u64)
+        lineout.end_line()
+        return 3
+    }
+    if ulib.arg_count(args) < 5 {
+        lineout.add_text((&S_PAGES[0 as usize]) as u64)
+        lineout.add_unum(prparse.doc_pages(&d))
+        lineout.end_line()
+        return 0
+    }
+    let page: u64 = ulib.to_num(ulib.arg_at(args, 3))
+    let pct: u64 = ulib.to_num(ulib.arg_at(args, 4))
+    var px: rt.Buf = rt.buf_new()
+    var w: u64 = 0
+    var h: u64 = 0
+    let fm: u64 = fuiglyph.fontset(fuiglyph.ROLE_UI)
+    let fmb: u64 = fuiglyph.fontset(fuiglyph.ROLE_BOLD)
+    let fmm: u64 = fuiglyph.fontset(fuiglyph.ROLE_MONO)
+    let fms: u64 = fuiglyph.fontset(fuiglyph.ROLE_SERIF)
+    let fmsb: u64 = fuiglyph.fontset(fuiglyph.ROLE_SERIFB)
+    lineout.add_text((&S_FACES[0 as usize]) as u64)
+    lineout.add_unum(fms)
+    lineout.add_text((&S_FACESB[0 as usize]) as u64)
+    lineout.add_unum(fmsb)
+    lineout.end_line()
+    if !pdfpage.render_page(&d, page - 1, (pct as f64) / 100.0, fm, fmb, fmm, fms, fmsb, &px, &w, &h) {
+        lineout.add_text((&S_ERR[0 as usize]) as u64)
+        lineout.add_unum(101)
+        lineout.end_line()
+        return 4
+    }
+    if ulib.arg_count(args) >= 6 {
+        var q: rt.Buf = rt.buf_new()
+        var tx: rt.Buf = rt.buf_new()
+        var mp: rt.Buf = rt.buf_new()
+        let qa: u64 = ulib.arg_at(args, 5)
+        pdftext.fold_utf8(qa, text.length(qa), &q)
+        var fy: i64 = 0
+        let nm: u64 = pdftext.highlight(&d, page - 1, (pct as f64) / 100.0, rt.buf_ptr(&px), w, h, &q, 4294967295, &tx, &mp, &fy)
+        lineout.add_text((&S_MATCHES[0 as usize]) as u64)
+        lineout.add_unum(nm)
+        lineout.end_line()
+    }
+    lineout.add_text((&S_RENDER[0 as usize]) as u64)
+    lineout.add_unum(w)
+    lineout.add_text((&S_X[0 as usize]) as u64)
+    lineout.add_unum(h)
+    lineout.add_text((&S_CRC[0 as usize]) as u64)
+    say_hex(crc32_of(rt.buf_ptr(&px), w * h * 4))
+    lineout.end_line()
+    return 0
+}

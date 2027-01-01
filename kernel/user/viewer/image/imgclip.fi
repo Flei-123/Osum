@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The picture to and from the clipboard.
+
+profile app
+
+import ulib
+import lineout
+import xfer
+import urilist
+import viewer.image.imgload
+import viewer.image.imgsave
+
+export { copy, paste }
+
+const LIST_CAP: u64 = 480
+const ONE_CAP: u64 = 400
+
+static mut s_tmp: [u8; 21] = "/tmp/viewer-clip.png\0"
+static mut s_list: [u8; 480] = [0 as u8; 480]
+
+fn provide(sel: u64, mime: u64) -> u64 {
+    var n: u64 = 0
+    var tmp_dir: [u8; 5] = "/tmp\0"
+    let _m: u64 = ulib.sys(ulib.SYS_MKDIR, (&tmp_dir[0 as usize]) as u64, 0, 0)
+    let tmp: u64 = (&s_tmp[0 as usize]) as u64
+    if imgsave.save_png(tmp) { n = imgload.file_read(tmp) }
+    let _u: u64 = ulib.sys(ulib.SYS_UNLINK, tmp, 0, 0)
+    let _f: u64 = xfer.fill(sel, mime, imgload.dat, n)
+    var s_f: [u8; 21] = "viewer: clip filled \0"
+    lineout.add_text((&s_f[0 as usize]) as u64)
+    lineout.add_unum(n)
+    lineout.end_line()
+    return 0
+}
+
+fn copy() {
+    var s_c: [u8; 20] = "viewer: clip offer \0"
+    var s_no: [u8; 19] = "viewer: clip empty\0"
+    if imgload.art == imgload.ART_NONE {
+        lineout.add_text((&s_no[0 as usize]) as u64)
+        lineout.end_line()
+        return
+    }
+    xfer.provide(xfer.SEL_CLIPBOARD, provide)
+    let r: u64 = xfer.offer(xfer.SEL_CLIPBOARD, xfer.MIME_PNG)
+    lineout.add_text((&s_c[0 as usize]) as u64)
+    lineout.add_unum(r)
+    lineout.end_line()
+}
+
+fn fetch() -> bool {
+    if !imgload.ready() { return false }
+    let kinds: u64 = xfer.types(xfer.SEL_CLIPBOARD, 0)
+    if (kinds & xfer.MIME_PNG) != 0 {
+        let n: u64 = xfer.get(xfer.SEL_CLIPBOARD, 0, xfer.MIME_PNG, imgload.dat, imgload.DATCAP)
+        return !ulib.bad(n) && n <= imgload.DATCAP && n > 0 && imgload.decode(n)
+    }
+    if (kinds & (xfer.MIME_URIS | xfer.MIME_PATH)) == 0 { return false }
+    let list: u64 = (&s_list[0 as usize]) as u64
+    let n: u64 = xfer.get_files(xfer.SEL_CLIPBOARD, 0, list, LIST_CAP)
+    var one: [u8; 400] = [0 as u8; 400]
+    let path: u64 = (&one[0 as usize]) as u64
+    return !ulib.bad(n) && urilist.list_next(list, n, 0, path, ONE_CAP) != 0 && imgload.load(path)
+}
+
+// true: `imgload` now holds the pasted picture.
+fn paste() -> bool {
+    var s_p: [u8; 20] = "viewer: clip paste \0"
+    var s_no: [u8; 24] = "viewer: clip paste none\0"
+    var s_w: [u8; 4] = " w=\0"
+    var s_h: [u8; 4] = " h=\0"
+    if !fetch() {
+        lineout.add_text((&s_no[0 as usize]) as u64)
+        lineout.end_line()
+        return false
+    }
+    lineout.add_text((&s_p[0 as usize]) as u64)
+    lineout.add_unum(imgload.datn)
+    lineout.add_text((&s_w[0 as usize]) as u64)
+    lineout.add_unum(imgload.bw)
+    lineout.add_text((&s_h[0 as usize]) as u64)
+    lineout.add_unum(imgload.bh)
+    lineout.end_line()
+    return true
+}

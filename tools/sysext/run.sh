@@ -118,7 +118,7 @@ cat /var/log/sysext.log
 act stop
 echo ==FERTIG==
 EOT
-printf 'ext .png /bin/pdfview\n' > "$TMPD/handlers.conf"
+printf 'ext .png /bin/viewer\n' > "$TMPD/handlers.conf"
 bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 20000 /lib/ \
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
     /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /var/ /var/log/ /apps/ /apps/probe.prog/ /apps/weak.prog/ \
@@ -157,7 +157,7 @@ has "$TMPD/p_l1.txt" "entry=autostart|probe|active|main|Probe" "autostart active
 has "$TMPD/p_l1.txt" "entry=defaults|probe|active|.png|Probe" "defaults active after the confirm"
 has "$TMPD/p_l1.txt" "entry=shell.contextmenu|probe|active|.png|Open-in-Probe" "context-menu entry active"
 has "$TMPD/p_l1.txt" "ext .png /apps/probe.osp/start # sysext" "confirmed default is written to /etc/handlers.conf (tagged)"
-has "$TMPD/p_l1.txt" "ext .png /bin/pdfview" "the shipped handler line stays"
+has "$TMPD/p_l1.txt" "ext .png /bin/viewer" "the shipped handler line stays"
 part "$O" REVOKE UNREG > "$TMPD/p_rev.txt"
 hasnot "$TMPD/p_rev.txt" "entry=autostart|probe" "revoke: autostart entry gone with its right"
 hasnot "$TMPD/p_rev.txt" "entry=shell.contextmenu|probe" "revoke: context-menu entry gone with its right"
@@ -165,7 +165,7 @@ has "$TMPD/p_rev.txt" "entry=tray|probe|active|main" "revoke: the entries of sti
 part "$O" UNREG FORGET > "$TMPD/p_unreg.txt"
 hasnot "$TMPD/p_unreg.txt" "entry=tray|probe" "unregister removes the app's own entry"
 hasnot "$TMPD/p_unreg.txt" "# sysext" "unregister takes the default out of /etc/handlers.conf again"
-has "$TMPD/p_unreg.txt" "ext .png /bin/pdfview" "... and the shipped line is still there"
+has "$TMPD/p_unreg.txt" "ext .png /bin/viewer" "... and the shipped line is still there"
 has "$TMPD/p_unreg.txt" "none" "second unregister: no such entry"
 hasnot "$TMPD/p_unreg.txt" "entry=defaults|probe" "defaults entry was revoked earlier"
 part "$O" FORGET AUDIT > "$TMPD/p_forget.txt"

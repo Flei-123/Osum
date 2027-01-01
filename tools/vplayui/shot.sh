@@ -11,7 +11,7 @@ MODE=${4:-light}
 UISCALE=${5:-1}
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
-PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify orientbus act mediad vplay"
+PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify orientbus act mediad viewer"
 O="$TMPD/o"
 FILES=()
 if [ -d "$CLIP" ]; then

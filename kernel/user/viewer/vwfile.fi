@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The ways a file gets into the viewer (system file dialog, drop, recent list) and a look at its first bytes.
+
+profile app
+
+import ulib
+import libc.io
+import libc.text
+import recentfiles
+import services.svcosum
+import services.svcrules
+
+export { PATH_CAP, init, ask, take_drop, sniff, note_recent, recent_count, recent_path }
+
+const PATH_CAP: u64 = 320
+const DROP_MAX: u64 = 319
+
+static mut k_app: [u8; 7] = "viewer\0"
+// Empty accept list = every file: the content decides, not the extension.
+static mut k_any: [u8; 1] = "\0"
+
+fn app_ptr() -> u64 {
+    return (&k_app[0 as usize]) as u64
+}
+
+// The dialog service stores its answer under the app's name.
+fn init() {
+    let _set: u64 = svcosum.set_app(app_ptr(), text.length(app_ptr()))
+}
+
+// Blocks while the dialog is open. Writes the chosen path to `out` (PATH_CAP bytes); false = cancelled.
+fn ask(title: u64, out: u64) -> bool {
+    return svcosum.pick_path(title, (&k_any[0 as usize]) as u64, out, PATH_CAP) == svcrules.OK
+}
+
+// Call on fuiscene.KEY_DROP; writes the dropped path to `out`.
+fn take_drop(out: u64) -> bool {
+    if !ulib.drag_an() || ulib.drag_type_path() == 0 { return false }
+    let n: u64 = ulib.drag_take(out, DROP_MAX)
+    let _done: u64 = ulib.drag_drop()
+    if n == 0 { return false }
+    __mmio_write8((out + n) as *mut u8, 0 as u8)
+    return true
+}
+
+// The first bytes of `path` in `out`; ulib.EOF = the file cannot be opened or read.
+fn sniff(path: u64, out: u64, cap: u64) -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) { return ulib.EOF }
+    let n: u64 = io.read_full(fd, out, cap)
+    io.close(fd)
+    if ulib.bad(n) { return ulib.EOF }
+    return n
+}
+
+fn note_recent(path: u64) {
+    recentfiles.note(app_ptr(), path)
+}
+
+fn recent_count() -> u64 {
+    return recentfiles.count_of(app_ptr())
+}
+
+fn recent_path(i: u64, out: u64) -> bool {
+    return recentfiles.path_at(app_ptr(), i, out)
+}

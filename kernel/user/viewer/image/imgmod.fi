@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The picture module: one image with zoom, rotation, overview, saving and clipboard.
+
+profile app
+
+import fuiapp.hostkey
+import fuiapp
+import fuiscene
+import msg
+import lineout
+import libc.text
+import ulib
+import viewer.vwapi
+import viewer.vwbar
+import viewer.vwtext
+import viewer.image.imgload
+import viewer.image.imgsave
+import viewer.image.imgclip
+import viewer.image.imgthumbs
+
+export { module }
+
+const K_IMG: u64 = 8101
+const K_FIT: u64 = 8102
+const K_ONE: u64 = 8103
+const K_ROTATE: u64 = 8104
+const K_THUMBS: u64 = 8105
+const K_PNG: u64 = 8106
+const K_JPG: u64 = 8107
+const K_ZOOM: u64 = 8108
+const PAD: u64 = 16
+const BAR_H: u64 = 36
+const SLIDER_MAX: u64 = 1000
+const ZOOM_MIN: u64 = 10
+const ZOOM_MAX: u64 = 800
+const PATH_CAP: u64 = 400
+const K_COPY: u64 = 3
+const K_PASTE: u64 = 22
+
+static mut s_path: [u8; 400] = [0 as u8; 400]
+static mut s_out: [u8; 512] = [0 as u8; 512]
+static mut s_thumbs: bool = false
+static mut s_free: u64 = 0
+static mut s_resized: u64 = 0
+static mut t_fit: [u8; 15] = "viewer.img.fit\0"
+static mut t_one: [u8; 4] = "1:1\0"
+static mut t_rotate: [u8; 18] = "viewer.img.rotate\0"
+static mut t_thumbs: [u8; 18] = "viewer.img.thumbs\0"
+static mut t_single: [u8; 18] = "viewer.img.single\0"
+static mut t_png: [u8; 4] = "PNG\0"
+static mut t_jpg: [u8; 5] = "JPEG\0"
+static mut t_damaged: [u8; 19] = "viewer.img.damaged\0"
+static mut t_big: [u8; 17] = "viewer.too_large\0"
+
+fn path_ptr() -> u64 {
+    return (&s_path[0 as usize]) as u64
+}
+
+fn zoom_to_slider(z: u64) -> i64 {
+    var v: u64 = z
+    if v < ZOOM_MIN { v = ZOOM_MIN }
+    if v > ZOOM_MAX { v = ZOOM_MAX }
+    return ((v - ZOOM_MIN) * SLIDER_MAX / (ZOOM_MAX - ZOOM_MIN)) as i64
+}
+
+fn slider_to_zoom(v: i64) -> u64 {
+    return ZOOM_MIN + (v as u64) * (ZOOM_MAX - ZOOM_MIN) / SLIDER_MAX
+}
+
+// Keeps slider and header in step with the picture's zoom.
+fn zoom_changed() {
+    fuiscene.set_value(K_ZOOM, zoom_to_slider(fuiscene.image_zoom(K_IMG)))
+    vwapi.request(vwapi.R_HEAD)
+}
+
+fn fit() {
+    fuiscene.image_fit(K_IMG)
+    zoom_changed()
+}
+
+fn present() {
+    if s_thumbs { return }
+    if imgload.art == imgload.ART_NONE {
+        fuiscene.image_set(K_IMG, 0, 0, 0)
+    } else {
+        fuiscene.image_set(K_IMG, imgload.pix, imgload.bw, imgload.bh)
+    }
+    fit()
+}
+
+fn open(path: u64) -> bool {
+    s_thumbs = false
+    let _n: u64 = text.copy_text(path_ptr(), path, PATH_CAP)
+    if imgload.load(path) { return true }
+    var s_no: [u8; 17] = "viewer: failed: \0"
+    lineout.add_text((&s_no[0 as usize]) as u64)
+    lineout.add_text(imgload.reason())
+    lineout.end_line()
+    return false
+}
+
+fn fail() -> u64 {
+    if imgload.too_big { return msg.get((&t_big[0 as usize]) as u64) }
+    return msg.get((&t_damaged[0 as usize]) as u64)
+}
+
+fn close() {
+    s_thumbs = false
+}
+
+// "  png  800 × 600  100%  1/4" behind the file name.
+fn info(out: u64) {
+    if imgload.art == imgload.ART_NONE { return }
+    var s_sp: [u8; 3] = "  \0"
+    var s_x: [u8; 5] = " × \0"
+    var s_pct: [u8; 2] = "%\0"
+    var s_one: [u8; 5] = "  1/\0"
+    let sp: u64 = (&s_sp[0 as usize]) as u64
+    var n: u64 = text.length(out)
+    n = vwtext.puts(out, n, sp)
+    n = vwtext.puts(out, n, imgload.art_name())
+    n = vwtext.puts(out, n, sp)
+    n = vwtext.putn(out, n, imgload.bw)
+    n = vwtext.puts(out, n, (&s_x[0 as usize]) as u64)
+    n = vwtext.putn(out, n, imgload.bh)
+    n = vwtext.puts(out, n, sp)
+    n = vwtext.putn(out, n, fuiscene.image_zoom(K_IMG))
+    n = vwtext.puts(out, n, (&s_pct[0 as usize]) as u64)
+    if imgload.art == imgload.ART_GIF && imgload.n_frames > 1 {
+        n = vwtext.puts(out, n, (&s_one[0 as usize]) as u64)
+        n = vwtext.putn(out, n, imgload.n_frames)
+    }
+    let _end: u64 = vwtext.put(out, n, 0)
+}
+
+fn button(bar: usize, label: u64, key: u64, w: u64) {
+    let b: usize = fuiscene.button(bar, label, key)
+    fuiscene.set_size(b, w, BAR_H)
+    fuiscene.compact(b)
+}
+
+fn build_bar(col: usize) {
+    let bar: usize = fuiscene.row(col)
+    fuiscene.set_gap(bar, 4)
+    var mode: u64 = (&t_thumbs[0 as usize]) as u64
+    if s_thumbs { mode = (&t_single[0 as usize]) as u64 }
+    button(bar, msg.get((&t_fit[0 as usize]) as u64), K_FIT, 96)
+    button(bar, (&t_one[0 as usize]) as u64, K_ONE, 56)
+    button(bar, msg.get((&t_rotate[0 as usize]) as u64), K_ROTATE, 88)
+    button(bar, msg.get(mode), K_THUMBS, 112)
+    button(bar, (&t_png[0 as usize]) as u64, K_PNG, 64)
+    button(bar, (&t_jpg[0 as usize]) as u64, K_JPG, 72)
+    let sl: usize = fuiscene.slider(bar, K_ZOOM, 120, SLIDER_MAX as i64)
+    fuiscene.set_size(sl, 120, BAR_H)
+}
+
+fn build(col: usize) {
+    var w: u64 = fuiscene.width()
+    var h: u64 = fuiscene.height()
+    let full: bool = vwbar.is_full()
+    if !full {
+        let chrome: u64 = vwapi.HEAD_H + BAR_H + PAD + 12
+        w = fuiscene.sat_sub(w, PAD)
+        h = fuiscene.sat_sub(h, chrome)
+    }
+    if s_thumbs {
+        imgthumbs.build(col, h)
+    } else {
+        let _b: usize = fuiscene.image(col, K_IMG, w, h)
+    }
+    if !full { build_bar(col) }
+}
+
+// Rebuilds now, so the widgets the next lines fill exist.
+fn rebuild() {
+    fuiscene.refresh()
+    fuiscene.build_now()
+}
+
+fn toggle_thumbs() {
+    s_thumbs = !s_thumbs
+    rebuild()
+    if s_thumbs {
+        imgthumbs.fill()
+        let _back: bool = imgload.load(path_ptr())
+    } else {
+        present()
+    }
+}
+
+fn save(jpeg: bool) {
+    var e_png: [u8; 5] = ".png\0"
+    var e_jpg: [u8; 5] = ".jpg\0"
+    var s_ok: [u8; 13] = "viewer: save\0"
+    var s_no: [u8; 16] = "viewer: save no\0"
+    let out: u64 = (&s_out[0 as usize]) as u64
+    var ok: bool = false
+    if jpeg {
+        imgsave.target_path(out, path_ptr(), (&e_jpg[0 as usize]) as u64)
+        ok = imgsave.save_jpeg(out)
+    } else {
+        imgsave.target_path(out, path_ptr(), (&e_png[0 as usize]) as u64)
+        ok = imgsave.save_png(out)
+    }
+    var word: u64 = (&s_no[0 as usize]) as u64
+    if ok { word = (&s_ok[0 as usize]) as u64 }
+    lineout.add_text(word)
+    lineout.add_text(out)
+    lineout.end_line()
+}
+
+fn widget(key: u64) {
+    if key == K_ZOOM {
+        fuiscene.image_set_zoom(K_IMG, slider_to_zoom(fuiscene.value_of(K_ZOOM)))
+        vwapi.request(vwapi.R_HEAD)
+    } else if key == K_FIT {
+        fit()
+    } else if key == K_ONE {
+        fuiscene.image_set_zoom(K_IMG, 100)
+        zoom_changed()
+    } else if key == K_ROTATE {
+        fuiscene.image_rotate(K_IMG, 1)
+        fit()
+    } else if key == K_THUMBS {
+        toggle_thumbs()
+    } else if key == K_PNG || key == K_JPG {
+        save(key == K_JPG)
+    } else {
+        let _t: bool = imgthumbs.clicked(key)
+    }
+}
+
+// Ctrl+C / Ctrl+V arrive as keys no widget took.
+fn clipboard_keys() {
+    if fuiscene.key_free_seq() == s_free { return }
+    s_free = fuiscene.key_free_seq()
+    let k: u64 = fuiscene.key_free()
+    if k == K_COPY {
+        imgclip.copy()
+    } else if k == K_PASTE && imgclip.paste() {
+        s_thumbs = false
+        rebuild()
+        present()
+    }
+}
+
+fn shown() {
+    s_free = fuiscene.key_free_seq()
+    s_resized = fuiscene.resized()
+    present()
+}
+
+fn turn(key: u64) {
+    if key != 0 { widget(key) }
+    clipboard_keys()
+    // A resize rebuilds the picture area first; fit once it has its new size.
+    if fuiscene.resized() != s_resized {
+        s_resized = fuiscene.resized()
+        rebuild()
+        if !s_thumbs { fit() }
+    }
+}
+
+fn zoom_step(up: bool) {
+    let z: u64 = fuiscene.image_zoom(K_IMG)
+    var next: u64 = z - z / 5
+    if up { next = z + z / 4 + 1 }
+    fuiscene.image_set_zoom(K_IMG, next)
+    zoom_changed()
+}
+
+fn raw(kind: u64, x: u64, y: u64, btn: u64, key: u64) {
+    if kind != fuiapp.EV_KEY { return }
+    if key == hostkey.KEY_LEFT {
+        vwapi.request(vwapi.R_PREV)
+    } else if key == hostkey.KEY_RIGHT || key == ' ' as u64 {
+        vwapi.request(vwapi.R_NEXT)
+    } else if key == '+' as u64 {
+        zoom_step(true)
+    } else if key == '-' as u64 {
+        zoom_step(false)
+    } else if key == 'f' as u64 || (key == hostkey.KEY_ESC && vwbar.is_full()) {
+        vwbar.toggle_full()
+    } else {
+        return
+    }
+    fuiscene.raw_take()
+}
+
+fn no_drop(path: u64) -> bool {
+    return false
+}
+
+fn full() {
+    vwbar.toggle_full()
+}
+
+fn immersive() -> bool {
+    return vwbar.is_full()
+}
+
+fn module() -> vwapi.Module {
+    return vwapi.Module {
+        open: open, shown: shown, close: close, build: build, turn: turn, raw: raw, info: info, fail: fail,
+        drop: no_drop, full: full, immersive: immersive,
+    }
+}
