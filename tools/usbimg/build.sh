@@ -329,6 +329,10 @@ for p in $built_list; do
 done
 ph progs-done
 [ "$rc" = 0 ] || fehler "die Programme lassen sich nicht bauen"
+# the compositor on the graphics card: dynamically linked (Mesa), started only with /etc/gpudesk.on
+FIRN_VERSION="$FIRN_VERSION_USED" bash tools/gpudesk/build.sh gpudesk "$OUT/gpudesk.elf" > "$OUT/gpudesk.err" 2>&1 \
+    || fehler "gpudesk does not build: $(tail -3 "$OUT/gpudesk.err")"
+gebaut="$gebaut gpudesk"
 sagen "programme   $(echo $gebaut | wc -w) Stueck"
 for p in ${apps_list:-}; do
     if [ -f "$OUT/app-$p.fail" ]; then

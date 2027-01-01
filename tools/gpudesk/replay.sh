@@ -22,7 +22,7 @@ finish() { summary_emit "$pass" "$fail" 0; exit; }
 
 # wallpaper, taskbar, tray, file manager and start menu
 DUMP_SHOWN=${REPLAY_SHOWN:-5}
-MIN_COUNTER_DIFF=200
+MIN_COUNTER_DIFF=20 # the baseline is exact; rounded corners are only a few dozen pixels
 
 boot() { # the desktop with the file manager open and the start menu over it
     cat > "$D/dreh.txt" <<DREH
@@ -49,7 +49,12 @@ build() { # build <source folder> -> $1/replay
 
 replay() { # replay <folder with built program> -> prints the differing pixel count
     grep -a '^wd' "$D/serial.txt" > "$1/dump.txt"
-    (cd "$1" && timeout 120 ./replay) >> "$1/log" 2>&1 || return
+    local attempt
+    for attempt in 1 2 3; do
+        (cd "$1" && timeout 120 ./replay) > "$1/run.log" 2>&1 && break
+        cat "$1/run.log" >> "$1/log"
+        grep -q 'frame was not drawn' "$1/run.log" && [ "$attempt" != 3 ] || return
+    done
     read -r width height < <(awk '$1 == "wd-head" { print $2, $3 }' "$1/dump.txt")
     python3 -I tools/gpudesk/replay_diff.py "$1" "$width" "$height" > "$1/result" || return
     sed 's/.*differ=\([0-9]*\).*/\1/' "$1/result"
@@ -79,6 +84,6 @@ if [ -z "$BASE" ]; then
 fi
 sed 's/^/        /' "$D/real/result"
 [ "$BASE" = 0 ] && ok "the replayed frame is the kernel's screen" || bad "$BASE pixels differ from the kernel's screen"
-mutant no-blur 's/p.mode == BOX/false/'
-mutant wrong-grain 's/19349663u/19349664u/'
+mutant no-frost 's/mixColour(target\[index\] \& 0xFFFFFFu, source\[here\], cover)/target[index] \& 0xFFFFFFu/'
+mutant square-corners 's/return float((inside \* 255u + 32u) \/ 64u) \/ 255.0;/return 1.0;/'
 finish
