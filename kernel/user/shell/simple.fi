@@ -2,6 +2,9 @@
 // One simple command: assignments, expansion, then function, builtin or program.
 profile kernel
 
+import cmdsearch
+import libc.errno
+import shvar.varstore
 import shell.str
 import shell.sys
 import shell.mem
@@ -84,22 +87,50 @@ fn trace(argv: *mut str.List) {
     sys.eprint((&s_nl[0 as usize]) as u64)
 }
 
-// Starts a program and waits for it.
-fn program(argv: *mut str.List, redirs: *mut str.List) {
-    var s_fork: [u8; 12] = "cannot fork\0"
+// For what `spawn` cannot start (a script without `#!`).
+fn forked(argv: *mut str.List) -> u64 {
     let pid: u64 = sys.fork()
     if pid == 0 {
-        let saved: *mut str.List = str.list_new()
-        if !redir.apply(redirs, saved) {
-            sys.exit_now(2)
-        }
         launch.replace(argv)
     }
-    if sys.bad(pid) {
-        sys.complain((&s_fork[0 as usize]) as u64, 0)
+    return pid
+}
+
+// The kernel's spawn takes this process's descriptors and exported variables; no copy of
+// the shell is made.
+fn spawned(argv: *mut str.List) -> u64 {
+    var s_path: [u8; 5] = "PATH\0"
+    if !varstore.publish(0, 0) {
+        return errno.negated(errno.E_2BIG)
+    }
+    let path: u64 = vars.get((&s_path[0 as usize]) as u64)
+    let pid: u64 = cmdsearch.exec(str.item(argv, 0), argv.p, argv.n, path)
+    if sys.bad(pid) && (errno.negated(pid) == errno.E_NOEXEC || errno.negated(pid) == errno.E_NOSYS) {
+        return forked(argv)
+    }
+    return pid
+}
+
+// Starts a program and waits for it.
+fn program(argv: *mut str.List, redirs: *mut str.List) {
+    let tail: bool = state.tail
+    state.tail = false
+    let saved: *mut str.List = str.list_new()
+    if !redir.apply(redirs, saved) {
         state.status = 2
+        redir.restore(saved)
         return
     }
+    if tail {
+        launch.replace(argv)
+    }
+    let pid: u64 = spawned(argv)
+    if sys.bad(pid) {
+        state.status = launch.report(str.item(argv, 0), pid)
+        redir.restore(saved)
+        return
+    }
+    redir.restore(saved)
     state.status = sys.wait(pid)
     if state.interactive {
         jobs.report(str.item(argv, 0), state.status)
@@ -108,6 +139,7 @@ fn program(argv: *mut str.List, redirs: *mut str.List) {
 
 // Runs a function or builtin in this process, with redirections around it.
 fn inside(argv: *mut str.List, redirs: *mut str.List, function: u64) {
+    state.tail = false
     let saved: *mut str.List = str.list_new()
     if !redir.apply(redirs, saved) {
         state.status = 2

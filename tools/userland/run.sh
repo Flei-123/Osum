@@ -593,7 +593,7 @@ matches "$TMPD/t7.got" "^ +[0-9]+ +[0-9]+ (ready|run|sleep) +idle +[0-9]+ +[0-9]
     "a kernel task has no program name: '-'"
 matches "$TMPD/t7.got" "^ +[0-9]+ +[0-9]+ (ready|run|sleep) +idle" "the idle task is in the table"
 has "$TMPD/t7.got" "slept=0" "sleep ends with 0"
-matches "$TMPD/t7.got" "^job=[0-9]+$" "'$!' is the pid of the background job"
+matches "$TMPD/t7.got" "^job=[0-9]+$" "'\$!' is the pid of the background job"
 matches "$TMPD/t7.got" "^after=137$" \
     "and 'kill \$!' really ended it: wait picks up 137 = 128 + 9"
 # ROUND OFS3 gave a file three timestamps, and `ls -l` shows the
