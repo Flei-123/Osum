@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/interfacequery.fi -- the older questions about what goes into a program and what comes out: inputs of the vertices, colors, captured outputs.
+import std.rt
+import std.vec
+import gles.context
+import gles.gl
+import gles.names
+import gles.object
+import gles.program
+
+export { columns_of, get_attrib_location, get_active_attrib, get_transform_feedback_varying, get_frag_data_location, get_frag_data_index }
+
+fn get_attrib_location(c: *mut context.Context, name: u32, text: u64) -> i32 {
+    let p: *mut object.Program = program.linked(c, name)
+    if p as u64 == 0 { return -1 }
+    let part: names.Indexed = names.split_index(text, names.length(text))
+    var i: usize = 0
+    while i < (*p).inputs.len() {
+        let x: object.Input = (*p).inputs[i]
+        let ahead: u32 = part.index *% columns_of(x.kind) // places of the elements in front of it
+        if names.same(&(*p).names, x.name, x.length, text, part.length) && (part.index == 0 || ahead < x.count) { return x.location + ahead as i32 }
+        i = i + 1
+    }
+    return -1
+}
+
+fn columns_of(kind: u32) -> u32 {
+    if kind == gl.FLOAT_MAT2 || kind == gl.FLOAT_MAT2x3 || kind == gl.FLOAT_MAT2x4 { return 2 }
+    if kind == gl.FLOAT_MAT3 || kind == gl.FLOAT_MAT3x2 || kind == gl.FLOAT_MAT3x4 { return 3 }
+    if kind == gl.FLOAT_MAT4 || kind == gl.FLOAT_MAT4x2 || kind == gl.FLOAT_MAT4x3 { return 4 }
+    return 1
+}
+
+fn give(p: *mut object.Program, x: *mut object.Input, count: u32, room: i32, written: u64, size: u64, kind: u64, to: u64) {
+    rt.st32(size, 0, count)
+    rt.st32(kind, 0, (*x).kind)
+    names.copy_out(names.text_of(&(*p).names, (*x).name), (*x).length, room, written, to)
+}
+
+fn get_active_attrib(c: *mut context.Context, name: u32, index: u32, room: i32, written: u64, size: u64, kind: u64, to: u64) {
+    let p: *mut object.Program = program.described(c, name)
+    if p as u64 == 0 { return }
+    if index as usize >= (*p).inputs.len() || room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var x: object.Input = (*p).inputs[index as usize]
+    give(p, &x, x.count / columns_of(x.kind), room, written, size, kind, to)
+}
+
+fn get_transform_feedback_varying(c: *mut context.Context, name: u32, index: u32, room: i32, written: u64, size: u64, kind: u64, to: u64) {
+    let p: *mut object.Program = program.linked(c, name)
+    if p as u64 == 0 { return }
+    if index as usize >= (*p).capture.len() || room < 0 {
+        context.fail(c, gl.INVALID_VALUE)
+        return
+    }
+    var x: object.Input = (*p).capture[index as usize]
+    give(p, &x, x.count, room, written, size, kind, to)
+}
+
+fn get_frag_data_location(c: *mut context.Context, name: u32, text: u64) -> i32 { return color_of(program.linked(c, name), text, false) }
+fn get_frag_data_index(c: *mut context.Context, name: u32, text: u64) -> i32 { return color_of(program.linked(c, name), text, true) }
+
+// location or index of an output, -1 = there is none of that name
+fn color_of(p: *mut object.Program, text: u64, wants_index: bool) -> i32 {
+    if p as u64 == 0 || (*p).stage[object.PIXEL].code as u64 == 0 { return -1 }
+    let part: names.Indexed = names.split_index(text, names.length(text))
+    var i: usize = 0
+    while i < (*p).colors.len() {
+        let x: object.Input = (*p).colors[i]
+        if names.same(&(*p).names, x.name, x.length, text, part.length) && part.index < x.count {
+            if wants_index { return x.index }
+            return x.location + part.index as i32
+        }
+        i = i + 1
+    }
+    return -1
+}

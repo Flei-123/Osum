@@ -18,7 +18,7 @@ library, `libgles.fi`, that is installed as `libEGL.so.1` and `libGLESv2.so.2`.
 | `buffer.fi` `mapping.fi` `vertexarray.fi` `vertexbinding.fi` `attributes.fi` `inputs.fi` `indices.fi` | vertices and indices |
 | `shader.fi` `program.fi` `link.fi` `linkwork.fi` `inputplaces.fi` `initialvalues.fi` `capture.fi` `pipeline.fi` `reflect.fi` `activeuniform.fi` | shaders (translated by `lib/glsl`) and programs |
 | `programpipeline.fi` `stages.fi` `locations.fi` | programs of single stages and pipelines made of them |
-| `resources.fi` `describe.fi` `opaque.fi` | what a program has, as the application asks for it |
+| `resources.fi` `interfacequery.fi` `describe.fi` `opaque.fi` | what a program has, as the application asks for it |
 | `uniform.fi` `programuniform.fi` `bindings.fi` `slots.fi` `imageunit.fi` | what shaders read and write; `slots.fi`: which place of the renderer each of them gets |
 | `compute.fi` `indirect.fi` `indirectdraw.fi` | compute shaders, numbers that come from a buffer |
 | `formats.fi` `desktopformats.fi` `formatname.fi` | internal formats, and which one a name means in which kind of OpenGL |
