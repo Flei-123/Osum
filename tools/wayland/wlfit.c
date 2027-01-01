@@ -51,7 +51,13 @@ static void t_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, s
         asked_h = h;
     }
 }
-static void t_close(void *d, struct xdg_toplevel *t) {}
+// Only reports: the window must survive the request, like an application that asks about unsaved work.
+static void t_close(void *d, struct xdg_toplevel *t)
+{
+    static int times;
+    printf("wlfit: close asked %d\n", ++times);
+    fflush(stdout);
+}
 static const struct xdg_toplevel_listener toplevel_events = { t_configure, t_close };
 static void x_configure(void *d, struct xdg_surface *x, uint32_t serial)
 {
