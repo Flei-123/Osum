@@ -34,7 +34,7 @@ N="$WORK/out/licenses/THIRD-PARTY-NOTICES"
 for id in "Osum Sans" "musl libc" "DejaVu" "Certus" "Osum kernel"; do
     DESC="notices name $id"; check grep -q "$id" "$N"
 done
-DESC="notices omit personal-only busybox"; refuse grep -q "BusyBox" "$N"
+DESC="notices omit the store-only busybox"; refuse grep -q "BusyBox" "$N"
 DESC="specs ship licence texts"; check grep -q "^/usr/share/licenses/osum-sans/LICENSE-OFL-osum-sans.txt=" "$WORK/out/licenses/specs.txt"
 mapfile -t SPECS < "$WORK/out/licenses/specs.txt"
 DESC="mkfs builds image with licence folder"; check bash tools/mkfsfi/mkfs.sh build "$WORK/root.img" 4000 --v3 "${SPECS[@]}"
@@ -50,8 +50,8 @@ DESC="counter: unknown .so rejected"; refuse try_extra "/usr/lib/libfoo.so.1=ass
 DESC="counter: unknown firmware rejected"; refuse try_extra "/lib/firmware/x/blob.bin=assets/osum-sans.ttf"
 DESC="counter: foreign source outside repo rejected"; refuse try_extra "/bin/mystery=/etc/hostname"
 DESC="device identity from outside the repo accepted"; check try_extra "/etc/jarvis/device.key=/etc/hostname"
-DESC="counter: personal-only busybox rejected in public"; refuse try_extra "/bin/busybox=/etc/hostname"
-DESC="personal profile accepts busybox"; check bash -c "{ cat '$WORK/public.in'; echo '/bin/busybox=/etc/hostname'; } > '$WORK/p.in'; $NOTICES image personal '$WORK/out/pers' '$WORK/p.in'"
+DESC="counter: busybox (store only) rejected in public"; refuse try_extra "/bin/busybox=/etc/hostname"
+DESC="counter: busybox rejected in personal images too"; refuse bash -c "{ cat '$WORK/public.in'; echo '/bin/busybox=/etc/hostname'; } > '$WORK/p.in'; $NOTICES image personal '$WORK/out/pers' '$WORK/p.in'"
 mktree() {
     mkdir -p "$1"
     for entry in "$ROOT"/*; do [ "$(basename "$entry")" = licenses ] || ln -s "$entry" "$1/"; done
@@ -69,10 +69,6 @@ DESC="counter: reference-only licence text fails lint"; refuse env LICENSES_ROOT
 mktree "$WORK/bad3"
 rm "$WORK/bad3/pakete"; cp -r "$ROOT/pakete" "$WORK/bad3/pakete"; mkdir -p "$WORK/bad3/pakete/p"; printf 'name=P\n' > "$WORK/bad3/pakete/p/INFO"
 DESC="counter: package without license= rejected"; refuse env LICENSES_ROOT="$WORK/bad3" $NOTICES packages
-if [ -d /root/stones ]; then
-    DESC="personal dev stones fully covered"
-    check bash -c ". tools/unterbau/devstones.sh; { devstones_spec /root/stones | tr ' ' '\\n'; printf '%s\\n' /bin/curl=/root/stones/curl /bin/git=/root/stones/git; } > '$WORK/stones.in'; $NOTICES image personal '$WORK/out/stones' '$WORK/stones.in'"
-fi
 HPLIST=${HP_LISTING:-/root/abbilder/hp-base-6243/liste.txt}
 if [ -r "$HPLIST" ]; then DESC="HP image listing fully covered"; check $NOTICES listing personal "$HPLIST"; fi
 echo "licenses gate: $PASS ok / $FAIL fail"

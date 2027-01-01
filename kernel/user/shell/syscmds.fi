@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Builtins about the system: cd, pwd, command, type, wait, umask.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.state
+import shell.vars
+import shell.jobs
+import shell.funcs
+import shell.launch
+import shell.builtins
+import shell.simple
+
+export { cd, pwd, command_of, type_of, wait_of, umask_of }
+
+const PATH_BYTES: u64 = 1024
+
+fn newline() {
+    var s: [u8; 2] = "\n\0"
+    sys.print((&s[0 as usize]) as u64)
+}
+
+fn here() -> u64 {
+    let buf: u64 = mem.alloc(PATH_BYTES)
+    let n: u64 = sys.getcwd(buf, PATH_BYTES)
+    if sys.bad(n) || n == 0 {
+        return 0
+    }
+    return buf
+}
+
+fn pwd() {
+    let dir: u64 = here()
+    if dir == 0 {
+        state.status = 1
+        return
+    }
+    sys.print(dir)
+    newline()
+    state.status = 0
+}
+
+fn cd(argv: *mut str.List) {
+    var s_home: [u8; 5] = "HOME\0"
+    var s_old: [u8; 7] = "OLDPWD\0"
+    var s_pwd: [u8; 4] = "PWD\0"
+    var s_root: [u8; 2] = "/\0"
+    var s_dash: [u8; 2] = "-\0"
+    var s_opt: [u8; 10] = "-L -P --\0\0"
+    var s_no: [u8; 14] = "cannot cd to \0"
+    var at: u64 = 1
+    while at < argv.n && str.word_index(str.item(argv, at), (&s_opt[0 as usize]) as u64) != 0 {
+        at += 1
+    }
+    var target: u64 = vars.get((&s_home[0 as usize]) as u64)
+    if target == 0 {
+        target = (&s_root[0 as usize]) as u64
+    }
+    var echo: bool = false
+    if at < argv.n {
+        target = str.item(argv, at)
+        if str.eq(target, (&s_dash[0 as usize]) as u64) {
+            target = vars.get((&s_old[0 as usize]) as u64)
+            echo = true
+            if target == 0 {
+                target = (&s_dash[0 as usize]) as u64
+            }
+        }
+    }
+    let before: u64 = here()
+    if sys.bad(sys.chdir(target)) {
+        sys.complain((&s_no[0 as usize]) as u64, target)
+        state.status = 1
+        return
+    }
+    if before != 0 {
+        let _a: bool = vars.set((&s_old[0 as usize]) as u64, before)
+    }
+    let now: u64 = here()
+    if now != 0 {
+        let _b: bool = vars.set((&s_pwd[0 as usize]) as u64, now)
+        if echo {
+            sys.print(now)
+            newline()
+        }
+    }
+    state.status = 0
+}
+
+fn not_found(name: u64) {
+    var s: [u8; 12] = "not found: \0"
+    sys.complain((&s[0 as usize]) as u64, name)
+}
+
+// What `name` would run. `wordy` is the `type` / `command -V` form.
+fn describe(name: u64, wordy: bool) {
+    var s_fn: [u8; 21] = " is a shell function\0"
+    var s_bi: [u8; 20] = " is a shell builtin\0"
+    var s_is: [u8; 5] = " is \0"
+    var shown: u64 = name
+    var tail: u64 = 0
+    if funcs.find(name) != 0 {
+        tail = str.dup((&s_fn[0 as usize]) as u64, 20)
+    } else if builtins.find(name) != 0 {
+        tail = (&s_bi[0 as usize]) as u64
+    } else {
+        shown = launch.find(name)
+        if shown == 0 {
+            if wordy {
+                not_found(name)
+            }
+            state.status = 127
+            return
+        }
+        if wordy {
+            tail = str.cat((&s_is[0 as usize]) as u64, shown)
+            shown = name
+        }
+    }
+    sys.print(shown)
+    if wordy && tail != 0 {
+        sys.print(tail)
+    }
+    newline()
+}
+
+// `command [-v|-V] name args`: run or describe, ignoring shell functions.
+fn command_of(argv: *mut str.List) {
+    var s_v: [u8; 3] = "-v\0"
+    var s_wordy: [u8; 3] = "-V\0"
+    var s_p: [u8; 3] = "-p\0"
+    var at: u64 = 1
+    if at < argv.n && str.eq(str.item(argv, at), (&s_p[0 as usize]) as u64) {
+        at += 1
+    }
+    state.status = 0
+    if at >= argv.n {
+        return
+    }
+    let first: u64 = str.item(argv, at)
+    let wordy: bool = str.eq(first, (&s_wordy[0 as usize]) as u64)
+    if wordy || str.eq(first, (&s_v[0 as usize]) as u64) {
+        at += 1
+        while at < argv.n {
+            describe(str.item(argv, at), wordy)
+            at += 1
+        }
+        return
+    }
+    let rest: *mut str.List = str.list_new()
+    while at < argv.n {
+        str.add(rest, str.item(argv, at))
+        at += 1
+    }
+    simple.command(rest, str.list_new(), false)
+}
+
+fn type_of(argv: *mut str.List) {
+    state.status = 0
+    var i: u64 = 1
+    while i < argv.n {
+        describe(str.item(argv, i), true)
+        i += 1
+    }
+}
+
+fn wait_of(argv: *mut str.List) {
+    state.status = 0
+    if argv.n == 1 {
+        jobs.wait_all()
+        return
+    }
+    var i: u64 = 1
+    while i < argv.n {
+        state.status = jobs.wait_for(str.to_num(str.item(argv, i)))
+        i += 1
+    }
+}
+
+fn octal(p: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while str.at(p + i) >= 48 && str.at(p + i) <= 55 {
+        v = v * 8 + str.at(p + i) - 48
+        i += 1
+    }
+    return v
+}
+
+fn umask_of(argv: *mut str.List) {
+    state.status = 0
+    if argv.n > 1 {
+        let _old: u64 = sys.umask(octal(str.item(argv, 1)))
+        return
+    }
+    let now: u64 = sys.umask(0)
+    let _back: u64 = sys.umask(now)
+    let text: u64 = mem.alloc(5)
+    var i: u64 = 0
+    while i < 4 {
+        str.put_at(text + i, 48 + ((now >> (9 - 3 * i)) & 7))
+        i += 1
+    }
+    sys.print(text)
+    newline()
+}

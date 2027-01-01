@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One simple command: assignments, expansion, then function, builtin or program.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.node
+import shell.state
+import shell.expand
+import shell.vars
+import shell.redir
+import shell.funcs
+import shell.builtins
+import shell.launch
+import shell.jobs
+
+export { run, command }
+
+// `export`, `readonly` and `local` keep `NAME=$value` in one piece.
+fn declares(first: u64) -> bool {
+    var words: [u8; 23] = "export readonly local\0\0"
+    return str.word_index(first, (&words[0 as usize]) as u64) != 0
+}
+
+fn gather(words: *mut str.List, from: u64, argv: *mut str.List) {
+    var declaring: bool = false
+    var i: u64 = from
+    while i < words.n {
+        let raw: u64 = str.item(words, i)
+        let name: u64 = vars.assignment_split(raw)
+        if declaring && name != 0 {
+            let head: u64 = str.dup(raw, name + 1)
+            str.add(argv, str.cat(head, expand.assigned(raw, name)))
+        } else {
+            expand.fields(raw, argv)
+        }
+        if i == from && argv.n > 0 {
+            declaring = declares(str.item(argv, 0))
+        }
+        i += 1
+    }
+}
+
+// Applies `NAME=value` words; with `temporary` the old values are kept for later.
+fn assign(words: *mut str.List, count: u64, temporary: bool) -> bool {
+    var i: u64 = 0
+    while i < count {
+        let raw: u64 = str.item(words, i)
+        let n: u64 = vars.assignment_split(raw)
+        let name: u64 = str.dup(raw, n)
+        let value: u64 = expand.assigned(raw, n)
+        if temporary {
+            vars.save(name)
+        }
+        if !vars.set(name, value) {
+            state.status = 2
+            if !state.interactive {
+                state.exiting = true
+            }
+            return false
+        }
+        if temporary {
+            vars.export_name(name)
+        }
+        i += 1
+    }
+    return true
+}
+
+fn trace(argv: *mut str.List) {
+    var s_plus: [u8; 3] = "+ \0"
+    var s_blank: [u8; 2] = " \0"
+    var s_nl: [u8; 2] = "\n\0"
+    sys.eprint((&s_plus[0 as usize]) as u64)
+    var i: u64 = 0
+    while i < argv.n {
+        if i > 0 {
+            sys.eprint((&s_blank[0 as usize]) as u64)
+        }
+        sys.eprint(str.item(argv, i))
+        i += 1
+    }
+    sys.eprint((&s_nl[0 as usize]) as u64)
+}
+
+// Starts a program and waits for it.
+fn program(argv: *mut str.List, redirs: *mut str.List) {
+    var s_fork: [u8; 12] = "cannot fork\0"
+    let pid: u64 = sys.fork()
+    if pid == 0 {
+        let saved: *mut str.List = str.list_new()
+        if !redir.apply(redirs, saved) {
+            sys.exit_now(2)
+        }
+        launch.replace(argv)
+    }
+    if sys.bad(pid) {
+        sys.complain((&s_fork[0 as usize]) as u64, 0)
+        state.status = 2
+        return
+    }
+    state.status = sys.wait(pid)
+    if state.interactive {
+        jobs.report(str.item(argv, 0), state.status)
+    }
+}
+
+// Runs a function or builtin in this process, with redirections around it.
+fn inside(argv: *mut str.List, redirs: *mut str.List, function: u64) {
+    let saved: *mut str.List = str.list_new()
+    if !redir.apply(redirs, saved) {
+        state.status = 2
+        redir.restore(saved)
+        return
+    }
+    var keep: bool = false
+    if function != 0 {
+        funcs.call(function - 1, argv)
+    } else {
+        keep = builtins.run(argv)
+    }
+    if keep {
+        redir.forget(saved)
+    } else {
+        redir.restore(saved)
+    }
+}
+
+// Functions, builtins, programs: also what `command` runs, without the functions.
+fn command(argv: *mut str.List, redirs: *mut str.List, with_functions: bool) {
+    var function: u64 = 0
+    if with_functions {
+        function = funcs.find(str.item(argv, 0))
+    }
+    if function != 0 || builtins.find(str.item(argv, 0)) != 0 {
+        inside(argv, redirs, function)
+    } else {
+        program(argv, redirs)
+    }
+}
+
+// Only redirections (`> file`) or only assignments.
+fn bare(words: *mut str.List, redirs: *mut str.List) {
+    state.substituted = false
+    if !assign(words, words.n, false) {
+        return
+    }
+    let saved: *mut str.List = str.list_new()
+    var ok: bool = true
+    if redirs.n > 0 {
+        ok = redir.apply(redirs, saved)
+        redir.restore(saved)
+    }
+    if !ok {
+        state.status = 2
+    } else if !state.exiting {
+        state.status = 0
+        if state.substituted {
+            state.status = state.subst_status
+        }
+    }
+}
+
+fn run(n: *mut node.Node) {
+    let words: *mut str.List = n.words as *mut str.List
+    let redirs: *mut str.List = n.redirs as *mut str.List
+    let m: u64 = mem.mark()
+    var first: u64 = 0
+    while first < words.n && vars.assignment_split(str.item(words, first)) != 0 {
+        first += 1
+    }
+    let argv: *mut str.List = str.list_new()
+    state.substituted = false
+    gather(words, first, argv)
+    if state.exiting {
+        mem.release(m)
+        return
+    }
+    if argv.n == 0 {
+        if first < words.n && state.substituted {
+            state.status = state.subst_status
+        } else {
+            bare(words, redirs)
+        }
+        mem.release(m)
+        return
+    }
+    // `set -e` and friends keep their assignments; everything else gets them for this command.
+    let special: bool = builtins.special(str.item(argv, 0))
+    let saved: u64 = vars.mark_saved()
+    if assign(words, first, !special) {
+        if state.xtrace {
+            trace(argv)
+        }
+        command(argv, redirs, true)
+    }
+    // Only the command's own assignments go back: `local` saves must stay.
+    if first > 0 && !special {
+        vars.restore(saved)
+    }
+    mem.release(m)
+}

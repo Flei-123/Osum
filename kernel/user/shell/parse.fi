@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The grammar above a command: lists, `&&`/`||`, pipelines and redirections.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.lex
+import shell.node
+import shell.compound
+
+export { Parser, open, advance, list_until_word, and_or, redirect, is_redirect, fail, reserved, skip_newlines, complete, body }
+
+// `failed` stops the whole script; half of a command must never run.
+struct Parser { lx: u64, failed: bool }
+
+fn lexer(p: *mut Parser) -> *mut lex.Lex {
+    return p.lx as *mut lex.Lex
+}
+
+fn kind(p: *mut Parser) -> u64 {
+    return lexer(p).kind
+}
+
+fn advance(p: *mut Parser) {
+    lex.next(lexer(p))
+}
+
+fn open(src: u64, n: u64) -> *mut Parser {
+    let p: *mut Parser = mem.alloc(16) as *mut Parser
+    p.lx = lex.open(src, n) as u64
+    advance(p)
+    return p
+}
+
+fn stop(p: *mut Parser) {
+    let l: *mut lex.Lex = lexer(p)
+    l.kind = lex.T_EOF
+    p.failed = true
+}
+
+fn fail(p: *mut Parser) {
+    var s: [u8; 13] = "syntax error\0"
+    if !p.failed {
+        sys.complain((&s[0 as usize]) as u64, 0)
+    }
+    stop(p)
+}
+
+// 0, or which reserved word the current token is (the order of the list).
+fn reserved(p: *mut Parser) -> u64 {
+    var words: [u8; 61] = "if then elif else fi while until for do done case esac { } !\0"
+    if kind(p) != lex.T_WORD {
+        return 0
+    }
+    return str.word_index(lexer(p).text, (&words[0 as usize]) as u64)
+}
+
+fn skip_newlines(p: *mut Parser) {
+    while kind(p) == lex.T_NL {
+        advance(p)
+    }
+}
+
+// `then`, `else`, `fi`, `do`, `done`, `esac`, `}` and `)` end a list.
+fn ends_list(p: *mut Parser) -> bool {
+    let k: u64 = kind(p)
+    if k == lex.T_EOF || k == lex.T_RPAR || k == lex.T_DSEMI || k == lex.T_SEMIAMP {
+        return true
+    }
+    let w: u64 = reserved(p)
+    return w == 2 || w == 3 || w == 4 || w == 5 || w == 9 || w == 10 || w == 12 || w == 14
+}
+
+fn join(kind_of: u64, a: u64, b: u64) -> u64 {
+    if a == 0 {
+        return b
+    }
+    let n: *mut node.Node = node.make(kind_of)
+    n.a = a
+    n.b = b
+    return n as u64
+}
+
+fn background(a: u64) -> u64 {
+    let n: *mut node.Node = node.make(node.N_BG)
+    n.a = a
+    return n as u64
+}
+
+// Commands up to one of the words that close a construct.
+fn list_until_word(p: *mut Parser) -> u64 {
+    var all: u64 = 0
+    var going: bool = true
+    skip_newlines(p)
+    while going && !p.failed && !ends_list(p) {
+        var one: u64 = and_or(p)
+        let k: u64 = kind(p)
+        if k == lex.T_AMP {
+            one = background(one)
+            advance(p)
+        } else if k == lex.T_SEMI || k == lex.T_NL {
+            advance(p)
+        } else {
+            going = false
+        }
+        all = join(node.N_SEQ, all, one)
+        skip_newlines(p)
+    }
+    return all
+}
+
+// A list that must hold at least one command (the body of `if`, `while`, ...).
+fn body(p: *mut Parser) -> u64 {
+    let n: u64 = list_until_word(p)
+    if n == 0 {
+        fail(p)
+    }
+    return n
+}
+
+// Everything up to the end of one line: what a script runs before it reads on.
+// 0 at the end of the input.
+fn complete(p: *mut Parser) -> u64 {
+    var all: u64 = 0
+    var going: bool = true
+    // Stray separators are let through, as the earlier shell of this system did.
+    while kind(p) == lex.T_NL || kind(p) == lex.T_SEMI || kind(p) == lex.T_DSEMI {
+        advance(p)
+    }
+    while going && !p.failed && kind(p) != lex.T_EOF {
+        var one: u64 = and_or(p)
+        let k: u64 = kind(p)
+        if k == lex.T_AMP {
+            one = background(one)
+            advance(p)
+        } else if k == lex.T_SEMI || k == lex.T_DSEMI {
+            advance(p)
+        } else if k != lex.T_NL && k != lex.T_EOF {
+            fail(p)
+        }
+        all = join(node.N_SEQ, all, one)
+        // The newline stays: here-documents were read with it, the next call skips it.
+        going = kind(p) != lex.T_NL
+    }
+    if p.failed {
+        return 0
+    }
+    return all
+}
+
+fn and_or(p: *mut Parser) -> u64 {
+    var left: u64 = pipeline(p)
+    while !p.failed && (kind(p) == lex.T_AND || kind(p) == lex.T_OR) {
+        var op: u64 = node.N_AND
+        if kind(p) == lex.T_OR {
+            op = node.N_OR
+        }
+        advance(p)
+        skip_newlines(p)
+        left = join(op, left, pipeline(p))
+    }
+    return left
+}
+
+fn pipeline(p: *mut Parser) -> u64 {
+    var negate: bool = false
+    while reserved(p) == 15 {
+        negate = !negate
+        advance(p)
+    }
+    var first: u64 = compound.command(p)
+    if kind(p) == lex.T_PIPE {
+        let n: *mut node.Node = node.make(node.N_PIPE)
+        str.add(n.words as *mut str.List, first)
+        while !p.failed && kind(p) == lex.T_PIPE {
+            advance(p)
+            skip_newlines(p)
+            str.add(n.words as *mut str.List, compound.command(p))
+        }
+        first = n as u64
+    }
+    if negate {
+        let n: *mut node.Node = node.make(node.N_NOT)
+        n.a = first
+        return n as u64
+    }
+    return first
+}
+
+fn is_redirect(p: *mut Parser) -> bool {
+    let k: u64 = kind(p)
+    return k == lex.T_IONUM || (k >= lex.T_LESS && k <= lex.T_DLESSDASH)
+}
+
+// The delimiter of a here-document: quotes are removed and switch expansion off.
+fn delimiter(r: *mut node.Redir, raw: u64) {
+    let out: *mut str.Buf = str.buf_new()
+    var i: u64 = 0
+    while str.at(raw + i) != 0 {
+        let c: u64 = str.at(raw + i)
+        if c == 39 || c == 34 || c == 92 {
+            r.literal = true
+        } else {
+            str.push(out, c, 0)
+        }
+        i += 1
+    }
+    r.word = str.cstr(out)
+}
+
+fn redirect(p: *mut Parser, into: *mut str.List) {
+    var s_missing: [u8; 18] = "missing file name\0"
+    let r: *mut node.Redir = mem.alloc(48) as *mut node.Redir
+    var fd: u64 = 0xFFFF
+    if kind(p) == lex.T_IONUM {
+        fd = str.to_num(lexer(p).text)
+        advance(p)
+    }
+    r.op = kind(p)
+    if fd == 0xFFFF {
+        fd = 1
+        if r.op == lex.T_LESS || r.op == lex.T_LESSAND || r.op == lex.T_LESSGREAT || r.op >= lex.T_DLESS {
+            fd = 0
+        }
+    }
+    r.fd = fd
+    advance(p)
+    if kind(p) != lex.T_WORD {
+        sys.complain((&s_missing[0 as usize]) as u64, 0)
+        stop(p)
+        return
+    }
+    if r.op == lex.T_DLESS || r.op == lex.T_DLESSDASH {
+        r.strip = r.op == lex.T_DLESSDASH
+        delimiter(r, lexer(p).text)
+        lex.take_heredoc(lexer(p), r)
+    } else {
+        r.word = lexer(p).text
+    }
+    str.add(into, r as u64)
+    advance(p)
+}

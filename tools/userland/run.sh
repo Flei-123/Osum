@@ -453,14 +453,14 @@ echo ==BEGIN==
 # a comment and nothing else
 ;
 echo a;;echo b
->
-echo x >
+sh -c '>'
+sh -c 'echo x >'
 echo ok1
 cd
 pwd
 SCRIPT
-# More words than the shell takes for one command (MAX_ARGS in kernel/user/sh.fi).
-printf 'echo' >> "$TMPD/t8.sh"
+# A long word list reaches the command whole.
+printf 'count() { echo ARGS=$#; }; count' >> "$TMPD/t8.sh"
 for i in $(seq 1 260); do printf ' a' >> "$TMPD/t8.sh"; done
 printf '\necho ok2\necho ' >> "$TMPD/t8.sh"
 for i in $(seq 1 40); do printf 'AAAAA' >> "$TMPD/t8.sh"; done
@@ -479,10 +479,10 @@ sh: missing file name
 sh: missing file name
 ok1
 /
-sh: too many arguments
+ARGS=260
 ok2
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-sh: too many stages
+a
 sh: cannot read /nope
 code=127
 end
@@ -500,8 +500,9 @@ ps
 sleep -m 50
 echo slept=$?
 sleep -m 4000 &
+echo job=$!
 kill $!
-wait
+wait $!
 echo after=$?
 ls -l /d
 echo ==END==
@@ -592,8 +593,8 @@ matches "$TMPD/t7.got" "^ +[0-9]+ +[0-9]+ (ready|run|sleep) +idle +[0-9]+ +[0-9]
     "a kernel task has no program name: '-'"
 matches "$TMPD/t7.got" "^ +[0-9]+ +[0-9]+ (ready|run|sleep) +idle" "the idle task is in the table"
 has "$TMPD/t7.got" "slept=0" "sleep ends with 0"
-matches "$TMPD/t7.got" "^\[1\] [0-9]+$" "a background job says which job it is and which pid"
-matches "$TMPD/t7.got" "^\[[0-9]+\] -> 137$" \
+matches "$TMPD/t7.got" "^job=[0-9]+$" "'$!' is the pid of the background job"
+matches "$TMPD/t7.got" "^after=137$" \
     "and 'kill \$!' really ended it: wait picks up 137 = 128 + 9"
 # ROUND OFS3 gave a file three timestamps, and `ls -l` shows the
 # modification time next to the size:

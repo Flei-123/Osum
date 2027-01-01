@@ -50,7 +50,6 @@ run_case() {
 transcript() {
     awk '/^==BEGIN==$/ {f=1; next} /^==END==$/ {f=0} f' "$1" \
         | grep -vE '^(elf: |key: |osum: |user fault: |acpiev: |thermal: |\*\*\*)' \
-        | sed -E 's/^\[[0-9]+\] [0-9]+$/[job]/; s/^\[[0-9]+\] -> /[done] -> /' \
         | tr -d '\r'
 }
 
@@ -160,12 +159,7 @@ alt
 s=0
 y
 x
-[job]
 fg
-[done] -> 0
-[job]
-[done] -> 0
-[done] -> 0
 3
 end
 WANT
@@ -248,22 +242,19 @@ PY
 
 echo "== 3. counter-probes (mutated shells must fail) =="
 mutant seqwait "stages waited one by one (no concurrency)" \
-    "        carry = out_r
-" \
-    "        ulib.wait_code(stage_pid[k as usize])
-        stage_pid[k as usize] = 0
-        carry = out_r
-" t1
+    "                str.add(pids, pid)
+" "                str.add(pids, pid)
+                let _w: u64 = sys.wait(pid)
+" t1 shell/exec.fi
 mutant keepr "read end kept open in the shell (writer never sees the reader leave)" \
-    "        close_fd(carry)
-        close_fd(out_w)
-" "        close_fd(out_w)
-" t1
+    "        if carry != 0 {
+            sys.close(carry)
+        }
+" "" t1 shell/exec.fi
 mutant noerrdup "2>&1 ignored" \
-    "            ulib.sys(ulib.SYS_DUP2, 1, 2, 0)
-" "" t2
+    "sys.dup2(str.to_num(target), r.fd)" "str.to_num(target)" t2 shell/redir.fi
 mutant noand "&& treated as ;" \
-    "skip = (sep == K_AND && status != 0) ||" "skip = false ||" t3
+    "(state.status == 0) == (n.kind == node.N_AND)" "true" t3 shell/exec.fi
 
 mutant nopkgowner "package commands looked up only under their own name" \
     "owner(cmd))" "cmd)" t4 cmdsearch.fi

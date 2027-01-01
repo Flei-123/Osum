@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Builtins that steer the shell: `.`, eval, exec, exit, return, break,
+// continue, set, shift, trap.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.state
+import shell.vars
+import shell.run
+import shell.launch
+import shell.traps
+import shvar.posargs
+import shvar.varstore
+
+export { dot, exit_of, return_of, loop_jump, eval, exec_of, set_of, shift_of, trap_of, option, long_option }
+
+fn argument(argv: *mut str.List, otherwise: u64) -> u64 {
+    if argv.n > 1 {
+        return str.to_num(str.item(argv, 1))
+    }
+    return otherwise
+}
+
+fn exit_of(argv: *mut str.List) {
+    state.status = argument(argv, state.status) & 255
+    state.exiting = true
+}
+
+fn return_of(argv: *mut str.List) {
+    state.status = argument(argv, state.status) & 255
+    if state.frames > 0 {
+        state.returning = true
+    } else {
+        state.exiting = true
+    }
+}
+
+fn loop_jump(argv: *mut str.List, leave: bool) {
+    var levels: u64 = argument(argv, 1)
+    if levels > state.loops {
+        levels = state.loops
+    }
+    state.status = 0
+    if levels > 0 {
+        if leave {
+            state.breaking = levels
+        } else {
+            state.continuing = levels
+        }
+    }
+}
+
+fn dot(argv: *mut str.List) {
+    var s_read: [u8; 13] = "cannot read \0"
+    if argv.n < 2 {
+        state.status = 2
+        return
+    }
+    var path: u64 = str.item(argv, 1)
+    if !has_slash(path) {
+        let found: u64 = launch.find(path)
+        if found != 0 {
+            path = found
+        }
+    }
+    let text: u64 = run.file(path)
+    if text == 0 {
+        sys.complain((&s_read[0 as usize]) as u64, path)
+        state.status = 2
+        if !state.interactive {
+            state.exiting = true
+        }
+        return
+    }
+    let loops: u64 = state.loops
+    state.frames += 1
+    state.status = 0
+    run.source(text, str.len(text))
+    state.frames = state.frames - 1
+    state.loops = loops
+    state.returning = false
+}
+
+fn has_slash(p: u64) -> bool {
+    var i: u64 = 0
+    while str.at(p + i) != 0 {
+        if str.at(p + i) == 47 {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn joined(argv: *mut str.List, from: u64) -> u64 {
+    let b: *mut str.Buf = str.buf_new()
+    var i: u64 = from
+    while i < argv.n {
+        if i > from {
+            str.push(b, 32, 0)
+        }
+        str.push_str(b, str.item(argv, i), 0)
+        i += 1
+    }
+    return str.cstr(b)
+}
+
+fn eval(argv: *mut str.List) {
+    let text: u64 = joined(argv, 1)
+    state.status = 0
+    run.source(text, str.len(text))
+}
+
+// `exec` alone keeps its redirections; with words it becomes that program.
+fn exec_of(argv: *mut str.List) -> bool {
+    state.status = 0
+    if argv.n == 1 {
+        return true
+    }
+    let rest: *mut str.List = str.list_new()
+    var i: u64 = 1
+    while i < argv.n {
+        str.add(rest, str.item(argv, i))
+        i += 1
+    }
+    launch.replace(rest)
+    return true
+}
+
+fn option(letter: u64, on: bool) -> bool {
+    if letter == 101 {
+        state.errexit = on
+    } else if letter == 117 {
+        state.nounset = on
+    } else if letter == 120 {
+        state.xtrace = on
+    } else if letter == 102 {
+        state.noglob = on
+    } else if letter == 110 {
+        state.noexec = on
+    } else if letter == 67 {
+        state.noclobber = on
+    } else {
+        return false
+    }
+    return true
+}
+
+fn long_option(name: u64, on: bool) -> bool {
+    var names: [u8; 49] = "errexit nounset xtrace noglob noclobber pipefail\0"
+    var letters: [u8; 6] = "euxfC\0"
+    let i: u64 = str.word_index(name, (&names[0 as usize]) as u64)
+    if i == 0 {
+        return false
+    }
+    if i == 6 {
+        state.pipefail = on
+        return true
+    }
+    return option(str.at((&letters[0 as usize]) as u64 + i - 1), on)
+}
+
+fn parameters(argv: *mut str.List, from: u64) {
+    let zero: u64 = str.dup(posargs.get(0), str.len(posargs.get(0)))
+    posargs.clear()
+    let _z: bool = posargs.set(0, zero)
+    var k: u64 = from
+    while k < argv.n && k - from + 1 < posargs.MAX_POS {
+        let _ok: bool = posargs.set(k - from + 1, str.item(argv, k))
+        k += 1
+    }
+}
+
+fn list_variables() {
+    var s_nl: [u8; 2] = "\n\0"
+    var i: u64 = 0
+    while i < varstore.count() {
+        sys.print(varstore.entry_at(i))
+        sys.print((&s_nl[0 as usize]) as u64)
+        i += 1
+    }
+}
+
+fn bad_option(word: u64) {
+    var s: [u8; 17] = "set: bad option \0"
+    sys.complain((&s[0 as usize]) as u64, word)
+    state.status = 2
+}
+
+fn set_of(argv: *mut str.List) {
+    state.status = 0
+    if argv.n == 1 {
+        list_variables()
+        return
+    }
+    var i: u64 = 1
+    while i < argv.n {
+        let word: u64 = str.item(argv, i)
+        let sign: u64 = str.at(word)
+        if str.at(word) == 45 && str.at(word + 1) == 45 && str.at(word + 2) == 0 {
+            parameters(argv, i + 1)
+            return
+        }
+        if sign != 45 && sign != 43 {
+            parameters(argv, i)
+            return
+        }
+        var k: u64 = 1
+        while str.at(word + k) != 0 {
+            if str.at(word + k) == 111 {
+                i += 1
+                if i >= argv.n || !long_option(str.item(argv, i), sign == 45) {
+                    bad_option(word)
+                }
+            } else if !option(str.at(word + k), sign == 45) {
+                bad_option(word)
+            }
+            k += 1
+        }
+        i += 1
+    }
+}
+
+fn shift_of(argv: *mut str.List) {
+    var n: u64 = argument(argv, 1)
+    if n + 1 > posargs.count() {
+        state.status = 1
+        return
+    }
+    while n > 0 {
+        posargs.shift()
+        n = n - 1
+    }
+    state.status = 0
+}
+
+// `trap action signal...`, `trap - signal...`, `trap signal`.
+fn trap_of(argv: *mut str.List) {
+    var s_bad: [u8; 19] = "trap: bad signal: \0"
+    var s_dash: [u8; 2] = "-\0"
+    state.status = 0
+    var first: u64 = 1
+    if argv.n > 1 && str.eq(str.item(argv, 1), str.cat((&s_dash[0 as usize]) as u64, (&s_dash[0 as usize]) as u64)) {
+        first = 2
+    }
+    if argv.n <= first {
+        return
+    }
+    var action: u64 = str.item(argv, first)
+    var i: u64 = first + 1
+    if argv.n == first + 1 || str.is_num(action) {
+        action = 0
+        i = first
+    } else if str.eq(action, (&s_dash[0 as usize]) as u64) {
+        action = 0
+    }
+    while i < argv.n {
+        if !traps.set(traps.signal_number(str.item(argv, i)), action) {
+            sys.complain((&s_bad[0 as usize]) as u64, str.item(argv, i))
+            state.status = 1
+        }
+        i += 1
+    }
+}

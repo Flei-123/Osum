@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Turns the current process into a program: PATH search (`cmdsearch`), then execve.
+profile kernel
+
+import cmdsearch
+import libc.errno
+import shell.str
+import shell.sys
+import shell.mem
+import shell.state
+import shell.vars
+import shell.run
+import shvar.varstore
+import shvar.posargs
+
+export { replace, find, environment }
+
+const STATUS_NOT_FOUND: u64 = 127
+const STATUS_CANNOT_RUN: u64 = 126
+
+// The path of the file `cmd` names, or 0.
+fn find(cmd: u64) -> u64 {
+    var s_path: [u8; 5] = "PATH\0"
+    let out: u64 = mem.alloc(cmdsearch.PATH_CAP)
+    if !cmdsearch.resolve(cmd, vars.get((&s_path[0 as usize]) as u64), out) {
+        return 0
+    }
+    return out
+}
+
+fn environment() -> u64 {
+    let envp: *mut str.List = str.list_new()
+    var i: u64 = 0
+    while i < varstore.count() {
+        if varstore.exported_at(i) {
+            str.add(envp, varstore.entry_at(i))
+        }
+        i += 1
+    }
+    return envp.p
+}
+
+fn cannot_run(name: u64, failure: u64) {
+    var s_no: [u8; 12] = "cannot run \0"
+    var s_arrow: [u8; 5] = " -> \0"
+    let tail: u64 = str.cat((&s_arrow[0 as usize]) as u64, str.from_num(failure))
+    sys.complain((&s_no[0 as usize]) as u64, str.cat(name, tail))
+    var status: u64 = STATUS_CANNOT_RUN
+    if errno.negated(failure) == errno.E_NOENT {
+        status = STATUS_NOT_FOUND
+    }
+    sys.exit_now(status)
+}
+
+// A text file without `#!` is a script for this shell.
+fn as_script(path: u64, argv: *mut str.List) {
+    let text: u64 = run.file(path)
+    if text == 0 {
+        return
+    }
+    posargs.clear()
+    var k: u64 = 0
+    while k < argv.n && k < posargs.MAX_POS {
+        var word: u64 = str.item(argv, k)
+        if k == 0 {
+            word = path
+            state.name0 = path
+        }
+        let _ok: bool = posargs.set(k, word)
+        k += 1
+    }
+    run.subshell_source(text)
+}
+
+// Never returns.
+fn replace(argv: *mut str.List) {
+    let name: u64 = str.item(argv, 0)
+    let path: u64 = find(name)
+    if path == 0 {
+        cannot_run(name, errno.negated(errno.E_NOENT))
+    }
+    let r: u64 = sys.execve(path, argv.p, environment())
+    if errno.negated(r) == errno.E_NOEXEC {
+        as_script(path, argv)
+    }
+    cannot_run(name, r)
+}

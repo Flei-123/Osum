@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Word expansion: quotes are read here, `$` goes to `dollar`, the result is
+// split into fields by `split`.
+profile kernel
+
+import shell.str
+import shell.scan
+import shell.state
+import shell.vars
+import shell.dollar
+import shell.cmdsub
+import shell.split
+import shvar.posargs
+
+export { into, fields, text_of, pattern_of, heredoc, assigned, SOURCE, QUOTED, SUBSTITUTED }
+
+// How a byte came to be, kept in the mask of the buffer. Only SUBSTITUTED is split;
+// QUOTED is never a glob character. `split` knows three more marks (see there).
+const SOURCE: u64 = 0
+const QUOTED: u64 = 1
+const SUBSTITUTED: u64 = 2
+const ANCHOR: u64 = 4
+
+// Inside a here-document quotes are ordinary bytes.
+static mut in_heredoc: bool = false
+
+fn byte(p: u64, i: u64, n: u64) -> u64 {
+    if i >= n {
+        return 0
+    }
+    return str.at(p + i)
+}
+
+// `"$@"` with no parameters is no field at all, not an empty one.
+fn only_all_args(p: u64, n: u64) -> bool {
+    return n == 2 && str.at(p) == 36 && str.at(p + 1) == 64 && posargs.count() <= 1
+}
+
+fn single(p: u64, i: u64, n: u64, out: *mut str.Buf) -> u64 {
+    let end: u64 = scan.single_end(p, i, n)
+    str.push(out, 0, ANCHOR)
+    var k: u64 = i + 1
+    while k + 1 < end {
+        str.push(out, str.at(p + k), QUOTED)
+        k += 1
+    }
+    return end
+}
+
+fn double(p: u64, i: u64, n: u64, out: *mut str.Buf) -> u64 {
+    let end: u64 = scan.double_end(p, i, n)
+    let inner: u64 = end - i - 2
+    if !only_all_args(p + i + 1, inner) {
+        str.push(out, 0, ANCHOR)
+    }
+    into(p + i + 1, inner, QUOTED, out)
+    return end
+}
+
+// A backslash inside double quotes only escapes `$`, backtick, `"`, `\` and newline.
+fn escape(p: u64, i: u64, n: u64, ctx: u64, out: *mut str.Buf) -> u64 {
+    let c: u64 = byte(p, i + 1, n)
+    if c == 10 {
+        return i + 2
+    }
+    if ctx == QUOTED && c != 36 && c != 96 && c != 92 && (c != 34 || in_heredoc) {
+        str.push(out, 92, QUOTED)
+        return i + 1
+    }
+    if i + 1 >= n {
+        str.push(out, 92, QUOTED)
+        return i + 1
+    }
+    str.push(out, c, QUOTED)
+    return i + 2
+}
+
+fn backquoted(p: u64, i: u64, n: u64, ctx: u64, out: *mut str.Buf) -> u64 {
+    let end: u64 = scan.backtick_end(p, i, n)
+    let code: *mut str.Buf = str.buf_new()
+    var k: u64 = i + 1
+    while k + 1 < end {
+        let c: u64 = str.at(p + k)
+        let d: u64 = byte(p, k + 1, n)
+        if c == 92 && (d == 36 || d == 96 || d == 92) {
+            k += 1
+        }
+        str.push(code, str.at(p + k), 0)
+        k += 1
+    }
+    cmdsub.insert(str.cstr(code), ctx == QUOTED, out)
+    return end
+}
+
+// `~` at the start of a word, alone or before `/`.
+fn tilde(p: u64, n: u64, out: *mut str.Buf) -> u64 {
+    var s_home: [u8; 5] = "HOME\0"
+    let d: u64 = byte(p, 1, n)
+    let home: u64 = vars.get((&s_home[0 as usize]) as u64)
+    if home == 0 || (d != 0 && d != 47) {
+        return 0
+    }
+    str.push_str(out, home, QUOTED)
+    return 1
+}
+
+fn into(p: u64, n: u64, ctx: u64, out: *mut str.Buf) {
+    var i: u64 = 0
+    if ctx == SOURCE && n > 0 && str.at(p) == 126 {
+        i = tilde(p, n, out)
+    }
+    while i < n {
+        let c: u64 = str.at(p + i)
+        if c == 39 && ctx != QUOTED {
+            i = single(p, i, n, out)
+        } else if c == 34 && ctx != QUOTED {
+            i = double(p, i, n, out)
+        } else if c == 34 && !in_heredoc {
+            // A quote nested in `"${x:-"y"}"`.
+            i += 1
+        } else if c == 92 {
+            i = escape(p, i, n, ctx, out)
+        } else if c == 96 {
+            i = backquoted(p, i, n, ctx, out)
+        } else if c == 36 {
+            i = dollar.expand(p, i, n, ctx, out)
+        } else {
+            str.push(out, c, ctx)
+            i += 1
+        }
+    }
+}
+
+fn expanded(raw: u64) -> *mut str.Buf {
+    let out: *mut str.Buf = str.buf_new()
+    into(raw, str.len(raw), SOURCE, out)
+    return out
+}
+
+// A word of a command line: appends zero or more fields to `out`.
+fn fields(raw: u64, out: *mut str.List) {
+    split.split(expanded(raw), out)
+}
+
+// Quote marks and list breaks are dropped: one string, no splitting, no globbing.
+fn flatten(b: *mut str.Buf) -> *mut str.Buf {
+    let out: *mut str.Buf = str.buf_new()
+    var i: u64 = 0
+    while i < b.n {
+        let m: u64 = str.at(b.mask + i)
+        if m == 3 || m == 5 {
+            str.push(out, 32, QUOTED)
+        } else if m != ANCHOR {
+            str.push(out, str.at(b.p + i), m)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn text_of(raw: u64) -> u64 {
+    return str.cstr(flatten(expanded(raw)))
+}
+
+// For `case` and `${x#...}`: the mask says which bytes must match literally.
+fn pattern_of(raw: u64) -> *mut str.Buf {
+    return flatten(expanded(raw))
+}
+
+fn heredoc(body: u64) -> u64 {
+    let out: *mut str.Buf = str.buf_new()
+    in_heredoc = true
+    into(body, str.len(body), QUOTED, out)
+    in_heredoc = false
+    return str.cstr(flatten(out))
+}
+
+// The value of `NAME=word`: tilde also works behind the `=`.
+fn assigned(word: u64, name_len: u64) -> u64 {
+    return text_of(word + name_len + 1)
+}

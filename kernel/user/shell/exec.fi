@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Walks the tree: lists, pipelines, subshells and the compound commands.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.node
+import shell.state
+import shell.expand
+import shell.pattern
+import shell.vars
+import shell.redir
+import shell.simple
+import shell.funcs
+import shell.jobs
+import shell.traps
+import shell.run
+
+export { run }
+
+fn child_of(p: u64) -> *mut node.Node {
+    return p as *mut node.Node
+}
+
+// `set -e`: a command that fails outside a condition ends the shell.
+fn check_errexit() {
+    if state.errexit && state.status != 0 && state.tested == 0 && !state.unwinding() {
+        state.exiting = true
+    }
+}
+
+fn tested(tree: u64) {
+    state.tested += 1
+    run(tree)
+    state.tested = state.tested - 1
+}
+
+// A list is a left leaning chain: walked without one stack frame per command.
+fn sequence(tree: u64) {
+    let parts: *mut str.List = str.list_new()
+    var at: u64 = tree
+    while child_of(at).kind == node.N_SEQ {
+        str.add(parts, child_of(at).b)
+        at = child_of(at).a
+    }
+    str.add(parts, at)
+    var i: u64 = parts.n
+    while i > 0 && !state.unwinding() {
+        i = i - 1
+        run(str.item(parts, i))
+    }
+}
+
+fn fork_failed() {
+    var s: [u8; 12] = "cannot fork\0"
+    sys.complain((&s[0 as usize]) as u64, 0)
+    state.status = 2
+}
+
+// In the new process: run `tree` and end with its status.
+fn as_child(tree: u64) {
+    state.interactive = false
+    traps.forget()
+    run(tree)
+    run.leave()
+}
+
+fn subshell(tree: u64) {
+    let pid: u64 = sys.fork()
+    if pid == 0 {
+        as_child(tree)
+    }
+    if sys.bad(pid) {
+        fork_failed()
+        return
+    }
+    state.status = sys.wait(pid)
+}
+
+fn background(tree: u64) {
+    var s_null: [u8; 10] = "/dev/null\0"
+    let pid: u64 = sys.fork()
+    if pid == 0 {
+        // A script's background job must not eat the script's input.
+        if !state.interactive {
+            let fd: u64 = sys.open_read((&s_null[0 as usize]) as u64)
+            if !sys.bad(fd) && fd != 0 {
+                let _d: u64 = sys.dup2(fd, 0)
+                sys.close(fd)
+            }
+        }
+        as_child(tree)
+    }
+    if sys.bad(pid) {
+        fork_failed()
+        return
+    }
+    jobs.add(pid)
+    state.status = 0
+}
+
+// One stage in its own process, reading `input` and writing `output`.
+fn stage(tree: u64, input: u64, output: u64, unused: u64) -> u64 {
+    let pid: u64 = sys.fork()
+    if pid == 0 {
+        if unused != 0 {
+            sys.close(unused)
+        }
+        if input != 0 {
+            let _a: u64 = sys.dup2(input, 0)
+            sys.close(input)
+        }
+        if output != 1 {
+            let _b: u64 = sys.dup2(output, 1)
+            sys.close(output)
+        }
+        as_child(tree)
+    }
+    return pid
+}
+
+fn pipeline(n: *mut node.Node) {
+    var s_pipe: [u8; 19] = "cannot make a pipe\0"
+    let stages: *mut str.List = n.words as *mut str.List
+    let pids: *mut str.List = str.list_new()
+    var carry: u64 = 0
+    var i: u64 = 0
+    while i < stages.n {
+        var pfd: [u64; 1] = [0 as u64; 1]
+        var out: u64 = 1
+        var next: u64 = 0
+        if i + 1 < stages.n {
+            if sys.bad(sys.pipe((&pfd[0 as usize]) as u64)) {
+                sys.complain((&s_pipe[0 as usize]) as u64, 0)
+                i = stages.n
+            } else {
+                next = pfd[0 as usize] & 0xFFFFFFFF
+                out = pfd[0 as usize] >> 32
+            }
+        }
+        if i < stages.n {
+            let pid: u64 = stage(str.item(stages, i), carry, out, next)
+            if !sys.bad(pid) {
+                str.add(pids, pid)
+            }
+        }
+        if carry != 0 {
+            sys.close(carry)
+        }
+        if out != 1 {
+            sys.close(out)
+        }
+        carry = next
+        i += 1
+    }
+    var worst: u64 = 0
+    var last: u64 = 2
+    i = 0
+    while i < pids.n {
+        last = sys.wait(str.item(pids, i))
+        if last != 0 {
+            worst = last
+        }
+        i += 1
+    }
+    state.status = last
+    if state.pipefail {
+        state.status = worst
+    }
+    jobs.report_foreground(pids)
+}
+
+// True when the loop has to stop because of `break`, `continue` or an exit.
+fn loop_ends() -> bool {
+    if state.breaking > 0 {
+        state.breaking = state.breaking - 1
+        return true
+    }
+    if state.continuing > 0 {
+        state.continuing = state.continuing - 1
+        return state.continuing > 0
+    }
+    return state.exiting || state.returning
+}
+
+fn while_loop(n: *mut node.Node) {
+    var last: u64 = 0
+    var going: bool = true
+    state.loops += 1
+    while going {
+        let m: u64 = mem.mark()
+        tested(n.a)
+        let wanted: bool = (state.status == 0) == (n.kind == node.N_WHILE)
+        if state.unwinding() {
+            going = !loop_ends()
+        } else if !wanted {
+            going = false
+        } else {
+            run(n.b)
+            last = state.status
+            going = !loop_ends()
+        }
+        mem.release(m)
+    }
+    state.loops = state.loops - 1
+    if !state.exiting && !state.returning {
+        state.status = last
+    }
+}
+
+fn for_loop(n: *mut node.Node) {
+    var s_all: [u8; 5] = "\"$@\"\0"
+    let words: *mut str.List = n.words as *mut str.List
+    let values: *mut str.List = str.list_new()
+    if n.flag == 0 {
+        expand.fields((&s_all[0 as usize]) as u64, values)
+    }
+    var i: u64 = 0
+    while i < words.n {
+        expand.fields(str.item(words, i), values)
+        i += 1
+    }
+    var last: u64 = 0
+    var going: bool = true
+    state.loops += 1
+    i = 0
+    while going && i < values.n {
+        let m: u64 = mem.mark()
+        if vars.set(n.text, str.item(values, i)) {
+            run(n.b)
+            last = state.status
+            going = !loop_ends()
+        } else {
+            last = 2
+            going = false
+        }
+        mem.release(m)
+        i += 1
+    }
+    state.loops = state.loops - 1
+    if !state.exiting && !state.returning {
+        state.status = last
+    }
+}
+
+fn case_matches(item: *mut node.Node, word: u64) -> bool {
+    let patterns: *mut str.List = item.words as *mut str.List
+    var i: u64 = 0
+    while i < patterns.n {
+        if pattern.matches(expand.pattern_of(str.item(patterns, i)), word, str.len(word)) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn case_of(n: *mut node.Node) {
+    let word: u64 = expand.text_of(n.text)
+    var at: u64 = n.a
+    var ran: bool = false
+    var through: bool = false
+    while at != 0 {
+        let item: *mut node.Node = child_of(at)
+        at = item.c
+        if through || case_matches(item, word) {
+            ran = true
+            state.status = 0
+            if item.a != 0 {
+                run(item.a)
+            }
+            through = item.flag == 1
+            if !through {
+                at = 0
+            }
+        }
+    }
+    if !ran {
+        state.status = 0
+    }
+}
+
+fn if_of(n: *mut node.Node) {
+    tested(n.a)
+    if state.unwinding() {
+        return
+    }
+    if state.status == 0 {
+        run(n.b)
+    } else if n.c != 0 {
+        run(n.c)
+    } else {
+        state.status = 0
+    }
+}
+
+fn compound(n: *mut node.Node) {
+    if n.kind == node.N_GROUP {
+        run(n.a)
+    } else if n.kind == node.N_SUBSHELL {
+        subshell(n.a)
+    } else if n.kind == node.N_IF {
+        if_of(n)
+    } else if n.kind == node.N_WHILE || n.kind == node.N_UNTIL {
+        while_loop(n)
+    } else if n.kind == node.N_FOR {
+        for_loop(n)
+    } else {
+        case_of(n)
+    }
+}
+
+fn redirected(n: *mut node.Node) {
+    let redirs: *mut str.List = n.redirs as *mut str.List
+    if redirs.n == 0 {
+        compound(n)
+        return
+    }
+    let saved: *mut str.List = str.list_new()
+    if redir.apply(redirs, saved) {
+        compound(n)
+    } else {
+        state.status = 2
+    }
+    redir.restore(saved)
+}
+
+fn negated(n: *mut node.Node) {
+    tested(n.a)
+    if state.unwinding() {
+        return
+    }
+    if state.status == 0 {
+        state.status = 1
+    } else {
+        state.status = 0
+    }
+}
+
+fn and_or(n: *mut node.Node) {
+    tested(n.a)
+    if !state.unwinding() && (state.status == 0) == (n.kind == node.N_AND) {
+        run(n.b)
+    }
+}
+
+fn run(tree: u64) {
+    if tree == 0 {
+        return
+    }
+    let n: *mut node.Node = child_of(tree)
+    if n.kind == node.N_SIMPLE {
+        simple.run(n)
+        check_errexit()
+    } else if n.kind == node.N_SEQ {
+        sequence(tree)
+    } else if n.kind == node.N_AND || n.kind == node.N_OR {
+        and_or(n)
+    } else if n.kind == node.N_NOT {
+        negated(n)
+    } else if n.kind == node.N_BG {
+        background(n.a)
+    } else if n.kind == node.N_PIPE {
+        pipeline(n)
+        check_errexit()
+    } else if n.kind == node.N_FUNC {
+        funcs.define(n.text, n.a, n.b)
+        state.status = 0
+    } else {
+        redirected(n)
+        if n.kind == node.N_SUBSHELL {
+            check_errexit()
+        }
+    }
+}

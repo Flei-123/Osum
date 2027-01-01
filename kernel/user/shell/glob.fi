@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pathname expansion: one directory level per `/` separated part of the pattern.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.pattern
+
+export { expand }
+
+const DIRENT_BYTES: u64 = 4096
+const D_RECLEN: u64 = 16
+const D_NAME: u64 = 19
+
+// The bytes [from, to) of a pattern with their marks.
+fn part(b: *mut str.Buf, from: u64, to: u64) -> *mut str.Buf {
+    let out: *mut str.Buf = str.buf_new()
+    var i: u64 = from
+    while i < to {
+        str.push(out, str.at(b.p + i), str.at(b.mask + i))
+        i += 1
+    }
+    return out
+}
+
+fn names_in(dir: u64, pat: *mut str.Buf, out: *mut str.List) {
+    var s_dot: [u8; 2] = ".\0"
+    var path: u64 = dir
+    if str.at(dir) == 0 {
+        path = (&s_dot[0 as usize]) as u64
+    }
+    let fd: u64 = sys.open_read(path)
+    if sys.bad(fd) {
+        return
+    }
+    let buf: u64 = mem.alloc(DIRENT_BYTES)
+    var n: u64 = sys.getdents(fd, buf, DIRENT_BYTES)
+    while n != 0 && !sys.bad(n) {
+        var at: u64 = 0
+        while at < n {
+            let name: u64 = buf + at + D_NAME
+            // A leading dot has to be written out.
+            if (str.at(name) != 46 || str.at(pat.p) == 46) && !dot_entry(name) {
+                if pattern.matches(pat, name, str.len(name)) {
+                    str.add(out, str.cat(dir, name))
+                }
+            }
+            at += str.at(buf + at + D_RECLEN) + str.at(buf + at + D_RECLEN + 1) * 256
+        }
+        n = sys.getdents(fd, buf, DIRENT_BYTES)
+    }
+    sys.close(fd)
+}
+
+fn dot_entry(name: u64) -> bool {
+    return str.at(name) == 46 && (str.at(name + 1) == 0 || (str.at(name + 1) == 46 && str.at(name + 2) == 0))
+}
+
+fn walk(b: *mut str.Buf, from: u64, dir: u64, out: *mut str.List) {
+    var to: u64 = from
+    while to < b.n && str.at(b.p + to) != 47 {
+        to += 1
+    }
+    let piece: *mut str.Buf = part(b, from, to)
+    let found: *mut str.List = str.list_new()
+    if pattern.has_meta(piece) {
+        names_in(dir, piece, found)
+    } else {
+        let path: u64 = str.cat(dir, str.cstr(piece))
+        let info: u64 = mem.alloc(sys.STAT_BYTES)
+        if str.at(path) != 0 && sys.stat_into(path, info, false) {
+            str.add(found, path)
+        }
+    }
+    var i: u64 = 0
+    while i < found.n {
+        if to >= b.n {
+            str.add(out, str.item(found, i))
+        } else {
+            var s_slash: [u8; 2] = "/\0"
+            walk(b, to + 1, str.cat(str.item(found, i), (&s_slash[0 as usize]) as u64), out)
+        }
+        i += 1
+    }
+}
+
+fn less(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while str.at(a + i) != 0 && str.at(a + i) == str.at(b + i) {
+        i += 1
+    }
+    return str.at(a + i) < str.at(b + i)
+}
+
+fn sort_into(found: *mut str.List, out: *mut str.List) {
+    var i: u64 = 0
+    while i < found.n {
+        var best: u64 = i
+        var k: u64 = i + 1
+        while k < found.n {
+            if less(str.item(found, k), str.item(found, best)) {
+                best = k
+            }
+            k += 1
+        }
+        let v: u64 = str.item(found, best)
+        *((found.p + best * 8) as *mut u64) = str.item(found, i)
+        str.add(out, v)
+        i += 1
+    }
+}
+
+// False when `b` is no pattern or nothing matches: the word then stays as it is.
+fn expand(b: *mut str.Buf, out: *mut str.List) -> bool {
+    if !pattern.has_meta(b) {
+        return false
+    }
+    var s_empty: [u8; 2] = "\0\0"
+    var s_root: [u8; 2] = "/\0"
+    var from: u64 = 0
+    var dir: u64 = (&s_empty[0 as usize]) as u64
+    if str.at(b.p) == 47 {
+        from = 1
+        dir = (&s_root[0 as usize]) as u64
+    }
+    let found: *mut str.List = str.list_new()
+    walk(b, from, str.dup(dir, str.len(dir)), found)
+    if found.n == 0 {
+        return false
+    }
+    sort_into(found, out)
+    return true
+}

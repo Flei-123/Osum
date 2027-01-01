@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// `$( )` and backticks: the code runs in a forked shell whose output is read back.
+profile kernel
+
+import shell.str
+import shell.sys
+import shell.mem
+import shell.state
+import shell.run
+
+export { insert }
+
+const READ_BYTES: u64 = 4096
+const QUOTED: u64 = 1
+const SUBSTITUTED: u64 = 2
+
+fn child(code: u64, pfd: u64) {
+    sys.close(pfd & 0xFFFFFFFF)
+    let w: u64 = pfd >> 32
+    if w != 1 {
+        let _d: u64 = sys.dup2(w, 1)
+        sys.close(w)
+    }
+    run.subshell_source(code)
+}
+
+fn insert(code: u64, quoted: bool, out: *mut str.Buf) {
+    var s_pipe: [u8; 19] = "cannot make a pipe\0"
+    var pfd: [u64; 1] = [0 as u64; 1]
+    if sys.bad(sys.pipe((&pfd[0 as usize]) as u64)) {
+        sys.complain((&s_pipe[0 as usize]) as u64, 0)
+        return
+    }
+    let pid: u64 = sys.fork()
+    if pid == 0 {
+        child(code, pfd[0 as usize])
+    }
+    sys.close(pfd[0 as usize] >> 32)
+    let r: u64 = pfd[0 as usize] & 0xFFFFFFFF
+    let text: *mut str.Buf = str.buf_new()
+    let chunk: u64 = mem.alloc(READ_BYTES)
+    var n: u64 = sys.read(r, chunk, READ_BYTES)
+    while n != 0 && !sys.bad(n) {
+        var i: u64 = 0
+        while i < n {
+            if str.at(chunk + i) != 0 {
+                str.push(text, str.at(chunk + i), 0)
+            }
+            i += 1
+        }
+        n = sys.read(r, chunk, READ_BYTES)
+    }
+    sys.close(r)
+    if !sys.bad(pid) {
+        state.subst_status = sys.wait(pid)
+        state.substituted = true
+    }
+    while text.n > 0 && str.at(text.p + text.n - 1) == 10 {
+        text.n = text.n - 1
+    }
+    var mask: u64 = SUBSTITUTED
+    if quoted {
+        mask = QUOTED
+    }
+    str.push_str(out, str.cstr(text), mask)
+}
