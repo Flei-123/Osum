@@ -33,7 +33,7 @@ build "$PWD/lib" "$D/ours/libEGL.so.1" & ours=$!
 mutant upside egl/surfaces.fi 's/w, h, false)/w, h, true)/' & upside=$!
 mutant rows glsl/rows.fi 's/if types.is_scalar(ty) { .* }/if types.is_scalar(ty) { return id }/' & rows=$!
 mutant layers gles/attach.fi 's/slice: (\*l).slice + /slice: /' & layers=$!
-mutant loops gles/fixed.fi 's/{ return LINE_STRIP }/{ return POINTS }/' & loops=$!
+mutant loops gles/primitive.fi 's/{ return LINE_STRIP }/{ return 0 }/' & loops=$!
 mutant offsets gles/fixed.fi 's/(\*r).units \* UNIT/0.0f/' & offsets=$!
 mutant stale gles/program.fi 's/if (\*p).is_linked { return p }/if true { return p }/' & stale=$!
 wait "$ours" && ck "the library builds" ok || { ck "the library builds" no; grep '^error' -A3 "$D/ours/libEGL.so.1.log" | head; exit 1; }
