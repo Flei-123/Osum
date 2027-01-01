@@ -1,7 +1,7 @@
 # gpudesk
 
-The desktop compositor on the graphics card (roadmap r5, `docs/GPU-PLAN.md` 17.5). Hand-started as root on a machine
-with the i915 module; not part of any image yet.
+The desktop compositor on the graphics card (roadmap r5, `docs/GPU-PLAN.md` 17.5). In the image as `/bin/gpudesk`, started at sign-in only when
+`/etc/gpudesk.on` exists (`kernel/user/gpusession.fi`), or by hand as root on a machine with the i915 module.
 
 | File | Job |
 |---|---|
@@ -14,6 +14,8 @@ with the i915 module; not part of any image yet.
 | `drm_scanout.fi`, `shmimport.fi`, `pictures.fi` | scan-out and window pictures as dma-buf, no CPU copy |
 | `wmclient.fi` | `WM_COMP`, window table, `WM_BUFFD` |
 | `decor.fi` | frames, title bars and caption buttons, painted by `kernel/user/wmd` (`wmd_chwin`) into one picture per window |
+| `composer.fi` | one frame from a window table: buffers and step order, shared by gpudesk and the replay |
+| `replay.sh`, `replay.fi`, `replay_dump.fi`, `replay_diff.py` | gate: `wmd dumpshown=N` in QEMU, composed again on the host, compared pixel for pixel |
 | `takeover.fi` | attach again after the lock screen / magnifier; give up after three short runs |
 | `stage.sh` | builds need the sources on top of `kernel/user` (shared painters) |
 | `gpudesk.fi` | the program |
@@ -28,7 +30,6 @@ After editing the shader: `glslangValidator -V --target-env vulkan1.0 compose.co
 
 Not drawn yet: window animations, paned surfaces of a glass client (`wmpanes`), the tiling bars.
 
-Not yet proven: equality with a real kernel screenshot. `wmd dump=K` writes the input of a judged cycle and the screen
-to the console; the host replay that reads it is not written.
+`replay.sh` proves equality with a real kernel screenshot for the standard desktop (file manager and start menu open).
 
 Measuring on a device: `deskperf seconds=30` (`kernel/user/deskperf.fi`), once without and once with `gpudesk`.

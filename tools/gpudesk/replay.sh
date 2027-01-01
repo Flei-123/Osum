@@ -11,7 +11,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
-grep -q X_CMD_DISPATCH "$FIRN_TOOLCHAIN/lib/gpu/vk_mem.fi" || { echo "SKIP: Firn $FIRN_VERSION_USED has no Vulkan compute"; exit 125; }
+grep -q X_CMD_DISPATCH "$FIRN_TOOLCHAIN/lib/gpu/vk_mem.fi" || { echo "REPLAY: skipped"; echo "Firn $FIRN_VERSION_USED has no Vulkan compute"; exit 125; }
 D=$(mktemp -d)
 . tools/lib/summary.sh; summary_begin REPLAY
 trap 'summary_guard; [ -z "${REPLAY_KEEP:-}" ] || { mkdir -p "$REPLAY_KEEP" && cp "$D"/serial.txt "$REPLAY_KEEP"/ && { cp "$D"/real/*.png "$REPLAY_KEEP"/ 2>/dev/null || true; }; }; rm -rf "$D"; summary_exit_status || exit 1' EXIT
@@ -20,20 +20,22 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 finish() { summary_emit "$pass" "$fail" 0; exit; }
 
-# wallpaper, taskbar, tray, file manager and start menu
+# wallpaper, taskbar, file manager, start menu and the tooltip of the hovered Start button
 DUMP_SHOWN=${REPLAY_SHOWN:-5}
 MIN_COUNTER_DIFF=20 # the baseline is exact; rounded corners are only a few dozen pixels
 
 boot() { # the desktop with the file manager open and the start menu over it
     cat > "$D/dreh.txt" <<DREH
 warteauf 'launcher: ready' || 90
-warte 25
+warteauf 'wmd: cycle 2 ' || 90
 klickauf start
-warte 4
+warteauf 'taskbar: startmenu open' || 30
 klickauf start_File Explorer
-warte 14
+warteauf 'explorer: start quick=' || 60
+marke 'taskbar: startmenu open'
 klickauf start
-warteauf 'wd-end' || 120
+warteneu 'taskbar: startmenu open' || 30
+warteauf 'wd-end' || 180
 foto s
 DREH
     bash tools/design/capture.sh "$D/vm" uitrace=yes accel=kvm drehbuch="$D/dreh.txt" \
@@ -79,7 +81,7 @@ grep -aq '^wd-end' "$D/serial.txt" && ok "wmd dumped a scene with $DUMP_SHOWN wi
     || { bad "no complete dump"; grep -a '^wmd:' "$D/serial.txt" | tail -5; finish; }
 BASE=$(replay "$D/real")
 if [ -z "$BASE" ]; then
-    grep -q '^SKIP' "$D/real/log" && { echo "SKIP: no Vulkan device on this host"; exit 125; }
+    grep -q '^SKIP' "$D/real/log" && { summary_note skipped; exit 125; }
     bad "the replay did not run"; tail -5 "$D/real/log"; finish
 fi
 sed 's/^/        /' "$D/real/result"
