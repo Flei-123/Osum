@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host test of decorated windows: theme radius and shadow from the window table, frame and title bar from the chrome
+// page (painted by wmd's painters), client-caption windows, and the re-attach policy. Writes gpudesk-chrome.ppm.
+
+import std.io
+import std.rt
+import gpu.vk_mem
+import decor
+import oracle_rig
+import pipeline
+import render
+import rect
+import scene
+import takeover
+import wmd.wmd_base
+
+export { scenario, takeover_scenario }
+
+const FRAME_OFF: u64 = 0x506070
+const TITLE_OFF: u64 = 0x203040
+const FRAME_ON: u64 = 0x3060C0
+const TITLE_ON: u64 = 0x2050A0
+const TEXT: u64 = 0xF0F0F0
+const RADIUS: u64 = 6
+const SHADOWED_PLAIN: u64 = 0x300000000
+const CAPTION_CLIENT: u64 = 64
+const CLIENT: u64 = 0xFF204060
+const BORDER: u64 = 2
+const TITLE_H: u64 = 18
+const ID: u64 = 100
+
+fn chrome_page(radius: u64) {
+    unsafe {
+        wmd_base.chr1[3] = 0xFF0000
+        wmd_base.chr1[4] = 0xFF00
+        wmd_base.chr1[5] = 0xFF
+        wmd_base.chr1[6] = FRAME_OFF
+        wmd_base.chr1[7] = TITLE_OFF
+        wmd_base.chr1[8] = TEXT
+        wmd_base.chr1[9] = FRAME_ON
+        wmd_base.chr1[10] = TITLE_ON
+        wmd_base.chr1[11] = TEXT
+        wmd_base.chr1[14] = radius
+        wmd_base.chr1[16] = 1
+        wmd_base.chr1[17] = BORDER
+        wmd_base.chr1[18] = TITLE_H
+        wmd_base.chr1[19] = 14
+        wmd_base.chr1[20] = 100
+        wmd_base.chr1[21] = 255
+        wmd_base.chr1[29] = 1
+    }
+}
+
+// One focused window at (20,20) with a 60x40 client inside a 64x60 frame; a red theme shadow.
+fn window(flags: u64) {
+    oracle_rig.put_row(0, 0, 20, 20, 60, 40, 0x10001, SHADOWED_PLAIN)
+    unsafe {
+        oracle_rig.g_table[2] = 1
+        oracle_rig.g_table[4] = ID
+        oracle_rig.g_table[16 + 7] = flags
+        oracle_rig.g_table[16 + 8] = BORDER | (TITLE_H << 32)
+        oracle_rig.g_table[8] = 50 | (8 << 8) | (30 << 16) | (6 << 24) | (RADIUS << 32)
+        oracle_rig.g_table[9] = 0xFF0000 | 0x100000000
+        oracle_rig.g_table[400] = 0
+    }
+}
+
+fn draw(r: *mut oracle_rig.Rig, d: *mut decor.Decor) -> bool {
+    unsafe {
+        let screen: rect.Rect = rect.make(0, 0, oracle_rig.W as i64, oracle_rig.H as i64)
+        scene_plan(r, screen)
+        if !decor.update((*r).x, d, (*r).p, (*r).target.frame, &(*r).scene, screen) {
+            return false
+        }
+        return render.frame((*r).x, (*r).v, (*r).p, (*r).target, &(*r).scene)
+    }
+}
+
+fn scene_plan(r: *mut oracle_rig.Rig, screen: rect.Rect) {
+    unsafe {
+        scene.plan(&(*r).scene, &oracle_rig.g_table, screen)
+    }
+}
+
+fn is(out: u64, x: u64, y: u64, rgb: u64) -> bool {
+    return oracle_rig.near(oracle_rig.pixel(out, x, y), 0xFF000000 | rgb)
+}
+
+fn button_pixels(out: u64) -> u64 {
+    var n: u64 = 0
+    var y: u64 = 22
+    while y < 36 {
+        var x: u64 = 40
+        while x < 82 {
+            if !is(out, x, y, TITLE_ON) {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn frame_checks(r: *mut oracle_rig.Rig, d: *mut decor.Decor, out: u64) {
+    chrome_page(RADIUS)
+    window(0)
+    oracle_rig.check(draw(r, d), "frame with a decorated window")
+    oracle_rig.check(is(out, 30, 30, TITLE_ON), "title bar in the focused title colour")
+    oracle_rig.check(is(out, 20, 50, FRAME_ON), "border in the focused frame colour")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 22, 38), CLIENT), "client keeps square corners under the title bar")
+    oracle_rig.check(is(out, 22, 77, FRAME_ON), "client is cut round inside the bottom corner")
+    oracle_rig.check(!is(out, 20, 20, FRAME_ON), "theme radius rounds the frame corner")
+    oracle_rig.check(is(out, 19, 50, 0x710000), "focused shadow: strength and colour of the theme")
+    oracle_rig.check(button_pixels(out) > 8, "caption buttons on the title bar")
+    write_picture(out)
+}
+
+fn change_checks(r: *mut oracle_rig.Rig, d: *mut decor.Decor, out: u64) {
+    unsafe {
+        oracle_rig.check(draw(r, d) && rect.empty((*r).scene.damage), "an unchanged title bar damages nothing")
+        wmd_base.chr1[10] = 0x107020
+        oracle_rig.check(draw(r, d) && rect.same((*r).scene.damage, rect.make(20, 20, 64, 60)),
+            "a new title colour repaints the frame")
+        oracle_rig.check(is(out, 30, 30, 0x107020), "and shows it")
+        oracle_rig.g_table[4] = 0
+    }
+    oracle_rig.check(draw(r, d) && is(out, 30, 30, TITLE_OFF) && is(out, 20, 50, FRAME_OFF), "focus lost: unfocused colours")
+    oracle_rig.check(is(out, 19, 50, 0x410000), "unfocused shadow is weaker and shorter")
+    chrome_page(0)
+    window(0)
+    unsafe {
+        oracle_rig.g_table[8] = oracle_rig.g_table[8] & 0xFFFFFFFF
+    }
+    oracle_rig.check(draw(r, d) && is(out, 20, 20, FRAME_ON), "theme radius 0: square corner")
+}
+
+fn caption_checks(r: *mut oracle_rig.Rig, d: *mut decor.Decor, out: u64) {
+    chrome_page(RADIUS)
+    window(CAPTION_CLIENT)
+    oracle_rig.check(draw(r, d), "frame with a client-caption window")
+    oracle_rig.check(is(out, 20, 50, FRAME_ON), "solid border around a client-caption window")
+    oracle_rig.check(oracle_rig.near(oracle_rig.pixel(out, 30, 45), CLIENT), "its client is not covered by the button picture")
+}
+
+fn scenario(r: *mut oracle_rig.Rig) {
+    var d: decor.Decor = decor.blank()
+    var out: u64 = 0
+    var client: vk_mem.Buf = oracle_rig.solid(unsafe_x(r), 2400, 0x00204060)
+    unsafe {
+        out = (*r).out
+        pipeline.bind_buffers((*r).x, (*r).p, 0, client.buf, (*r).target.frame)
+        (*r).scene.started = false
+    }
+    frame_checks(r, &d, out)
+    change_checks(r, &d, out)
+    caption_checks(r, &d, out)
+}
+
+fn unsafe_x(r: *mut oracle_rig.Rig) -> *mut vk_mem.X {
+    unsafe {
+        return (*r).x
+    }
+}
+
+fn write_picture(frame: u64) {
+    var head: [u8; 16] = "P6\n128 96\n255\n\0\0"
+    let size: u64 = 14 + oracle_rig.W * oracle_rig.H * 3
+    let at: u64 = rt.heap_alloc(size as usize)
+    if at == 0 {
+        return
+    }
+    var i: u64 = 0
+    while i < 14 {
+        rt.st8(at, i as usize, head[i as usize] as u8)
+        i = i + 1
+    }
+    var p: u64 = 0
+    while p < oracle_rig.W * oracle_rig.H {
+        let c: u64 = oracle_rig.pixel(frame, p % oracle_rig.W, p / oracle_rig.W)
+        rt.st8(at, (14 + p * 3) as usize, (((c >> 16) & 255)) as u8)
+        rt.st8(at, (15 + p * 3) as usize, (((c >> 8) & 255)) as u8)
+        rt.st8(at, (16 + p * 3) as usize, ((c & 255)) as u8)
+        p = p + 1
+    }
+    var name: [u8; 19] = "gpudesk-chrome.ppm\0"
+    let _w: bool = io.write_file((&name[0]) as u64, at, size as usize)
+}
+
+fn takeover_scenario() {
+    var t: takeover.Takeover = takeover.blank()
+    takeover.attached(inout t, 0)
+    oracle_rig.check(takeover.lost(inout t, 60000), "taken back after a long run: attach again")
+    var tries: u64 = 0
+    var now: u64 = 60000
+    var go: bool = true
+    while go && tries < 10 {
+        takeover.attached(inout t, now)
+        now = now + 100
+        go = takeover.lost(inout t, now)
+        tries = tries + 1
+    }
+    oracle_rig.check(tries == takeover.MAX_STRIKES, "thrown out right away every time: give up")
+}

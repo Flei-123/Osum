@@ -40,16 +40,15 @@ def reachable(root, roots, by_name):
 
 def main():
     result_file, root = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else ROOT)
-    ok, fail = [], []
+    by_status = {"ok": [], "module": [], "fail": []}
     for line in open(result_file, encoding="utf-8"):
         rel, status = line.split()
-        (ok if status == "ok" else fail).append(rel)
-    by_name = collect(root)
-    covered = reachable(root, ok, by_name)
-    orphans = sorted(f for f in fail if f not in covered)
-    modules = sorted(f for f in fail if f in covered)
-    print("\n".join(orphans))
-    sys.stderr.write("failing=%d verified_via_importer=%d orphan=%d\n" % (len(fail), len(modules), len(orphans)))
+        by_status[status].append(rel)
+    covered = reachable(root, by_status["ok"], collect(root))
+    # A module builds alone only by luck (profile, missing main), so an importer vouches for it. A program has no excuse.
+    orphans = [f for f in by_status["module"] if f not in covered]
+    print("\n".join(sorted(orphans + by_status["fail"])))
+    sys.stderr.write("modules=%d orphan=%d broken=%d\n" % (len(by_status["module"]), len(orphans), len(by_status["fail"])))
 
 
 main()

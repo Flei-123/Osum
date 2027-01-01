@@ -18,5 +18,7 @@ the `u_start` entry that dispatches to `run_observe` or `run_present`.
 - `wmd_run.fi`: `run_observe` (the cycle loop and the cycle line).
 - `wmd_present.fi`: `run_present`, the presenting compositor.
 
-Callers: gate scripts only (`tools/comp/{shadow,present,chrome,pointer,glass}.sh`, `tools/themestore/run.sh`, `tools/elevate/run.sh`, `tools/gpucomp/desktop.sh`).
+The chrome painters (`wmd_ch*.fi`) draw on `wmd_base.canvas`; `tools/gpudesk/decor.fi` uses them too.
+
+Callers: `tools/gpudesk`, and gate scripts (`tools/comp/{shadow,present,chrome,pointer,glass}.sh`, `tools/themestore/run.sh`, `tools/elevate/run.sh`, `tools/gpucomp/desktop.sh`).
 Gates: `comp`, `shared`, `chrome`, `winfloat`; `tools/comp/glass.sh` (S6c).

@@ -7,67 +7,54 @@ import gfx.drm.modfile.modbackend
 
 export { wrap, mapped, reap, live, forget_all }
 
-const MAX_RUNS: u64 = 256
 const LIST_ENTRY: u64 = 8
+
+// One slot per shm object (unixsock.USHM_MAX), so driver mappings have no limit of their own.
+const SLOTS: u64 = 2048
+const FREE: u8 = 0
+// Between wrap() and mapped(): a mapping in progress has not taken its reference yet.
+const PENDING: u8 = 1
+const LIVE: u8 = 2
 
 // Module pages in a user mapping. The kernel maps them through a shm object that does not own the frames; the module keeps
 // the buffer alive until the last mapping is gone (the object is down to our own reference), then OP_UNMAP drops it.
-static mut obj: [u64; 256] = [0 as u64; 256]
-static mut cookie: [u64; 256] = [0 as u64; 256]
-static mut used: [u64; 256] = [0 as u64; 256]
-// Set between wrap() and mapped(): a mapping in progress has not taken its reference yet.
-static mut pending: [u64; 256] = [0 as u64; 256]
-
-fn free_slot() -> u64 {
-    var i: u64 = 0
-    while i < MAX_RUNS {
-        if used[i as usize] == 0 {
-            return i
-        }
-        i = i + 1
-    }
-    return MAX_RUNS
-}
+static mut cookie: [u64; 2048] = [0 as u64; 2048]
+static mut phase: [u8; 2048] = [0 as u8; 2048]
+// One past the highest slot ever used, so the scans stay short on machines with few buffers.
+static mut top: u64 = 0
 
 // shm object over the `pages` frames whose addresses are at `list`, unixsock.USHM_MAX when there is no room.
 fn wrap(state: u64, list: u64, pages: u64, attr: u64, handle: u64) -> u64 {
-    let slot: u64 = free_slot()
-    if slot == MAX_RUNS {
-        return unixsock.USHM_MAX
-    }
     let shm: u64 = unixsock.shm_new_foreign(state, pages, attr)
-    if shm >= unixsock.USHM_MAX {
-        return shm
+    if shm >= SLOTS {
+        return unixsock.USHM_MAX
     }
     var p: u64 = 0
     while p < pages {
         unixsock.shm_place(state, shm, p, regio.read64(list + p * LIST_ENTRY))
         p = p + 1
     }
-    obj[slot as usize] = shm
-    cookie[slot as usize] = handle
-    used[slot as usize] = 1
-    pending[slot as usize] = 1
+    cookie[shm as usize] = handle
+    phase[shm as usize] = PENDING
+    if shm >= top {
+        top = shm + 1
+    }
     return shm
 }
 
 // The caller is done with mapping `shm`, whether it worked or not.
 fn mapped(shm: u64) {
-    var i: u64 = 0
-    while i < MAX_RUNS {
-        if used[i as usize] != 0 && obj[i as usize] == shm {
-            pending[i as usize] = 0
-        }
-        i = i + 1
+    if shm < SLOTS && phase[shm as usize] == PENDING {
+        phase[shm as usize] = LIVE
     }
 }
 
 fn reap(state: u64) {
     var i: u64 = 0
-    while i < MAX_RUNS {
-        if used[i as usize] != 0 && pending[i as usize] == 0 && unixsock.shm_refs(state, obj[i as usize]) == 1 {
-            unixsock.shm_unref(state, obj[i as usize])
-            used[i as usize] = 0
+    while i < top {
+        if phase[i as usize] == LIVE && unixsock.shm_refs(state, i) == 1 {
+            unixsock.shm_unref(state, i)
+            phase[i as usize] = FREE
             let _r: u64 = modbackend.call(modbackend.OP_UNMAP, cookie[i as usize], 0, 0, 0)
         }
         i = i + 1
@@ -77,8 +64,8 @@ fn reap(state: u64) {
 fn live() -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < MAX_RUNS {
-        if used[i as usize] != 0 {
+    while i < top {
+        if phase[i as usize] != FREE {
             n = n + 1
         }
         i = i + 1
@@ -89,8 +76,8 @@ fn live() -> u64 {
 // After the driver is gone nothing may ask it to unmap (unload is refused while a mapping exists).
 fn forget_all() {
     var i: u64 = 0
-    while i < MAX_RUNS {
-        used[i as usize] = 0
+    while i < top {
+        phase[i as usize] = FREE
         i = i + 1
     }
 }

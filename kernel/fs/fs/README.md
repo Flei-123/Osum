@@ -13,6 +13,8 @@ by responsibility. Pure move, no behaviour change. Layer order = import order
 | `fscfree` | free-block count, leaf/dir page flush |
 | `fscrelease` | giving a file's blocks back, tail first, committing on the way |
 | `fscentry` | inode alloc, file shrink, directory-entry decoding, orphan reclaim |
+| `fscextent` | where data ends and holes begin (`SEEK_DATA`, `SEEK_HOLE`) |
+| `fscorphan` | unlinked files that are still held; sweep after a power cut (gate `tools/orphan`) |
 | `fscmap` | block allocation and file block -> disk block mapping (direct/indirect/triple) |
 | `fscread` | read paths, size changes, overwrite |
 | `fscwritescan` | write paths, directory scan/index/lookup, entry iteration |

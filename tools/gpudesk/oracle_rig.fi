@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Shared parts of the host tests: the synthetic window table, the frame read back and the check counter.
+
+import std.io
+import gpu.vk
+import gpu.vk_mem
+import pipeline
+import rect
+import render
+import scene
+
+export { W, H, PITCH, BYTES, g_table, g_failed, Rig, check, put_row, solid, pixel, near, take }
+
+const W: u64 = 128
+const H: u64 = 96
+const PITCH: u64 = 512
+const BYTES: u64 = 49152
+
+static mut g_table: [u64; 432] = [0 as u64; 432]
+static mut g_failed: u64 = 0
+
+fn check(ok: bool, name: str) {
+    if ok {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+        unsafe {
+            g_failed = g_failed + 1
+        }
+    }
+    io.print_line(name)
+}
+
+// row: slot, position, size, (layer, z), flags word
+fn put_row(row: usize, slot: u64, x: u64, y: u64, w: u64, h: u64, z: u64, flags: u64) {
+    unsafe {
+        let at: usize = 16 + row * 12
+        g_table[at] = (100 + slot) | (slot << 32)
+        g_table[at + 2] = x
+        g_table[at + 3] = y
+        g_table[at + 4] = w
+        g_table[at + 5] = h
+        g_table[at + 6] = z
+        g_table[at + 9] = 7 + slot
+        g_table[at + 10] = w * 4
+        g_table[at + 11] = flags
+    }
+}
+
+fn solid(x: *mut vk_mem.X, pixels: u64, colour: u64) -> vk_mem.Buf {
+    var b: vk_mem.Buf = vk_mem.buf_make(x, pixels * 4, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+    var i: u64 = 0
+    while b.ok && i < pixels {
+        vk_mem.w32(b.ptr, (i * 4) as usize, colour)
+        i = i + 1
+    }
+    return b
+}
+
+fn pixel(frame: u64, x: u64, y: u64) -> u64 {
+    return vk_mem.r32(frame, (y * PITCH + x * 4) as usize)
+}
+
+fn near(got: u64, want: u64) -> bool {
+    var shift: u64 = 0
+    while shift < 32 {
+        let a: u64 = (got >> shift) & 255
+        let b: u64 = (want >> shift) & 255
+        if a > b + 1 || b > a + 1 {
+            return false
+        }
+        shift = shift + 8
+    }
+    return true
+}
+
+struct Rig {
+    x: *mut vk_mem.X,
+    v: *mut vk.Vk,
+    p: *mut pipeline.Pipeline,
+    target: render.Target,
+    scene: scene.Scene,
+    out: u64, // the mapped frame buffer
+}
+
+fn take(r: *mut Rig) -> bool {
+    unsafe {
+        scene.plan(&(*r).scene, &g_table, rect.make(0, 0, W as i64, H as i64))
+        return render.frame((*r).x, (*r).v, (*r).p, (*r).target, &(*r).scene)
+    }
+}

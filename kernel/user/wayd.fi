@@ -30,6 +30,7 @@ import wayd.wd_textinput
 import wayd.wd_idleinhibit
 import wayd.wd_scale
 import wayd.wd_rescale
+import wayd.wd_wake
 
 export { u_start }
 
@@ -113,7 +114,15 @@ fn idle_wait(ls: u64) {
         pfds[1 as usize] = x11 | (1 << 32)
         n = 2
     }
+    let wake: u64 = wd_wake.poll_fd()
+    var wake_at: u64 = 0
+    if wake != 0 {
+        wake_at = n
+        pfds[n as usize] = wake | (1 << 32)
+        n = n + 1
+    }
     var busy: bool = wl_data.busy()
+    var windows: bool = false
     var c: u64 = 0
     while c < wd_state.MAX_CLIENTS {
         if wd_state.c_used[c as usize] != 0 {
@@ -126,22 +135,25 @@ fn idle_wait(ls: u64) {
                 pfds[n as usize] = fd | (1 << 32)
                 n = n + 1
             }
-            if dmabuf != 0 || client_has_win(c) || wd_state.c_outlen[c as usize] != 0 {
+            if wd_state.c_outlen[c as usize] != 0 {
                 busy = true
+            }
+            if dmabuf != 0 || client_has_win(c) {
+                windows = true
             }
         }
         c = c + 1
     }
-    var tmo: u64 = 200
-    if busy {
-        tmo = wd_seat.poll_timeout_ms()
-    }
+    var tmo: u64 = wd_seat.poll_timeout_ms(busy, windows, wake != 0)
     // A waiting frame callback is due when the 60 Hz gate opens; sleeping through that would pace the client below it.
     let frame_wait: u64 = wl_frame.wait_ms()
     if frame_wait != 0 && frame_wait < tmo {
         tmo = frame_wait
     }
     ulib.sys(wd_sysno.SYS_POLL, (&pfds[0 as usize]) as u64, n, tmo)
+    if wake != 0 && ((pfds[wake_at as usize] >> 48) & POLLIN) != 0 {
+        wd_wake.consume()
+    }
     if x11 != 0 && ((pfds[1 as usize] >> 48) & POLLIN) != 0 {
         wd_x11.launch(clockapi.ticks())
     }
@@ -221,6 +233,7 @@ fn u_start(args: u64) -> u64 {
     }
     wl_data.init_bridge()
     wl_input.layout_changed()
+    wd_wake.start()
     wd_x11.start(args, path)
 
     var n: u64 = 0

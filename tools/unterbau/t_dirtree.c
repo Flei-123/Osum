@@ -3,11 +3,14 @@
  */
 #define TNAME "dirtree"
 #include "t.h"
+#include "../dirremove/rmscan.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 
 #define DEPTH 8
 #define ROOT "/tmp/dirtree"
+#define MANY 600
+#define MANY_SHM 40
 
 static int open_dir(int at, const char *name)
 {
@@ -72,12 +75,25 @@ static void dotdot_behind_symlink(void)
     rmdir(ROOT "/a");
 }
 
+/* rm -rf removes while it reads the directory: every entry that is left must still be delivered. */
+static void remove_while_reading(const char *check, const char *dir, int count)
+{
+    int made = rmscan_fill(dir, count);
+    int removed = rmscan_pass(dir);
+    int left = rmscan_pass(dir);
+    CHECK(check, made == count && removed >= count && left == 0, "made=%d removed=%d left=%d", made, removed, left);
+}
+
 int main(void)
 {
     mkdir(ROOT, 0755);
     rmdir_nonempty();
     deep_climb();
     dotdot_behind_symlink();
+    mkdir(ROOT "/many", 0755);
+    remove_while_reading("remove_while_reading", ROOT "/many", MANY);
+    rmdir(ROOT "/many");
+    remove_while_reading("remove_while_reading_shm", "/dev/shm", MANY_SHM);
     rmdir(ROOT);
     return 0;
 }
