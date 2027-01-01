@@ -41,20 +41,24 @@ fn size(i: *mut surface.Image, gen12: bool) -> u32 {
     return (((*i).width - 1) << 4) | (((*i).height - 1) << 18)
 }
 
-// The fields are the same for depth and for the stencil of Gen12. A draw goes to one level of one slice, see select.
+// The fields are the same for depth and for the stencil of Gen12. A draw goes to one level of the slices that select() names.
 fn describe(c: u64, i: *mut surface.Image, gen12: bool) {
     rt.st32(c, 4, rt.ld32(c, 4) | size(i, gen12))
     rt.st32(c, 6, (*i).all_levels << PACKED_SHIFT)
     rt.st32(c, 7, rt.ld32(c, 7) | (*i).slice_rows / 4)
 }
 
+// Both numbers count from the first slice on.
 fn select(c: u64, i: *mut surface.Image, gen12: bool) {
+    let most: u32 = (*i).slices - 1
+    let extent: u32 = most << 21
     if gen12 {
-        rt.st32(c, 5, rt.ld32(c, 5) | ((*i).slice << 8))
-        rt.st32(c, 7, (*i).level << 16)
+        rt.st32(c, 5, rt.ld32(c, 5) | (most << 20) | ((*i).slice << 8))
+        rt.st32(c, 7, extent | ((*i).level << 16))
     } else {
         rt.st32(c, 4, (*i).level)
-        rt.st32(c, 5, rt.ld32(c, 5) | ((*i).slice << 10))
+        rt.st32(c, 5, rt.ld32(c, 5) | (most << 21) | ((*i).slice << 10))
+        rt.st32(c, 7, extent)
     }
 }
 
@@ -87,14 +91,20 @@ fn depth_buffer(s: *mut stream.Stream, depth: *mut surface.Image, stencil: *mut 
     rt.st32(c, 1, kind)
 }
 
-fn stencil_buffer(s: *mut stream.Stream, i: *mut surface.Image, gen12: bool) {
+// Gen12 wants the number of slices of the depth buffer here even without a stencil.
+fn no_stencil(c: u64, depth: *mut surface.Image) {
+    rt.st32(c, 1, TYPE_NULL)
+    if (*depth).at != 0 { rt.st32(c, 5, rt.ld32(c, 5) | ((*depth).slices - 1) << 20) }
+}
+
+fn stencil_buffer(s: *mut stream.Stream, i: *mut surface.Image, depth: *mut surface.Image, gen12: bool) {
     let attributes: u32 = (*(*s).d).chip.cached
     var header: u32 = STENCIL_GEN9
     if gen12 { header = STENCIL_GEN12 }
     let c: u64 = stream.command(s, header)
     if gen12 { rt.st32(c, 5, attributes) } else { rt.st32(c, 1, attributes << 22) }
     if (*i).at == 0 {
-        if gen12 { rt.st32(c, 1, TYPE_NULL) }
+        if gen12 { no_stencil(c, depth) }
         return
     }
     base.address(c, 2, (*i).at)
@@ -111,7 +121,7 @@ fn stencil_buffer(s: *mut stream.Stream, i: *mut surface.Image, gen12: bool) {
 fn part_of(depth: *mut surface.Image, stencil: *mut surface.Image) -> u32 {
     var i: *mut surface.Image = stencil
     if (*depth).at != 0 { i = depth }
-    return ((*i).slice << 4) | (*i).level
+    return ((*i).slices << 15) | ((*i).slice << 4) | (*i).level
 }
 
 fn notes(s: *mut stream.Stream, x: *mut side.Side) {
@@ -140,7 +150,7 @@ fn bind(s: *mut stream.Stream, now: *mut Bound, depth: *mut surface.Image, stenc
     if (*now).any { base.drain_depth(s) }
     let gen12: bool = (*(*s).d).chip.gen == chip.GEN12
     depth_buffer(s, depth, stencil, gen12)
-    stencil_buffer(s, stencil, gen12)
+    stencil_buffer(s, stencil, depth, gen12)
     notes(s, &(*depth).side)
     *now = next
 }

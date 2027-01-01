@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/glsl/rows.fi -- which way the rows of the picture are counted. OpenGL counts them from the bottom, and most pictures are stored like
 // that. Those of windows start with the top row, so they are drawn upside down. A uniform the program fills by itself tells the shader
-// which of the two it is: y = factor * row + first.
+// which of the two it is: y = factor * row + first. Its third number is how many rows there are.
 import glsl.module
 import glsl.names
 import glsl.refer
@@ -12,19 +12,23 @@ import glsl.unit
 import glsl.value
 import spirv.spv
 
-export { declare, is_port, turn_inputs, turn_slope, turn_offset, BI_POINTCOORD }
+export { declare, is_port, turn_inputs, turn_slope, turn_offset, BI_POINTCOORD, FROM_THE_TOP, WHOLE_CENTERS }
 
 const NAME: str = "rows of the picture" // no shader can write that
 const BI_POINTCOORD: u32 = 16
 const HALF: u32 = 0x3F000000
 
+// Unit.pixel_counts: how layout(...) in vec4 gl_FragCoord; wants its numbers
+const FROM_THE_TOP: u32 = 1
+const WHOLE_CENTERS: u32 = 2 // the middle of the first pixel is 0, not a half
+
 fn declare(u: *mut unit.Unit) {
     let name: u32 = names.known(&(*u).names, NAME)
-    var p: unit.Port = unit.port_new(unit.P_UNIFORM, name, types.VEC2)
+    var p: unit.Port = unit.port_new(unit.P_UNIFORM, name, types.VEC3)
     p.flags = unit.BUILT_IN
     p.precision = unit.HIGH
     (*u).ports.push(p)
-    var s: unit.Symbol = unit.new_symbol(name, unit.V_UNIFORM, types.VEC2)
+    var s: unit.Symbol = unit.new_symbol(name, unit.V_UNIFORM, types.VEC3)
     s.port = (*u).ports.len() as u32
     s.flags = unit.READ_ONLY
     unit.declare(u, s)
@@ -32,7 +36,7 @@ fn declare(u: *mut unit.Unit) {
 
 fn is_port(u: *mut unit.Unit, p: *mut unit.Port) -> bool { return (*p).kind == unit.P_UNIFORM && unit.is_named(u, (*p).name, NAME) }
 
-// id of the vector (factor, first)
+// id of the vector (factor, first, count)
 fn numbers(u: *mut unit.Unit) -> u32 {
     var v: value.Val = refer.refer(u, unit.find(u, names.known(&(*u).names, NAME)))
     return value.load(u, &v)
@@ -51,6 +55,20 @@ fn put(u: *mut unit.Unit, to: u32, ty: u32, raw: u32, y: u32) {
 // half + factor * y, where y is counted from the middle
 fn from_middle(u: *mut unit.Unit, factor: u32, y: u32) -> u32 { return float2(u, spv.OP_FADD, shape.float_constant(u, HALF), float2(u, spv.OP_FMUL, factor, y)) }
 
+// gl_FragCoord the way the shader counts; y: from the bottom
+fn place_pixel(u: *mut unit.Unit, numbers: u32, raw: u32, y0: u32) {
+    var y: u32 = y0
+    var all: u32 = raw
+    if (*u).pixel_counts & FROM_THE_TOP != 0 { y = float2(u, spv.OP_FSUB, value.extract(u, numbers, types.FLOAT, 2), y) }
+    if (*u).pixel_counts & WHOLE_CENTERS != 0 {
+        let half: u32 = shape.float_constant(u, HALF)
+        y = float2(u, spv.OP_FSUB, y, half)
+        let x: u32 = float2(u, spv.OP_FSUB, value.extract(u, raw, types.FLOAT, 0), half)
+        all = module.value3(&(*u).m, spv.OP_COMPOSITEINSERT, shape.type_id(u, types.VEC4, shape.PLAIN), x, raw, 0)
+    }
+    put(u, (*u).pixel, types.VEC4, all, y)
+}
+
 // In front of main(): gl_FragCoord, gl_PointCoord, which counts from the top of the point, and gl_SamplePosition.
 fn turn_inputs(u: *mut unit.Unit) {
     if (*u).point == 0 && (*u).pixel == 0 && (*u).spot == 0 { return }
@@ -60,7 +78,7 @@ fn turn_inputs(u: *mut unit.Unit) {
     if (*u).pixel != 0 {
         let raw: u32 = built_in(u, types.VEC4, spv.BI_FRAGCOORD)
         let turned: u32 = float2(u, spv.OP_FMUL, factor, value.extract(u, raw, types.FLOAT, 1))
-        put(u, (*u).pixel, types.VEC4, raw, float2(u, spv.OP_FADD, turned, value.extract(u, both, types.FLOAT, 1)))
+        place_pixel(u, both, raw, float2(u, spv.OP_FADD, turned, value.extract(u, both, types.FLOAT, 1)))
     }
     if (*u).point != 0 {
         let raw: u32 = built_in(u, types.VEC2, BI_POINTCOORD)

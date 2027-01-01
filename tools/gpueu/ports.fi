@@ -7,8 +7,10 @@ import gpu.ir.prog
 import gpu.ir.op
 import gpu.ir.atomic
 import gpu.eu.inst
-import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.enc
+import own
+import urb
 
 export { Machine, machine_new, registers, send, lanes_of, is_released, E_REGISTER, E_ILLEGAL, E_MESSAGE, OUTPUT_WORDS }
 
@@ -21,7 +23,7 @@ const OUTPUT_WORDS: usize = 136 // 34 vec4 per lane
 
 struct Machine {
     gen: u32,
-    shader: *mut gen.Shader,
+    shader: *mut thread.Shader,
     env: [*mut eval.Env; 4], // of each eight lanes
     lanes: u32, // of the thread
     wide: u32, // registers per value in a message, see sim.run
@@ -36,13 +38,16 @@ struct Machine {
     released: u32, // lanes whose last color was written
     fault: u32,
     place: u32,
+    own: u64, // memory of the thread, Shader.scratch registers; there while it runs
+    urb: u64, // see urb.fi; 0 = there is only `entry`, for vertex shaders alone
+    met: u32, // what the last barrier said about itself
 }
 
-fn machine_new(gen_: u32, shader: *mut gen.Shader, env: *mut eval.Env, lanes: u32, dispatched: u32) -> Machine {
+fn machine_new(gen_: u32, shader: *mut thread.Shader, env: *mut eval.Env, lanes: u32, dispatched: u32) -> Machine {
     // registers nobody filled hold rubbish
     return Machine {
         gen: gen_, shader: shader, env: [env; 4], lanes: lanes, wide: 1, dispatched: dispatched, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], accumulator: [0xDEADBEEF; 8], entry: [0 as u32; 1088],
-        color: [0 as u32; 160], other: [0 as u32; 160], colored: 0, released: 0, fault: 0, place: 0,
+        color: [0 as u32; 160], other: [0 as u32; 160], colored: 0, released: 0, fault: 0, place: 0, own: 0, urb: 0, met: 0,
     }
 }
 
@@ -319,8 +324,13 @@ fn send(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
     let f: u32 = (*x).function
     if f == inst.SF_DATA { data(m, x, mask) }
     else if f == inst.SF_SAMPLER { sample(m, x, mask) }
+    else if f == inst.SF_URB && (*m).urb != 0 { if !urb.serve((*m).urb, registers(m), x, mask) { (*m).fault = E_MESSAGE } }
+    else if f == inst.SF_GATEWAY { (*m).met = word(m, a, 0, 2) }
     else if f == inst.SF_URB { write_entry(m, x, mask) }
     else if f == inst.SF_RENDER { write_color(m, x, mask) }
+    else if f == inst.SF_CACHE && own.is_mine(x) {
+        if !own.serve((*m).own, (*(*m).shader).scratch, registers(m), x, mask) { (*m).fault = E_MESSAGE }
+    }
     else if f == inst.SF_CACHE { fence(m, x) }
     else if f != inst.SF_THREAD { (*m).fault = E_MESSAGE }
 }

@@ -2,16 +2,18 @@
 // lib/gles/formats.fi -- internal formats of OpenGL as formats of lib/gpu/pixel/format.fi. For the pixels applications hand over see client.fi.
 import gpu.pixel.format
 import gles.blockformats
+import gles.desktopformats
 import gles.gl
 
-export { Row, row, at, sized, is_unsized, is_color, is_float, is_integer, is_blocks, FIRST_BLOCK, LAST_BLOCK, window, swizzle, without_curve, foreign, NONE }
+export { Row, row, at, sized, of_desktop, is_old, plain_for, is_unsized, is_color, is_float, is_integer, is_blocks, FIRST_BLOCK, LAST_BLOCK, window, swizzle, without_curve, foreign, NONE }
 
 const NONE: u32 = 0
 
 // name: the sized one, or the unsized one where there is no other; stored: how the picture keeps it; bits: r g b a, depth, stencil
 struct Row { name: u32, stored: u32, base: u32, bits: [u8; 6], draws: bool, filters: bool }
 
-const ROWS: usize = 134
+const ROWS: usize = 134 // of OpenGL ES and of other programs; those of desktopformats.fi follow
+const ALL_ROWS: usize = 150
 const FIRST_BLOCK: u32 = 73 // number of the first format in blocks, see blockformats.fi
 const LAST_BLOCK: u32 = 127
 const FIRST_UNSIZED: u32 = 66
@@ -193,17 +195,19 @@ fn row(i: usize) -> Row {
     if i < 70 { return unsized(i) }
     if i < 72 { return few_with_curve(i) }
     if i < LAST_BLOCK as usize { return blocks(i + 1 - FIRST_BLOCK as usize) }
-    return outside(i)
+    if i < ROWS { return outside(i) }
+    let x: desktopformats.Extra = desktopformats.extra(i - ROWS)
+    return Row { name: x.name, stored: x.stored, base: x.base, bits: x.bits, draws: x.draws, filters: x.bits[4] == 0 }
 }
 
-static mut TABLE: [Row; 134] = [Row { name: 0, stored: 0, base: 0, bits: [0; 6], draws: false, filters: false }; 134]
+static mut TABLE: [Row; 150] = [Row { name: 0, stored: 0, base: 0, bits: [0; 6], draws: false, filters: false }; 150]
 static mut FILLED: bool = false
 
 // The number of a format counts from 1; 0 = there is none.
 fn at(number: u32) -> *mut Row {
     if !FILLED {
         var i: usize = 0
-        while i < ROWS {
+        while i < ALL_ROWS {
             TABLE[i] = row(i)
             i = i + 1
         }
@@ -269,6 +273,37 @@ fn sized(name: u32, kind: u32) -> u32 {
         i = i + 1
     }
     return named(full)
+}
+
+// formats only old versions of OpenGL have
+fn is_old(number: u32) -> bool { return number > FIRST_OLD && number <= FIRST_OLD + 9 || (*at(number)).base == gl.BGRA_EXT }
+
+const FIRST_OLD: u32 = 50 // last number in front of them
+
+// number of an internal format of OpenGL without ES: the pixels never decide about its size
+fn of_desktop(name: u32) -> u32 {
+    let full: u32 = desktopformats.sized_name(name)
+    var i: u32 = ROWS as u32 + 1
+    while i <= ALL_ROWS as u32 {
+        if (*at(i)).name == full { return i }
+        i = i + 1
+    }
+    i = named(full)
+    if i != NONE && is_old(i) { return NONE }
+    return i
+}
+
+// the format with the same components that is not compressed
+fn plain_for(number: u32) -> u32 {
+    let r: *mut Row = at(number)
+    let has_curve: bool = format.is_srgb((*r).stored)
+    let has_sign: bool = format.of((*r).stored).kind == format.SNORM
+    match (*r).base {
+        gl.RED => { if has_sign { return named(gl.R8_SNORM) } return named(gl.R8) }
+        gl.RG => { if has_sign { return named(gl.RG8_SNORM) } return named(gl.RG8) }
+        gl.RGB => { if has_curve { return named(gl.SRGB8) } return named(gl.RGB8) }
+        _ => { if has_curve { return named(gl.SRGB8_ALPHA8) } return named(gl.RGBA8) }
+    }
 }
 
 // does the name say only which components there are

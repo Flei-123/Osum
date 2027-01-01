@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/evaluation.fi -- tessellation evaluation shaders: eight of the new vertices of one patch at a time.
+//
+// The thread starts with g0 = (handle of the patch, number of the patch, ...), g1..g3 = place in the patch, g4 = handles of the output entries.
+// The results leave like those of a vertex shader.
+
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.eu.entry
+import gpu.eu.gen
+import gpu.eu.inst
+import gpu.eu.thread
+import gpu.eu.vertex
+
+export { layout, emit }
+
+const PLACE: u32 = 1
+const HANDLES: u32 = 4
+const BEHIND: u32 = 5
+
+fn layout(g: *mut gen.Gen) -> u32 {
+    let o: *mut thread.Shader = (*g).out
+    (*o).between = (*g).o.between
+    (*g).handles = HANDLES
+    (*o).payload = BEHIND
+    vertex.note_outputs(g)
+    return BEHIND
+}
+
+fn patch() -> inst.Reg { return inst.scalar(0, 0, inst.UD) }
+
+fn is_of_patch(slot: u32) -> bool { return slot < stages.SLOT_POSITION || slot >= stages.SLOT_TESS_OUTER && slot < stages.SLOT_TESS_PLACE }
+
+fn load_of_patch(g: *mut gen.Gen, i: u32) {
+    if entry.is_done(g, i) { return }
+    var a: entry.Access = entry.access(patch(), 0)
+    entry.read_group(g, i, (*g).o.before, true, &a)
+}
+
+fn load(g: *mut gen.Gen, i: u32) {
+    let slot: u32 = prog.ins_imm((*g).p, i)
+    if is_of_patch(slot) {
+        load_of_patch(g, i)
+        return
+    }
+    var from: inst.Reg = inst.nothing()
+    if slot >= stages.SLOT_TESS_PLACE && slot < stages.SLOT_TESS_PLACE + 3 { from = inst.grf(PLACE + slot - stages.SLOT_TESS_PLACE, inst.UD) }
+    else if slot == stages.SLOT_PATCH_VERTICES { from = inst.imm(inst.UD, (*(*g).o.before).between.vertices) }
+    else if slot == stages.SLOT_PRIMITIVE { from = inst.scalar(0, 4, inst.UD) }
+    else { gen.refuse(g, gen.E_UNSUPPORTED) }
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), from)
+}
+
+fn load_of_vertex(g: *mut gen.Gen, i: u32) {
+    if entry.is_done(g, i) { return }
+    let s: *mut thread.Shader = (*g).o.before
+    var a: entry.Access = entry.access(patch(), entry.patch_rows(s))
+    entry.aim_at_vertex(g, &a, prog.ins_arg((*g).p, i, 0), entry.vertex_rows(s))
+    entry.read_group(g, i, s, false, &a)
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c == op.OP_LDIN { load(g, i) }
+    else if c == op.OP_LDVERT { load_of_vertex(g, i) }
+    else { return false }
+    return true
+}

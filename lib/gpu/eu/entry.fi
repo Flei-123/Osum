@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/entry.fi -- output entries: the memory (URB) in which a stage leaves its results for the next one, and the messages that reach it.
+//
+// A vertex is a row of vec4: header (layer in the second word, point size in the last one), position, then what Shader.output lists.
+// A patch starts with two vec4 for the levels in the order of the hardware, then come Shader.patch and the rows of its vertices.
+
+import gpu.ir.modes
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.eu.inst
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.slots
+import gpu.eu.thread
+
+export {
+    Place, Access, HEAD, NOWHERE, DATA, in_vertex, in_patch, vertex_rows, patch_rows, note_outputs, note_patch, access, aim_at_vertex, write, is_done, read_group,
+    write_group,
+}
+
+const HEAD: u32 = 2 // vec4 in front of Shader.output and Shader.patch
+const NOWHERE: u32 = 0xFFFFFFFF
+const LEVELS: u32 = 6
+
+const WRITE: u32 = 7 // eight lanes, one handle each
+const READ: u32 = 8
+const PER_LANE: u32 = 1 << 17 // a register with offsets follows the handles
+const MASKED: u32 = 1 << 15 // ... and one with the words to change
+const MASK_SHIFT: u32 = 16
+const FARTHEST: u32 = 2047 // vec4 that fit into the description
+const DATA: u32 = gen.MESSAGE + 3 // behind handles, offsets and mask
+
+// ---- where things are
+
+struct Place { at: u32, word: u32 } // at: vec4, NOWHERE = nobody wrote that
+
+fn index_of(list: *mut u32, n: usize, what: u32) -> Place {
+    var i: usize = 0
+    while i < n {
+        if *((list as u64 + (i as u64) * 4) as *mut u32) == what { return Place { at: HEAD + i as u32, word: 0 } }
+        i = i + 1
+    }
+    return Place { at: NOWHERE, word: 0 }
+}
+
+// in the row of a vertex
+fn in_vertex(s: *mut thread.Shader, slot: u32) -> Place {
+    if slot == stages.SLOT_LAYER { return Place { at: 0, word: 1 } }
+    if slot == slots.POINT_SIZE { return Place { at: 0, word: 3 } }
+    if slot / 4 == slots.POSITION / 4 { return Place { at: 1, word: slot % 4 } }
+    var p: Place = index_of(&(*s).output[0], (*s).noutputs, slot / 4)
+    p.word = slot % 4
+    return p
+}
+
+// Word of a level in front of the patch, NOWHERE = this kind of patch does without.
+fn level(generation: u32, domain: u32, k: u32) -> u32 {
+    let inner: bool = k >= 4
+    if domain == modes.LINES {
+        if k >= 2 { return NOWHERE }
+        if generation == enc.GEN9 { return 6 + k }
+        return 1 - k
+    }
+    if domain == modes.TRIANGLES {
+        if k == 3 || k == 5 { return NOWHERE }
+        if generation == enc.GEN9 {
+            if inner { return 4 }
+            return 7 - k
+        }
+        if inner { return 3 }
+        return k
+    }
+    if generation == enc.GEN9 { return 7 - k }
+    return k
+}
+
+fn in_patch(s: *mut thread.Shader, generation: u32, domain: u32, slot: u32) -> Place {
+    if slot >= stages.SLOT_TESS_OUTER && slot < stages.SLOT_TESS_OUTER + LEVELS {
+        let w: u32 = level(generation, domain, slot - stages.SLOT_TESS_OUTER)
+        if w == NOWHERE { return Place { at: NOWHERE, word: 0 } }
+        return Place { at: w / 4, word: w % 4 }
+    }
+    var p: Place = index_of(&(*s).patch[0], (*s).npatch, slot / 4)
+    p.word = slot % 4
+    return p
+}
+
+fn vertex_rows(s: *mut thread.Shader) -> u32 { return HEAD + (*s).noutputs as u32 }
+
+// vec4 in front of the vertices of a patch
+fn patch_rows(s: *mut thread.Shader) -> u32 { return HEAD + (*s).npatch as u32 }
+
+// ---- what a shader writes
+
+fn is_varying(slot: u32) -> bool { return slot < slots.LOCATIONS * 4 || slot == stages.SLOT_PRIMITIVE }
+
+// takes note of `what` at its place in the ascending list
+fn insert(list: *mut u32, n: *mut usize, most: usize, what: u32) -> bool {
+    let at: u64 = list as u64
+    unsafe {
+        var k: usize = *n
+        while k > 0 && *((at + (k as u64 - 1) * 4) as *mut u32) > what { k = k - 1 }
+        if k > 0 && *((at + (k as u64 - 1) * 4) as *mut u32) == what { return true }
+        if *n == most { return false }
+        var m: usize = *n
+        while m > k {
+            *((at + (m as u64) * 4) as *mut u32) = *((at + (m as u64 - 1) * 4) as *mut u32)
+            m = m - 1
+        }
+        *((at + (k as u64) * 4) as *mut u32) = what
+        *n = *n + 1
+    }
+    return true
+}
+
+fn names_vertex(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    return c == op.OP_STOUT && prog.ins_arg((*g).p, i, 1) != op.NONE || c == op.OP_LDOUT && prog.ins_arg((*g).p, i, 0) != op.NONE
+}
+
+fn is_output(c: u32) -> bool { return c == op.OP_STOUT || c == op.OP_LDOUT }
+
+// for shaders that say which vertex they write: fills Shader.output
+fn note_outputs(g: *mut gen.Gen) {
+    let o: *mut thread.Shader = (*g).out
+    var i: u32 = 0
+    while i < (*(*g).p).n {
+        let slot: u32 = prog.ins_imm((*g).p, i)
+        if names_vertex(g, i) {
+            if slot == slots.POINT_SIZE { (*o).sized = true }
+            else if slot == stages.SLOT_LAYER { (*o).layered = true }
+            else if is_varying(slot) { if !insert(&(*o).output[0], &(*o).noutputs, thread.ROWS, slot / 4) { gen.refuse(g, gen.E_UNSUPPORTED) } }
+        }
+        i = i + 1
+    }
+}
+
+// ... and Shader.patch
+fn note_patch(g: *mut gen.Gen) {
+    let o: *mut thread.Shader = (*g).out
+    var i: u32 = 0
+    while i < (*(*g).p).n {
+        let slot: u32 = prog.ins_imm((*g).p, i)
+        if is_output(prog.ins_op((*g).p, i)) && !names_vertex(g, i) && slot < slots.LOCATIONS * 4 { insert(&(*o).patch[0], &(*o).npatch, slots.LOCATIONS as usize, slot / 4) }
+        i = i + 1
+    }
+}
+
+// ---- messages
+
+// One vec4 in the entries of all lanes. moved: register MESSAGE + 1 holds another offset for every lane
+struct Access { handle: inst.Reg, at: u32, moved: bool }
+
+fn access(handle: inst.Reg, at: u32) -> Access { return Access { handle: handle, at: at, moved: false } }
+
+// goes on to the row of vertex `v`, a value or a constant; the rows are `rows` vec4 long
+fn aim_at_vertex(g: *mut gen.Gen, a: *mut Access, v: u32, rows: u32) {
+    let offsets: inst.Reg = inst.grf(gen.MESSAGE + 1, inst.UD)
+    if !gen.is_const(g, v) {
+        gen.two(g, inst.MUL, offsets, gen.reg_src(g, v, inst.UD), inst.imm(inst.UW, rows))
+        (*a).moved = true
+        return
+    }
+    let more: u32 = prog.ins_imm((*g).p, v) *% rows
+    if (*a).at + more <= FARTHEST { (*a).at = (*a).at + more } else {
+        gen.one(g, inst.MOV, offsets, inst.imm(inst.UD, more))
+        (*a).moved = true
+    }
+}
+
+fn send(g: *mut gen.Gen, a: *mut Access, message: u32) -> *mut inst.Inst {
+    let handles: inst.Reg = inst.grf(gen.MESSAGE, inst.UD)
+    gen.one(g, inst.MOV, handles, (*a).handle)
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), handles)
+    (*x).function = inst.SF_URB
+    (*x).desc = ((*a).at << 4) | message
+    (*x).header = true
+    (*x).a_len = 1 + (*a).moved as u32
+    if (*a).moved { (*x).desc = (*x).desc | PER_LANE }
+    return x
+}
+
+// the first words of the vec4 into the registers from `to` on
+fn read(g: *mut gen.Gen, a: *mut Access, words: u32, to: u32) {
+    let x: *mut inst.Inst = send(g, a, READ)
+    (*x).dst = inst.grf(to, inst.UD)
+    (*x).dst_len = words
+}
+
+// The words in `mask` from the registers DATA on. last: the thread ends
+fn write(g: *mut gen.Gen, a: *mut Access, mask: u32, last: bool) {
+    var words: u32 = 0
+    while mask >> words != 0 { words = words + 1 }
+    let all: bool = mask == (1 << words) - 1
+    if !all { gen.one(g, inst.MOV, inst.grf(gen.MESSAGE + 1 + (*a).moved as u32, inst.UD), inst.imm(inst.UD, mask << MASK_SHIFT)) }
+    let x: *mut inst.Inst = send(g, a, WRITE)
+    if !all {
+        (*x).desc = (*x).desc | MASKED
+        (*x).a_len = (*x).a_len + 1
+    }
+    (*x).b = inst.grf(DATA, inst.UD)
+    (*x).b_len = words
+    (*x).last = last
+}
+
+// ---- instructions that go into one message: neighbours that name the same vec4 of the same vertex
+
+fn vertex_arg(c: u32) -> u32 { return (c == op.OP_STOUT) as u32 }
+
+// slots with the same row stand in one vec4
+fn row_of(slot: u32) -> u32 {
+    if slot < stages.SLOT_TESS_PLACE { return slot / 4 }
+    return slot // each for itself
+}
+
+fn are_alike(g: *mut gen.Gen, i: u32, k: u32) -> bool {
+    let p: *mut prog.Prog = (*g).p
+    let c: u32 = prog.ins_op(p, i)
+    return prog.ins_op(p, k) == c && row_of(prog.ins_imm(p, k)) == row_of(prog.ins_imm(p, i)) && prog.ins_arg(p, k, vertex_arg(c)) == prog.ins_arg(p, i, vertex_arg(c))
+}
+
+// nothing happens for it
+fn is_silent(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    return c == op.OP_CONST || (c == op.OP_LDIN || c == op.OP_LDVERT || c == op.OP_LDOUT) && gen.is_unused(g, i)
+}
+
+// Was the message for instruction i already sent for one before it?
+fn is_done(g: *mut gen.Gen, i: u32) -> bool {
+    var k: u32 = i
+    while k > 0 && is_silent(g, k - 1) { k = k - 1 }
+    return k > 0 && are_alike(g, i, k - 1)
+}
+
+// the next one of the group, or the end of the program
+fn next(g: *mut gen.Gen, i: u32) -> u32 {
+    var k: u32 = i + 1
+    while k < (*(*g).p).n && is_silent(g, k) { k = k + 1 }
+    if k < (*(*g).p).n && are_alike(g, i, k) { return k }
+    return (*(*g).p).n
+}
+
+fn word_of(g: *mut gen.Gen, k: u32, s: *mut thread.Shader, whole_patch: bool) -> Place {
+    if whole_patch { return in_patch(s, (*g).gen, (*g).o.between.domain, prog.ins_imm((*g).p, k)) }
+    return in_vertex(s, prog.ins_imm((*g).p, k))
+}
+
+// Values of a group that starts with instruction i. s: the shader whose entry it is. a.at: where the row starts
+fn read_group(g: *mut gen.Gen, i: u32, s: *mut thread.Shader, whole_patch: bool, a: *mut Access) {
+    let end: u32 = (*(*g).p).n
+    var words: u32 = 0
+    var at: u32 = NOWHERE
+    var k: u32 = i
+    while k < end {
+        let p: Place = word_of(g, k, s, whole_patch)
+        if p.at != NOWHERE {
+            at = p.at
+            if p.word >= words { words = p.word + 1 }
+        }
+        k = next(g, k)
+    }
+    if at != NOWHERE {
+        (*a).at = (*a).at + at
+        read(g, a, words, gen.RESULT)
+    }
+    k = i
+    while k < end {
+        let p: Place = word_of(g, k, s, whole_patch)
+        var from: inst.Reg = inst.imm(inst.UD, 0) // nobody wrote it
+        if p.at != NOWHERE { from = inst.grf(gen.RESULT + p.word, inst.UD) }
+        gen.one(g, inst.MOV, gen.dst(g, k, inst.UD), from)
+        k = next(g, k)
+    }
+}
+
+const VIEWPORT: u32 = 2 // word of the header; always the first one
+
+fn write_group(g: *mut gen.Gen, i: u32, s: *mut thread.Shader, whole_patch: bool, a: *mut Access) {
+    var mask: u32 = 0
+    var at: u32 = NOWHERE
+    var k: u32 = i
+    while k < (*(*g).p).n {
+        let p: Place = word_of(g, k, s, whole_patch)
+        if p.at != NOWHERE {
+            at = p.at
+            mask = mask | (1 as u32) << p.word
+            gen.one(g, inst.MOV, inst.grf(DATA + p.word, inst.UD), gen.arg(g, k, 0, inst.UD))
+        }
+        k = next(g, k)
+    }
+    if at == NOWHERE { return }
+    if at == 0 && !whole_patch {
+        mask = mask | (1 as u32) << VIEWPORT
+        gen.one(g, inst.MOV, inst.grf(DATA + VIEWPORT, inst.UD), inst.imm(inst.UD, 0))
+    }
+    (*a).at = (*a).at + at
+    write(g, a, mask, false)
+}

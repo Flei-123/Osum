@@ -9,12 +9,16 @@ import gpu.pixel.codec
 import gpu.pixel.format
 import gpu.cpu.exec
 import gles.client
+import gles.wide
 
-export { row, bytes_of, split }
+export { row, solid_row, bytes_of, split, join }
 
 struct Pair { from: u32, to: u32, ready: bool, code: exec.Exec }
 
 const RGB8_UNORM: u32 = 23
+const RGBA32_UINT: u32 = 107
+const RGBA32_SINT: u32 = 108
+const RGBA32_SFLOAT: u32 = 109
 const WORDS: usize = 4
 const LANES: usize = 8
 const LARGEST_24: f32 = 16777215.0f
@@ -123,38 +127,118 @@ fn from_uint(to_format: u32, from: u64, to: u64, n: usize) {
     }
 }
 
-// n pixels; the formats are those of lib/gpu/pixel/format.fi, or UINT_DEPTH for depth in floats
-fn row(from_format: u32, to_format: u32, from: u64, to: u64, n: usize) {
-    if from_format == format.D32_SFLOAT && to_format == format.D32_SFLOAT {
-        var i: usize = 0
-        while i < n {
-            put_depth(to, i, float_at(from, i))
-            i = i + 1
+const CELLS: usize = 64 // pixels that go through cells at a time
+
+// the format of cells for a picture that is stored like this
+fn cells_of(stored: u32) -> u32 {
+    if format.is_depth(stored) && stored != format.S8_UINT { return format.D32_SFLOAT }
+    let kind: u32 = format.of(stored).kind
+    if kind == format.SINT { return RGBA32_SINT }
+    if kind == format.UINT { return RGBA32_UINT }
+    return RGBA32_SFLOAT
+}
+
+// what wide.fi calls them
+fn form_of(cells: u32) -> u32 {
+    if cells == RGBA32_UINT { return 0 }
+    if cells == RGBA32_SINT { return 1 }
+    return 2
+}
+
+fn low(a: usize, b: usize) -> usize { if a < b { return a } return b }
+
+fn wide_row(from_format: u32, to_format: u32, from: u64, to: u64, n: usize) {
+    var cells: [u32; 256] = [0; 256]
+    var middle: u32 = cells_of(from_format)
+    if wide.is(from_format) { middle = cells_of(to_format) }
+    let each: usize = bytes_of(middle) as usize / 4
+    var i: usize = 0
+    while i < n {
+        let m: usize = low(n - i, CELLS)
+        let source: u64 = from + i as u64 * bytes_of(from_format) as u64
+        let goal: u64 = to + i as u64 * bytes_of(to_format) as u64
+        if wide.is(from_format) {
+            wide.unpack(from_format, source, &cells, each, form_of(middle), m)
+            row(middle, to_format, (&cells[0]) as u64, goal, m)
+        } else {
+            row(from_format, middle, source, (&cells[0]) as u64, m)
+            wide.pack(to_format, &cells, each, form_of(middle), goal, m)
         }
-        return
+        i = i + m
     }
-    if from_format == to_format {
-        rt.mem_copy(to, from, n * bytes_of(to_format) as usize)
-        return
+}
+
+// of pixels with depth and stencil only the depth
+fn depth_row(from_format: u32, to_format: u32, from: u64, to: u64, n: usize) {
+    var depths: [f32; 64] = [0.0f; 64]
+    var marks: [u8; 64] = [0; 64]
+    var i: usize = 0
+    while i < n {
+        let m: usize = low(n - i, CELLS)
+        split(from_format, from + i as u64 * bytes_of(from_format) as u64, (&depths[0]) as u64, (&marks[0]) as u64, m)
+        row(format.D32_SFLOAT, to_format, (&depths[0]) as u64, to + i as u64 * bytes_of(to_format) as u64, m)
+        i = i + m
     }
-    if from_format == RGB8_UNORM && to_format == format.RGBA8_UNORM {
-        add_alpha(from, to, n)
-        return
+}
+
+fn copied_depths(from: u64, to: u64, n: usize) {
+    var i: usize = 0
+    while i < n {
+        put_depth(to, i, float_at(from, i))
+        i = i + 1
     }
-    if from_format == client.UINT_DEPTH {
-        from_uint(to_format, from, to, n)
-        return
-    }
+}
+
+fn compiled_row(from_format: u32, to_format: u32, from: u64, to: u64, n: usize) {
     let x: *mut Pair = pair_of(from_format, to_format)
     if x as u64 == 0 || !(*x).ready { return }
     let a: usize = bytes_of(from_format) as usize
     let b: usize = bytes_of(to_format) as usize
     var done: usize = 0
     while done < n {
-        var m: usize = n - done
-        if m > LANES { m = LANES }
+        let m: usize = low(n - done, LANES)
         eight(x, from + (done * a) as u64, to + (done * b) as u64, m, a, b)
         done = done + m
+    }
+}
+
+// n pixels; the formats are those of lib/gpu/pixel/format.fi, of client.fi or of wide.fi
+fn row(from_format: u32, to_format: u32, from: u64, to: u64, n: usize) {
+    if wide.is(from_format) || wide.is(to_format) { wide_row(from_format, to_format, from, to, n) }
+    else if client.has_both(from_format) { depth_row(from_format, to_format, from, to, n) }
+    else if from_format == format.D32_SFLOAT && to_format == format.D32_SFLOAT { copied_depths(from, to, n) }
+    else if from_format == to_format { rt.mem_copy(to, from, n * bytes_of(to_format) as usize) }
+    else if from_format == RGB8_UNORM && to_format == format.RGBA8_UNORM { add_alpha(from, to, n) }
+    else if from_format == client.UINT_DEPTH { from_uint(to_format, from, to, n) }
+    else { compiled_row(from_format, to_format, from, to, n) }
+}
+
+// The same for a picture that keeps an alpha its format does not have: it reads as 1.
+fn solid_row(from_format: u32, to_format: u32, from: u64, to: u64, n: usize) {
+    var i: usize = 0
+    if to_format == format.RGBA8_UNORM || to_format == format.BGRA8_UNORM {
+        row(from_format, to_format, from, to, n)
+        while i < n {
+            rt.st8(to, i * 4 + 3, 255)
+            i = i + 1
+        }
+        return
+    }
+    var cells: [u32; 256] = [0; 256]
+    let middle: u32 = cells_of(from_format)
+    var one: u32 = 1
+    if middle == RGBA32_SFLOAT { one = 0x3F800000 }
+    while i < n {
+        let m: usize = low(n - i, CELLS)
+        row(from_format, middle, from + i as u64 * bytes_of(from_format) as u64, (&cells[0]) as u64, m)
+        var k: usize = 0
+        while k < m {
+            cells[k * 4 + 3] = one
+            k = k + 1
+        }
+        let goal: u64 = to + i as u64 * bytes_of(to_format) as u64
+        if wide.is(to_format) { wide.pack(to_format, &cells, WORDS, form_of(middle), goal, m) } else { row(middle, to_format, (&cells[0]) as u64, goal, m) }
+        i = i + m
     }
 }
 
@@ -174,7 +258,24 @@ fn split(from_format: u32, from: u64, depths: u64, stencils: u64, n: usize) {
     }
 }
 
+// the other way around
+fn join(to_format: u32, depths: u64, stencils: u64, to: u64, n: usize) {
+    var i: usize = 0
+    while i < n {
+        let mark: u32 = rt.ld8(stencils, i) as u32
+        if to_format == client.D24_S8 {
+            put_depth(depths, i, float_at(depths, i))
+            rt.st32(to, i, ((float_at(depths, i) as f64 * LARGEST_24 as f64 + 0.5) as u32) << 8 | mark)
+        } else {
+            *((to + (i * 8) as u64) as *mut f32) = float_at(depths, i)
+            rt.st32(to, i * 2 + 1, mark)
+        }
+        i = i + 1
+    }
+}
+
 fn bytes_of(number: u32) -> u32 {
+    if wide.is(number) { return wide.bytes_of(number) }
     if number == client.D24_S8 || number == client.UINT_DEPTH { return 4 }
     if number == client.F32_S8 { return 8 }
     return format.of(number).bytes

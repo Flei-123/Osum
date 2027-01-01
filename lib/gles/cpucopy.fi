@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/cpucopy.fi -- pixels from one image into another one by the CPU, for formats the GPU cannot draw to.
+import std.rt
+import vulkan.vkimage
+import gles.context
+import gles.convert
+import gles.formats
+import gles.gl
+import gles.object
+import gles.picture
+import gles.unpack
+
+export { Side, run }
+
+// a rectangle that starts here; number: format of the picture
+struct Side { picture: *mut object.Picture, number: u32, level: u32, slice: u32, x: u32, y: u32 }
+
+fn turn_around(at: u64, pitch: u64, lines: u64) {
+    let spare: u64 = rt.heap_alloc(pitch as usize)
+    if spare == 0 { return }
+    var y: u64 = 0
+    while y < lines / 2 {
+        let low: u64 = at + y * pitch
+        let high: u64 = at + (lines - 1 - y) * pitch
+        rt.mem_copy(spare, low, pitch as usize)
+        rt.mem_copy(low, high, pitch as usize)
+        rt.mem_copy(high, spare, pitch as usize)
+        y = y + 1
+    }
+    rt.heap_free(spare, pitch as usize)
+}
+
+fn aspect_copied(c: *mut context.Context, from: *mut Side, to: *mut Side, w: u32, h: u32, turns: bool, aspect: u32) -> bool {
+    let layout: u32 = unpack.stored_as((*(*from).picture).stored, aspect)
+    let pitch: u64 = w as u64 * convert.bytes_of(layout) as u64
+    let bytes: usize = (pitch * h as u64) as usize
+    let memory: u64 = rt.heap_alloc(bytes)
+    if memory == 0 { return false }
+    var place: picture.Place = picture.Place { level: (*from).level, slice: (*from).slice, x: (*from).x, y: (*from).y, w: w, h: h }
+    picture.take((*from).picture, aspect, &place, memory, pitch)
+    if turns { turn_around(memory, pitch, h as u64) }
+    var base: u32 = gl.RGBA
+    if aspect == vkimage.STENCIL { base = gl.STENCIL_INDEX }
+    var s: unpack.Source = unpack.Source { at: memory, layout: layout, row: pitch, slice: 0, base: base, unit: 1 }
+    var box: unpack.Box = unpack.Box { x: (*to).x, y: (*to).y, z: 0, w: w, h: h, d: 1 }
+    let done: bool = unpack.upload(c, (*to).picture, (*to).level, (*to).slice, &box, &s)
+    rt.heap_free(memory, bytes)
+    return done
+}
+
+// turns: the highest row of the source is its first one. false = no memory
+fn run(c: *mut context.Context, from: *mut Side, to: *mut Side, w: u32, h: u32, turns: bool) -> bool {
+    let aspects: u32 = picture.aspects_of((*(*to).picture).stored) & picture.aspects_of((*(*from).picture).stored)
+    var aspect: u32 = vkimage.COLOR
+    while aspect <= vkimage.STENCIL {
+        if aspects & aspect != 0 && !aspect_copied(c, from, to, w, h, turns, aspect) { return false }
+        aspect = aspect * 2
+    }
+    return true
+}

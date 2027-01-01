@@ -18,10 +18,13 @@ struct Range { first: u64, last: u64, instances: u64 } // vertices a draw reads
 
 const EVERY_VALUE: u32 = 16 // bytes of a value without an array
 const RGBA32_UINT: u32 = 107
+const BGRA8_UNORM: u32 = 44
+const BGRA10_UNORM: u32 = 58 // with two bits of alpha; the one with signs follows
 
 fn component_bytes(kind: u32) -> u32 {
     if kind == gl.BYTE || kind == gl.UNSIGNED_BYTE { return 1 }
     if kind == gl.SHORT || kind == gl.UNSIGNED_SHORT || kind == gl.HALF_FLOAT || kind == gl.HALF_FLOAT_OES { return 2 }
+    if kind == gl.DOUBLE { return 8 }
     return 4
 }
 
@@ -41,8 +44,8 @@ fn fetch_of(v: *mut object.VertexArray, k: usize) -> Fetch {
     return Fetch { array: a, buffer: (*s).buffer, at: (*s).at + (*a).offset as u64, stride: (*s).stride, divisor: (*s).divisor }
 }
 
-// numbers of 32 bits that are not floats, but a shader wants them to be
-fn is_converted(a: *mut object.Array) -> bool { return !(*a).is_integer && ((*a).kind == gl.FIXED || (*a).kind == gl.INT || (*a).kind == gl.UNSIGNED_INT) }
+// numbers the hardware cannot fetch as the floats a shader wants. An element keeps its size, floats need less of it.
+fn is_converted(a: *mut object.Array) -> bool { return !(*a).is_integer && ((*a).kind == gl.FIXED || (*a).kind == gl.INT || (*a).kind == gl.UNSIGNED_INT || (*a).kind == gl.DOUBLE) }
 
 // VkFormat of n components; of the hardware's kinds: normalized, scaled to floats, whole
 fn small(first: u32, signed: bool, a: *mut object.Array) -> u32 {
@@ -57,6 +60,10 @@ fn format_of(a: *mut object.Array) -> u32 {
     let shorts: u32 = 70 + 7 * i as u32
     let words: u32 = 98 + 3 * i as u32
     if is_converted(a) { return words + 2 }
+    if (*a).is_turned {
+        if (*a).kind == gl.UNSIGNED_BYTE { return BGRA8_UNORM }
+        return BGRA10_UNORM + ((*a).kind == gl.INT_2_10_10_10_REV) as u32
+    }
     match (*a).kind {
         gl.UNSIGNED_BYTE => { return small(bytes[i], false, a) }
         gl.BYTE => { return small(bytes[i], true, a) }
@@ -84,6 +91,11 @@ fn number(a: *mut object.Array, x: u32) -> f32 {
     return (signed / 2147483647.0) as f32
 }
 
+fn number_at(a: *mut object.Array, from: u64, i: usize) -> f32 {
+    if (*a).kind == gl.DOUBLE { return (*((from + i as u64 * 8) as *mut f64)) as f32 }
+    return number(a, rt.ld32(from, i))
+}
+
 fn copy_element(a: *mut object.Array, from: u64, to: u64) {
     if !is_converted(a) {
         rt.mem_copy(to, from, element_bytes(a) as usize)
@@ -91,7 +103,7 @@ fn copy_element(a: *mut object.Array, from: u64, to: u64) {
     }
     var i: usize = 0
     while i < (*a).size as usize {
-        *((to + (i * 4) as u64) as *mut f32) = number(a, rt.ld32(from, i))
+        *((to + (i * 4) as u64) as *mut f32) = number_at(a, from, i)
         i = i + 1
     }
 }

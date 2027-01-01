@@ -4,7 +4,7 @@ import std.rt
 import spirv.ir.feedback
 import gpu.ir.op
 import gpu.ir.prog
-import gpu.eu.gen
+import gpu.eu.thread
 import gpu.cpu.linkstate
 import gpu.cpu.setup
 import gpu.cpu.state
@@ -19,6 +19,7 @@ import vulkan.vkstages
 import vulkan.vkstate
 import vulkan.vktextured
 import vulkan.vkvariant
+import vulkan.intel.engine
 import vulkan.intel.shaders
 import gpu.gfx.program
 
@@ -45,8 +46,9 @@ struct Pipe {
     stages: vkstages.Stages,
     writes: bool, // a shader before the pixels writes to buffers
     source: prog.Prog, // vertex shader as the GPU compiler wants it
-    programs: [program.Set; 3], // machine code of both, by how often it runs for a pixel: see gen.Options
+    programs: [program.Set; 3], // machine code of both, by how often it runs for a pixel: see thread.Options
     is_built: [bool; 3],
+    patch: [u32; 3], // ... vertices of a patch they are made for
     variants: vkvariant.Variants,
     fixed: vkstate.Fixed,
     open: u64, // states left to commands
@@ -88,10 +90,10 @@ fn read_stages(p: *mut Pipe, info: u64) -> bool {
         i = i + 1
     }
     (*p).writes = prog.writes_buffers(&(*p).source) || vkstages.write_buffers(&(*p).stages)
-    (*p).variants.sized = linkstate.uses(&(*p).source, op.OP_STOUT, linkstate.SLOT_POINT_SIZE as u32)
+    (*p).variants.extras = linkstate.extras_of(&(*p).source)
     if !(*p).has_vertex || !vkstages.is_there(&(*p).stages) { return (*p).has_vertex }
     let last: usize = vkstages.last(&(*p).stages)
-    (*p).variants.sized = linkstate.uses(&(*p).stages.source[last], op.OP_STOUT, linkstate.SLOT_POINT_SIZE as u32)
+    (*p).variants.extras = linkstate.extras_of(&(*p).stages.source[last])
     (*p).captures = (*p).stages.captures[last]
     return vkstages.complete(&(*p).stages)
 }
@@ -282,20 +284,31 @@ fn free_pipe(p: *mut Pipe) {
     rt.heap_free(p as u64, size_of[Pipe]())
 }
 
-// how often the GPU runs the pixel shader, see gen.Options
+// how often the GPU runs the pixel shader, see thread.Options
 fn runs_of(f: *mut vkstate.Fixed, v: *mut vkvariant.Variants) -> u32 {
-    if (*f).samples == 1 || !((*v).per_sample || (*f).every_sample) { return gen.PER_PIXEL }
-    if (*f).every_sample || (*v).at_sample { return gen.AT_SAMPLE }
-    return gen.PER_SAMPLE
+    if (*f).samples == 1 || !((*v).per_sample || (*f).every_sample) { return thread.PER_PIXEL }
+    if (*f).every_sample || (*v).at_sample { return thread.AT_SAMPLE }
+    return thread.PER_SAMPLE
 }
 
-// The machine code for draws with this state. Vulkan says everything about samples when it makes the pipeline, OpenGL only when it draws.
+// The machine code for draws with this state. Vulkan says everything about samples when it makes the pipeline, OpenGL only when it draws; the same
+// goes for the size of a patch.
 fn programs_for(p: *mut Pipe, f: *mut vkstate.Fixed) -> *mut program.Set {
     let runs: u32 = runs_of(f, &(*p).variants)
     let set: *mut program.Set = &(*p).programs[runs as usize]
+    if (*p).is_built[runs as usize] && (*p).patch[runs as usize] != (*f).patch {
+        engine.finish() // draws on their way still run the old code
+        shaders.free(set)
+        (*p).is_built[runs as usize] = false
+    }
     if !(*p).is_built[runs as usize] {
-        shaders.build(set, &(*p).source, &(*p).variants.shader, (&(*p).variants.interpolation[0]) as u64, runs)
+        var x: program.Sources = program.sources_new(&(*p).source, &(*p).variants.shader)
+        vkstages.tell(&(*p).stages, (*f).patch, &x)
+        x.modes = (&(*p).variants.interpolation[0]) as u64
+        x.runs = runs
+        shaders.build(set, &x)
         (*p).is_built[runs as usize] = true
+        (*p).patch[runs as usize] = (*f).patch
     }
     return set
 }

@@ -8,7 +8,7 @@ import gpu.cpu.state
 import gpu.cpu.words
 import gpu.cpu.texture.lower
 
-export { VARYINGS, ANYTHING, SOLID, SOLID_EVEN, PERSPECTIVE, LINEAR, FLAT, SLOT_FRAG_COORD, SLOT_POINT_SIZE, SLOT_POINT_COORD, SLOT_FRONT_FACING, SLOT_SAMPLE_ID, SLOT_FRAG_DEPTH, SLOT_SAMPLE_BIT, SLOT_HELPER, SLOT_SAMPLE_PLACE, SLOT_SECOND_COLOR, SLOTS, OUTPUTS, ALPHA, OUT_DEPTH, OUT_SECOND, OUT_VARS, Linked, Link, pixel_of, Tested, constant, plane, plane_from, plane_at, plane_here, uses, as_type, varying_of, vertex_words, add_size }
+export { VARYINGS, ANYTHING, SOLID, SOLID_EVEN, PERSPECTIVE, LINEAR, FLAT, SLOT_FRAG_COORD, SLOT_POINT_SIZE, SLOT_POINT_COORD, SLOT_FRONT_FACING, SLOT_SAMPLE_ID, SLOT_FRAG_DEPTH, SLOT_SAMPLE_BIT, SLOT_HELPER, SLOT_SAMPLE_PLACE, SLOT_SECOND_COLOR, SLOTS, OUTPUTS, ALPHA, OUT_DEPTH, OUT_SECOND, OUT_VARS, Linked, Link, pixel_of, Tested, constant, plane, plane_from, plane_at, plane_here, uses, as_type, is_distance, varying_of, vertex_words, extras_of, has_distances, add_extras, distance_word, SIZED }
 
 const VARYINGS: usize = 128
 const ANYTHING: u32 = 0
@@ -21,6 +21,8 @@ const FLAT: u8 = 2
 // interface slots of lib/spirv/ir
 const SLOT_FRAG_COORD: u32 = 148
 const SLOT_POINT_SIZE: usize = 132 // of the vertex shader
+const SLOT_CLIP_DISTANCE: u32 = 136 // eight of them
+const SLOT_CULL_DISTANCE: u32 = 180
 const SLOT_POINT_COORD: usize = 152
 const SLOT_FRONT_FACING: u32 = 154
 const SLOT_SAMPLE_ID: u32 = 155
@@ -39,8 +41,8 @@ const OUT_VARS: usize = 37
 struct Linked {
     p: prog.Prog,
     n: usize, // varying components in use
-    slot: [u8; 128], // interface slot of varying k
-    sized: bool, // a vertex has the size of its point behind the varyings
+    slot: [u8; 145], // interface slot of varying k, and of the extras behind them
+    extras: u32, // what else a vertex has, see extras_of
     mode: [u8; 128],
 }
 
@@ -115,12 +117,59 @@ fn varying_of(l: *mut Linked, slot: u32) -> usize {
     return i
 }
 
-// words of a shaded vertex behind its position
-fn vertex_words(l: *mut Linked) -> usize { return (*l).n + (*l).sized as usize }
+// ---- what the rasterizer itself wants from a vertex
 
-// vertices bring the size of their point along
-fn add_size(l: *mut Linked) {
-    if (*l).n == VARYINGS { return }
-    (*l).slot[(*l).n] = SLOT_POINT_SIZE as u8
-    (*l).sized = true
+const SIZED: u32 = 1 // the size of a point
+const CLIPS: u32 = 1 // first bit of the clip distances
+const CULLS: u32 = 9 // ... of the cull distances
+const EXTRAS: u32 = 17
+
+fn slot_of_extra(k: u32) -> u32 {
+    if k < CLIPS { return SLOT_POINT_SIZE as u32 }
+    if k < CULLS { return SLOT_CLIP_DISTANCE + k - CLIPS }
+    return SLOT_CULL_DISTANCE + k - CULLS
 }
+
+// one bit for each that the last shader in front of the pixels writes
+fn extras_of(src: *mut prog.Prog) -> u32 {
+    var found: u32 = 0
+    var k: u32 = 0
+    while k < EXTRAS {
+        if uses(src, op.OP_STOUT, slot_of_extra(k)) { found = found | 1 << k }
+        k = k + 1
+    }
+    return found
+}
+
+fn is_distance(slot: u32) -> bool { return (slot >= SLOT_CLIP_DISTANCE && slot < SLOT_CLIP_DISTANCE + 8) || (slot >= SLOT_CULL_DISTANCE && slot < SLOT_CULL_DISTANCE + 8) }
+
+fn has_distances(extras: u32) -> bool { return extras & ~SIZED != 0 }
+
+fn add_extras(l: *mut Linked, extras: u32) {
+    var at: usize = (*l).n
+    var k: u32 = 0
+    while k < EXTRAS {
+        if (extras >> k) & 1 != 0 {
+            (*l).slot[at] = slot_of_extra(k) as u8
+            at = at + 1
+        }
+        k = k + 1
+    }
+    (*l).extras = extras
+}
+
+fn count(bits: u32) -> usize {
+    var rest: u32 = bits
+    var n: usize = 0
+    while rest != 0 {
+        rest = rest & (rest - 1)
+        n = n + 1
+    }
+    return n
+}
+
+// words of a shaded vertex behind its position
+fn vertex_words(l: *mut Linked) -> usize { return (*l).n + count((*l).extras) }
+
+// where the word of distance k (0..8 clip, from 8 on cull) lies behind the position; the vertex has to have it
+fn distance_word(l: *mut Linked, k: u32) -> usize { return (*l).n + count((*l).extras & ((1 << (k + CLIPS)) - 1)) }

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/initialvalues.fi -- uniform float x = 1.0; -- values a shader gives its uniforms, written to where the program keeps them.
+import std.rt
+import std.vec
+import glsl.link
+import glsl.packing
+import glsl.types
+import glsl.unit
+import gles.object
+
+export { write }
+
+// where the numbers come from, one after the other
+struct Numbers { u: *mut unit.Unit, next: usize }
+
+fn write_matrix(n: *mut Numbers, ty: u32, to: u64) {
+    let rows: u32 = types.rows(ty)
+    let stride: u32 = packing.matrix_stride(ty, 0)
+    var i: u32 = 0
+    while i < types.columns(ty) * rows {
+        rt.st32(to + (i / rows * stride) as u64, (i % rows) as usize, (*(*n).u).pool[(*n).next])
+        (*n).next = (*n).next + 1
+        i = i + 1
+    }
+}
+
+fn write_value(n: *mut Numbers, ty: u32, to: u64) {
+    let t: *mut types.Types = &(*(*n).u).types
+    var i: u32 = 0
+    if types.is_array(ty) {
+        let of: u32 = types.element(t, ty)
+        while i < types.length(t, ty) {
+            write_value(n, of, to + (i * packing.stride(t, of, 0)) as u64)
+            i = i + 1
+        }
+        return
+    }
+    if !types.is_struct(ty) {
+        write_matrix(n, ty, to)
+        return
+    }
+    while i < types.struct_of(t, ty).count {
+        write_value(n, types.member_at(t, ty, i).ty, to + packing.member_offset(t, ty, i, 0) as u64)
+        i = i + 1
+    }
+}
+
+// The shader that says the value need not be the one that reads the uniform.
+fn write_to_all(p: *mut object.Program, units: *mut [*mut unit.Unit; 6], from: *mut unit.Unit, x: *mut unit.Port) {
+    var k: usize = 0
+    while k < object.STAGES {
+        let u: *mut unit.Unit = (*units)[k]
+        var at: u32 = 0
+        if u as u64 != 0 { at = link.find_port(u, unit.P_UNIFORM, from, (*x).name) }
+        if at != 0 && (*unit.port(u, at)).id != 0 && (*p).stage[k].shadow != 0 {
+            var n: Numbers = Numbers { u: from, next: ((*x).initial - 1) as usize }
+            write_value(&n, (*x).ty, (*p).stage[k].shadow + (*unit.port(u, at)).offset as u64)
+        }
+        k = k + 1
+    }
+}
+
+fn write(p: *mut object.Program, units: *mut [*mut unit.Unit; 6]) {
+    var k: usize = 0
+    while k < object.STAGES {
+        let u: *mut unit.Unit = (*units)[k]
+        var i: usize = 0
+        while u as u64 != 0 && i < (*u).ports.len() {
+            let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*u).ports, i)
+            if (*x).kind == unit.P_UNIFORM && (*x).initial != 0 { write_to_all(p, units, u, x) }
+            i = i + 1
+        }
+        k = k + 1
+    }
+}

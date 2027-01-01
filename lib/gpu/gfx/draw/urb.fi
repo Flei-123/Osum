@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/draw/urb.fi -- shares the memory (URB) in which the stages in front of the pixels leave their results for the next one.
+//
+//     var d: urb.Division = urb.divide(&chip, urb.lines(vertex, between))
+//     if urb.is_enough(&d) { urb.tell(s, &d) }
+
+import std.rt
+import gpu.eu.control
+import gpu.eu.entry
+import gpu.eu.geometry
+import gpu.i915.chip
+import gpu.gfx.program
+import gpu.gfx.stream
+import gpu.gfx.draw.fetch
+
+export { Division, lines, vertex_lines, divide, is_enough, tell }
+
+const SIZES_GEN9: u32 = 0x78300000 // VS, then HS, DS, GS
+const SIZES_GEN12: u32 = 0x78580001
+const PUSH_BYTES: u32 = 32768 // in front, see draw.start
+const BLOCK: u32 = 8192 // start addresses count in these
+const LINE_BYTES: u32 = 64 // ... and entry sizes in these
+const SHORT: u32 = 9 // lines; stages with shorter entries want their number in steps of eight
+const STAGES: usize = 4
+const ROW_BYTES: u32 = 16
+
+struct Division { lines: [u32; 4], start: [u32; 4], entries: [u32; 4] } // start in blocks
+
+// ---- how large the entries are
+
+fn lines_of(rows: u32) -> u32 { return (rows * ROW_BYTES + LINE_BYTES - 1) / LINE_BYTES }
+
+// The inputs of a vertex wait in the entry that takes its results later, so it has to hold the larger of the two.
+fn vertex_lines(p: *mut program.Program) -> u32 {
+    let results: u32 = entry.vertex_rows(&(*p).shader)
+    if fetch.elements(p) > results { return lines_of(fetch.elements(p)) }
+    return lines_of(results)
+}
+
+// per stage, as in chip.Chip; 0 = it is off. between: as in types.Draw
+fn lines(vertex: *mut program.Program, between: [*mut program.Program; 3]) -> [u32; 4] {
+    var r: [u32; 4] = [0; 4]
+    r[chip.VERTEX] = vertex_lines(vertex)
+    if between[program.CONTROL] as u64 != 0 {
+        r[chip.CONTROL] = lines_of(control.entry_rows(&(*between[program.CONTROL]).shader))
+        r[chip.EVALUATION] = lines_of(entry.vertex_rows(&(*between[program.EVALUATION]).shader))
+    }
+    if between[program.GEOMETRY] as u64 != 0 { r[chip.GEOMETRY] = lines_of(geometry.entry_rows(&(*between[program.GEOMETRY]).shader)) }
+    return r
+}
+
+// ---- who gets how many
+
+// what a stage cannot work without
+fn least(stage: usize, lines: u32) -> u32 {
+    let n: [u32; 4] = [64, 1, 34, 16]
+    if lines < SHORT { return (n[stage] + 7) / 8 * 8 }
+    return n[stage]
+}
+
+fn blocks_for(entries: u32, lines: u32) -> u32 { return (entries * lines * LINE_BYTES + BLOCK - 1) / BLOCK }
+
+fn entries_in(c: *mut chip.Chip, stage: usize, blocks: u32, lines: u32) -> u32 {
+    var n: u32 = blocks * (BLOCK / LINE_BYTES) / lines
+    if n > (*c).max_entries[stage] { n = (*c).max_entries[stage] }
+    if lines < SHORT { return n / 8 * 8 }
+    return n
+}
+
+// Every stage gets what it needs, the rest goes to them in proportion to what else they could use.
+fn divide(c: *mut chip.Chip, lines: [u32; 4]) -> Division {
+    var d: Division = Division { lines: lines, start: [PUSH_BYTES / BLOCK; 4], entries: [0; 4] }
+    var blocks: [u32; 4] = [0; 4]
+    var more: [u32; 4] = [0; 4]
+    var wanted: u32 = 0
+    var left: u32 = ((*c).urb_bytes - PUSH_BYTES) / BLOCK
+    var k: usize = 0
+    while k < STAGES {
+        if lines[k] != 0 {
+            blocks[k] = blocks_for(least(k, lines[k]), lines[k])
+            more[k] = blocks_for((*c).max_entries[k], lines[k]) - blocks[k]
+            wanted = wanted + more[k]
+            if blocks[k] > left { return d }
+            left = left - blocks[k]
+        }
+        k = k + 1
+    }
+    if left > wanted { left = wanted }
+    var at: u32 = PUSH_BYTES / BLOCK
+    k = 0
+    while k < STAGES {
+        if lines[k] != 0 {
+            var extra: u32 = 0
+            if wanted != 0 { extra = more[k] * left / wanted }
+            wanted = wanted - more[k]
+            left = left - extra
+            d.start[k] = at
+            d.entries[k] = entries_in(c, k, blocks[k] + extra, lines[k])
+            at = at + blocks[k] + extra
+        }
+        k = k + 1
+    }
+    return d
+}
+
+fn is_enough(d: *mut Division) -> bool {
+    var k: usize = 0
+    while k < STAGES {
+        if (*d).lines[k] != 0 && (*d).entries[k] == 0 { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn tell(s: *mut stream.Stream, d: *mut Division) {
+    var k: usize = 0
+    while k < STAGES {
+        let stage: u32 = (k as u32) << 16
+        let start: u32 = (*d).start[k]
+        let n: u32 = (*d).entries[k]
+        var size: u32 = 0
+        if n != 0 { size = (*d).lines[k] - 1 }
+        if (*(*s).d).chip.gen == chip.GEN12 {
+            let c: u64 = stream.command(s, SIZES_GEN12 + stage)
+            rt.st32(c, 1, (start << 21) | (start << 10) | size)
+            rt.st32(c, 2, (n << 16) | n)
+        } else { rt.st32(stream.command(s, SIZES_GEN9 + stage), 1, (start << 25) | (size << 16) | n) }
+        k = k + 1
+    }
+}

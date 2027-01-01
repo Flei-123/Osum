@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/gateway.fi -- threads that wait for each other: those of a workgroup or of a patch.
+
+import gpu.eu.enc
+import gpu.eu.gen
+import gpu.eu.inst
+
+export { meet, WORKGROUP }
+
+const WHICH: u32 = 8 // byte of g0 and of the message: which barrier it is
+const GROUP_GEN9: u32 = 0x8F000000
+const GROUP_GEN12: u32 = 0x7F000000
+const PATCH_GEN9: u32 = 0x1E000 // bits 16:13
+const PATCH_SHIFT: u32 = 11 // ... go to bits 27:24
+const COUNT_GEN9: u32 = 9 // shift: how many threads meet
+const COUNT_GEN12: u32 = 8
+const COUNTED: u32 = 1 << 15
+const MEET: u32 = 4 // message of the gateway
+const WORKGROUP: u32 = 0
+
+fn which() -> inst.Reg { return inst.scalar(gen.MESSAGE, WHICH, inst.UD) }
+
+fn take(g: *mut gen.Gen, mask: u32) { gen.once(gen.two(g, inst.AND, which(), inst.scalar(0, WHICH, inst.UD), inst.imm(inst.UD, mask))) }
+
+// ---- the word that says which barrier
+
+fn of_group(g: *mut gen.Gen) {
+    if (*g).gen == enc.GEN9 { take(g, GROUP_GEN9) } else { take(g, GROUP_GEN12) }
+}
+
+fn of_patch(g: *mut gen.Gen, threads: u32) {
+    var count: u32 = threads << COUNT_GEN12 | COUNTED
+    if (*g).gen == enc.GEN9 {
+        count = threads << COUNT_GEN9 | COUNTED
+        take(g, PATCH_GEN9)
+        gen.once(gen.two(g, inst.SHL, which(), which(), inst.imm(inst.UD, PATCH_SHIFT)))
+    } else { take(g, GROUP_GEN12) }
+    gen.once(gen.two(g, inst.OR, which(), which(), inst.imm(inst.UD, count)))
+}
+
+fn clear(g: *mut gen.Gen) { gen.whole_register(gen.one(g, inst.MOV, inst.grf(gen.MESSAGE, inst.UD), inst.imm(inst.UD, 0))) }
+
+// threads: WORKGROUP = all of it, otherwise so many of a patch
+fn meet(g: *mut gen.Gen, threads: u32) {
+    clear(g)
+    if threads == WORKGROUP { of_group(g) } else { of_patch(g, threads) }
+    let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), inst.grf(gen.MESSAGE, inst.UD))
+    gen.whole_register(x)
+    (*x).function = inst.SF_GATEWAY
+    (*x).desc = MEET
+    (*x).a_len = 1
+    if (*g).gen == enc.GEN9 { gen.once(gen.two(g, inst.WAIT, inst.notification(), inst.notification(), inst.null_reg(inst.F))) }
+    else {
+        let s: *mut inst.Inst = inst.add((*g).l, inst.SYNC)
+        gen.once(s)
+        (*s).cond = inst.FOR_GROUP
+    }
+}

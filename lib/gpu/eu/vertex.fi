@@ -2,16 +2,18 @@
 // lib/gpu/eu/vertex.fi -- vertex shaders: where the attributes arrive and how the results reach the fixed-function units.
 //
 // The thread starts with g1 = handles of the eight output entries, from g2 on the pushes, then four registers per vertex element.
-// An output entry is a row of vec4: header (point size in the last word), position, then the varyings that Shader.output lists.
+// The output entry is the row of one vertex, see entry.fi.
 
 import gpu.ir.op
 import gpu.ir.prog
+import gpu.ir.stages
 import gpu.eu.inst
 import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.slots
 import gpu.eu.aim
 
-export { layout, input, seats, finish }
+export { layout, note_outputs, input, seats, finish }
 
 const FIRST: u32 = 2
 const PER_ELEMENT: u32 = 4
@@ -32,13 +34,21 @@ fn layout(g: *mut gen.Gen) -> u32 {
         }
         i = i + 1
     }
-    let o: *mut gen.Shader = (*g).out
+    let o: *mut thread.Shader = (*g).out
     (*o).payload = FIRST
     (*o).ninputs = members(used, &(*o).input[0])
     var n: u32 = (*o).ninputs as u32
     if (*o).draw_ids { n = n + 1 }
-    (*o).noutputs = members(written(g), &(*o).output[0])
+    (*g).handles = HANDLES
+    note_outputs(g)
     return FIRST + (*o).pushed + n * PER_ELEMENT
+}
+
+fn note_outputs(g: *mut gen.Gen) {
+    let o: *mut thread.Shader = (*g).out
+    (*o).noutputs = members(written(g), &(*o).output[0])
+    (*o).sized = (*g).result[slots.POINT_SIZE as usize] != op.NONE
+    (*o).layered = (*g).result[stages.SLOT_LAYER as usize] != op.NONE
 }
 
 // the set bits in ascending order
@@ -99,7 +109,7 @@ fn data_of(last: bool) -> u32 {
 }
 
 // number of the first varying in the last message
-fn last_pair(o: *mut gen.Shader) -> usize { return ((*o).noutputs - 1) / 2 * 2 }
+fn last_pair(o: *mut thread.Shader) -> usize { return ((*o).noutputs - 1) / 2 * 2 }
 
 fn seat(g: *mut gen.Gen, slot: u32, to: u32) {
     var c: u32 = 0
@@ -111,7 +121,7 @@ fn seat(g: *mut gen.Gen, slot: u32, to: u32) {
 
 // The messages between the first and the last one reuse the registers of the first one, so their values cannot wait there.
 fn seats(g: *mut gen.Gen) {
-    let o: *mut gen.Shader = (*g).out
+    let o: *mut thread.Shader = (*g).out
     seat(g, slots.POSITION, data_of((*o).noutputs == 0) + VEC4)
     if (*o).noutputs == 0 { return }
     var n: usize = last_pair(o)
@@ -124,10 +134,10 @@ fn seats(g: *mut gen.Gen) {
 }
 
 fn send_pair(g: *mut gen.Gen, at: u32, count: u32, last: bool) {
-    var handles: inst.Reg = inst.grf(HANDLES, inst.UD)
+    var handles: inst.Reg = inst.grf((*g).handles, inst.UD)
     if last {
         handles = inst.grf(gen.MESSAGE, inst.UD)
-        gen.one(g, inst.MOV, handles, inst.grf(HANDLES, inst.UD))
+        gen.one(g, inst.MOV, handles, inst.grf((*g).handles, inst.UD))
     }
     let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.null_reg(inst.UD), handles)
     (*x).b = inst.grf(data_of(last), inst.UD)
@@ -142,14 +152,14 @@ fn send_pair(g: *mut gen.Gen, at: u32, count: u32, last: bool) {
 fn header(g: *mut gen.Gen, to: u32) {
     var c: u32 = 0
     while c < 3 {
-        gen.one(g, inst.MOV, inst.grf(to + c, inst.UD), inst.imm(inst.UD, 0))
+        if c == 1 { gen.results(g, to + c, stages.SLOT_LAYER, 1) } else { gen.one(g, inst.MOV, inst.grf(to + c, inst.UD), inst.imm(inst.UD, 0)) }
         c = c + 1
     }
     gen.results(g, to + 3, slots.POINT_SIZE, 1)
 }
 
 fn varyings(g: *mut gen.Gen, n: usize) {
-    let o: *mut gen.Shader = (*g).out
+    let o: *mut thread.Shader = (*g).out
     let last: bool = n == last_pair(o)
     var count: u32 = 0
     while count < 2 && n + (count as usize) < (*o).noutputs {
@@ -160,8 +170,7 @@ fn varyings(g: *mut gen.Gen, n: usize) {
 }
 
 fn finish(g: *mut gen.Gen) {
-    let o: *mut gen.Shader = (*g).out
-    (*o).sized = (*g).result[slots.POINT_SIZE as usize] != op.NONE
+    let o: *mut thread.Shader = (*g).out
     let alone: bool = (*o).noutputs == 0
     header(g, data_of(alone))
     gen.results(g, data_of(alone) + VEC4, slots.POSITION, VEC4)

@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/urb.fi -- the memory in which the stages of a pipeline leave their results for each other, and the messages that reach it.
+// A handle counts pieces of 64 bytes.
+
+import std.rt
+import gpu.eu.inst
+
+export { urb_new, urb_free, word, serve, WORDS, RUBBISH }
+
+const WORDS: usize = 65536
+const PER_HANDLE: u32 = 16 // words
+const RUBBISH: u32 = 0xBAD0BEEF
+const READ: u32 = 8
+const WRITE: u32 = 7
+const MASKED: u32 = 1 << 15
+const PER_LANE: u32 = 1 << 17
+const KNOWN: u32 = 0x2FFFF // bits of a description
+const LANES: u32 = 8
+
+fn urb_new() -> u64 {
+    let at: u64 = rt.heap_alloc(WORDS * 4)
+    var k: usize = 0
+    while at != 0 && k < WORDS {
+        rt.st32(at, k, RUBBISH)
+        k = k + 1
+    }
+    return at
+}
+
+fn urb_free(at: u64) { if at != 0 { rt.heap_free(at, WORDS * 4) } }
+
+fn place(handle: u32, k: u32) -> usize { return (handle as u64 * PER_HANDLE as u64 + k as u64) as usize }
+
+fn word(urb: u64, handle: u32, k: u32) -> u32 {
+    if place(handle, k) >= WORDS { return RUBBISH }
+    return rt.ld32(urb, place(handle, k))
+}
+
+fn lane_of(grf: u64, register: u32, l: u32) -> u32 { return rt.ld32(grf, (register * LANES + l) as usize) }
+
+// one lane; false = outside of the memory
+fn move_lane(urb: u64, grf: u64, x: *mut inst.Inst, l: u32, at: u32, mask: u32) -> bool {
+    let writes: bool = (*x).desc & 15 == WRITE
+    var n: u32 = (*x).dst_len
+    if writes { n = (*x).b_len }
+    var k: u32 = 0
+    while k < n {
+        let w: usize = place(lane_of(grf, (*x).a.nr, l), at + k)
+        if (mask >> k) & 1 != 0 {
+            if w >= WORDS { return false }
+            if writes { rt.st32(urb, w, lane_of(grf, (*x).b.nr + k, l)) } else { rt.st32(grf, (((*x).dst.nr + k) * LANES + l) as usize, rt.ld32(urb, w)) }
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn is_sane(x: *mut inst.Inst) -> bool {
+    let d: u32 = (*x).desc
+    let parts: u32 = 1 + (d & MASKED != 0) as u32 + (d & PER_LANE != 0) as u32
+    let what: u32 = d & 15
+    return (*x).header && d & ~KNOWN == 0 && (*x).a_len == parts && (what == READ && (*x).b_len == 0 && (*x).dst_len != 0 || what == WRITE && (*x).b_len != 0 && (*x).dst_len == 0)
+}
+
+fn serve(urb: u64, grf: u64, x: *mut inst.Inst, on: u32) -> bool {
+    if !is_sane(x) { return false }
+    var l: u32 = 0
+    while l < LANES {
+        var at: u32 = ((*x).desc >> 4) & 0x7FF
+        var mask: u32 = 0xFF
+        var extra: u32 = (*x).a.nr + 1
+        if (*x).desc & PER_LANE != 0 {
+            at = at + lane_of(grf, extra, l)
+            extra = extra + 1
+        }
+        if (*x).desc & MASKED != 0 { mask = lane_of(grf, extra, l) >> 16 }
+        if (on >> l) & 1 != 0 && !move_lane(urb, grf, x, l, at * 4, mask) { return false }
+        l = l + 1
+    }
+    return true
+}

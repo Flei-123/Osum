@@ -7,16 +7,18 @@ import gles.buffer
 import gles.client
 import gles.context
 import gles.convert
+import gles.formats
 import gles.gl
 import gles.object
+import gles.pairs
 import gles.picture
 import gles.stream
 import gles.targets
 
-export { Source, Box, source_of, upload, row_bytes, stored_as }
+export { Source, Box, FLAT, DEEP, LINES, source_of, upload, row_bytes, stored_as, swapped }
 
 // at: address of the first pixel; row and slice: bytes from one to the next
-struct Source { at: u64, layout: u32, row: u64, slice: u64, base: u32 } // layout: see client.format_of, base: GL_RGBA, ...
+struct Source { at: u64, layout: u32, row: u64, slice: u64, base: u32, unit: u32 } // layout: see pairs.form, base: GL_RGBA, ..., unit: bytes to turn around
 
 struct Box { x: u32, y: u32, z: u32, w: u32, h: u32, d: u32 }
 
@@ -31,21 +33,29 @@ fn row_bytes(p: *mut context.Pixels, w: u32, bytes: u32) -> u64 {
     return up(n as u64 * bytes as u64, (*p).alignment as u64)
 }
 
-// data: address, or offset in the bound buffer. at = 0: there are no pixels, or the call has failed
-fn source_of(c: *mut context.Context, base: u32, kind: u32, box: *mut Box, data: u64) -> Source {
+// How the pictures of an image follow each other: a single one, in images of their own, or as its rows (layers of a texture with one row).
+const FLAT: u32 = 0
+const DEEP: u32 = 1
+const LINES: u32 = 2
+
+// A picture that is `stored` like this gets the pixels. data: address, or offset in the bound buffer. at = 0: there are no pixels, or the
+// call has failed
+fn source_of(c: *mut context.Context, base: u32, kind: u32, stored: u32, order: u32, box: *mut Box, data: u64) -> Source {
     let p: *mut context.Pixels = &(*c).unpack
-    let layout: u32 = client.format_of(base, kind)
+    let layout: u32 = pairs.form(c, base, kind, stored)
     let bytes: u32 = convert.bytes_of(layout)
     let row: u64 = row_bytes(p, (*box).w, bytes)
-    var rows: u32 = (*box).h
-    if (*p).height != 0 { rows = (*p).height }
-    let slice: u64 = row * rows as u64
-    var s: Source = Source { at: data, layout: layout, row: row, slice: slice, base: base }
-    let skipped: u64 = (*p).skip_pixels as u64 * bytes as u64 + (*p).skip_rows as u64 * row + (*p).skip_images as u64 * slice
+    var slice: u64 = row * (*box).h as u64
+    if (*p).height != 0 { slice = row * (*p).height as u64 }
+    if order == LINES { slice = row }
+    var s: Source = Source { at: data, layout: layout, row: row, slice: slice, base: base, unit: 1 }
+    if (*p).swaps { s.unit = pairs.unit(kind) }
+    var skipped: u64 = (*p).skip_pixels as u64 * bytes as u64 + (*p).skip_rows as u64 * row
+    if order == DEEP { skipped = skipped + (*p).skip_images as u64 * slice }
     let b: *mut object.Buffer = (*c).buffer[targets.UNPACK]
     if b as u64 != 0 {
         let last: u64 = data + skipped + ((*box).d - 1) as u64 * slice + ((*box).h - 1) as u64 * row + (*box).w as u64 * bytes as u64
-        if (*b).is_mapped || last > (*b).bytes || data % client.step(kind) as u64 != 0 {
+        if (*b).is_mapped || last > (*b).bytes || data % pairs.unit(kind) as u64 != 0 {
             context.fail(c, gl.INVALID_OPERATION)
             s.at = 0
             return s
@@ -57,16 +67,33 @@ fn source_of(c: *mut context.Context, base: u32, kind: u32, box: *mut Box, data:
     return s
 }
 
-// The format the rows are converted to: the one of the picture, but sRGB pixels are encoded already.
-fn stored_as(stored: u32) -> u32 {
-    if stored == SRGB8_ALPHA8 { return format.RGBA8_UNORM }
-    return stored
+// bytes of every number the other way around; from and to may be the same
+fn swapped(from: u64, to: u64, bytes: u64, unit: u32) {
+    var i: u64 = 0
+    while i + unit as u64 <= bytes {
+        var k: u32 = 0
+        while k < unit / 2 {
+            let first: u64 = i + k as u64
+            let last: u64 = i + (unit - 1 - k) as u64
+            let x: u8 = rt.ld8(from, first as usize)
+            let y: u8 = rt.ld8(from, last as usize)
+            rt.st8(to, first as usize, y)
+            rt.st8(to, last as usize, x)
+            k = k + 1
+        }
+        i = i + unit as u64
+    }
 }
 
-const SRGB8_ALPHA8: u32 = 43
+// The format of the rows of an aspect: the one of the picture, but sRGB pixels are encoded already.
+fn stored_as(stored: u32, aspect: u32) -> u32 {
+    if aspect == vkimage.STENCIL { return format.S8_UINT }
+    if stored == format.D32_SFLOAT_S8_UINT { return format.D32_SFLOAT }
+    return formats.without_curve(stored)
+}
 
 fn plane(c: *mut context.Context, p: *mut object.Picture, aspect: u32, to: *mut picture.Place, s: *mut Source, from: u64) -> bool {
-    let into: u32 = stored_as((*p).stored)
+    let into: u32 = stored_as((*p).stored, aspect)
     let pitch: u64 = up((*to).w as u64 * convert.bytes_of(into) as u64, PITCH_ALIGNMENT)
     let rows: stream.Place = stream.take(&(*c).stream, pitch * (*to).h as u64, PITCH_ALIGNMENT)
     if rows.at == 0 { return false }
@@ -95,16 +122,40 @@ fn both_planes(c: *mut context.Context, p: *mut object.Picture, to: *mut picture
     return true
 }
 
+// which aspects of the picture the pixels are for
+fn aspects_for(layout: u32, base: u32, stored: u32) -> u32 {
+    let all: u32 = picture.aspects_of(stored)
+    if all != vkimage.DEPTH | vkimage.STENCIL || client.has_both(layout) { return all }
+    if base == gl.STENCIL_INDEX { return vkimage.STENCIL }
+    return vkimage.DEPTH
+}
+
+// one slice; from: its first pixel
+fn slice_in(c: *mut context.Context, p: *mut object.Picture, to: *mut picture.Place, s: *mut Source, from: u64) -> bool {
+    let aspects: u32 = aspects_for((*s).layout, (*s).base, (*p).stored)
+    if aspects == vkimage.DEPTH | vkimage.STENCIL { return both_planes(c, p, to, s, from) }
+    return plane(c, p, aspects, to, s, from)
+}
+
+fn swapped_slice(c: *mut context.Context, p: *mut object.Picture, to: *mut picture.Place, s: *mut Source, from: u64) -> bool {
+    let bytes: u64 = ((*to).h as u64 - 1) * (*s).row + (*to).w as u64 * convert.bytes_of((*s).layout) as u64
+    let turned: u64 = rt.heap_alloc(bytes as usize)
+    if turned == 0 { return false }
+    swapped(from, turned, bytes, (*s).unit)
+    let done: bool = slice_in(c, p, to, s, turned)
+    rt.heap_free(turned, bytes as usize)
+    return done
+}
+
 // first: slice of the picture that has z = 0. false = no memory
 fn upload(c: *mut context.Context, p: *mut object.Picture, level: u32, first: u32, box: *mut Box, s: *mut Source) -> bool {
     (*c).may_repeat = false
-    let aspects: u32 = picture.aspects_of((*p).stored)
     var z: u32 = 0
     while z < (*box).d {
         var to: picture.Place = picture.Place { level: level, slice: first + (*box).z + z, x: (*box).x, y: (*box).y, w: (*box).w, h: (*box).h }
         let from: u64 = (*s).at + z as u64 * (*s).slice
         var done: bool = false
-        if aspects == vkimage.DEPTH | vkimage.STENCIL { done = both_planes(c, p, &to, s, from) } else { done = plane(c, p, aspects, &to, s, from) }
+        if (*s).unit > 1 { done = swapped_slice(c, p, &to, s, from) } else { done = slice_in(c, p, &to, s, from) }
         if !done { return false }
         stream.used_up(&(*c).stream)
         z = z + 1

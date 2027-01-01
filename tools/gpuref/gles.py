@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Runs the conformance tests of OpenGL ES on our own OpenGL, or over Mesa's Zink on a Vulkan driver.
+"""Runs the conformance tests of OpenGL and OpenGL ES on our own OpenGL, or over Mesa's Zink on a Vulkan driver.
 
     gles.py LIBRARY|lavapipe RESULTS [--groups FILE] [--cases FILE] [--jobs N] [--every N] [--against RESULTS] [--strict REASONS]
 
 LIBRARY is our libEGL.so.1, or our libvulkan.so.1 below Zink. --groups: lines "gles3 pattern", by default the groups of tools/mesa. --cases: single cases instead.
 --every takes each Nth of them. --strict: exit 1 when a case fails or is missing for a reason that is not one of the lines of the file.
-Lines with "khr-gles32 pattern" are for the suite of Khronos itself, which has other cases.
+Lines with "khr-gles32 pattern" or "khr-gl33 pattern" are for the suite of Khronos itself, which has other cases.
 --against names the cases that failed here and passed there, for example on lavapipe. Needs the root of tools/gpuref/zink.sh.
 """
 import argparse
@@ -40,7 +40,7 @@ def screen(library):
 
 def sandbox(library):
     words = ["bwrap", "--ro-bind", ROOT, "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--unshare-pid", "--die-with-parent"]
-    places = ["libEGL.so.1", "libEGL.so", "libGLESv2.so.2", "libGLESv2.so"] if is_direct(library) else ["libvulkan.so.1"]
+    places = ["libEGL.so.1", "libEGL.so", "libGLESv2.so.2", "libGLESv2.so", "libGL.so"] if is_direct(library) else ["libvulkan.so.1"]
     if library != "lavapipe":
         for place in places:
             words += ["--ro-bind", os.path.abspath(library), f"/tmp/driver/{place}"]

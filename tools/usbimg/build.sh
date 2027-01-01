@@ -179,6 +179,8 @@ if [ "$IMAGE_PROFILE" = public ]; then
 fi
 # Smaller test images pass their own PROGS: they get no default apps.
 [ -n "$PROGS_GIVEN" ] || PROGS="$PROGS $STANDARD_APPS"
+# a gate that needs one more program (a test fixture) in an otherwise normal image
+PROGS="$PROGS ${EXTRA_PROGS:-}"
 PROGS=$(echo $PROGS)
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
