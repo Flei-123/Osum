@@ -9,10 +9,12 @@ cd "$(dirname "$0")/../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 rc=0
 build() { FIRNLIB="$1" "$FIRNC" --profile=app "tools/gpueu/$2.fi" -o "$3" > "$3.log" 2>&1; }
-for t in random stages samples uniforms storage tiles widths device triangles precision; do
+for t in random stages primitives patches samples uniforms storage tiles widths device triangles precision; do
     build "$PWD/lib" $t "$T/$t" || { echo "FAIL  build $t"; grep -A4 '^error' "$T/$t.log" | head -20; exit 1; }
 done
 "$T/stages" || rc=1
+"$T/primitives" || rc=1
+"$T/patches" || rc=1
 "$T/samples" || rc=1
 "$T/uniforms" || rc=1
 "$T/storage" || rc=1
@@ -60,6 +62,15 @@ mutant() { # <test> <name> <file below lib/gpu/eu> <sed expression>
     mutant samples sampleplace sample.fi 's/^const ACROSS: u32 = 0xA2E6/const ACROSS: u32 = 0xA26E/' &
     mutant samples centroid sample.fi 's/place = gen.CENTROID/place = gen.MIDDLE/' &
     mutant samples sampleword texture.fi 's/push(g, q, (\*r).reference, inst.F)/push(g, q, op.NONE, inst.F)/' &
+    wait
+    mutant primitives together held.fi 's/|| has(h, slot) { release/|| true { release/' &
+    mutant primitives cutbits lower.fi 's/if cut_words(x) > 1 {/if false {/' &
+    mutant patches idlelanes lower.fi 's/if guarded { prog.begin_if.*$/if guarded { prog.begin_if(p, prog.bconst(p, true)) }/' &
+    mutant patches levels entry.fi 's/return 7 - k/return k/' &
+    mutant primitives cornerhandle corners.fi 's/(\*x).cond = inst.C_Z/(*x).cond = inst.C_NZ/' &
+    mutant primitives packedcorners geometry.fi 's/^.*(\*g).single = .*$//' &
+    mutant primitives headerword entry.fi 's/^const VIEWPORT: u32 = 2/const VIEWPORT: u32 = 1/' &
+    mutant patches meeting gateway.fi 's/^const COUNT_GEN12: u32 = 8/const COUNT_GEN12: u32 = 9/' &
     wait
     mutant stages group compute.fi 's/\[4, 24, 28\]/[4, 20, 24]/' &
     mutant stages entry vertex.fi 's/send_pair(g, 2 + (n as u32)/send_pair(g, 1 + (n as u32)/' &

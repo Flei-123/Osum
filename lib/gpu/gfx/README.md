@@ -12,7 +12,7 @@ and the device tests in `tools/gpueu`.
 | `side.fi` | the notes beside an image (CCS for colors, MCS for colors with four samples, HiZ for depth): their size, and which blocks are clear or compressed |
 | `tile.fi` | how images lie in memory, copies between tiles and rows |
 | `sampler.fi` | how a texture is read: filters, wrap modes, levels, comparison |
-| `program.fi` | compiled shaders in GPU memory; `Set` = the shaders of a draw |
+| `program.fi` | compiled shaders in GPU memory; `Sources` and `Set` = the shaders of a draw |
 | `threads.fi` | memory for the threads of shaders that do not get by with registers |
 | `compute.fi` | runs a compute shader |
 | `draw/pen.fi` | entry for draws; `draw/types.fi` describes one |
@@ -24,6 +24,8 @@ and the device tests in `tools/gpueu`.
 | `draw/tests.fi` | depth and stencil |
 | `draw/samples.fi` | how many samples a pixel has, and which of them may be written |
 | `draw/colors.fi` | color cache when a target moves to another image |
+| `draw/between.fi` | tessellation and geometry shaders |
+| `draw/urb.fi` | how much of the memory between the stages each of them gets |
 | `draw/fetch.fi` `draw/shade.fi` `draw/place.fi` | vertex input, shaders and varyings, viewport and rasterizer |
 
 ## Rules
@@ -35,6 +37,7 @@ and the device tests in `tools/gpueu`.
 - Depth must lie in `tile.Y`, stencil in `tile.stencil_mode()`. Colors and textures may be linear, but filling them is up to three times slower.
 - Constants reach the shaders by push on Gen9 (`gen.Push`, `Draw.vertex_push`): the hardware reads whole blocks and knows no end of a buffer, so
   the caller hands over a copy when the buffer ends too early. Gen12 reads them from the binding table.
+- A pipeline whose stages cannot get the memory they need (`urb.is_enough`) does not run here; `shade.can_run` says so when it is built.
 - Four samples per pixel: a color has a slice for each sample, depth and stencil are woven (`lib/gpu/pixel/weave.fi`). Width, height and slices
   of a `surface.Image` count whole pixels in both cases.
 - An image with `Image.side` may only be used by those that know the notes. Everybody else needs a resolve before.
