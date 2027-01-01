@@ -28,10 +28,10 @@ python3 tools/pdf/corpus.py "$OUT/c" > "$OUT/corpus.log" 2>&1 || { echo "PDFBAR:
 
 win() { # name pdf-or-none mon-args...
     local n=$1 pdf=$2; shift 2
-    local extra="wigapp=/bin/pdfview"; local xf=()
-    if [ "$pdf" != none ]; then extra="wigapp=/bin/pdfview,/t.pdf"; xf=("xfile=/t.pdf=$OUT/c/$pdf.pdf"); fi
+    local extra="wigapp=/bin/viewer"; local xf=()
+    if [ "$pdf" != none ]; then extra="wigapp=/bin/viewer,/t.pdf"; xf=("xfile=/t.pdf=$OUT/c/$pdf.pdf"); fi
     ALLTAGBUILD="$OUT/bd" bash tools/alltag/build.sh "$OUT/w-$n" accel=kvm desk=no uitrace=yes warten=6 \
-        extra="$extra" progs="pdfview sh echo ls cat" "${xf[@]}" \
+        extra="$extra" progs="viewer sh echo ls cat" "${xf[@]}" \
         xfile=/lib/bold.ttf="$FONTB" xfile=/lib/serif.ttf="$FONTS" xfile=/lib/serifb.ttf="$FONTSB" "$@" > "$OUT/w-$n.log" 2>&1
 }
 # the last batch of rects of a serial log: "id kind x y w h" per line

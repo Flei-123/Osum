@@ -16,8 +16,8 @@ for l in de en; do
     n=$(grep -c '^vplay\.' locale/$l/messages)
     if [ "$n" -ge 5 ]; then echo "  OK    locale $l: $n vplay.* keys"; pass=$((pass+1)); else echo "  FAIL  locale $l: $n vplay.* keys"; fail=$((fail+1)); fi
 done
-if grep -q '/apps/vplay.osp/start' tools/usbimg/build.sh && grep -q '/bin/vplay' tools/usbimg/build.sh && [ -f assets/apps/vplay.osp/symbol.osym ]; then
-    echo "  OK    usbimg ships /bin/vplay and its bundle"; pass=$((pass+1))
+if grep -q '/apps/viewer.osp/start' tools/usbimg/build.sh && grep -q '/bin/viewer' tools/usbimg/build.sh && [ -f assets/apps/viewer.osp/symbol.osym ]; then
+    echo "  OK    usbimg ships /bin/viewer and its bundle"; pass=$((pass+1))
 else echo "  FAIL  usbimg list or bundle"; fail=$((fail+1)); fi
 bash tools/vplay/mkclip.sh "$D/m" || { echo "  FAIL  clip"; summary_emit "$pass" $((fail+1)) 0; exit 1; }
 bash tools/vplay/shot.sh "$D/new" new "$D/m/clip.mov" 1 > "$D/new.log" 2>&1 &

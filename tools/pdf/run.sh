@@ -213,8 +213,8 @@ crc_host() { python3 -c "import zlib,sys;print('%08x' % (zlib.crc32(open(sys.arg
 XF=""
 for f in basic graphics unicode images serif search; do XF="$XF xfile=/$f.pdf=$OUT/c/$f.pdf"; done
 XF="$XF xfile=/lib/bold.ttf=$FONTB xfile=/lib/serif.ttf=$FONTS xfile=/lib/serifb.ttf=$FONTSB"
-SCR='pdfview --info /basic.pdf;pdfview --render /basic.pdf 1 100;pdfview --render /graphics.pdf 1 100;pdfview --render /unicode.pdf 1 100;pdfview --render /images.pdf 1 100;pdfview --render /images.pdf 1 150;pdfview --render /serif.pdf 1 100;pdfview --render /search.pdf 1 100 wasser;pdfview --render /search.pdf 2 100 wasser;pdfview --info /nope.pdf;exit'
-ALLTAGBUILD="$OUT/bd" bash tools/alltag/build.sh "$OUT/g" accel=kvm desk=no shot=no progs="pdfview sh echo ls cat" $XF script="$SCR" > "$OUT/g.log" 2>&1
+SCR='viewer --info /basic.pdf;viewer --render /basic.pdf 1 100;viewer --render /graphics.pdf 1 100;viewer --render /unicode.pdf 1 100;viewer --render /images.pdf 1 100;viewer --render /images.pdf 1 150;viewer --render /serif.pdf 1 100;viewer --render /search.pdf 1 100 wasser;viewer --render /search.pdf 2 100 wasser;viewer --info /nope.pdf;exit'
+ALLTAGBUILD="$OUT/bd" bash tools/alltag/build.sh "$OUT/g" accel=kvm desk=no shot=no progs="viewer sh echo ls cat" $XF script="$SCR" > "$OUT/g.log" 2>&1
 S="$OUT/g/serial.txt"
 grep -aq 'pdfview: pages=2' "$S" && ok "the guest opens basic.pdf: 2 pages" || bad "guest --info"
 grep -aq 'pdfview: error=100' "$S" && ok "a missing file is an error (100), not a crash" || bad "guest: missing file"
@@ -235,7 +235,7 @@ echo; echo "== 8. the window and its keys =="
 win() { # name mon-args...
     local n=$1; shift
     ALLTAGBUILD="$OUT/bd" bash tools/alltag/build.sh "$OUT/w-$n" accel=kvm desk=no uitrace=yes warten=6 \
-        extra="wigapp=/bin/pdfview,/t.pdf${WIN_ARGS:-}" progs="pdfview sh echo ls cat" xfile=/t.pdf="$OUT/c/${WIN_PDF:-basic}.pdf" \
+        extra="wigapp=/bin/viewer,/t.pdf${WIN_ARGS:-}" progs="viewer sh echo ls cat" xfile=/t.pdf="$OUT/c/${WIN_PDF:-basic}.pdf" \
         xfile=/lib/bold.ttf="$FONTB" xfile=/lib/serif.ttf="$FONTS" xfile=/lib/serifb.ttf="$FONTSB" "$@" > "$OUT/w-$n.log" 2>&1
 }
 win a
