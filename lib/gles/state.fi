@@ -3,18 +3,20 @@
 import std.rt
 import gles.blending
 import gles.context
+import gles.desktop
+import gles.desktopstate
 import gles.gl
 
 export {
     plain, limited, switch, enable, disable, is_enabled, depth_func, depth_mask, depth_rangef,
     stencil_func, stencil_func_separate, stencil_mask, stencil_mask_separate, stencil_op, stencil_op_separate, cull_face, front_face, polygon_offset, line_width, sample_coverage, min_sample_shading,
-    viewport, scissor, clear_color, clear_depthf, clear_stencil, pixel_storei, hint, primitive_bounding_box,
+    viewport, scissor, clear_color, clear_depthf, clear_stencil, clear_depth, depth_range, pixel_storei, pixel_storef, hint, primitive_bounding_box,
 }
 
 // ---- how everything is at the start
 
 fn plain_test() -> context.Test { return context.Test { compare: gl.ALWAYS, reference: 0, mask: 0xFFFFFFFF, fail: gl.KEEP, depth_fail: gl.KEEP, pass: gl.KEEP, write_mask: 0xFFFFFFFF } }
-fn plain_pixels() -> context.Pixels { return context.Pixels { alignment: 4, row: 0, height: 0, skip_pixels: 0, skip_rows: 0, skip_images: 0 } }
+fn plain_pixels() -> context.Pixels { return context.Pixels { alignment: 4, row: 0, height: 0, skip_pixels: 0, skip_rows: 0, skip_images: 0, swaps: false, lowest_first: false } }
 
 fn plain_raster() -> context.Raster {
     return context.Raster {
@@ -38,6 +40,7 @@ fn plain(c: *mut context.Context) {
     (*c).box = [-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f]
     (*c).hint_mipmap = gl.DONT_CARE
     (*c).hint_derivative = gl.DONT_CARE
+    (*c).desk = desktop.plain()
 }
 
 // ---- switches
@@ -60,6 +63,10 @@ fn switch(c: *mut context.Context, what: u32) -> *mut bool {
         gl.DEBUG_OUTPUT_SYNCHRONOUS => { return &(*c).journal.is_direct }
         _ => {}
     }
+    if (*c).desktop != 0 {
+        let own: *mut bool = desktopstate.switch(c, what)
+        if own as u64 != 0 { return own }
+    }
     if (*c).version >= 3 && what == gl.PRIMITIVE_RESTART_FIXED_INDEX { return &(*c).raster.restarts }
     if (*c).version >= 3 && what == gl.SAMPLE_MASK { return &(*c).raster.masks }
     if (*c).version >= 3 && what == gl.RASTERIZER_DISCARD { return &(*c).raster.discards }
@@ -79,6 +86,7 @@ fn turn(c: *mut context.Context, what: u32, on: bool) {
     if *at == on { return }
     *at = on
     context.touch(c, context.LOOK)
+    desktopstate.switched(c, what)
 }
 
 fn enable(c: *mut context.Context, what: u32) { turn(c, what, true) }
@@ -124,6 +132,8 @@ fn depth_rangef(c: *mut context.Context, near: f32, far: f32) {
     (*c).range = [limited(near), limited(far)]
     context.touch(c, context.LOOK)
 }
+
+fn depth_range(c: *mut context.Context, near: f64, far: f64) { depth_rangef(c, near as f32, far as f32) }
 
 // ---- stencil
 
@@ -243,6 +253,7 @@ fn scissor(c: *mut context.Context, x: i32, y: i32, w: i32, h: i32) { set_rect(c
 
 fn clear_color(c: *mut context.Context, r: f32, g: f32, b: f32, a: f32) { (*c).clear_color = [r, g, b, a] }
 fn clear_depthf(c: *mut context.Context, x: f32) { (*c).clear_depth = limited(x) }
+fn clear_depth(c: *mut context.Context, x: f64) { clear_depthf(c, x as f32) }
 fn clear_stencil(c: *mut context.Context, x: i32) { (*c).clear_stencil = x }
 
 fn primitive_bounding_box(c: *mut context.Context, x0: f32, y0: f32, z0: f32, w0: f32, x1: f32, y1: f32, z1: f32, w1: f32) { (*c).box = [x0, y0, z0, w0, x1, y1, z1, w1] }
@@ -257,6 +268,8 @@ fn place_of(c: *mut context.Context, what: u32) -> *mut u32 {
         gl.PACK_ROW_LENGTH => { return &(*c).pack.row }
         gl.PACK_SKIP_PIXELS => { return &(*c).pack.skip_pixels }
         gl.PACK_SKIP_ROWS => { return &(*c).pack.skip_rows }
+        gl.PACK_IMAGE_HEIGHT => { if (*c).desktop != 0 { return &(*c).pack.height } return 0 as *mut u32 }
+        gl.PACK_SKIP_IMAGES => { if (*c).desktop != 0 { return &(*c).pack.skip_images } return 0 as *mut u32 }
         gl.UNPACK_ROW_LENGTH => { return &(*c).unpack.row }
         gl.UNPACK_IMAGE_HEIGHT => { return &(*c).unpack.height }
         gl.UNPACK_SKIP_PIXELS => { return &(*c).unpack.skip_pixels }
@@ -266,7 +279,23 @@ fn place_of(c: *mut context.Context, what: u32) -> *mut u32 {
     }
 }
 
+// true = it was one of the switches
+fn pixel_switch(c: *mut context.Context, what: u32, on: bool) -> bool {
+    if (*c).desktop == 0 { return false }
+    match what {
+        gl.PACK_SWAP_BYTES => { (*c).pack.swaps = on }
+        gl.PACK_LSB_FIRST => { (*c).pack.lowest_first = on }
+        gl.UNPACK_SWAP_BYTES => { (*c).unpack.swaps = on }
+        gl.UNPACK_LSB_FIRST => { (*c).unpack.lowest_first = on }
+        _ => { return false }
+    }
+    return true
+}
+
+fn pixel_storef(c: *mut context.Context, what: u32, x: f32) { if !pixel_switch(c, what, x != 0.0f) { pixel_storei(c, what, (x + 0.5f) as i32) } }
+
 fn pixel_storei(c: *mut context.Context, what: u32, x: i32) {
+    if pixel_switch(c, what, x != 0) { return }
     let at: *mut u32 = place_of(c, what)
     if at as u64 == 0 {
         context.fail(c, gl.INVALID_ENUM)
@@ -285,7 +314,8 @@ fn hint(c: *mut context.Context, what: u32, x: u32) {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    if what == gl.GENERATE_MIPMAP_HINT { (*c).hint_mipmap = x }
+    if (*c).desktop != 0 && desktopstate.set_hint(c, what, x) { return }
+    if what == gl.GENERATE_MIPMAP_HINT && !context.is_core(c) { (*c).hint_mipmap = x }
     else if what == gl.FRAGMENT_SHADER_DERIVATIVE_HINT { (*c).hint_derivative = x }
     else { context.fail(c, gl.INVALID_ENUM) }
 }

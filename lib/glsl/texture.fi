@@ -7,6 +7,7 @@ import glsl.conversion
 import glsl.extensions
 import glsl.indexing
 import glsl.module
+import glsl.places
 import glsl.refer
 import glsl.shape
 import glsl.types
@@ -24,6 +25,7 @@ const FETCH: u32 = 16
 const SIZE: u32 = 32
 const GATHER: u32 = 64
 const OFFSETS: u32 = 128 // one for each of the four texels
+const FOUR: u32 = 256 // the old shadows: the result of the comparison is a color
 
 const OPERAND_BIAS: u32 = 1
 const OPERAND_LOD: u32 = 2
@@ -42,6 +44,7 @@ struct Read {
     list: *mut Vec[value.Val],
     next: usize, // argument that comes next
     sampler: u32, // type
+    scale: u32, // of a texture counted in pixels: what its places are multiplied with
     dims: u32, // coordinates without the layer
     coordinate: u32,
     reference: u32,
@@ -96,6 +99,7 @@ fn part(r: *mut Read, id: u32, k: u32) -> u32 { return value.extract((*r).u, id,
 
 fn first(r: *mut Read, id: u32, from: u32, n: u32) -> u32 {
     if from == n { return id }
+    if n == 1 { return part(r, id, 0) }
     let m: *mut module.Module = &(*(*r).u).m
     let at: usize = module.args(m)
     module.arg(m, id)
@@ -111,23 +115,39 @@ fn first(r: *mut Read, id: u32, from: u32, n: u32) -> u32 {
 fn divided(r: *mut Read, id: u32, n: u32, q: u32) -> u32 {
     let u: *mut unit.Unit = (*r).u
     let one: u32 = module.value2(&(*u).m, spv.OP_FDIV, ty_id(r, types.FLOAT), shape.float_constant(u, 0x3F800000), q)
+    if n == 1 { return module.value2(&(*u).m, spv.OP_FMUL, ty_id(r, types.FLOAT), id, one) }
     return module.value2(&(*u).m, spv.OP_VECTORTIMESSCALAR, ty_id(r, types.vector(types.FLOATS, n)), id, one)
 }
 
 // Behind the coordinates come the layer, what a shadow is compared with and the divisor, as far as there are any.
 fn coordinates(r: *mut Read) {
+    user_coordinates(r)
+    if unit.failed((*r).u) { return }
+    (*r).coordinate = in_plane(r, (*r).coordinate)
+}
+
+// the same place the way the picture is stored
+fn in_plane(r: *mut Read, id: u32) -> u32 {
+    if places.is_line((*r).sampler) { return places.from_line((*r).u, (*r).sampler, id, types.FLOATS) }
+    if (*r).scale != 0 { return places.scaled((*r).u, id, (*r).scale) }
+    return id
+}
+
+fn user_coordinates(r: *mut Read) {
     let is_shadow: bool = types.flavor((*r).sampler) & types.SHADOW != 0
     let proj: bool = (*r).how & PROJ != 0
     let n: u32 = (*r).dims + (types.flavor((*r).sampler) & types.ARRAYED != 0) as u32
     let is_apart: bool = is_shadow && n == MOST // what does not fit into four numbers has an argument of its own
-    var size: u32 = n + (is_shadow && !is_apart) as u32 + proj as u32
+    // the shadow of a single row has a number nobody uses where the others have y
+    let gap: u32 = (is_shadow && n == 1) as u32
+    var size: u32 = n + gap + (is_shadow && !is_apart) as u32 + proj as u32
     if (*r).next >= (*(*r).list).len() { return }
     // a flat picture may be given with four coordinates as well, where the third counts for nothing
-    if proj && n == 2 && !is_shadow && (*(*r).list)[(*r).next].ty == types.VEC4 { size = 4 }
+    if proj && n <= 2 && !is_shadow && (*(*r).list)[(*r).next].ty == types.VEC4 { size = 4 }
     let all: u32 = argument(r, types.vector(types.FLOATS, size))
     if unit.failed((*r).u) { return }
     (*r).coordinate = first(r, all, size, n)
-    if is_apart { (*r).reference = argument(r, types.FLOAT) } else if is_shadow { (*r).reference = part(r, all, n) }
+    if is_apart { (*r).reference = argument(r, types.FLOAT) } else if is_shadow { (*r).reference = part(r, all, n + gap) }
     if !proj { return }
     let q: u32 = part(r, all, size - 1)
     (*r).coordinate = divided(r, (*r).coordinate, n, q)
@@ -136,10 +156,13 @@ fn coordinates(r: *mut Read) {
 
 fn offset(r: *mut Read) {
     if (*r).how & OFFSET == 0 || unit.failed((*r).u) { return }
-    let is_constant: bool = (*r).next < (*(*r).list).len() && (*(*r).list)[(*r).next].fixed
+    let is_line: bool = places.is_line((*r).sampler)
+    let is_constant: bool = (*r).next < (*(*r).list).len() && (*(*r).list)[(*r).next].fixed && (!is_line || (*(*r).list)[(*r).next].known != 0)
     let may_move: bool = (*r).how & GATHER != 0 && unit.has((*r).u, extensions.GPU_SHADER)
     if !is_constant && !may_move { unit.fail((*r).u, "the offset must be a constant expression") }
+    let at: usize = (*r).next
     (*r).offset = argument(r, types.vector(types.INTS, (*r).dims))
+    if places.is_line((*r).sampler) && !unit.failed((*r).u) { (*r).offset = places.constant_from_line((*r).u, (*(*r).list)[at].known as usize - 1) }
     if is_constant { (*r).operands = (*r).operands | OPERAND_OFFSET } else {
         (*r).operands = (*r).operands | OPERAND_ANY_OFFSET
         unit.needs((*r).u, unit.MOVES_GATHERING)
@@ -154,14 +177,21 @@ fn four_offsets(r: *mut Read) {
     unit.needs((*r).u, unit.MOVES_GATHERING)
 }
 
+fn slope(r: *mut Read) -> u32 {
+    let id: u32 = argument(r, types.vector(types.FLOATS, (*r).dims))
+    if unit.failed((*r).u) { return 0 }
+    if places.is_line((*r).sampler) { return places.step_from_line((*r).u, id) }
+    return in_plane(r, id)
+}
+
 fn options(r: *mut Read) {
     if (*r).how & LOD != 0 {
         (*r).level = argument(r, types.FLOAT)
         (*r).operands = OPERAND_LOD
     }
     if (*r).how & GRAD != 0 {
-        (*r).dx = argument(r, types.vector(types.FLOATS, (*r).dims))
-        (*r).dy = argument(r, types.vector(types.FLOATS, (*r).dims))
+        (*r).dx = slope(r)
+        (*r).dy = slope(r)
         (*r).operands = OPERAND_GRAD
     }
     offset(r)
@@ -173,7 +203,7 @@ fn options(r: *mut Read) {
     }
     else if (*r).next < (*(*r).list).len() {
         // the comparison takes the place where the bias would be
-        if types.flavor((*r).sampler) & types.SHADOW != 0 && is_layered(r) != 0 { wrong(r) }
+        if types.flavor((*r).sampler) & types.SHADOW != 0 && is_layered(r) != 0 && !places.is_line((*r).sampler) || places.is_rect((*r).sampler) { wrong(r) }
         (*r).bias = argument(r, types.FLOAT)
         (*r).operands = (*r).operands | OPERAND_BIAS
     }
@@ -208,7 +238,20 @@ fn sample(r: *mut Read, image: u32) -> value.Val {
         ty = types.FLOAT
     }
     push_operands(r)
-    return value.result(ty, module.with_args(m, code, ty_id(r, ty), at))
+    let v: value.Val = value.result(ty, module.with_args(m, code, ty_id(r, ty), at))
+    if (*r).how & FOUR != 0 { return as_color(r, v.id) }
+    return v
+}
+
+// gray, as the old functions for shadows give it
+fn as_color(r: *mut Read, id: u32) -> value.Val {
+    let m: *mut module.Module = &(*(*r).u).m
+    let at: usize = module.args(m)
+    module.arg(m, id)
+    module.arg(m, id)
+    module.arg(m, id)
+    module.arg(m, shape.float_constant((*r).u, 0x3F800000))
+    return value.result(types.VEC4, value.compose((*r).u, types.VEC4, at))
 }
 
 // the component to gather, which must be known; without one it is the first
@@ -225,6 +268,7 @@ fn gather(r: *mut Read, image: u32) -> value.Val {
     let m: *mut module.Module = &(*(*r).u).m
     var code: u32 = OP_GATHER
     (*r).coordinate = argument(r, types.vector(types.FLOATS, (*r).dims + is_layered(r)))
+    if !unit.failed((*r).u) { (*r).coordinate = in_plane(r, (*r).coordinate) }
     if types.flavor((*r).sampler) & types.SHADOW != 0 {
         code = OP_GATHER + 1
         (*r).reference = argument(r, types.FLOAT)
@@ -249,14 +293,21 @@ fn bare_image(r: *mut Read, image: u32) -> u32 {
 
 fn is_layered(r: *mut Read) -> u32 { return (types.flavor((*r).sampler) & types.ARRAYED != 0) as u32 }
 
+// textures counted in pixels have only one level, and nobody says so
+fn level_of(r: *mut Read) -> u32 {
+    if places.is_rect((*r).sampler) { return shape.int_constant((*r).u, 0) }
+    return argument(r, types.INT)
+}
+
 fn fetch(r: *mut Read, image: u32) -> value.Val {
     let m: *mut module.Module = &(*(*r).u).m
     (*r).coordinate = argument(r, types.vector(types.INTS, types.axes((*r).sampler)))
+    if places.is_line((*r).sampler) && !unit.failed((*r).u) { (*r).coordinate = places.from_line((*r).u, (*r).sampler, (*r).coordinate, types.INTS) }
     if is_multi((*r).sampler) {
         (*r).sample = argument(r, types.INT)
         (*r).operands = OPERAND_SAMPLE
     } else if !is_row((*r).sampler) {
-        (*r).level = argument(r, types.INT)
+        (*r).level = level_of(r)
         (*r).operands = OPERAND_LOD
     }
     offset(r)
@@ -272,12 +323,15 @@ fn fetch(r: *mut Read, image: u32) -> value.Val {
 
 fn size(r: *mut Read, image: u32) -> value.Val {
     let u: *mut unit.Unit = (*r).u
-    let ty: u32 = types.vector(types.INTS, types.size_axes((*r).sampler))
+    let is_line: bool = places.is_line((*r).sampler)
+    let ty: u32 = types.vector(types.INTS, types.size_axes((*r).sampler) + is_line as u32)
     unit.needs(u, unit.ASKS_FOR_SIZE)
     if is_multi((*r).sampler) || is_row((*r).sampler) { return value.result(ty, module.value(&(*u).m, OP_QUERY_SIZE, ty_id(r, ty), bare_image(r, image))) }
-    let level: u32 = argument(r, types.INT)
+    let level: u32 = level_of(r)
     let bare: u32 = bare_image(r, image)
-    return value.result(ty, module.value2(&(*u).m, spv.OP_IMAGESIZELOD, ty_id(r, ty), bare, level))
+    let id: u32 = module.value2(&(*u).m, spv.OP_IMAGESIZELOD, ty_id(r, ty), bare, level)
+    if is_line { return places.size_of_line(u, (*r).sampler, id) }
+    return value.result(ty, id)
 }
 
 fn is_multi(sampler: u32) -> bool { return types.flavor(sampler) & types.MULTI != 0 }
@@ -286,8 +340,14 @@ fn is_multi(sampler: u32) -> bool { return types.flavor(sampler) & types.MULTI !
 fn is_row(sampler: u32) -> bool { return types.dimension(sampler) == types.BUFFER }
 
 fn is_kind(letter: u32, sampler: u32) -> bool {
+    let which: u32 = types.flavor(sampler) & (types.ARRAYED | types.SHADOW | types.LINE | types.RECT)
     match letter {
-        b'2' => { return types.dimension(sampler) == types.D2 && types.flavor(sampler) & (types.ARRAYED | types.SHADOW) == 0 }
+        b'2' => { return types.dimension(sampler) == types.D2 && which == 0 }
+        b'1' => { return which == types.LINE }
+        b'r' => { return which == types.RECT }
+        b'l' => { return which == types.LINE | types.SHADOW }
+        b's' => { return types.dimension(sampler) == types.D2 && which == types.SHADOW }
+        b'w' => { return which == types.RECT | types.SHADOW }
         b'c' => { return types.dimension(sampler) == types.CUBE }
         b'3' => { return types.dimension(sampler) == types.D3 }
         _ => { return true }
@@ -301,6 +361,8 @@ fn is_there(sampler: u32, how: u32) -> bool {
     let is_shadow: bool = types.flavor(sampler) & types.SHADOW != 0
     if how & SIZE != 0 { return true }
     if is_multi(sampler) || is_row(sampler) { return how == FETCH }
+    if places.is_line(sampler) { return how & GATHER == 0 && !(how & PROJ != 0 && is_layered) && !(how & FETCH != 0 && is_shadow) }
+    if places.is_rect(sampler) && how & LOD != 0 { return false }
     if how & GATHER != 0 { return types.dimension(sampler) != types.D3 && !(is_cube && how & (OFFSET | OFFSETS) != 0) }
     if how & FETCH != 0 && (is_cube || is_shadow) { return false }
     if how & OFFSET != 0 && (is_cube || (is_shadow && is_layered && how & GRAD == 0)) { return false }
@@ -310,7 +372,7 @@ fn is_there(sampler: u32, how: u32) -> bool {
 
 // kind: see library.fi
 fn call(u: *mut unit.Unit, kind: u32, how: u32, list: *mut Vec[value.Val]) -> value.Val {
-    var r: Read = Read { u: u, how: how, list: list, next: 1, sampler: 0, dims: 2, coordinate: 0, reference: 0, operands: 0, bias: 0, level: 0, dx: 0, dy: 0, offset: 0, sample: 0 }
+    var r: Read = Read { u: u, how: how, list: list, next: 1, sampler: 0, scale: 0, dims: 2, coordinate: 0, reference: 0, operands: 0, bias: 0, level: 0, dx: 0, dy: 0, offset: 0, sample: 0 }
     if (*list).len() < 2 - (how & SIZE != 0) as usize || !types.is_texture((*list)[0].ty) {
         wrong(&r)
         return value.nothing()
@@ -318,10 +380,12 @@ fn call(u: *mut unit.Unit, kind: u32, how: u32, list: *mut Vec[value.Val]) -> va
     let s: *mut value.Val = vec_elem_ptr[value.Val](list, 0)
     r.sampler = (*s).ty
     if types.dimension(r.sampler) != types.D2 { r.dims = 3 }
+    if places.is_line(r.sampler) { r.dims = 1 }
     let pointer: u32 = pointer_to(u, s)
     if !unit.failed(u) && !(is_kind(kind, r.sampler) && is_there(r.sampler, how)) { wrong(&r) }
     if unit.failed(u) { return value.nothing() }
     let image: u32 = module.value(&(*u).m, spv.OP_LOAD, ty_id(&r, r.sampler), pointer)
+    if places.is_rect(r.sampler) && how & (FETCH | SIZE) == 0 { r.scale = places.inverse_size(u, bare_image(&r, image)) }
     var v: value.Val = value.nothing()
     if how & FETCH != 0 {
         refer.note_fetch(u, &(*s).place)

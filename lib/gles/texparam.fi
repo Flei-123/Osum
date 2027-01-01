@@ -47,13 +47,17 @@ fn put(c: *mut context.Context, unit: usize, index: usize, t: *mut object.Textur
 }
 
 fn bind_texture(c: *mut context.Context, target: u32, name: u32) {
-    let k: usize = texture.index_of(target)
+    let k: usize = texture.place_for(c, target)
     if k == context.KINDS {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
     let names: *mut table.Table = &(*(*c).share).textures
     var t: *mut object.Texture = table.get(names, name) as *mut object.Texture
+    if !context.may_name(c, names, name) {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
     if name != 0 && t as u64 == 0 {
         t = texture.texture_new(name, target)
         if t as u64 == 0 {
@@ -117,15 +121,15 @@ fn delete_textures(c: *mut context.Context, n: i32, names: u64) {
 fn is_swizzle(x: u32) -> bool { return (x >= gl.RED && x <= gl.ALPHA) || x == gl.ZERO || x == gl.ONE }
 
 // pictures of other programs have one level and end at their edge
-fn is_for_external(what: u32, x: u32) -> bool {
+fn is_for_single(kind: u32, what: u32, x: u32) -> bool {
     if what == gl.TEXTURE_MIN_FILTER { return x == gl.NEAREST || x == gl.LINEAR }
-    if what == gl.TEXTURE_WRAP_S || what == gl.TEXTURE_WRAP_T || what == gl.TEXTURE_WRAP_R { return x == gl.CLAMP_TO_EDGE }
+    if what == gl.TEXTURE_WRAP_S || what == gl.TEXTURE_WRAP_T || what == gl.TEXTURE_WRAP_R { return x == gl.CLAMP_TO_EDGE || (kind == gl.TEXTURE_RECTANGLE && x == gl.CLAMP_TO_BORDER) }
     return true
 }
 
 // Parameters that say how texels are read count for samplers as well, the others belong to the texture. gl.NO_ERROR, or what is wrong
 fn set_own(c: *mut context.Context, t: *mut object.Texture, what: u32, x: u32) -> u32 {
-    let is_single: bool = (*t).kind == gl.TEXTURE_EXTERNAL_OES || texture.has_samples((*t).kind)
+    let is_single: bool = (*t).kind == gl.TEXTURE_EXTERNAL_OES || (*t).kind == gl.TEXTURE_RECTANGLE || texture.has_samples((*t).kind)
     match what {
         gl.TEXTURE_BASE_LEVEL => {
             if x != 0 && is_single { return gl.INVALID_OPERATION }
@@ -149,26 +153,40 @@ fn set_own(c: *mut context.Context, t: *mut object.Texture, what: u32, x: u32) -
     return gl.NO_ERROR
 }
 
+// all four at once, which OpenGL ES does not know
+fn set_order(c: *mut context.Context, t: *mut object.Texture, g: *mut parameter.Given) -> u32 {
+    if (*c).desktop == 0 || parameter.is_single(g) { return gl.INVALID_ENUM }
+    var k: usize = 0
+    while k < 4 {
+        if !is_swizzle((*g).bits[k]) { return gl.INVALID_ENUM }
+        k = k + 1
+    }
+    (*t).swizzle = (*g).bits
+    texture.changed(c, t)
+    return gl.NO_ERROR
+}
+
 fn is_own(what: u32) -> bool {
     return what == gl.TEXTURE_BASE_LEVEL || what == gl.TEXTURE_MAX_LEVEL || what == gl.DEPTH_STENCIL_TEXTURE_MODE || (what >= gl.TEXTURE_SWIZZLE_R && what <= gl.TEXTURE_SWIZZLE_A)
 }
 
 fn set_look(c: *mut context.Context, t: *mut object.Texture, what: u32, g: *mut parameter.Given) -> u32 {
     if texture.has_samples((*t).kind) { return gl.INVALID_ENUM } // samples are never filtered
-    if (*t).kind == gl.TEXTURE_EXTERNAL_OES && !is_for_external(what, parameter.word(g)) { return gl.INVALID_ENUM }
+    let is_single: bool = (*t).kind == gl.TEXTURE_EXTERNAL_OES || (*t).kind == gl.TEXTURE_RECTANGLE
+    if !look.is_known(c, what) || is_single && !is_for_single((*t).kind, what, parameter.word(g)) { return gl.INVALID_ENUM }
     context.touch(c, context.TEXTURES)
     return look.set(&(*t).look, what, g)
 }
 
 fn set(c: *mut context.Context, target: u32, what: u32, form: u32, at: u64) {
-    if !texture.has_parameters(target) {
+    let t: *mut object.Texture = texture.bound(c, target)
+    if t as u64 == 0 || !texture.has_parameters(target) {
         context.fail(c, gl.INVALID_ENUM)
         return
     }
-    let t: *mut object.Texture = texture.bound(c, target)
     var g: parameter.Given = parameter.given(form, at, look.parts(what))
     var wrong: u32 = gl.NO_ERROR
-    if is_own(what) { wrong = set_own(c, t, what, parameter.word(&g)) } else { wrong = set_look(c, t, what, &g) }
+    if what == gl.TEXTURE_SWIZZLE_RGBA { wrong = set_order(c, t, &g) } else if is_own(what) { wrong = set_own(c, t, what, parameter.word(&g)) } else { wrong = set_look(c, t, what, &g) }
     if wrong != gl.NO_ERROR { context.fail(c, wrong) }
 }
 
@@ -195,6 +213,7 @@ fn value_of(t: *mut object.Texture, what: u32) -> parameter.Value {
             if (*t).sees_stencil { return parameter.of_word(gl.STENCIL_INDEX) }
             return parameter.of_word(gl.DEPTH_COMPONENT)
         }
+        gl.TEXTURE_SWIZZLE_RGBA => { return parameter.of_words(&(*t).swizzle) }
         gl.TEXTURE_IMMUTABLE_FORMAT => { return parameter.of_word(((*t).fixed_levels != 0) as u32) }
         gl.TEXTURE_IMMUTABLE_LEVELS => { return parameter.of_word((*t).fixed_levels) }
         gl.IMAGE_FORMAT_COMPATIBILITY_TYPE => { return parameter.of_word(gl.IMAGE_FORMAT_COMPATIBILITY_BY_SIZE) }
@@ -207,7 +226,9 @@ fn value_of(t: *mut object.Texture, what: u32) -> parameter.Value {
 
 fn ask(c: *mut context.Context, target: u32, what: u32, form: u32, out: u64) {
     var v: parameter.Value = parameter.nothing()
-    if texture.has_parameters(target) { v = value_of(texture.bound(c, target), what) }
+    let t: *mut object.Texture = texture.bound(c, target)
+    let is_known: bool = look.is_known(c, what) && (what != gl.TEXTURE_SWIZZLE_RGBA || (*c).desktop != 0)
+    if t as u64 != 0 && is_known && texture.has_parameters(target) { v = value_of(t, what) }
     if v.count == 0 { context.fail(c, gl.INVALID_ENUM) }
     parameter.answer(&v, form, out)
 }

@@ -7,6 +7,7 @@ or nothing at all; surfaces are windows on a Wayland desktop and pbuffers.
 |---|---|
 | `display.fi` `screen.fi` `device.fi` | displays, their texts and platforms, the card behind them |
 | `config.fi` `lists.fi` | the list of configs and the order in which they are offered; attributes of calls |
+| `contextwish.fi` | which context the attributes ask for |
 | `drawing.fi` `surface.fi` `surfaces.fi` | contexts and surfaces, which are the framebuffer 0 of a context |
 | `window.fi` `present.fi` | the pictures behind a window, and `eglSwapBuffers` |
 | `image.fi` `buffers.fi` | EGLImage: textures, renderbuffers and dma-bufs, in and out |

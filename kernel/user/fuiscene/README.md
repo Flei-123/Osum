@@ -8,6 +8,8 @@ Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `pla
 - `fsmode.fi` window modes of the running window: fullscreen (`set_fullscreen`/`is_fullscreen`, server `WS_FULLSCREEN`), floating on top (`set_float`, layer `L_FLOAT`), bottom-right placement, hidden pointer. Gate: `tools/vplayui`.
 - `fswin.fi` window open/close, popup windows and their owner, `pump_all`/`pump_win` (window table `fsrunbase.w_n`).
 - `fsctl.fi` scrollable panes (`viewport_set_wheel_overscroll(true)`, `pane_scroll` via `viewport_drag`, immediate `pane_scroll_end` spring release), dialogs, and editor hooks.
+- `fsclip.fi` the one clipboard path of entries, dialog fields and memos (Ctrl+C/X/V, UTF-8 safe, secret fields hand out nothing).
+- `fsfieldmenu.fi` right-click menu of entries and editors (cut, copy, paste, select all). Gate: `tools/clipapps`.
 - `fsdlgtext.fi` how many lines a message dialog needs for its text (wraps at word boundaries, up to 4 lines) and the extra height `fsctl.dlg_h` adds.
 - `fsctpix.fi` pixel scrolling for table (ct) slots: one `fui.viewport` per slot through `lib/fui/rowscroll.fi`; `s_ct_top` is only a cache of its first row. Draw, hit test, wheel, touchpad and SCROLL_END all go through it.
 - `fsedpix.fi` the same for the multi-line text areas (`fuied`): one viewport per editor slot; it publishes the first line (`TS_TOP`) and the pixel offset of that line (`TS_ORG`), which `ed_paint` and `ed_hit` read.

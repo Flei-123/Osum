@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/places.fi -- places in textures only GLSL without ES has, as places in a plane, which is what they are stored in. A texture of
+// one row (types.LINE) gets a second number, one counted in pixels (types.RECT) is divided by its size.
+import std.vec
+import glsl.module
+import glsl.shape
+import glsl.types
+import glsl.unit
+import glsl.value
+import spirv.spv
+
+export { is_line, is_rect, from_line, step_from_line, constant_from_line, inverse_size, scaled, size_of_line }
+
+const HALF: u32 = 0x3F000000
+
+fn is_line(sampler: u32) -> bool { return types.flavor(sampler) & types.LINE != 0 }
+fn is_rect(sampler: u32) -> bool { return types.flavor(sampler) & types.RECT != 0 }
+
+// (x, y) or, when the shader says a layer behind x, (x, y, layer). base: FLOATS or INTS
+fn join(u: *mut unit.Unit, base: u32, x: u32, y: u32, layer: u32) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    let at: usize = module.args(m)
+    module.arg(m, x)
+    module.arg(m, y)
+    if layer != 0 { module.arg(m, layer) }
+    return value.compose(u, types.vector(base, 2 + (layer != 0) as u32), at)
+}
+
+// id: x, or x and the layer
+fn from_line(u: *mut unit.Unit, sampler: u32, id: u32, base: u32) -> u32 {
+    var middle: u32 = shape.int_constant(u, 0)
+    if base == types.FLOATS { middle = shape.float_constant(u, HALF) }
+    if types.flavor(sampler) & types.ARRAYED == 0 { return join(u, base, id, middle, 0) }
+    return join(u, base, value.extract(u, id, types.vector(base, 1), 0), middle, value.extract(u, id, types.vector(base, 1), 1))
+}
+
+// how far it goes, not where: no step to another row
+fn step_from_line(u: *mut unit.Unit, id: u32) -> u32 { return join(u, types.FLOATS, id, shape.float_constant(u, 0), 0) }
+
+// the same for an offset the translator knows; at: its place in the pool
+fn constant_from_line(u: *mut unit.Unit, at: usize) -> u32 {
+    (*u).pool.push((*u).pool[at])
+    (*u).pool.push(0)
+    return shape.constant(u, types.IVEC2, (*u).pool.len() - 2)
+}
+
+// image: without its sampler. What a place in pixels is multiplied with
+fn inverse_size(u: *mut unit.Unit, image: u32) -> u32 {
+    let m: *mut module.Module = &(*u).m
+    let floats: u32 = shape.type_id(u, types.VEC2, shape.PLAIN)
+    let size: u32 = module.value2(m, spv.OP_IMAGESIZELOD, shape.type_id(u, types.IVEC2, shape.PLAIN), image, shape.int_constant(u, 0))
+    unit.needs(u, unit.ASKS_FOR_SIZE)
+    let ones: u32 = shape.splat_constant(u, types.VEC2, shape.float_constant(u, 0x3F800000))
+    return module.value2(m, spv.OP_FDIV, floats, ones, module.value(m, spv.OP_CONVERTSTOF, floats, size))
+}
+
+fn scaled(u: *mut unit.Unit, id: u32, by: u32) -> u32 { return module.value2(&(*u).m, spv.OP_FMUL, shape.type_id(u, types.VEC2, shape.PLAIN), id, by) }
+
+// what textureSize() says of a texture with one row; id: width, 1 and maybe the layers
+fn size_of_line(u: *mut unit.Unit, sampler: u32, id: u32) -> value.Val {
+    let width: u32 = value.extract(u, id, types.INT, 0)
+    if types.flavor(sampler) & types.ARRAYED == 0 { return value.result(types.INT, width) }
+    return value.result(types.IVEC2, join(u, types.INTS, width, value.extract(u, id, types.INT, 2), 0))
+}

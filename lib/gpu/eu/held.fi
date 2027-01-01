@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/held.fi -- outputs on their way to a vertex or a patch: they wait for their neighbours, so a whole vec4 leaves in one message (entry.fi).
+
+import gpu.ir.op
+import gpu.ir.prog
+
+export { Held, held_new, add, may_wait_for, release }
+
+const MOST: usize = 64
+
+struct Held { slot: [u32; 64], value: [u32; 64], n: usize, vertex: u32 }
+
+fn held_new() -> Held { return Held { slot: [0 as u32; MOST], value: [0 as u32; MOST], n: 0, vertex: op.NONE } }
+
+// Can outputs leave behind this instruction as well as in front of it? Only what computes the next ones: waiting costs registers.
+fn may_wait_for(code: u32) -> bool {
+    return code == op.OP_CONST || code == op.OP_VGET || code == op.OP_AGET || code == op.OP_BITI || code == op.OP_BITF
+}
+
+fn has(h: *mut Held, slot: u32) -> bool {
+    var i: usize = 0
+    while i < (*h).n {
+        if (*h).slot[i] == slot { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn add(h: *mut Held, p: *mut prog.Prog, slot: u32, value: u32, vertex: u32) {
+    if (*h).n == MOST || (*h).n != 0 && vertex != (*h).vertex || has(h, slot) { release(h, p) }
+    var at: usize = (*h).n
+    while at > 0 && (*h).slot[at - 1] > slot {
+        (*h).slot[at] = (*h).slot[at - 1]
+        (*h).value[at] = (*h).value[at - 1]
+        at = at - 1
+    }
+    (*h).slot[at] = slot
+    (*h).value[at] = value
+    (*h).vertex = vertex
+    (*h).n = (*h).n + 1
+}
+
+fn release(h: *mut Held, p: *mut prog.Prog) {
+    var i: usize = 0
+    while i < (*h).n {
+        prog.stvert(p, (*h).slot[i], (*h).value[i], (*h).vertex)
+        i = i + 1
+    }
+    (*h).n = 0
+}

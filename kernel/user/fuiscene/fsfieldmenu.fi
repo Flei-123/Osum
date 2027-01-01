@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Right click on a text field: Cut, Copy, Paste, Select all. The menu is the in-window popup; a pick acts like the
+// matching Ctrl key, so menu and keyboard share one path.
+profile app
+
+import fui.control
+import plat.fuiwirt
+import fuiapp.hostkey
+import fuied
+import msg
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fsctl
+import fuiscene.fsedit
+import fuiscene.fspop
+
+export { open_at, take }
+
+const ITEMS: u64 = 4
+const ITEMS_CAP: usize = 256
+const KIND_ENTRY: u64 = 1
+const KIND_EDITOR: u64 = 2
+
+static mut t_cut: [u8; 10] = "field.cut\0"
+static mut t_copy: [u8; 11] = "field.copy\0"
+static mut t_paste: [u8; 12] = "field.paste\0"
+static mut t_all: [u8; 16] = "field.selectall\0"
+
+static mut s_items: [u8; 256] = [0 as u8; 256]
+static mut s_kind: u64 = 0
+static mut s_slot: u64 = 0
+
+fn add(at: usize, key: u64) -> usize {
+    var src: u64 = msg.get(key)
+    var i: usize = at
+    while i < ITEMS_CAP - 1 && __mmio_read8(src as *mut u8) != 0 as u8 {
+        s_items[i] = __mmio_read8(src as *mut u8)
+        i = i + 1
+        src = src + 1
+    }
+    s_items[i] = 0 as u8
+    return i + 1
+}
+
+fn items() -> u64 {
+    var at: usize = add(0, (&t_cut[0 as usize]) as u64)
+    at = add(at, (&t_copy[0 as usize]) as u64)
+    at = add(at, (&t_paste[0 as usize]) as u64)
+    let _end: usize = add(at, (&t_all[0 as usize]) as u64)
+    return (&s_items[0 as usize]) as u64
+}
+
+fn entry_at(x: u64, y: u64) -> u64 {
+    var k: u64 = 0
+    while k < fsbase.S.s_en {
+        let i: usize = fsbase.S.s_enode[(k) as usize]
+        if i != fsbase.NONE && x >= fscore.node_x(i) && x < fscore.node_x(i) + fscore.node_w(i)
+            && y >= fscore.node_y(i) && y < fscore.node_y(i) + fscore.node_h(i) {
+            return k
+        }
+        k = k + 1
+    }
+    return fsbase.NO_SLOT
+}
+
+// Opens the menu when a text field is under the pointer; the field gets the keyboard and keeps its selection.
+fn open_at(x: u64, y: u64) -> bool {
+    var node: usize = fsbase.NONE
+    s_slot = entry_at(x, y)
+    if s_slot != fsbase.NO_SLOT {
+        s_kind = KIND_ENTRY
+        node = fsbase.S.s_enode[(s_slot) as usize]
+    } else {
+        s_slot = fsctl.ed_at(x, y)
+        if s_slot == fsbase.NO_SLOT {
+            return false
+        }
+        s_kind = KIND_EDITOR
+        node = fsbase.S.s_ed_node[(s_slot) as usize]
+    }
+    control.panel_set_focus(fuiwirt.host_panel(fscore.wirt()), node)
+    fspop.menu_open(x, y, 0, items(), ITEMS)
+    fscore.touch()
+    return true
+}
+
+fn pick_key(pick: u64) -> u64 {
+    if pick == 1 {
+        return hostkey.KEY_CTRL_X
+    }
+    if pick == 2 {
+        return hostkey.KEY_CTRL_C
+    }
+    if pick == 3 {
+        return hostkey.KEY_CTRL_V
+    }
+    return hostkey.KEY_CTRL_A
+}
+
+// `hit` is what the popup answered. A pick in this menu is used up here and never reaches the program.
+fn take(hit: u64) -> u64 {
+    if hit != fscore.KEY_POPUP || fsbase.S.s_pop_items != (&s_items[0 as usize]) as u64 {
+        return hit
+    }
+    let k: u64 = pick_key(fspop.menu_pick())
+    if s_kind == KIND_EDITOR {
+        fuied.ed_key(fsbase.S.s_ed_t[(s_slot) as usize], k)
+    } else {
+        let _done: bool = fsedit.key(s_slot, k, false)
+    }
+    fscore.touch()
+    return 0
+}

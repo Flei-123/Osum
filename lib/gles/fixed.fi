@@ -11,6 +11,7 @@ import vulkan.vkstate
 import gles.attach
 import gles.blending
 import gles.context
+import gles.desktop
 import gles.formats
 import gles.gl
 import gles.object
@@ -47,6 +48,10 @@ fn factor(x: u32) -> u32 {
         gl.ONE_MINUS_CONSTANT_COLOR => { return 11 }
         gl.CONSTANT_ALPHA => { return 12 }
         gl.ONE_MINUS_CONSTANT_ALPHA => { return 13 }
+        gl.SRC1_COLOR => { return 15 }
+        gl.ONE_MINUS_SRC1_COLOR => { return 16 }
+        gl.SRC1_ALPHA => { return 17 }
+        gl.ONE_MINUS_SRC1_ALPHA => { return 18 }
         _ => { return F_SATURATE }
     }
 }
@@ -85,10 +90,11 @@ fn outputs(c: *mut context.Context, p: *mut state.Pixel) {
     while i < object.COLORS {
         (*p).output[i].format = state.NO_FORMAT
         (*p).output[i].write_mask = 0
-        let x: attach.Image = attach.image_of(&(*f).at[i])
-        if x.format != formats.NONE {
-            let r: *mut formats.Row = formats.at(x.format)
+        let place: usize = target.place_drawn(f, i)
+        if place != object.PLACES && (*f).at[place].kind != gl.NONE && attach.image_of(&(*f).at[place]).format != formats.NONE {
+            let r: *mut formats.Row = formats.at(attach.image_of(&(*f).at[place]).format)
             (*p).output[i].format = (*r).stored
+            if !target.encodes(c) { (*p).output[i].format = formats.without_curve((*r).stored) }
             (*p).output[i].blend = blend_of(&(*c).mixing[i], r)
             if (*f).draw[i] != gl.NONE { (*p).output[i].write_mask = (*c).mixing[i].mask }
         }
@@ -141,7 +147,7 @@ fn tests(c: *mut context.Context, p: *mut state.Pixel) {
 fn cull_of(r: *mut context.Raster, top_first: bool) -> setup.Cull {
     let front: bool = (*r).culls && (*r).cull != gl.BACK
     let back: bool = (*r).culls && (*r).cull != gl.FRONT
-    return setup.Cull { front: front, back: back, clockwise: ((*r).front == gl.CCW) != top_first, only_front: false } // rows that count upwards turn every triangle around
+    return setup.Cull { front: front, back: back, clockwise: ((*r).front == gl.CCW) != top_first, side: setup.BY_WINDING } // rows that count upwards turn every triangle around
 }
 
 fn mask_of(r: *mut context.Raster, samples: u32) -> u32 {
@@ -179,9 +185,10 @@ fn show_depth_range(c: *mut context.Context, s: *mut object.Stage) {
 // y of a pixel = factor * stored row + first, see glsl/rows.fi
 fn show_rows(c: *mut context.Context, p: *mut object.Program) {
     if (*p).rows == object.NOWHERE { return }
-    var now: [f32; 2] = [1.0f, 0.0f]
-    if (*(*c).drawing).rows != 0 { now = [-1.0f, (*(*c).drawing).rows as f32] }
-    rt.mem_copy((*p).stage[object.PIXEL].shadow + (*p).rows as u64, (&now[0]) as u64, 8)
+    let all: f32 = target.height_of((*c).drawing) as f32
+    var now: [f32; 3] = [1.0f, 0.0f, all]
+    if (*(*c).drawing).rows != 0 { now = [-1.0f, all, all] }
+    rt.mem_copy((*p).stage[object.PIXEL].shadow + (*p).rows as u64, (&now[0]) as u64, 12)
     (*p).stage[object.PIXEL].is_dirty = true
 }
 
@@ -224,6 +231,30 @@ fn show_builtins(c: *mut context.Context, stage: usize) {
 }
 
 // The numbers are of the context, the strides stay as inputs.gather() found them.
+// OpenGL without ES draws edges or corners of triangles as well, and has a switch for the bias of each
+fn is_biased(c: *mut context.Context) -> bool {
+    match (*c).desk.fill {
+        gl.LINE => { return (*c).desk.biases_lines }
+        gl.POINT => { return (*c).desk.biases_points }
+        _ => { return (*c).raster.is_biased }
+    }
+}
+
+fn forms_of(c: *mut context.Context) -> setup.Forms {
+    var f: setup.Forms = setup.forms_none()
+    if (*c).desktop == 0 { return f }
+    if (*c).desk.fill == gl.LINE { f.fill = setup.EDGES }
+    if (*c).desk.fill == gl.POINT { f.fill = setup.CORNERS }
+    if !(*c).desk.sizes_points { f.size = (*c).desk.point_size as f64 }
+    f.clips = 0
+    var k: u32 = 0
+    while k < desktop.CLIPS as u32 {
+        if (*c).desk.clips[k as usize] { f.clips = f.clips | 1 << k }
+        k = k + 1
+    }
+    return f
+}
+
 fn settle(c: *mut context.Context) {
     (*c).dirty = (*c).dirty & ~context.LOOK
     let f: *mut vkstate.Fixed = &(*c).fixed
@@ -236,13 +267,17 @@ fn settle(c: *mut context.Context) {
     (*f).samples = samples
     (*f).every_sample = (*r).shades_samples && (*r).least_shading * samples as f32 > 1.0f
     (*f).sample_mask = mask_of(r, samples)
-    (*f).restart = (*r).restarts
-    (*f).last_provokes = true
+    (*f).restart = (*r).restarts || (*c).desk.restarts
+    (*f).last_provokes = (*c).desk.provoking == gl.LAST_VERTEX_CONVENTION
     (*f).cull = cull_of(r, (*(*c).drawing).rows != 0)
     (*f).discard = (*r).discards
-    (*f).bias.on = (*r).is_biased
+    (*f).bias.on = is_biased(c)
+    (*f).forms = forms_of(c)
     (*f).bias.constant = (*r).units * UNIT
-    (*f).pixel.depth_clamp = (*r).is_biased
+    (*f).pixel.depth_clamp = is_biased(c) || (*c).desk.clamps_depth
+    (*f).unclipped = (*c).desk.clamps_depth
+    (*f).pixel.logic = state.LOGIC_COPY
+    if (*c).desk.has_logic { (*f).pixel.logic = (*c).desk.logic - gl.CLEAR }
     (*f).bias.slope = (*r).slope
     rectangles(c, (*c).state)
     var stage: usize = 0

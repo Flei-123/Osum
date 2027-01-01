@@ -4,7 +4,9 @@ import std.rt
 import gpu.pixel.format
 import gles.attachquery
 import gles.context
+import gles.formatname
 import gles.formats
+import gles.proxy
 import gles.gl
 import gles.object
 import gles.texelbuffer
@@ -46,8 +48,8 @@ fn of_format(number: u32, what: u32) -> Answer {
 fn of_size(t: *mut object.Texture, l: *mut object.Level, what: u32) -> Answer {
     match what {
         gl.TEXTURE_WIDTH => { return known((*l).w) }
-        gl.TEXTURE_HEIGHT => { return known((*l).h) }
-        gl.TEXTURE_DEPTH => { return known((*l).d) }
+        gl.TEXTURE_HEIGHT => { if texture.is_lines((*t).kind) { return known((*l).d) } return known((*l).h) }
+        gl.TEXTURE_DEPTH => { if texture.is_lines((*t).kind) { return known(((*l).d != 0) as u32) } return known((*l).d) }
         gl.TEXTURE_FIXED_SAMPLE_LOCATIONS => { return known((!texture.has_samples((*t).kind) || (*t).is_regular || (*t).fixed_levels == 0) as u32) }
         gl.TEXTURE_SAMPLES => {
             if (*l).picture as u64 == 0 || (*(*l).picture).samples < 2 { return known(0) }
@@ -84,9 +86,19 @@ fn of_nothing(what: u32) -> Answer {
 
 fn is_of_buffer(what: u32) -> bool { return what == gl.TEXTURE_BUFFER_DATA_STORE_BINDING || what == gl.TEXTURE_BUFFER_OFFSET || what == gl.TEXTURE_BUFFER_SIZE }
 
+// of a level that may have no pixels
+fn of_level(t: *mut object.Texture, l: *mut object.Level, what: u32) -> Answer {
+    let r: Answer = of_size(t, l, what)
+    if r.is_known { return r }
+    if (*l).w == 0 || (*l).format == formats.NONE { return of_nothing(what) }
+    return of_format((*l).format, what)
+}
+
+fn is_target(c: *mut context.Context, target: u32) -> bool { return target != gl.TEXTURE_CUBE_MAP && ((*c).desktop != 0 || !proxy.is(target)) }
+
 fn ask(c: *mut context.Context, target: u32, level: i32, what: u32) -> Answer {
-    let t: *mut object.Texture = texture.bound(c, target)
-    if t as u64 == 0 || target == gl.TEXTURE_CUBE_MAP {
+    let t: *mut object.Texture = texture.bound(c, proxy.real(target))
+    if t as u64 == 0 || !is_target(c, target) {
         context.fail(c, gl.INVALID_ENUM)
         return Answer { is_known: false, x: 0 }
     }
@@ -94,13 +106,12 @@ fn ask(c: *mut context.Context, target: u32, level: i32, what: u32) -> Answer {
         context.fail(c, gl.INVALID_VALUE)
         return Answer { is_known: false, x: 0 }
     }
-    let l: *mut object.Level = object.level_of(t, texture.face_of(target), level as u32)
+    var l: object.Level = *object.level_of(t, texture.face_of(target), level as u32)
+    if proxy.is(target) { l = proxy.level_at(c, target, level as u32) }
     var r: Answer = of_row(&(*t).texels, what)
     if r.is_known && ((*t).kind == gl.TEXTURE_BUFFER || is_of_buffer(what)) { return r }
-    r = of_size(t, l, what)
-    if r.is_known { return r }
-    if (*t).kind == gl.TEXTURE_BUFFER && (*t).texels.format != 0 { r = of_format(formats.sized((*t).texels.format, gl.UNSIGNED_BYTE), what) }
-    else if (*l).picture as u64 == 0 { r = of_nothing(what) } else { r = of_format((*l).format, what) }
+    if (*t).kind == gl.TEXTURE_BUFFER && (*t).texels.format != 0 { l.format = formatname.find(c, (*t).texels.format) }
+    r = of_level(t, &l, what)
     if !r.is_known { context.fail(c, gl.INVALID_ENUM) }
     return r
 }

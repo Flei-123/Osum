@@ -8,18 +8,24 @@ import std.rt
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.eu.gen
+import gpu.eu.slots
 
 export { at_result }
 
 fn sends_message(c: u32) -> bool {
     return c == op.OP_LDBUF || c == op.OP_STBUF || c == op.OP_LDSHR || c == op.OP_STSHR || c == op.OP_TEX || c == op.OP_TEXC || c == op.OP_STTEX
         || c == op.OP_ATOMIC || c == op.OP_ATTEX || c == op.OP_BARRIER || c == op.OP_FENCE
+        || c == op.OP_LDVERT || c == op.OP_LDOUT
 }
 
+// arrays may lie in the memory of the thread
+fn reads_memory(g: *mut gen.Gen, c: u32) -> bool { return (*g).scratch.on && (c == op.OP_AGET || c == op.OP_ASET) }
+
 // index of the first instruction with no message behind it
-fn behind_messages(p: *mut prog.Prog) -> u32 {
+fn behind_messages(g: *mut gen.Gen) -> u32 {
+    let p: *mut prog.Prog = (*g).p
     var n: u32 = (*p).n
-    while n > 0 && !sends_message(prog.ins_op(p, n - 1)) { n = n - 1 }
+    while n > 0 && !sends_message(prog.ins_op(p, n - 1)) && !reads_memory(g, prog.ins_op(p, n - 1)) { n = n - 1 }
     return n
 }
 
@@ -34,7 +40,7 @@ fn root(p: *mut prog.Prog, v0: u32) -> u32 {
 fn leaves_once(g: *mut gen.Gen, v: u32) -> bool {
     var n: u32 = 0
     var s: usize = 0
-    while s < gen.SLOTS {
+    while s < slots.COUNT as usize {
         if (*g).result[s] != op.NONE && root((*g).p, (*g).result[s]) == v { n = n + 1 }
         s = s + 1
     }
@@ -50,5 +56,5 @@ fn has_own_register(g: *mut gen.Gen, v: u32) -> bool {
 fn at_result(g: *mut gen.Gen, slot: u32, to: u32) {
     if (*g).result[slot as usize] == op.NONE { return }
     let v: u32 = root((*g).p, (*g).result[slot as usize])
-    if v >= behind_messages((*g).p) && has_own_register(g, v) && leaves_once(g, v) { gen.aim(g, v, to) }
+    if v >= behind_messages(g) && has_own_register(g, v) && leaves_once(g, v) { gen.aim(g, v, to) }
 }

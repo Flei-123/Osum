@@ -9,20 +9,21 @@ import vulkan.vkrender
 import gles.attach
 import gles.context
 import gles.formats
+import gles.formatname
 import gles.gl
 import gles.limits
 import gles.object
 import gles.texture
 
-export { status, open, leave, carry_out_clears, is_ready, samples_of, samples_told, parts_differ }
+export { status, open, leave, carry_out_clears, is_ready, samples_of, samples_told, height_of, parts_differ, place_read, place_drawn, encodes }
 
 const MOST: i64 = 16384
 
-fn is_renderable(place: usize, x: *mut attach.Image) -> bool {
+fn is_renderable(c: *mut context.Context, place: usize, x: *mut attach.Image) -> bool {
     let r: *mut formats.Row = formats.at((*x).format)
     if place == object.PLACE_DEPTH { return (*r).bits[4] != 0 }
     if place == object.PLACE_STENCIL { return (*r).bits[5] != 0 }
-    return (*r).draws && formats.is_color(r)
+    return formatname.may_draw(c, (*x).format) && formats.is_color(r)
 }
 
 fn is_same_image(a: *mut object.Attachment, b: *mut object.Attachment) -> bool {
@@ -80,7 +81,7 @@ fn status(c: *mut context.Context, f: *mut object.Framebuffer) -> u32 {
         let a: *mut object.Attachment = &(*f).at[i]
         if (*a).kind != gl.NONE {
             var x: attach.Image = attach.image_of(a)
-            if x.format == formats.NONE || !is_renderable(i, &x) || !is_part_of_whole(a) { return gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT }
+            if x.format == formats.NONE || !is_renderable(c, i, &x) || !is_part_of_whole(a) { return gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT }
             if (samples != 0 && samples != x.samples) || is_irregular(a) != is_irregular(first_of(f)) { return gl.FRAMEBUFFER_INCOMPLETE_MULTISAMPLE }
             samples = x.samples
         }
@@ -103,6 +104,31 @@ fn samples_of(f: *mut object.Framebuffer) -> u32 {
     }
     if !stands_alone(f) { return 0 }
     return limits.samples_for((*f).empty.samples)
+}
+
+// place of the attachment color i of a shader goes to, PLACES = none. What is attached without being drawn to stays at its own place.
+fn place_drawn(f: *mut object.Framebuffer, i: usize) -> usize {
+    if !(*f).is_mixed { return i }
+    let name: u32 = (*f).draw[i]
+    if name == gl.NONE { return object.PLACES }
+    if name < gl.COLOR_ATTACHMENT0 { return 0 }
+    return (name - gl.COLOR_ATTACHMENT0) as usize
+}
+
+// do colors get the curve of sRGB; OpenGL without ES has a switch for it
+fn encodes(c: *mut context.Context) -> bool { return (*c).desktop == 0 || (*c).desk.writes_curve }
+
+// place of the color that is read
+fn place_read(f: *mut object.Framebuffer) -> usize {
+    if (*f).read >= gl.COLOR_ATTACHMENT0 { return ((*f).read - gl.COLOR_ATTACHMENT0) as usize }
+    return 0
+}
+
+// rows there are to draw to
+fn height_of(f: *mut object.Framebuffer) -> u32 {
+    if (*f).rows != 0 { return (*f).rows as u32 }
+    if (*first_of(f)).kind == gl.NONE { return (*f).empty.h }
+    return attach.image_of(first_of(f)).h
 }
 
 // GL_SAMPLES: a pixel without several of them has none
@@ -159,7 +185,10 @@ fn attach_all(c: *mut context.Context, f: *mut object.Framebuffer) {
     vkattach.start(to, area, layers_of(f))
     var i: usize = 0
     while i < object.PLACES {
-        let view: u64 = attach.view_of(&(*f).at[i])
+        var from: usize = i
+        if i < object.COLORS { from = place_drawn(f, i) }
+        var view: u64 = 0
+        if from != object.PLACES { view = attach.view_of(&(*f).at[from], encodes(c)) }
         if view != 0 { vkattach.attach(to, i, view, 0) }
         i = i + 1
     }

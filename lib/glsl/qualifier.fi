@@ -4,6 +4,7 @@ import glsl.blendmode
 import glsl.expr
 import glsl.extensions
 import glsl.imageformat
+import glsl.rows
 import glsl.scan
 import glsl.stagelayout
 import glsl.types
@@ -30,11 +31,13 @@ struct Qualifiers {
     early_tests: bool,
     mixes: u32, // see blendmode.fi
     is_exact: bool, // precise
+    blend_index: u32, // see unit.Port
+    pixel_counts: u32, // see Unit
 }
 
 fn none() -> Qualifiers {
     return Qualifiers {
-        storage: 0, flags: 0, precision: 0, access: 0, location: unit.NO_LOCATION, binding: unit.NO_LOCATION, offset: unit.NO_LOCATION, format: 0, rows: 0, has_layout: false, packing: 0, size: [0; 3], stage: [0; 8], early_tests: false, mixes: 0, is_exact: false,
+        storage: 0, flags: 0, precision: 0, access: 0, location: unit.NO_LOCATION, binding: unit.NO_LOCATION, offset: unit.NO_LOCATION, format: 0, rows: 0, has_layout: false, packing: 0, size: [0; 3], stage: [0; 8], early_tests: false, mixes: 0, is_exact: false, blend_index: unit.NO_LOCATION, pixel_counts: 0,
     }
 }
 
@@ -88,6 +91,16 @@ fn modern_word(u: *mut unit.Unit, q: *mut Qualifiers, n: u32) -> bool {
     return true
 }
 
+// of GLSL without ES
+fn desktop_word(u: *mut unit.Unit, q: *mut Qualifiers, n: u32) -> bool {
+    if (*u).desktop == 0 { return false }
+    if unit.is_named(u, n, "index") { (*q).blend_index = number(u) }
+    else if unit.is_named(u, n, "origin_upper_left") { (*q).pixel_counts = (*q).pixel_counts | rows.FROM_THE_TOP }
+    else if unit.is_named(u, n, "pixel_center_integer") { (*q).pixel_counts = (*q).pixel_counts | rows.WHOLE_CENTERS }
+    else { return false }
+    return true
+}
+
 fn layout_word(u: *mut unit.Unit, q: *mut Qualifiers) {
     if unit.accept(u, words.SHARED) {
         (*q).packing = unit.SHARED
@@ -102,7 +115,7 @@ fn layout_word(u: *mut unit.Unit, q: *mut Qualifiers) {
     else if unit.is_named(u, n, "std140") { (*q).packing = unit.STD140 }
     else if unit.has(u, extensions.FETCH) && unit.is_named(u, n, "noncoherent") {} // the order is kept anyway
     else if unit.has(u, extensions.MIXING) && blendmode.bits_of(&(*u).names, n) != 0 { (*q).mixes = (*q).mixes | blendmode.bits_of(&(*u).names, n) }
-    else if !modern_word(u, q, n) && !stage_word(u, q, n) { unit.fail_at(u, n, "is no layout") }
+    else if !modern_word(u, q, n) && !desktop_word(u, q, n) && !stage_word(u, q, n) { unit.fail_at(u, n, "is no layout") }
 }
 
 fn layout(u: *mut unit.Unit, q: *mut Qualifiers) {
@@ -124,6 +137,7 @@ fn rank_of(k: u32) -> u32 {
         words.LAYOUT => { return 2 }
         words.FLAT => { return 3 }
         words.SMOOTH => { return 3 }
+        words.LINEAR => { return 3 }
         words.CENTROID => { return 4 }
         words.SAMPLE => { return 4 }
         words.PATCH => { return 4 }
@@ -165,6 +179,7 @@ fn take(u: *mut unit.Unit, q: *mut Qualifiers, t: scan.Token) -> bool {
         }
         words.FLAT => { (*q).flags = (*q).flags | unit.FLAT }
         words.SMOOTH => {}
+        words.LINEAR => { (*q).flags = (*q).flags | unit.LINEAR }
         words.INVARIANT => { (*q).flags = (*q).flags | unit.INVARIANT }
         words.LAYOUT => {}
         words.RESTRICT => {}
@@ -186,7 +201,7 @@ fn qualifiers(u: *mut unit.Unit) -> Qualifiers {
         if !take(u, &q, unit.token(u)) { break }
         let rank: u32 = rank_of(k)
         let is_memory: bool = access_word(k) != 0 || k == words.RESTRICT
-        if (*u).version < 310 && rank <= last { unit.fail(u, "these qualifiers exclude each other or stand in the wrong order") }
+        if (*u).version < 310 && (*u).desktop == 0 && rank <= last { unit.fail(u, "these qualifiers exclude each other or stand in the wrong order") }
         if !is_memory && k != words.LAYOUT && seen & ((1 as u32) << rank) != 0 { unit.fail(u, "these qualifiers exclude each other") }
         last = rank
         if !is_memory { seen = seen | (1 as u32) << rank }
