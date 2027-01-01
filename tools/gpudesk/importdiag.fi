@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Device check: names the step at which importing window memory or the scan-out buffer into Vulkan stops.
+// Run as root:  importdiag
+
+import std.io
+import std.dynlib
+import gpu.vk
+import gpu.vk_mem
+import drm_scanout
+
+const SYS_LSEEK: i64 = 8
+const SYS_IOCTL: i64 = 16
+const SYS_FTRUNCATE: i64 = 77
+const SYS_MEMFD_CREATE: i64 = 319
+const SEEK_END: i64 = 2
+const IOCTL_SHM_EXPORT: i64 = 0xC0104F01
+const BYTES: i64 = 4194304
+const HANDLE_DMA_BUF: u64 = 0x200
+
+fn say(name: str, value: i64) {
+    var f: io.Fmt = io.fmt_text(io.fmt_new(), name.p as u64, name.n)
+    f = io.fmt_number(f, value)
+    io.fmt_print(f)
+    io.new_line()
+}
+
+fn fd_properties(x: *mut vk_mem.X, v: *mut vk.Vk, fd: i64) {
+    unsafe {
+        (*x).top = 0
+        var a: [u64; 2] = [0; 2]
+        a[0] = (*v).inst
+        a[1] = vk_mem.xcstr(x, "vkGetMemoryFdPropertiesKHR")
+        let f: u64 = dynlib.callx((*v).gipa, "ii", (&a[0]) as u64, false)
+        say("  vkGetMemoryFdPropertiesKHR found=", (f != 0) as i64)
+        if f == 0 {
+            return
+        }
+        let props: u64 = vk_mem.xsa(x, 24)
+        vk_mem.w32(props, 0, 1000074001)
+        var p: [u64; 4] = [0; 4]
+        p[0] = (*x).dev
+        p[1] = HANDLE_DMA_BUF
+        p[2] = fd as u64
+        p[3] = props
+        let r: u64 = dynlib.callx(f, "iiii", (&p[0]) as u64, false) as u64
+        say("  fd properties result=", ((r & 0xFFFFFFFF) as i32) as i64)
+        say("  memory type bits=", vk_mem.r32(props, 16) as i64)
+    }
+}
+
+fn main() -> i32 {
+    var v: vk.Vk = vk.vk_new()
+    var x: vk_mem.X = vk_mem.x_new()
+    var card: i64 = 0
+    unsafe {
+        card = drm_scanout.open_card()
+    }
+    say("card fd=", card)
+    say("vulkan open=", vk.open(&v, false, false) as i64)
+    say("x_open=", vk_mem.x_open(&x, &v) as i64)
+    say("has_dmabuf=", vk.has_dmabuf(&v) as i64)
+    var name: [u8; 5] = "diag\0"
+    var shm: i64 = 0
+    unsafe {
+        shm = syscall(SYS_MEMFD_CREATE, (&name[0]) as u64 as i64, 0, 0, 0, 0, 0)
+    }
+    say("memfd=", shm)
+    say("ftruncate=", syscall(SYS_FTRUNCATE, shm, BYTES, 0, 0, 0, 0))
+    var request: [i32; 4] = [shm as i32, 0 - 1, 0 as i32, 0 as i32]
+    unsafe {
+        say("shm export ioctl=", syscall(SYS_IOCTL, card, IOCTL_SHM_EXPORT, (&request[0]) as u64 as i64, 0, 0, 0))
+    }
+    say("  dma-buf fd=", request[1] as i64)
+    if request[1] >= 0 {
+        say("  size=", syscall(SYS_LSEEK, request[1] as i64, 0, SEEK_END, 0, 0, 0))
+        fd_properties(&x, &v, request[1] as i64)
+    }
+    unsafe {
+        let sc: drm_scanout.Scanout = drm_scanout.find(card)
+        say("scanout ok=", sc.ok as i64)
+        say("  failed step=", sc.step as i64)
+        say("  code=", sc.code)
+        say("  width=", sc.width as i64)
+        say("  pitch=", sc.pitch as i64)
+        say("  format=", sc.format as i64)
+        if sc.ok {
+            say("  size=", syscall(SYS_LSEEK, sc.fd as i64, 0, SEEK_END, 0, 0, 0))
+            fd_properties(&x, &v, sc.fd as i64)
+        }
+    }
+    return 0
+}

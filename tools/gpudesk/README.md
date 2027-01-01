@@ -21,6 +21,8 @@ The desktop compositor on the graphics card (roadmap r5, `docs/GPU-PLAN.md` 17.5
 | `stage.sh` | builds need the sources on top of `kernel/user` (shared painters) |
 | `gpudesk.fi` | the program |
 | `coherency.fi` | device check: does the GPU read what the CPU wrote? |
+| `importdiag.fi` | device check: names the step at which the scan-out or a window picture fails to import (an i915 module without the export ioctl answers -25) |
+| `scancopy.fi` | device check: times 100 full-frame GPU copies into the scan-out |
 | `oracle.fi`, `oracle_chrome.fi`, `oracle_glass.fi`, `oracle_rig.fi` | host tests of scene, decoration, render, shader, take-over |
 | `perf.sh` | QEMU run of the measuring program `deskperf` |
 
