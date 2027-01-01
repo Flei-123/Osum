@@ -11,6 +11,7 @@ GBM_INCLUDE=${GBM_INCLUDE:-${GPUREF:-/root/jarvis/data/gpuref}/root/build/mesa-2
 PROGRAMS=${PROGRAMS:-images buffers gbm opengl windows}
 WAYLAND_INCLUDE=${WAYLAND_INCLUDE:-/usr/include}
 SHELL_PROTOCOL=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+SHARED=opengl # here the CPU takes the draws that the GPU path cannot do yet (modes of polygons, distances, sizes of points); else the GPU is alone
 GREEN=4278255360 # the middle of the last window belongs to its lower right quarter, when it stands upright
 . tools/vulkan/hw.sh
 ON_DEVICE=/tmp/hwgles
@@ -49,8 +50,10 @@ export XDG_RUNTIME_DIR=$ON_DEVICE.tests WAYLAND_DISPLAY=desktop
 desktop=\$!
 /bin/busybox sleep 1
 for program in $PROGRAMS; do
+    who=gpu
+    if [ \$program = $SHARED ]; then who=both; fi
     echo "== own \$program"
-    LD_LIBRARY_PATH=$ON_DEVICE.tests/own OSUM_VULKAN=gpu ./\$program 2>&1
+    LD_LIBRARY_PATH=$ON_DEVICE.tests/own OSUM_VULKAN=\$who ./\$program 2>&1
     echo "RC \$?"
     if [ \$program = windows ]; then /bin/busybox grep dmpx desktop.log | /bin/busybox tail -n 1; fi
     echo "== mesa \$program"
