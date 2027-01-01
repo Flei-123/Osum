@@ -54,7 +54,15 @@ mutant no-damage-tracking scene.fi 's/return content_damage(table, new)/return r
 mutant one-shadow-for-all scene.fi 's/word = word >> 16/word = word/'
 mutant square-frames scene.fi 's/l.radius = .*255$/l.radius = 0/'
 mutant stale-title-bar decor.fi 's/keys\[l.slot\] == key/keys[l.slot] != 0/'
-mutant no-title-bar render.fi 's/frame_pass(&l, damage, MODE_OPAQUE)/frame_pass(\&l, rect.none(), MODE_OPAQUE)/'
+mutant no-title-bar render.fi 's/frame_pass(&l, damage, pass.MODE_OPAQUE)/frame_pass(\&l, rect.none(), pass.MODE_OPAQUE)/'
+mutant no-blur blurpass.fi 's/pass.MODE_BOX, radius/pass.MODE_BOX, 0/'
+mutant no-glass-plate blurpass.fi 's/l.panel \&\& glass.plated(l.frame, area)/false/'
+mutant no-glass-mix compose.comp 's/glassMix(under, plate), cover/plate, cover/'
+mutant wrong-grain compose.comp 's/19349663u/19349664u/'
+mutant damage-inside-glass scene.fi 's/out = rect.cover(out, l.frame)$/out = out/;s/grew = true$/grew = false/'
+mutant black-desktop scene.fi 's/desk = BLACK | .*$/desk = BLACK/'
+mutant no-software-pointer render.fi 's/pointer.record(x, p, cmd, (\*s).pointer,/pointer.record(x, p, cmd, 0,/'
+mutant no-window-frost render.fi 's/if frosted {/if false {/'
 mutant retry-for-ever takeover.fi 's/return t.strikes < MAX_STRIKES/return true/'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

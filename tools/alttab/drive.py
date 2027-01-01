@@ -118,6 +118,9 @@ def main():
         while time.time() < end and len(re.findall(r"wm: fokus", serial_text(ser))) <= before:
             time.sleep(0.2)
         time.sleep(1.5)
+    # the scenes compare pictures: a loaded host may need far longer than the focus change for Settings' first one
+    wait_for(ser, r"settings: tiles n=", 0, 90)
+    time.sleep(1.5)
     pos = len(serial_text(ser))
     fact("windows_focus_lines", len(re.findall(r"wm: fokus", serial_text(ser))))
     shot(mon, out + "/before.ppm")

@@ -25,6 +25,7 @@
     camrect<NAME>   control NAME of the Camera app (camera: rect name=, screen pixels)
     app.<prog>.<key> poprow<N> tip   see popupnames.py
     lrect<N>        Widget N des Starters  (launcher: rect id=N ...)
+    start_action<N>  row N of the detail panel actions of the start menu (launcher: rect id=8)
     frect<NAME|N>   element of the file manager (explorer: rect id=N, names in EXPLORER_IDS)
     fplace<N> ftabzeile<N>  row N of its sidebar / of its list
 """
@@ -672,6 +673,14 @@ class Fahrer:
                 return None
             return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
+        if name.startswith("start_action"):
+            m = last_2(r"launcher: rect id=8 kind=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+            o = self.window("launcher")
+            if m is None or o is None:
+                return None
+            row_h = 36  # lnstate.ACTION_ROW_H
+            return (o[0] + int(m.group(1)), o[1] + int(m.group(2)) + int(name[12:]) * row_h,
+                    int(m.group(3)), row_h)
         if name.startswith("start_row"):
             n_ = int(name[9:])
             m = last_2(r"launcher: rect id=2 kind=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)")

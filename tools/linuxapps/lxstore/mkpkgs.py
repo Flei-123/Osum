@@ -22,6 +22,8 @@ RUNTIME_CONFIG = "kind=runtime\nproc=linuxrt\ncheck=/lib/ld-musl-x86_64.so.1\n"
 BIN_DIR = "/usr/bin"
 PROC_NAME_MAX = 8
 EXCLUDED = {"apk-tools", "alpine-keys", "alpine-baselayout", "alpine-baselayout-data", "scanelf", "ssl_client", "busybox", "busybox-binsh", "busybox-suid"}
+# The runtime is checked for the C library, so it has to hold it even when only one app is built.
+RUNTIME_BASE = {"musl"}
 SKIP_PREFIXES = ("var/cache", "var/lib", "lib/apk", "etc/apk", "usr/include", "usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/locale")
 REGISTRY = os.path.join(ROOT, "tools", "linuxapps", "store-apps.tsv")
 ICON_REGISTRY = os.path.join(ROOT, "tools", "svg", "apps.tsv")
@@ -66,13 +68,32 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def plan(packages, apps):
-    closures = {app["name"]: [p for p in apkdb.closure(packages, [app["name"]]) if p not in EXCLUDED] for app in apps}
+def extra_apks(name, hooks=EXTRA_HOOKS):
+    """apks a package needs although apk knows no dependency on them: one name per line in <name>.apks."""
+    listing = os.path.join(hooks, name + ".apks")
+    if not os.path.isfile(listing):
+        return []
+    with open(listing, encoding="utf-8") as handle:
+        return [line.strip() for line in handle if line.strip() and not line.startswith("#")]
+
+
+def roots_of(packages, name, hooks=EXTRA_HOOKS):
+    extra = extra_apks(name, hooks)
+    # closure() skips unknown names, which would ship a package without them.
+    missing = [apk for apk in extra if apk not in packages]
+    if missing:
+        raise SystemExit("mkpkgs: %s needs %s, not installed in the root" % (name, ", ".join(missing)))
+    return [name] + extra
+
+
+def plan(packages, apps, hooks=EXTRA_HOOKS):
+    closures = {app["name"]: [p for p in apkdb.closure(packages, roots_of(packages, app["name"], hooks)) if p not in EXCLUDED]
+                for app in apps}
     users = {}
     for name, members in closures.items():
         for member in members:
             users.setdefault(member, set()).add(name)
-    shared = sorted(p for p, who in users.items() if len(who) > 1)
+    shared = sorted(p for p, who in users.items() if len(who) > 1 or p in RUNTIME_BASE)
     own = {name: [p for p in members if p not in shared] for name, members in closures.items()}
     return shared, own
 

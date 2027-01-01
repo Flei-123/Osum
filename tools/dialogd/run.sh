@@ -75,7 +75,7 @@ mutant() {
     fi
     rm -rf "$T"
 }
-mutant escyes kernel/user/dialogd.fi 's/} else if busy.confirm(title, body) {/} else if busy.confirm(title, body) || true {/' \
+mutant escyes kernel/user/dialogd.fi 's/} else if askwindow.confirm(title, body) {/} else if askwindow.confirm(title, body) || true {/' \
     confirm_esc_no
 mutant pathname kernel/user/dialogd/dlgpicker.fi 's/remember_name(dlgdir.name_of(row))/remember_name(dlgdir.path_of(row))/' \
     open_plain_name_and_content

@@ -59,6 +59,9 @@ def attack_checks(serial):
         ("attack: the program cannot set the menu layer itself", refused("relayer")),
         (f"attack: a menu that was clicked goes with the focus {keys_up} -> {keys_left}",
          keys_up == ("4", "0") and keys_left == ("1", "1")),
+        (f"attack: a desktop-layer window nobody pressed gets no menu above programs {state('desk-menu')}",
+         bool(state("desk-menu")) and state("desk-menu")[0] == "1"),
+        ("attack: a program cannot raise a window by id", refused("raise")),
     ]
 
 
