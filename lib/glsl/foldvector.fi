@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/glsl/foldvector.fi -- functions that need all components at once or change the type, on numbers the translator knows. For those that go component by component see foldmath.fi.
+import std.math
+import std.vec
+import glsl.fold
+import glsl.operate
+import glsl.types
+import glsl.unit
+import glsl.value
+import glsl.words
+
+export { extended, instruction, choice }
+
+struct Numbers { at: [f64; 4], n: u32 }
+
+fn argument(list: *mut Vec[value.Val], i: usize) -> *mut value.Val { return vec_elem_ptr[value.Val](list, i) }
+
+// argument i as n numbers; a single one stands for all
+fn numbers(u: *mut unit.Unit, list: *mut Vec[value.Val], i: usize, n: u32) -> Numbers {
+    var r: Numbers = Numbers { at: [0.0; 4], n: n }
+    var k: u32 = 0
+    while k < n {
+        r.at[k as usize] = math.math_f32(operate.component(u, argument(list, i), k)) as f64
+        k = k + 1
+    }
+    return r
+}
+
+fn give(u: *mut unit.Unit, r: Numbers) -> value.Val {
+    let at: usize = (*u).pool.len()
+    var k: usize = 0
+    while k < r.n as usize {
+        (*u).pool.push(math.math_bits32(r.at[k] as f32))
+        k = k + 1
+    }
+    return value.known_value(types.vector(types.FLOATS, r.n), at)
+}
+
+fn single(x: f64) -> Numbers { return Numbers { at: [x, 0.0, 0.0, 0.0], n: 1 } }
+
+fn dot(a: *mut Numbers, b: *mut Numbers) -> f64 {
+    var sum: f64 = 0.0
+    var k: usize = 0
+    while k < (*a).n as usize {
+        sum = sum + (*a).at[k] * (*b).at[k]
+        k = k + 1
+    }
+    return sum
+}
+
+// x * a + y * b
+fn mixed(a: *mut Numbers, x: f64, b: *mut Numbers, y: f64) -> Numbers {
+    var r: Numbers = *a
+    var k: usize = 0
+    while k < r.n as usize {
+        r.at[k] = x * (*a).at[k] + y * (*b).at[k]
+        k = k + 1
+    }
+    return r
+}
+
+fn cross(a: *mut Numbers, b: *mut Numbers) -> Numbers {
+    let p: [f64; 4] = (*a).at
+    let q: [f64; 4] = (*b).at
+    return Numbers { at: [p[1] * q[2] - q[1] * p[2], p[2] * q[0] - q[2] * p[0], p[0] * q[1] - q[0] * p[1], 0.0], n: 3 }
+}
+
+fn length(a: *mut Numbers) -> f64 { return math.sqrt(dot(a, a)) }
+
+fn refracted(way: *mut Numbers, normal: *mut Numbers, ratio: f64) -> Numbers {
+    let along: f64 = dot(normal, way)
+    let k: f64 = 1.0 - ratio * ratio * (1.0 - along * along)
+    if k < 0.0 { return mixed(way, 0.0, normal, 0.0) }
+    return mixed(way, ratio, normal, -(ratio * along + math.sqrt(k)))
+}
+
+// number: of GLSL.std.450; nothing() = left to the shader
+fn extended(u: *mut unit.Unit, number: u32, list: *mut Vec[value.Val]) -> value.Val {
+    let n: u32 = types.rows((*argument(list, 0)).ty)
+    if number >= 73 && number <= 75 { return whole(u, number, argument(list, 0)) }
+    if number < 66 || number > 72 { return value.nothing() }
+    var a: Numbers = numbers(u, list, 0, n)
+    var b: Numbers = a
+    if (*list).len() > 1 { b = numbers(u, list, 1, n) }
+    match number {
+        66 => { return give(u, single(length(&a))) }
+        67 => {
+            var between: Numbers = mixed(&a, 1.0, &b, -1.0)
+            return give(u, single(length(&between)))
+        }
+        68 => { return give(u, cross(&a, &b)) }
+        69 => { return give(u, mixed(&a, 1.0 / length(&a), &a, 0.0)) }
+        70 => {
+            var other: Numbers = numbers(u, list, 2, n)
+            if dot(&other, &b) < 0.0 { return give(u, a) }
+            return give(u, mixed(&a, -1.0, &a, 0.0))
+        }
+        71 => { return give(u, mixed(&a, 1.0, &b, -2.0 * dot(&b, &a))) }
+        _ => { return give(u, refracted(&a, &b, numbers(u, list, 2, 1).at[0])) }
+    }
+}
+
+// ---- numbers of another type
+
+const FIND_LOW: u32 = 73
+const FIND_HIGH_SIGNED: u32 = 74
+const BIT_COUNT: u32 = 205
+
+fn highest(x: u32) -> u32 {
+    var i: u32 = 32
+    while i > 0 && (x >> (i - 1)) & 1 == 0 { i = i - 1 }
+    return i -% 1
+}
+
+fn count(x: u32) -> u32 {
+    var sum: u32 = 0
+    var i: u32 = 0
+    while i < 32 {
+        sum = sum + ((x >> i) & 1)
+        i = i + 1
+    }
+    return sum
+}
+
+fn whole_of(number: u32, x: u32) -> u32 {
+    match number {
+        BIT_COUNT => { return count(x) }
+        FIND_LOW => { return highest(x & (0 -% x)) }
+        FIND_HIGH_SIGNED => { if x >> 31 != 0 { return highest(~x) } return highest(x) }
+        _ => { return highest(x) }
+    }
+}
+
+fn whole(u: *mut unit.Unit, number: u32, v: *mut value.Val) -> value.Val {
+    let at: usize = (*u).pool.len()
+    let n: u32 = types.rows((*v).ty)
+    var k: u32 = 0
+    while k < n {
+        let x: u32 = whole_of(number, value.pool_at(u, v, k))
+        (*u).pool.push(x)
+        k = k + 1
+    }
+    return value.known_value(types.vector(types.INTS, n), at)
+}
+
+// ---- instructions of SPIR-V
+
+const MODULO: u32 = 141
+const DOT: u32 = 148
+const BITCAST: u32 = 124
+const ANY: u32 = 154
+const ALL: u32 = 155
+const IS_NAN: u32 = 156
+const IS_INF: u32 = 157
+const NOT: u32 = 168
+
+// the operator an instruction for vectors stands for; 0 = none
+fn comparison(number: u32) -> u32 {
+    match number {
+        164 => { return words.EQ }
+        170 => { return words.EQ }
+        180 => { return words.EQ }
+        165 => { return words.NE }
+        171 => { return words.NE }
+        183 => { return words.NE }
+        172 => { return b'>' }
+        173 => { return b'>' }
+        186 => { return b'>' }
+        174 => { return words.GE }
+        175 => { return words.GE }
+        190 => { return words.GE }
+        176 => { return b'<' }
+        177 => { return b'<' }
+        184 => { return b'<' }
+        178 => { return words.LE }
+        179 => { return words.LE }
+        188 => { return words.LE }
+        _ => { return 0 }
+    }
+}
+
+fn modulo(a: u32, b: u32) -> u32 {
+    let x: f64 = math.math_f32(a) as f64
+    let y: f64 = math.math_f32(b) as f64
+    return math.math_bits32((x - y * math.floor(x / y)) as f32)
+}
+
+fn is_special(number: u32, x: u32) -> bool {
+    let rest: u32 = x & 0x7FFFFFFF
+    if number == IS_NAN { return rest > 0x7F800000 }
+    return rest == 0x7F800000
+}
+
+fn one(number: u32, base: u32, a: u32, b: u32) -> u32 {
+    match number {
+        MODULO => { return modulo(a, b) }
+        BITCAST => { return a }
+        NOT => { return 1 - a }
+        IS_NAN => { return is_special(number, a) as u32 }
+        IS_INF => { return is_special(number, a) as u32 }
+        _ => { return fold.compare(comparison(number), base, a, b) as u32 }
+    }
+}
+
+fn is_by_component(number: u32) -> bool {
+    return number == MODULO || number == BITCAST || number == NOT || number == IS_NAN || number == IS_INF || comparison(number) != 0
+}
+
+fn component_of(u: *mut unit.Unit, list: *mut Vec[value.Val], i: usize, k: u32) -> u32 {
+    if i >= (*list).len() { return 0 }
+    return operate.component(u, argument(list, i), k)
+}
+
+fn by_component(u: *mut unit.Unit, number: u32, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
+    let at: usize = (*u).pool.len()
+    let base: u32 = types.base((*argument(list, 0)).ty)
+    var k: u32 = 0
+    while k < types.rows(ty) {
+        let x: u32 = one(number, base, component_of(u, list, 0, k), component_of(u, list, 1, k))
+        (*u).pool.push(x)
+        k = k + 1
+    }
+    return value.known_value(ty, at)
+}
+
+fn of_all(u: *mut unit.Unit, v: *mut value.Val, wanted: bool) -> value.Val {
+    var k: u32 = 0
+    while k < types.rows((*v).ty) {
+        if (value.pool_at(u, v, k) != 0) == wanted { return value.of_uint(u, types.BOOL, wanted as u32) }
+        k = k + 1
+    }
+    return value.of_uint(u, types.BOOL, (!wanted) as u32)
+}
+
+// number: of SPIR-V; ty: of the result; nothing() = left to the shader
+fn instruction(u: *mut unit.Unit, number: u32, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
+    if is_by_component(number) { return by_component(u, number, ty, list) }
+    match number {
+        ANY => { return of_all(u, argument(list, 0), true) }
+        ALL => { return of_all(u, argument(list, 0), false) }
+        BIT_COUNT => { return whole(u, number, argument(list, 0)) }
+        DOT => {
+            let n: u32 = types.rows((*argument(list, 0)).ty)
+            var a: Numbers = numbers(u, list, 0, n)
+            var b: Numbers = numbers(u, list, 1, n)
+            return give(u, single(dot(&a, &b)))
+        }
+        _ => { return value.nothing() }
+    }
+}
+
+// mix() with bools: the third argument says which of the first two it is
+fn choice(u: *mut unit.Unit, ty: u32, list: *mut Vec[value.Val]) -> value.Val {
+    let at: usize = (*u).pool.len()
+    var k: u32 = 0
+    while k < types.rows(ty) {
+        let x: u32 = component_of(u, list, (component_of(u, list, 2, k) != 0) as usize, k)
+        (*u).pool.push(x)
+        k = k + 1
+    }
+    return value.known_value(ty, at)
+}

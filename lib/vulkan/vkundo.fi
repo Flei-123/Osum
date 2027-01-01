@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/vkundo.fi -- what shaders write to buffers and images, taken back. Transform feedback runs the shaders in front of the pixels once
+//   more than the draw does; what the first run has written must not be there when the second one starts.
+import std.rt
+import std.vec
+import gpu.cpu.stages.plan
+import gpu.ir.op
+import gpu.ir.prog
+import vulkan.vkfront
+
+export { Kept, kept_none, keep, put_back }
+
+struct Range { at: u64, bytes: usize, copy: u64 }
+
+struct Kept { ranges: Vec[Range] }
+
+fn kept_none() -> Kept { return Kept { ranges: Vec[Range].new() } }
+
+fn is_kept(k: *mut Kept, at: u64) -> bool {
+    var i: usize = 0
+    while i < (*k).ranges.len() {
+        if (*k).ranges[i].at == at { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn keep_slot(k: *mut Kept, table: u64, slot: usize) {
+    let at: u64 = rt.ld64(table, slot * 2)
+    let bytes: usize = rt.ld64(table, slot * 2 + 1) as usize
+    if at == 0 || bytes == 0 || is_kept(k, at) { return }
+    let copy: u64 = rt.heap_alloc(bytes)
+    if copy == 0 { return }
+    rt.mem_copy(copy, at, bytes)
+    (*k).ranges.push(Range { at: at, bytes: bytes, copy: copy })
+}
+
+fn keep_for(k: *mut Kept, p: *mut prog.Prog, table: u64) {
+    var i: u32 = 0
+    while i < (*p).n {
+        let code: u32 = prog.ins_op(p, i)
+        if code == op.OP_STBUF || code == op.OP_ATOMIC { keep_slot(k, table, (prog.ins_imm(p, i) & 255) as usize) }
+        i = i + 1
+    }
+}
+
+// Programs for the CPU reach images through the same table, see gpu/cpu/texture/unit.fi.
+fn keep(k: *mut Kept, f: *mut vkfront.Front, table: u64) {
+    keep_for(k, &(*(*f).vertex).p, table)
+    var i: usize = 0
+    while i < plan.COUNT {
+        if (*f).line.code[i] as u64 != 0 { keep_for(k, &(*(*f).line.code[i]).p, table) }
+        i = i + 1
+    }
+}
+
+// Ranges may overlap, so the one that was copied first is written last.
+fn put_back(k: *mut Kept) {
+    var i: usize = (*k).ranges.len()
+    while i != 0 {
+        i = i - 1
+        let r: Range = (*k).ranges[i]
+        rt.mem_copy(r.at, r.copy, r.bytes)
+        rt.heap_free(r.copy, r.bytes)
+    }
+    vec_free[Range](&(*k).ranges)
+}

@@ -22,7 +22,7 @@ import gles.object
 import gles.pipeline
 import gles.slots
 
-export { Work, link_shaders, join, forget, fail }
+export { Work, link_shaders, join, drop_results, fail }
 
 const MOST_INPUTS: u32 = 16
 
@@ -68,6 +68,26 @@ fn forget(p: *mut object.Program) {
     vec_clear[u32](&(*p).units)
     vec_clear[object.Input](&(*p).capture)
     vec_clear[object.Input](&(*p).colors)
+}
+
+// p gets other results or none at all anymore
+fn drop_results(p: *mut object.Program) {
+    forget(p)
+    vec_free[object.Uniform](&(*p).uniforms)
+    vec_free[u32](&(*p).locations)
+    var k: usize = 0
+    while k < object.BLOCK_KINDS {
+        vec_free[object.Block](&(*p).blocks[k])
+        k = k + 1
+    }
+    vec_free[object.Uniform](&(*p).variables)
+    vec_free[object.Input](&(*p).inputs)
+    vec_free[object.SamplerSlot](&(*p).samplers)
+    vec_free[object.SamplerSlot](&(*p).images)
+    vec_free[u32](&(*p).units)
+    vec_free[object.Input](&(*p).capture)
+    vec_free[object.Input](&(*p).colors)
+    rt.buf_free(&(*p).names)
 }
 
 // The stages at hand.
@@ -332,6 +352,7 @@ fn choose_stages(w: *mut Work) {
     }
     let draws: bool = has(w, object.PIXEL) || stage_behind(w, object.VERTEX) != object.STAGES || has(w, object.VERTEX)
     if version == 0 { fail(w, "the program has no shader") }
+    if has(w, object.COMPUTE) && !(*(*w).unit[object.COMPUTE]).has_local_size { fail(w, "the size of the group is missing") }
     if has(w, object.COMPUTE) && draws { fail(w, "a compute shader has to be alone") }
     if draws && !(*p).is_separable[0] && !(has(w, object.VERTEX) && has(w, object.PIXEL)) { fail(w, "a program needs a shader for the vertices and one for the pixels") }
     if !(*p).is_separable[0] && has(w, object.CONTROL) != has(w, object.EVALUATION) { fail(w, "tessellation needs both of its shaders") }
@@ -349,10 +370,8 @@ fn keep_codes(p: *mut object.Program) {
     }
 }
 
-// The result is in is_linked and in the log.
-fn link_shaders(p: *mut object.Program) {
-    forget(p)
-    rt.buf_clear(&(*p).log)
+// p has nothing from a linking before.
+fn link_fresh(p: *mut object.Program) {
     (*p).is_separable[0] = (*p).is_separable[1]
     (*p).keeps_binary[0] = (*p).keeps_binary[1]
     var w: Work = work_new(p, true)
@@ -367,6 +386,57 @@ fn link_shaders(p: *mut object.Program) {
     }
     rt.buf_push_bytes(&(*p).log, rt.buf_ptr(&w.log.text), rt.buf_len(&w.log.text))
     work_free(&w)
+}
+
+// Nothing has been linked so far. The memory of what was there belongs to somebody else.
+fn empty(p: *mut object.Program) {
+    var k: usize = 0
+    while k < object.STAGES {
+        (*p).stage[k] = object.stage_of((*p).stage[k].shader)
+        k = k + 1
+    }
+    (*p).pipe = 0
+    (*p).kernel = 0
+    (*p).log = rt.buf_new()
+    (*p).names = rt.buf_new()
+    (*p).uniforms = Vec[object.Uniform].new()
+    (*p).locations = Vec[u32].new()
+    k = 0
+    while k < object.BLOCK_KINDS {
+        (*p).blocks[k] = Vec[object.Block].new()
+        k = k + 1
+    }
+    (*p).variables = Vec[object.Uniform].new()
+    (*p).inputs = Vec[object.Input].new()
+    (*p).samplers = Vec[object.SamplerSlot].new()
+    (*p).images = Vec[object.SamplerSlot].new()
+    (*p).units = Vec[u32].new()
+    (*p).capture = Vec[object.Input].new()
+    (*p).colors = Vec[object.Input].new()
+}
+
+// The result is in is_linked and in the log. When it fails, whoever is drawing with the program goes on with what the last linking made.
+fn link_shaders(p: *mut object.Program) {
+    let next: *mut object.Program = object.program_new()
+    if next as u64 == 0 { return }
+    object.program_copy(next, p)
+    empty(next)
+    link_fresh(next)
+    if (*next).is_linked {
+        drop_results(p)
+        rt.buf_free(&(*p).log)
+        object.program_copy(p, next)
+    } else {
+        rt.buf_clear(&(*p).log)
+        rt.buf_push_bytes(&(*p).log, rt.buf_ptr(&(*next).log), rt.buf_len(&(*next).log))
+        rt.buf_free(&(*next).log)
+        (*p).is_linked = false
+        (*p).is_valid = false
+        if (*p).refs == 1 { forget(p) }
+        drop_results(next)
+    }
+    (*next).label = rt.buf_new()
+    object.program_free(next)
 }
 
 // Stages out of several programs, 0 = there is none. Returns 0 when they do not fit together.

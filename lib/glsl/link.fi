@@ -18,7 +18,7 @@ export { Pair, slots, varyings, outputs, uniforms, same_name, same_type, decorat
 // Two stages, the first hands its outputs to the second. Their words are decorations for assemble.words().
 struct Pair { from: *mut unit.Unit, to: *mut unit.Unit, log: *mut log.Log, from_words: *mut Vec[u32], to_words: *mut Vec[u32], is_strict: bool } // is_strict: values keep their precision from one stage to the next
 
-const MOST_VARYINGS: u32 = 15 // that reach the pixels
+const MOST_VARYINGS: u32 = limits.VARYING_VECTORS // that reach the pixels
 const MOST_BETWEEN: u32 = limits.STAGE_COMPONENTS / 4
 const MOST_OF_PATCH: u32 = limits.PATCH_COMPONENTS / 4
 
@@ -147,9 +147,30 @@ fn check(p: *mut Pair, from: *mut unit.Port, to: *mut unit.Port) {
 
 fn is_varying(x: *mut unit.Port, kind: u32) -> bool { return (*x).kind == kind && (*x).flags & unit.BUILT_IN == 0 }
 
+// Do two values of one side say that they lie at the same place? kind: P_INPUT or P_OUTPUT
+fn no_overlap(u: *mut unit.Unit, kind: u32, l: *mut log.Log) {
+    var i: usize = 0
+    while i < (*u).ports.len() {
+        let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*u).ports, i)
+        var k: usize = 0
+        while k < i && has_place(x, kind) {
+            let y: *mut unit.Port = vec_elem_ptr[unit.Port](&(*u).ports, k)
+            k = k + 1
+            if !has_place(y, kind) || ((*x).flags ^ (*y).flags) & unit.PATCH != 0 { continue }
+            if (*x).said_location < (*y).said_location + slots(&(*u).types, type_of(u, y)) && (*y).said_location < (*x).said_location + slots(&(*u).types, type_of(u, x)) { fail(l, u, (*x).name, "shares its location with another value") }
+        }
+        i = i + 1
+    }
+}
+
+// Members of blocks may lie anywhere.
+fn has_place(x: *mut unit.Port, kind: u32) -> bool { return is_varying(x, kind) && (*x).said_location != unit.NO_LOCATION && (*x).flags & unit.GROUPED == 0 }
+
 // Location for every output that is written, first those somebody reads. Returns how many there are for each vertex.
 fn varyings(p: *mut Pair) -> u32 {
     var places: Places = Places { vertex: 0, patch: 0 }
+    no_overlap((*p).from, unit.P_OUTPUT, (*p).log)
+    if (*p).to as u64 != 0 { no_overlap((*p).to, unit.P_INPUT, (*p).log) }
     var i: usize = 0
     while i < (*(*p).from).ports.len() { // the shader may be part of other programs
         let from: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).from).ports, i)
@@ -276,13 +297,26 @@ fn nameless(p: *mut Pair, x: *mut unit.Port) {
     }
 }
 
+fn all_nameless(p: *mut Pair) {
+    var i: usize = 0
+    while i < (*(*p).to).ports.len() {
+        let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).to).ports, i)
+        if is_nameless(x) { nameless(p, x) }
+        i = i + 1
+    }
+}
+
 fn uniforms(p: *mut Pair) {
+    all_nameless(p)
+    var back: Pair = *p
+    back.from = (*p).to
+    back.to = (*p).from
+    all_nameless(&back)
     var i: usize = 0
     while i < (*(*p).to).ports.len() {
         let x: *mut unit.Port = vec_elem_ptr[unit.Port](&(*(*p).to).ports, i)
         i = i + 1
         if (*x).kind != unit.P_UNIFORM && (*x).kind != unit.P_BLOCK && (*x).kind != unit.P_STORAGE { continue }
-        if is_nameless(x) { nameless(p, x) }
         let k: u32 = find_port((*p).from, (*x).kind, (*p).to, (*x).name)
         if k == 0 { continue }
         let y: *mut unit.Port = unit.port((*p).from, k)

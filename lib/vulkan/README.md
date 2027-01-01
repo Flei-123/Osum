@@ -31,6 +31,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `vkattach.fi` | the attachments that are drawn to now, and clearing them |
 | `vkvertex.fi` `vkattribute.fi` | vertex input, single attributes |
 | `vkcapture.fi` | transform feedback |
+| `vkundo.fi` | takes back what shaders wrote while they ran for transform feedback only |
 | `vktransfer.fi` `vkimagecopy.fi` `vkblit.fi` `vkcopy2.fi` | copies of buffers and images, blits with scaling |
 | `vksamples.fi` `vkresolve.fi` | how many samples a pixel may have; several samples -> one |
 | `vkqueue.fi` | submissions: which run now, which wait for a semaphore |

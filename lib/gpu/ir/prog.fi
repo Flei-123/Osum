@@ -16,7 +16,7 @@ export {
     Prog, prog_new, prog_like, prog_copy, prog_free, emit, copy_ins, ins_op, ins_ty, ins_arg, ins_imm, set_arg, set_imm, var_new, var_ty, array_new, array_ty, array_len, array_base,
     un, bin, tri, pack_bytes, fconst, iconst, bconst, sel, cast, ldin, ldvert, ldout, ldtarget, target_at, target_of, TARGETS, ldin_at, stout, stvert, vget, vset, aget, aset, ldbuf, stbuf, ldshr, stshr, ldpix, stpix, tex, ctl, begin_if,
     contains, pixel_at, pixel_surface, pixel_bytes, pixel_word, writes_buffers, changes_shared, waits, atomic, texture_atomic, SHARED, EXCHANGE, COMPARE, atomic_kind,
-    MAX_INS, TEX_IMPLICIT, TEX_BIAS, TEX_LOD, TEX_FETCH, TEX_GATHER, TEX_QUERY, TEX_READ, TEX_SAMPLE, TEX_PLACES, texture_store, tex_mode, tex_offset, Texture, texture_new, texture,
+    MAX_INS, TEX_IMPLICIT, TEX_BIAS, TEX_LOD, TEX_FETCH, TEX_GATHER, TEX_QUERY, TEX_READ, TEX_SAMPLE, TEX_PLACES, texture_store, tex_mode, counts_texels, tex_offset, Texture, texture_new, texture,
 }
 
 const WORDS: usize = 6 // op | type << 8, a, b, c, d, imm
@@ -33,7 +33,7 @@ const COMPARE: u32 = op.OP_IEQ // the new value where the old one is the one exp
 const TEX_IMPLICIT: u32 = 0
 const TEX_BIAS: u32 = 1
 const TEX_LOD: u32 = 2
-const TEX_FETCH: u32 = 3 // integer coordinates given as floats, no filtering
+const TEX_FETCH: u32 = 3 // no filtering; the coordinates and the level are whole numbers
 const TEX_GATHER: u32 = 4 // + component: that one of the four texels a filter would mix
 const TEX_READ: u32 = 9 // like TEX_FETCH, from an image that shaders also write; it has one level, and its format stands in place of the sampler, 0 = unknown
 const TEX_SAMPLE: u32 = 10 // like TEX_FETCH, from an image with several samples per pixel; it has one level, lod is the number of the sample, and
@@ -283,7 +283,7 @@ struct Texture {
     sampler: u32,
     mode: u32, // TEX_*
     offset: [i32; 3], // whole texels, -8..7
-    at: [u32; 4], // as many as the kind of image needs: u, v or a direction, then the layer; the others are NONE. Cubes always have a layer
+    at: [u32; 4], // floats or whole numbers, see counts_texels(); as many as the kind of image needs: u, v or a direction, then the layer; the others are NONE. Cubes always have a layer
     lod: u32, // level, bias or sample
     reference: u32, // depth to compare with, NONE = the texels themselves; or see TEX_SAMPLE
 }
@@ -293,6 +293,9 @@ fn texture_new(image: u32, sampler: u32, mode: u32) -> Texture {
 }
 
 fn tex_mode(imm: u32) -> u32 { return (imm >> 16) & 15 }
+// Are the coordinates whole numbers? Floats would lose the last bits of large ones.
+fn counts_texels(mode: u32) -> bool { return mode == TEX_FETCH || mode == TEX_READ || mode == TEX_SAMPLE || mode == TEX_PLACES }
+
 fn tex_offset(imm: u32, axis: u32) -> i32 {
     let bits: i32 = ((imm >> (20 + axis * 4)) & 15) as i32
     if bits < 8 { return bits }
@@ -315,7 +318,7 @@ fn texture(p: *mut Prog, t: *mut Texture) -> u32 {
     return r
 }
 
-// at: x, y, slice; color: four components, whole numbers as their bits
+// at: x, y, slice, whole numbers; color: four components, whole numbers as their bits
 fn texture_store(p: *mut Prog, image: u32, at: *mut [u32; 4], color: *mut [u32; 4]) {
     emit_args(p, op.OP_STTEX, op.T_NONE, Args { a: (*at)[0], b: (*at)[1], c: (*at)[2], d: op.NONE }, image)
     emit(p, op.OP_TEXC, op.T_F, (*color)[0], (*color)[1], 1)
@@ -328,7 +331,7 @@ fn atomic(p: *mut Prog, kind: u32, where: u32, at: u32, value: u32, expected: u3
 }
 fn atomic_kind(imm: u32) -> u32 { return (imm >> 8) & 255 }
 
-// the same for a texel; value and expected are the bits of whole numbers
+// the same for a texel, at: as in texture_store; value and expected are the bits of whole numbers
 fn texture_atomic(p: *mut Prog, kind: u32, image: u32, at: *mut [u32; 4], value: u32, expected: u32) -> u32 {
     let r: u32 = emit_args(p, op.OP_ATTEX, op.T_I, Args { a: (*at)[0], b: (*at)[1], c: (*at)[2], d: op.NONE }, image | (kind << 8))
     emit(p, op.OP_TEXC, op.T_F, value, expected, 1)
