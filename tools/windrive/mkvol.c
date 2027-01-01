@@ -144,7 +144,7 @@ static void compressed(ntfs_inode *root, const char *out)
 
 static void names(ntfs_inode *root)
 {
-    ntfs_inode *dir = make(root, "\xc3\x84\xc3\x96\xc3\x9c \xc3\xa4\xc3\xb6\xc3\xbc\xc3\x9f Zo\xc3\xab", S_IFDIR);
+    ntfs_inode *dir = make(root, "Zo\xc3\xab \xc3\x89\xc3\xa7\xc3\xa0 \xc3\xb1" "and\xc3\xba", S_IFDIR);
     char longname[512] = "";
     for (int i = 0; i < 40; i++)
         strcat(longname, "\xc3\xb6lang");

@@ -107,6 +107,27 @@ bytes=$(value "$R" read-bytes); ms=$(value "$R" read-kib-ms)
 echo "        measured: 32 MiB read in ${ms:-?} ms, 10500 entries listed in $(value "$R" many-ms) ms," \
     "BitLocker unlock $(value "$R" unlock-ms) ms"
 
+# The shape of the Surface: everything on NVMe, the system in the last partition (so that the Windows partitions lie
+# beyond the size of the system volume). Never pass "nvme" to wintest: as a boot word it formats the disk.
+surface="$W/surface.img"
+cp --sparse=always "$W/disk.img" "$surface"
+dd if=/dev/zero of="$surface" bs=1M count=0 seek=400 status=none
+echo 'size=16MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4' | sfdisk -q --append "$surface" >/dev/null 2>&1
+root_at=$(sfdisk -d "$surface" 2>/dev/null | sed -n 's/.*img6 : start= *\([0-9]*\).*/\1/p')
+dd if="$W/root.img" of="$surface" bs=512 seek="${root_at:?no system partition}" conv=notrunc status=none
+windows() { dd if="$surface" bs=1M skip=2 count=304 status=none | sha256sum | cut -d' ' -f1; }
+untouched=$(windows)
+timeout 120 $QEMU_X86 -cpu host -kernel "$W/kernel.mb" -m 1024 -append "osum nokbd nowlock vfs script=wintest surface $RP" \
+    -serial "file:$W/nvme.txt" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+    -drive "file=$surface,format=raw,if=none,id=nv" -device nvme,drive=nv,serial=windrive >/dev/null 2>&1
+is "NVMe: both Windows drives are listed" "$(grep -a -cE '^/dev/nvme0p[34]'$'\t' "$W/nvme.txt")" 2
+is "NVMe: winvol opens partition 3" "$(value "$W/nvme.txt" nvme-open)" 0
+[ "$(value "$W/nvme.txt" nvme-walk)" -gt 10 ] 2>/dev/null && ok "NVMe: the drive can be walked" || bad "NVMe: walk"
+is "NVMe: the BitLocker drive behind it opens" "$(value "$W/nvme.txt" nvme-locked)" 0
+is "NVMe: a file behind BitLocker" "$(value "$W/nvme.txt" 'sha data.bin')" "$(sha256sum "$W/exp-locked/data.bin" | cut -d' ' -f1)"
+is "NVMe: the Windows partitions are unchanged" "$(windows)" "$untouched"
+rm -f "$surface"
+
 echo "== 5. damaged volumes, and the Explorer"
 bash tools/windrive/fuzz.sh "$W" && ok "damaged volumes never take the kernel down" || bad "fuzz"
 bash tools/windrive/ui.sh "$W" && ok "the Explorer shows and opens the drives" || bad "explorer"

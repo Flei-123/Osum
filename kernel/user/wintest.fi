@@ -3,6 +3,7 @@
 //
 //   wintest <recovery password>     the whole pass
 //   wintest fuzz <recovery>         walks both drives of a damaged disk
+//   wintest surface <recovery>      opens both Windows partitions of an NVMe disk (the shape of a Surface)
 //   wintest control                 writes to the unmounted Windows partition (the checksum must notice)
 
 profile kernel
@@ -15,6 +16,7 @@ import libc.clockapi
 import crypto.sha256
 import wintest.wtrun
 import wintest.wtwalk
+import wintest.wtuser
 
 export { u_start }
 
@@ -146,21 +148,6 @@ fn stat_field(p: u64, field: u64) -> u64 {
     return octets.le64((&st[0 as usize]) as u64 + field)
 }
 
-// errno of reading the first byte.
-fn read_errno(p: u64) -> u64 {
-    let fd: u64 = kcall.sys3(SYS_OPEN, p, 0, 0)
-    if ulib.bad(fd) {
-        return wtrun.errno_of(fd)
-    }
-    // raw system call: libc read() folds every error into -1
-    let r: u64 = kcall.sys3(kcall.SYS_READ, fd, (&block[0 as usize]) as u64, 16)
-    let _c: u64 = kcall.sys1(SYS_CLOSE, fd)
-    if ulib.bad(r) {
-        return wtrun.errno_of(r)
-    }
-    return 1000 + r // read something although it must not
-}
-
 // Writes one sector of 'Z' at byte `off` of the second disk; returns the bytes written or 0.
 fn raw_write(off: u64) -> u64 {
     var dev: [u8; 9] = "/dev/hdb\0"
@@ -266,8 +253,8 @@ fn refusals(root: u64) {
     wtrun.report((&k8[0 as usize]) as u64, we)
     let u: u64 = kcall.sys1(SYS_UNLINK, wtrun.join(root, (&hello[0 as usize]) as u64))
     wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(u))
-    wtrun.report((&k3[0 as usize]) as u64, read_errno(wtrun.join(root, (&cloud[0 as usize]) as u64)))
-    wtrun.report((&k4[0 as usize]) as u64, read_errno(wtrun.join(root, (&wof[0 as usize]) as u64)))
+    wtrun.report((&k3[0 as usize]) as u64, wtuser.read_errno(wtrun.join(root, (&cloud[0 as usize]) as u64)))
+    wtrun.report((&k4[0 as usize]) as u64, wtuser.read_errno(wtrun.join(root, (&wof[0 as usize]) as u64)))
     wtrun.report((&k5[0 as usize]) as u64, count_dir(wtrun.join(root, (&junction[0 as usize]) as u64)))
     wtrun.report((&k6[0 as usize]) as u64, stat_field(wtrun.join(root, (&hello[0 as usize]) as u64), ST_MODE))
     wtrun.report((&k7[0 as usize]) as u64, raw_write(PART_START) + raw_write(PART_START + 1048576))
@@ -277,7 +264,7 @@ fn refusals(root: u64) {
 fn windows_pass(root: u64) {
     var empty: [u8; 1] = "\0"
     var many: [u8; 5] = "many\0"
-    var umlaut: [u8; 21] = "ÄÖÜ äöüß Zoë\0"
+    var umlaut: [u8; 20] = "Zoë Éçà ñandú\0"
     var k1: [u8; 13] = "root-entries\0"
     var k2: [u8; 13] = "many-entries\0"
     var k3: [u8; 8] = "many-ms\0"
@@ -301,61 +288,6 @@ fn windows_pass(root: u64) {
     lookups(root)
     big_file(root)
     refusals(root)
-}
-
-// A second account: wrong password, right password, and what everyone else is denied.
-#[allow_escape]
-fn accounts(root: u64, uid: u64) {
-    var w_open: [u8; 5] = "open\0"
-    var src: [u8; 10] = "/dev/hdb3\0"
-    var bad: [u8; 8] = "nope\n\n\0\0"
-    var good: [u8; 13] = "owner-pass\n\n\0"
-    var ntfs: [u8; 5] = "ntfs\0"
-    var at: [u8; 6] = "/mnt0\0"
-    var dev: [u8; 9] = "/dev/hdb\0"
-    var hello: [u8; 10] = "hello.txt\0"
-    var k1: [u8; 15] = "wrong-password\0"
-    var k2: [u8; 15] = "right-password\0"
-    var k3: [u8; 12] = "owner-reads\0"
-    var k4: [u8; 11] = "user-mount\0"
-    var k5: [u8; 9] = "user-raw\0"
-    let _g: u64 = kcall.sys1(SYS_SETGID, uid)
-    let _s: u64 = kcall.sys1(SYS_SETUID, uid)
-    let o: u64 = (&w_open[0 as usize]) as u64
-    let s: u64 = (&src[0 as usize]) as u64
-    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol(o, s, 0, (&bad[0 as usize]) as u64))
-    let m: u64 = kcall.sys4(SYS_MOUNT, s, (&at[0 as usize]) as u64, (&ntfs[0 as usize]) as u64, 1)
-    wtrun.report((&k4[0 as usize]) as u64, wtrun.errno_of(m))
-    let r: u64 = kcall.sys3(SYS_OPEN, (&dev[0 as usize]) as u64, 0, 0)
-    wtrun.report((&k5[0 as usize]) as u64, wtrun.errno_of(r))
-    wtrun.report((&k2[0 as usize]) as u64, wtrun.winvol(o, s, 0, (&good[0 as usize]) as u64))
-    wtrun.report((&k3[0 as usize]) as u64, read_errno(wtrun.join(root, (&hello[0 as usize]) as u64)))
-}
-
-// Another account after the drive was opened by uid 1000.
-fn stranger(root: u64) {
-    var hello: [u8; 10] = "hello.txt\0"
-    var empty: [u8; 1] = "\0"
-    var k1: [u8; 15] = "stranger-reads\0"
-    var k2: [u8; 15] = "stranger-lists\0"
-    let _g: u64 = kcall.sys1(SYS_SETGID, 1001)
-    let _s: u64 = kcall.sys1(SYS_SETUID, 1001)
-    wtrun.report((&k1[0 as usize]) as u64, read_errno(wtrun.join(root, (&hello[0 as usize]) as u64)))
-    let fd: u64 = kcall.sys3(SYS_OPEN, wtrun.join(root, (&empty[0 as usize]) as u64), 0, 0)
-    wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(fd))
-}
-
-fn in_child(which: u64, root: u64) {
-    let pid: u64 = kcall.sys0(SYS_FORK)
-    if pid == 0 {
-        if which == 1 {
-            accounts(root, 1000)
-        } else {
-            stranger(root)
-        }
-        let _e: u64 = kcall.sys1(SYS_EXIT, 0)
-    }
-    let _w: u64 = ulib.wait_code(pid)
 }
 
 // winvol's stdin: an empty account password, then the secret.
@@ -417,10 +349,37 @@ fn pass(recovery: u64) {
     windows_pass(r)
     wtrun.report((&k2[0 as usize]) as u64, wtrun.errno_of(kcall.sys2(SYS_UMOUNT2, r, 0)))
     locked_volume(recovery)
-    in_child(1, r)
-    in_child(2, r)
+    wtuser.in_child(1, r)
+    wtuser.in_child(2, r)
     let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
     wtrun.report((&k3[0 as usize]) as u64, 1)
+}
+
+#[allow_escape]
+fn on_surface(recovery: u64) {
+    var w_list: [u8; 5] = "list\0"
+    var w_open: [u8; 5] = "open\0"
+    var src: [u8; 13] = "/dev/nvme0p3\0"
+    var none: [u8; 3] = "\n\n\0"
+    var root: [u8; 13] = "/medien/win0\0"
+    var k1: [u8; 10] = "nvme-open\0"
+    var k2: [u8; 10] = "nvme-walk\0"
+    let _l: u64 = wtrun.winvol((&w_list[0 as usize]) as u64, 0, 0, (&none[0 as usize]) as u64)
+    wtrun.report((&k1[0 as usize]) as u64, wtrun.winvol((&w_open[0 as usize]) as u64, (&src[0 as usize]) as u64, 0,
+        (&none[0 as usize]) as u64))
+    wtrun.report((&k2[0 as usize]) as u64, wtwalk.walk((&root[0 as usize]) as u64))
+    var w_unlock: [u8; 7] = "unlock\0"
+    var kind: [u8; 9] = "recovery\0"
+    var second: [u8; 13] = "/dev/nvme0p4\0"
+    var data: [u8; 9] = "data.bin\0"
+    var input: [u8; 80] = [0 as u8; 80]
+    var k3: [u8; 12] = "nvme-locked\0"
+    let r: u64 = (&root[0 as usize]) as u64
+    let _u: u64 = kcall.sys2(SYS_UMOUNT2, r, 0)
+    secret_input((&input[0 as usize]) as u64, recovery)
+    wtrun.report((&k3[0 as usize]) as u64, wtrun.winvol((&w_unlock[0 as usize]) as u64, (&second[0 as usize]) as u64,
+        (&kind[0 as usize]) as u64, (&input[0 as usize]) as u64))
+    let _d: u64 = sum(r, (&data[0 as usize]) as u64)
 }
 
 // Opens what can be opened of a damaged disk and walks it; only "done" is expected.
@@ -452,6 +411,7 @@ fn fuzz(recovery: u64) {
 }
 
 fn u_start(args: u64) -> u64 {
+    var w_surface: [u8; 8] = "surface\0"
     var w_fuzz: [u8; 5] = "fuzz\0"
     var w_control: [u8; 8] = "control\0"
     var k: [u8; 14] = "control-write\0"
@@ -460,6 +420,10 @@ fn u_start(args: u64) -> u64 {
     }
     if ulib.streq(ulib.arg_at(args, 1), (&w_control[0 as usize]) as u64) {
         wtrun.report((&k[0 as usize]) as u64, raw_write(PART_START + 1048576))
+        return 0
+    }
+    if ulib.streq(ulib.arg_at(args, 1), (&w_surface[0 as usize]) as u64) {
+        on_surface(ulib.arg_at(args, 2))
         return 0
     }
     if ulib.streq(ulib.arg_at(args, 1), (&w_fuzz[0 as usize]) as u64) {
