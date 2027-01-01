@@ -1,39 +1,41 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The one decoded picture: buffers (mapped on first use), reading the file and picking the decoder.
+// The picture on screen: one decoded buffer, filled by picture/picload.fi.
 
 profile app
 
 import fuiapp.hosthead
-import libc.io
+import std.rt
 import ulib
-import tools
-import image
-import jpeg
-import gif
+import picture.picload
+import picture.picfit
+import picture.pichead
 
 export {
-    PIXCAP, DATCAP, ART_NONE, ART_PNG, ART_BMP, ART_JPEG, ART_GIF,
-    pix, dat, datn, bw, bh, art, n_frames, too_big,
-    map, ready, file_read, load, decode, art_name, reason,
+    ART_NONE, ART_PNG, ART_BMP, ART_JPEG, ART_GIF, SHOWN_PIXELS,
+    pix, bw, bh, full_w, full_h, art, n_frames,
+    map, load, load_full, load_memory, reduced, failure, art_name, reason,
 }
 
-const PIXCAP: u64 = 4210688
-const DATCAP: u64 = 786432
 const ART_NONE: u64 = 0
 const ART_PNG: u64 = 1
 const ART_BMP: u64 = 2
 const ART_JPEG: u64 = 3
 const ART_GIF: u64 = 4
 
+// What the view holds at most (64 MiB): a 12 MP photo keeps every pixel, a 50 MP one is halved.
+const SHOWN_PIXELS: u64 = 16777216
+const PIXEL_BYTES: u64 = 4
+
 static mut pix: u64 = 0
-static mut dat: u64 = 0
-static mut datn: u64 = 0
+static mut s_bytes: u64 = 0
+// Size of `pix`, and of the picture in the file.
 static mut bw: u64 = 0
 static mut bh: u64 = 0
+static mut full_w: u64 = 0
+static mut full_h: u64 = 0
 static mut art: u64 = 0
 static mut n_frames: u64 = 0
-// The last load failed because the file does not fit the buffers.
-static mut too_big: bool = false
+static mut s_status: u64 = 0
 
 static mut A_PNG: [u8; 4] = "png\0"
 static mut A_BMP: [u8; 4] = "bmp\0"
@@ -48,84 +50,77 @@ fn map(n: u64) -> u64 {
     return p
 }
 
-// Maps the buffers once; false = out of memory.
-fn ready() -> bool {
-    if pix == 0 { pix = map(PIXCAP) }
-    if dat == 0 { dat = map(DATCAP) }
-    return pix != 0 && dat != 0
-}
-
-fn reset() {
+fn release() {
+    if pix != 0 {
+        rt.heap_free(pix, s_bytes as usize)
+        pix = 0
+    }
     art = ART_NONE
     bw = 0
     bh = 0
+    full_w = 0
+    full_h = 0
     n_frames = 0
-    too_big = false
 }
 
-fn file_read(path: u64) -> u64 {
-    let fd: u64 = tools.openr(path)
-    if ulib.bad(fd) { return 0 }
-    var n: u64 = 0
-    var next: bool = true
-    while next {
-        let g: u64 = io.read(fd, dat + n, DATCAP - n)
-        if ulib.bad(g) || g == 0 {
-            next = false
-        } else {
-            n = n + g
-            next = n < DATCAP
-        }
+fn reduced() -> bool {
+    return bw != full_w || bh != full_h
+}
+
+// Why the last load failed, one of the picload codes.
+fn failure() -> u64 {
+    return s_status
+}
+
+// Decodes what picload has just opened.
+fn take(budget: u64) -> bool {
+    s_status = picload.status()
+    if s_status != picload.OK {
+        picload.close()
+        return false
     }
-    io.close(fd)
-    return n
+    let size: picfit.Size = picfit.within_pixels(picload.width(), picload.height(), budget)
+    s_bytes = size.w * size.h * PIXEL_BYTES
+    pix = rt.heap_alloc(s_bytes as usize)
+    if pix == 0 {
+        s_status = picload.NO_MEMORY
+        picload.close()
+        return false
+    }
+    s_status = picload.decode(pix, size.w, size.h)
+    if s_status == picload.OK {
+        art = picload.kind()
+        bw = size.w
+        bh = size.h
+        full_w = picload.width()
+        full_h = picload.height()
+        n_frames = picload.frames()
+    } else {
+        rt.heap_free(pix, s_bytes as usize)
+        pix = 0
+    }
+    picload.close()
+    return s_status == picload.OK
 }
 
 fn load(path: u64) -> bool {
-    reset()
-    if !ready() { return false }
-    let n: u64 = file_read(path)
-    if n == 0 { return false }
-    // A full buffer means the file goes on: a cut-off picture must not be shown as the real one.
-    if n >= DATCAP {
-        too_big = true
-        return false
-    }
-    return decode(n)
+    release()
+    let _s: u64 = picload.open(path)
+    return take(SHOWN_PIXELS)
 }
 
-fn taken(kind: u64, ok: bool, w: u64, h: u64) -> bool {
-    if !ok { return false }
-    art = kind
-    bw = w
-    bh = h
-    return true
+// Every pixel of the file, for saving a copy: a reduced view must never be written out as the picture.
+fn load_full(path: u64) -> bool {
+    release()
+    let _s: u64 = picload.open(path)
+    return take(picload.MAX_PIXELS)
 }
 
-fn decode_gif(n: u64) -> bool {
-    if !gif.gif_read(dat, n, pix, PIXCAP) { return false }
-    n_frames = gif.frames()
-    return taken(ART_GIF, true, gif.width(), gif.height())
-}
-
-// Decodes the `n` bytes in `dat` into `pix`.
-fn decode(n: u64) -> bool {
-    reset()
-    datn = n
-    if image.ist_png(dat, n) {
-        let ok: bool = image.png_read(dat, n, pix, PIXCAP)
-        return taken(ART_PNG, ok, image.width(), image.height())
-    }
-    if image.ist_bmp(dat, n) {
-        let ok: bool = image.bmp_read(dat, n, pix, PIXCAP)
-        return taken(ART_BMP, ok, image.width(), image.height())
-    }
-    if jpeg.is_jpeg(dat, n) {
-        let ok: bool = jpeg.jpeg_read(dat, n, pix, PIXCAP)
-        return taken(ART_JPEG, ok, jpeg.width(), jpeg.height())
-    }
-    if gif.ist_gif(dat, n) { return decode_gif(n) }
-    return false
+// A picture that only exists in memory cannot be reopened, so it is kept whole.
+fn load_memory(p: u64, n: u64) -> bool {
+    release()
+    let _s: u64 = picload.open_memory(p, n)
+    return take(picload.MAX_PIXELS)
 }
 
 fn art_name() -> u64 {
@@ -136,10 +131,8 @@ fn art_name() -> u64 {
     return (&A_NONE[0 as usize]) as u64
 }
 
-// The decoder's own words for the last failure, for the log.
+// The loader's own words for the last failure, for the log.
 fn reason() -> u64 {
     if art != ART_NONE { return art_name() }
-    if gif.err() != 0 { return gif.fehlertext() }
-    if jpeg.err() != 0 { return jpeg.error_text() }
-    return image.fehlertext()
+    return picload.reason()
 }

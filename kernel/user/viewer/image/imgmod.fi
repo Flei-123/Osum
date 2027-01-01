@@ -9,7 +9,9 @@ import fuiscene
 import msg
 import lineout
 import libc.text
+import libc.clockapi
 import ulib
+import picture.picload
 import viewer.vwapi
 import viewer.vwbar
 import viewer.vwtext
@@ -51,6 +53,9 @@ static mut t_png: [u8; 4] = "PNG\0"
 static mut t_jpg: [u8; 5] = "JPEG\0"
 static mut t_damaged: [u8; 19] = "viewer.img.damaged\0"
 static mut t_big: [u8; 17] = "viewer.too_large\0"
+static mut t_unsupported: [u8; 23] = "viewer.img.unsupported\0"
+static mut t_memory: [u8; 18] = "viewer.img.memory\0"
+static mut t_unreadable: [u8; 22] = "viewer.img.unreadable\0"
 
 fn path_ptr() -> u64 {
     return (&s_path[0 as usize]) as u64
@@ -88,10 +93,22 @@ fn present() {
     fit()
 }
 
+// For the gates and for measuring: how long the picture took from the file to the buffer.
+fn say_decoded(ms: u64) {
+    var s_ms: [u8; 20] = "viewer: decoded ms=\0"
+    lineout.add_text((&s_ms[0 as usize]) as u64)
+    lineout.add_unum(ms)
+    lineout.end_line()
+}
+
 fn open(path: u64) -> bool {
     s_thumbs = false
     let _n: u64 = text.copy_text(path_ptr(), path, PATH_CAP)
-    if imgload.load(path) { return true }
+    let begun: u64 = clockapi.mono_ms()
+    if imgload.load(path) {
+        say_decoded(clockapi.mono_ms() - begun)
+        return true
+    }
     var s_no: [u8; 17] = "viewer: failed: \0"
     lineout.add_text((&s_no[0 as usize]) as u64)
     lineout.add_text(imgload.reason())
@@ -100,8 +117,18 @@ fn open(path: u64) -> bool {
 }
 
 fn fail() -> u64 {
-    if imgload.too_big { return msg.get((&t_big[0 as usize]) as u64) }
-    return msg.get((&t_damaged[0 as usize]) as u64)
+    let why: u64 = imgload.failure()
+    var key: u64 = (&t_damaged[0 as usize]) as u64
+    if why == picload.TOO_BIG {
+        key = (&t_big[0 as usize]) as u64
+    } else if why == picload.UNSUPPORTED {
+        key = (&t_unsupported[0 as usize]) as u64
+    } else if why == picload.NO_MEMORY {
+        key = (&t_memory[0 as usize]) as u64
+    } else if why == picload.UNREADABLE {
+        key = (&t_unreadable[0 as usize]) as u64
+    }
+    return msg.get(key)
 }
 
 fn close() {
@@ -115,17 +142,27 @@ fn info(out: u64) {
     var s_x: [u8; 5] = " × \0"
     var s_pct: [u8; 2] = "%\0"
     var s_one: [u8; 5] = "  1/\0"
+    var s_open: [u8; 4] = "  (\0"
+    var s_close: [u8; 2] = ")\0"
     let sp: u64 = (&s_sp[0 as usize]) as u64
     var n: u64 = text.length(out)
     n = vwtext.puts(out, n, sp)
     n = vwtext.puts(out, n, imgload.art_name())
     n = vwtext.puts(out, n, sp)
-    n = vwtext.putn(out, n, imgload.bw)
+    n = vwtext.putn(out, n, imgload.full_w)
     n = vwtext.puts(out, n, (&s_x[0 as usize]) as u64)
-    n = vwtext.putn(out, n, imgload.bh)
+    n = vwtext.putn(out, n, imgload.full_h)
     n = vwtext.puts(out, n, sp)
-    n = vwtext.putn(out, n, fuiscene.image_zoom(K_IMG))
+    // The percentage is of the file's pixels; a reduced view says which size it really holds.
+    n = vwtext.putn(out, n, fuiscene.image_zoom(K_IMG) * imgload.bw / imgload.full_w)
     n = vwtext.puts(out, n, (&s_pct[0 as usize]) as u64)
+    if imgload.reduced() {
+        n = vwtext.puts(out, n, (&s_open[0 as usize]) as u64)
+        n = vwtext.putn(out, n, imgload.bw)
+        n = vwtext.puts(out, n, (&s_x[0 as usize]) as u64)
+        n = vwtext.putn(out, n, imgload.bh)
+        n = vwtext.puts(out, n, (&s_close[0 as usize]) as u64)
+    }
     if imgload.art == imgload.ART_GIF && imgload.n_frames > 1 {
         n = vwtext.puts(out, n, (&s_one[0 as usize]) as u64)
         n = vwtext.putn(out, n, imgload.n_frames)
@@ -182,7 +219,6 @@ fn toggle_thumbs() {
     rebuild()
     if s_thumbs {
         imgthumbs.fill()
-        let _back: bool = imgload.load(path_ptr())
     } else {
         present()
     }
@@ -195,6 +231,13 @@ fn save(jpeg: bool) {
     var s_no: [u8; 16] = "viewer: save no\0"
     let out: u64 = (&s_out[0 as usize]) as u64
     var ok: bool = false
+    // A reduced view is not the picture: fetch every pixel for the copy, then go back.
+    let whole: bool = imgload.reduced()
+    if whole && !imgload.load_full(path_ptr()) {
+        let _view: bool = imgload.load(path_ptr())
+        present()
+        return
+    }
     if jpeg {
         imgsave.target_path(out, path_ptr(), (&e_jpg[0 as usize]) as u64)
         ok = imgsave.save_jpeg(out)
@@ -207,6 +250,10 @@ fn save(jpeg: bool) {
     lineout.add_text(word)
     lineout.add_text(out)
     lineout.end_line()
+    if whole {
+        let _view: bool = imgload.load(path_ptr())
+        present()
+    }
 }
 
 fn widget(key: u64) {

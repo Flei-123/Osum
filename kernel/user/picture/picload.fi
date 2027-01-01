@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// THE way from a picture file to pixels (viewer, thumbnails, previews, wallpaper): open a file, read its size,
+// then decode it upright at the size the caller wants. One picture is open at a time.
+//
+//     picload.open(path)                   -> status; width()/height() are the upright size
+//     picload.decode(out, out_w, out_h)    -> status; out_w/out_h not larger than width()/height()
+//     picload.close()                      -> releases the file bytes
+//
+// Memory: the file, plus a few rows for a baseline JPEG (its coefficients for a progressive one). PNG, BMP and
+// GIF are decoded whole into a temporary buffer that is released before decode() returns.
+profile app
+
+import libc.io
+import std.rt
+import ulib
+import image
+import jpeg
+import gif
+import picture.pichead
+import picture.picshrink
+
+export {
+    OK, UNREADABLE, DAMAGED, TOO_BIG, NO_MEMORY, UNSUPPORTED, MAX_FILE_BYTES, MAX_PIXELS,
+    open, open_memory, decode, close, width, height, kind, frames, status, reason,
+}
+
+const OK: u64 = 0
+const UNREADABLE: u64 = 1
+const DAMAGED: u64 = 2
+const TOO_BIG: u64 = 3
+const NO_MEMORY: u64 = 4
+const UNSUPPORTED: u64 = 5
+
+// 32 MiB: phone photos reach 20 MB, the rest is headroom.
+const MAX_FILE_BYTES: u64 = 33554432
+// "50 megapixel" sensors deliver up to 8192 x 6144 = 50.3 million.
+const MAX_PIXELS: u64 = 52000000
+const PIXEL_BYTES: u64 = 4
+const READ_STEP: u64 = 65536
+
+static mut s_own: u64 = 0
+static mut s_file: u64 = 0
+static mut s_len: u64 = 0
+static mut s_head: pichead.Head = pichead.Head { kind: 0, w: 0, h: 0, orientation: 1 }
+static mut s_status: u64 = 0
+static mut s_frames: u64 = 0
+
+static mut t_ok: [u8; 3] = "ok\0"
+static mut t_unreadable: [u8; 21] = "the file is not read\0"
+static mut t_damaged: [u8; 22] = "the picture is broken\0"
+static mut t_big: [u8; 25] = "the picture is too large\0"
+static mut t_memory: [u8; 14] = "out of memory\0"
+static mut t_unsupported: [u8; 37] = "this kind of picture is not readable\0"
+
+fn status() -> u64 {
+    return s_status
+}
+
+fn kind() -> u64 {
+    return s_head.kind
+}
+
+fn frames() -> u64 {
+    return s_frames
+}
+
+fn width() -> u64 {
+    if s_head.orientation >= 5 { return s_head.h }
+    return s_head.w
+}
+
+fn height() -> u64 {
+    if s_head.orientation >= 5 { return s_head.w }
+    return s_head.h
+}
+
+fn reason() -> u64 {
+    if s_status == UNREADABLE { return (&t_unreadable[0 as usize]) as u64 }
+    if s_status == DAMAGED { return (&t_damaged[0 as usize]) as u64 }
+    if s_status == TOO_BIG { return (&t_big[0 as usize]) as u64 }
+    if s_status == NO_MEMORY { return (&t_memory[0 as usize]) as u64 }
+    if s_status == UNSUPPORTED { return (&t_unsupported[0 as usize]) as u64 }
+    return (&t_ok[0 as usize]) as u64
+}
+
+fn result(code: u64) -> u64 {
+    s_status = code
+    return code
+}
+
+fn close() {
+    if s_own != 0 {
+        rt.heap_free(s_own, (MAX_FILE_BYTES + 1) as usize)
+        s_own = 0
+    }
+    s_file = 0
+    s_len = 0
+}
+
+// The mapping is lazy: it only costs what the file really holds. One byte more than allowed tells an
+// oversized file apart.
+fn read_file(path: u64) -> u64 {
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) { return UNREADABLE }
+    s_own = rt.heap_alloc((MAX_FILE_BYTES + 1) as usize)
+    if s_own == 0 {
+        io.close(fd)
+        return NO_MEMORY
+    }
+    var n: u64 = 0
+    var more: bool = true
+    while more {
+        var ask: u64 = MAX_FILE_BYTES + 1 - n
+        if ask > READ_STEP { ask = READ_STEP }
+        let got: u64 = io.read(fd, s_own + n, ask)
+        if ulib.bad(got) || got == 0 {
+            more = false
+        } else {
+            n = n + got
+            // Anything else (a video picked in the explorer) is not read to the end.
+            more = n <= MAX_FILE_BYTES && pichead.known(s_own, n)
+        }
+    }
+    io.close(fd)
+    s_file = s_own
+    s_len = n
+    return OK
+}
+
+fn check_header() -> u64 {
+    if s_len == 0 { return result(DAMAGED) }
+    if s_len > MAX_FILE_BYTES { return result(TOO_BIG) }
+    if !pichead.probe(s_file, s_len, &s_head) {
+        if s_head.kind == pichead.NONE { return result(UNSUPPORTED) }
+        return result(DAMAGED)
+    }
+    if s_head.w > MAX_PIXELS || s_head.h > MAX_PIXELS || s_head.w * s_head.h > MAX_PIXELS {
+        return result(TOO_BIG)
+    }
+    return result(OK)
+}
+
+fn reset() {
+    close()
+    s_head.kind = pichead.NONE
+    s_head.w = 0
+    s_head.h = 0
+    s_head.orientation = 1
+    s_frames = 0
+}
+
+fn open(path: u64) -> u64 {
+    reset()
+    let err: u64 = read_file(path)
+    if err != OK { return result(err) }
+    return check_header()
+}
+
+// The same for bytes the caller holds (clipboard); they must stay until decode() returned.
+fn open_memory(p: u64, n: u64) -> u64 {
+    reset()
+    s_file = p
+    s_len = n
+    return check_header()
+}
+
+fn decoder_failure() -> u64 {
+    if s_head.kind == pichead.JPEG {
+        if jpeg.err() == jpeg.E_BIG { return NO_MEMORY }
+        return DAMAGED
+    }
+    if s_head.kind == pichead.GIF { return DAMAGED }
+    if image.err() == image.E_BIG { return TOO_BIG }
+    if image.err() == image.E_TIEFE { return UNSUPPORTED }
+    return DAMAGED
+}
+
+fn whole_bytes() -> u64 {
+    // A PNG inflates with one filter byte per row on top of its pixels.
+    return s_head.w * s_head.h * PIXEL_BYTES + s_head.h
+}
+
+fn decode_whole(into: u64, cap: u64) -> bool {
+    if s_head.kind == pichead.PNG { return image.png_read(s_file, s_len, into, cap) }
+    if s_head.kind == pichead.BMP { return image.bmp_read(s_file, s_len, into, cap) }
+    if !gif.gif_read(s_file, s_len, into, cap) { return false }
+    s_frames = gif.frames()
+    return true
+}
+
+fn through_buffer() -> u64 {
+    let cap: u64 = whole_bytes()
+    let whole: u64 = rt.heap_alloc(cap as usize)
+    if whole == 0 { return NO_MEMORY }
+    var code: u64 = OK
+    if decode_whole(whole, cap) {
+        var y: u64 = 0
+        while y < s_head.h {
+            picshrink.row(y, whole + y * s_head.w * PIXEL_BYTES)
+            y = y + 1
+        }
+    } else {
+        code = decoder_failure()
+    }
+    rt.heap_free(whole, cap as usize)
+    return code
+}
+
+fn decode(out: u64, out_w: u64, out_h: u64) -> u64 {
+    if s_status != OK { return s_status }
+    if out_w == 0 || out_h == 0 || out_w > width() || out_h > height() { return result(NO_MEMORY) }
+    if !picshrink.start(s_head.w, s_head.h, s_head.orientation, out, out_w, out_h) {
+        return result(NO_MEMORY)
+    }
+    var code: u64 = OK
+    if s_head.kind == pichead.JPEG {
+        if !jpeg.jpeg_rows(s_file, s_len, MAX_PIXELS, picshrink.row) { code = decoder_failure() }
+    } else {
+        code = through_buffer()
+    }
+    picshrink.finish()
+    return result(code)
+}

@@ -12,7 +12,7 @@ import std.rt
 import libc.regio
 import jpeg.jpeg
 
-export { jpeg_read, width, height, err, error_text, is_jpeg, E_BIG }
+export { jpeg_read, jpeg_header, jpeg_rows, width, height, err, error_text, is_jpeg, E_BIG }
 
 const E_NONE: u64 = 0
 const E_FORM: u64 = 1
@@ -83,6 +83,46 @@ fn to_screen_words(rgba: u64, out: u64, pixels: u64) {
         regio.write32_at(out, at, OPAQUE_ALPHA | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF))
         at = at + PIXEL_BYTES
     }
+}
+
+// What the decoder hands back to forward_row.
+struct Forward {
+    sink: fn(u64, u64),
+    pixels: u64,
+}
+
+// Stored size and EXIF orientation, from the headers alone.
+fn jpeg_header(file: u64, len: u64, w: *mut u64, h: *mut u64, orientation: *mut u64) -> bool {
+    var f: jpeg.JpegFrame = jpeg.JpegFrame { w: 0, h: 0, orientation: 1, progressive: false }
+    if !jpeg.jpeg_probe(file, len as usize, &f) {
+        return refused(E_FORM)
+    }
+    *w = f.w as u64
+    *h = f.h as u64
+    *orientation = f.orientation as u64
+    return true
+}
+
+// The decoder's row is its own scratch, so it is converted in place.
+fn forward_row(ctx: u64, y: u32, rgba: u64) {
+    unsafe {
+        let to: *mut Forward = ctx as *mut Forward
+        to_screen_words(rgba, rgba, (*to).pixels)
+        let sink: fn(u64, u64) = (*to).sink
+        sink(y as u64, rgba)
+    }
+}
+
+// Row by row in stored orientation, without ever holding the whole picture (see jpeg.jpeg_decode_rows).
+fn jpeg_rows(file: u64, len: u64, max_pixels: u64, sink: fn(u64, u64)) -> bool {
+    var w: u32 = 0
+    var h: u32 = 0
+    if !jpeg.jpeg_info(file, len as usize, &w, &h) {
+        return refused(E_FORM)
+    }
+    var to: Forward = Forward { sink: sink, pixels: w as u64 }
+    pic_err = E_NONE
+    return jpeg.jpeg_decode_rows(file, len as usize, max_pixels, forward_row, (&to) as u64) catch |e| refused(error_code(e))
 }
 
 fn jpeg_read(file: u64, len: u64, out: u64, out_bytes: u64) -> bool {

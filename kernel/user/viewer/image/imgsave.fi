@@ -3,6 +3,7 @@
 
 profile app
 
+import std.rt
 import libc.io
 import libc.text
 import ulib
@@ -17,6 +18,9 @@ const ROHCAP: u64 = 65536
 const KOMPCAP: u64 = 98304
 const JPEG_Q: u64 = 90
 const PATH_CAP: u64 = 400
+// Generous for quality 90; the mapping is lazy, unused room costs nothing.
+const JPEG_WORST_PER_PIXEL: u64 = 2
+const JPEG_HEADER_ROOM: u64 = 65536
 
 static mut s_raw: u64 = 0
 static mut s_packed: u64 = 0
@@ -54,13 +58,22 @@ fn save_png(path: u64) -> bool {
     return ok
 }
 
-fn save_jpeg(path: u64) -> bool {
-    if !ready() { return false }
-    let n: u64 = jenc.encode(imgload.pix, imgload.bw, imgload.bh, JPEG_Q, s_packed, KOMPCAP)
-    if n == 0 { return false }
+fn write_file(path: u64, p: u64, n: u64) -> bool {
     let fd: u64 = tools.openw(path)
     if ulib.bad(fd) { return false }
-    let g: u64 = io.write_all(fd, s_packed, n)
+    let g: u64 = io.write_all(fd, p, n)
     io.close(fd)
     return g == n
+}
+
+// The encoder writes into one buffer, so it has to hold the whole file.
+fn save_jpeg(path: u64) -> bool {
+    if !ready() { return false }
+    let cap: u64 = imgload.bw * imgload.bh * JPEG_WORST_PER_PIXEL + JPEG_HEADER_ROOM
+    let buf: u64 = rt.heap_alloc(cap as usize)
+    if buf == 0 { return false }
+    let n: u64 = jenc.encode(imgload.pix, imgload.bw, imgload.bh, JPEG_Q, buf, cap)
+    let ok: bool = n != 0 && write_file(path, buf, n)
+    rt.heap_free(buf, cap as usize)
+    return ok
 }

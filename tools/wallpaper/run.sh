@@ -72,17 +72,16 @@ echo "== host: area filter =="
 build_shrink() { # build_shrink <uikit dir> <out>
     mkdir -p "$2.d"
     ln -s "$1" "$2.d/uikit"
+    ln -s "${3:-$ROOT/kernel/user/picture}" "$2.d/picture"
     cp tests/wpshrink/shrink.fi "$2.d/"
     "$FIRNC" --profile=app "$2.d/shrink.fi" -o "$2" > "$2.log" 2>&1
 }
 build_shrink "$ROOT/kernel/user/uikit" "$D/shrink" && "$D/shrink" > "$D/shrink.out" 2>&1 && ok "wpshrink host test" || { bad "wpshrink host test"; head -8 "$D/shrink.log" "$D/shrink.out"; }
 # mutant: every destination pixel copies one source pixel (sampling): the chequer test must go red
-mkdir "$D/mutuikit"
-for f in kernel/user/uikit/*.fi; do ln -s "$ROOT/$f" "$D/mutuikit/$(basename "$f")"; done
-rm "$D/mutuikit/wpshrink.fi"
-sed -e 's|let y1: u64 = span_end(dy, y0, sh, dh)|let y1: u64 = y0 + 1|' -e 's|let x1: u64 = span_end(dx, x0, sw, dw)|let x1: u64 = x0 + 1|' kernel/user/uikit/wpshrink.fi > "$D/mutuikit/wpshrink.fi"
-cmp -s "$D/mutuikit/wpshrink.fi" kernel/user/uikit/wpshrink.fi && bad "mutant is identical to the original"
-build_shrink "$D/mutuikit" "$D/shrinkmut" && "$D/shrinkmut" > "$D/shrinkmut.out" 2>&1 && bad "sampling filter passes the host test" || ok "a sampling filter turns the host test red"
+cp -r kernel/user/picture "$D/mutpicture"
+sed -i 's|let end: u64 = (dx + 1) \* s_w / t_w|let end: u64 = x + 1|' "$D/mutpicture/picshrink.fi"
+cmp -s "$D/mutpicture/picshrink.fi" kernel/user/picture/picshrink.fi && bad "mutant is identical to the original"
+build_shrink "$ROOT/kernel/user/uikit" "$D/shrinkmut" "$D/mutpicture" && "$D/shrinkmut" > "$D/shrinkmut.out" 2>&1 && bad "sampling filter passes the host test" || ok "a sampling filter turns the host test red"
 
 echo "== device: booted desktops (1280x800) =="
 python3 -I tools/wallpaper/mkcases.py "$ROOT" "$D"

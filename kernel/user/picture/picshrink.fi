@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Area-average shrink of a picture that arrives row by row, turned upright (EXIF orientation 1..8) on the way.
+// Only one row of sums is held, so the source never has to exist as a whole.
+
+profile app
+
+import libc.regio
+import std.rt
+
+export { start, row, finish }
+
+const PIXEL_BYTES: u64 = 4
+const SUM_BYTES: u64 = 32 // four u64 channel sums per target column
+
+// `s_*` is the source and `t_*` the target, both as stored (before the turn).
+static mut s_w: u64 = 0
+static mut s_h: u64 = 0
+static mut t_w: u64 = 0
+static mut t_h: u64 = 0
+static mut s_out: u64 = 0
+static mut s_sums: u64 = 0
+static mut s_next_row: u64 = 0
+static mut s_box_rows: u64 = 0
+// Where stored target pixel (x, y) lands in `out`: origin + x * step_x + y * step_y, in pixels.
+static mut s_origin: i64 = 0
+static mut s_step_x: i64 = 0
+static mut s_step_y: i64 = 0
+
+fn swaps_sides(orientation: u64) -> bool {
+    return orientation >= 5
+}
+
+fn turned_index(orientation: u64, x: i64, y: i64) -> i64 {
+    let w: i64 = t_w as i64
+    let h: i64 = t_h as i64
+    var dx: i64 = x
+    var dy: i64 = y
+    if orientation == 2 {
+        dx = w - 1 - x
+    } else if orientation == 3 {
+        dx = w - 1 - x
+        dy = h - 1 - y
+    } else if orientation == 4 {
+        dy = h - 1 - y
+    } else if orientation == 5 {
+        dx = y
+        dy = x
+    } else if orientation == 6 {
+        dx = h - 1 - y
+        dy = x
+    } else if orientation == 7 {
+        dx = h - 1 - y
+        dy = w - 1 - x
+    } else if orientation == 8 {
+        dx = y
+        dy = w - 1 - x
+    }
+    if swaps_sides(orientation) {
+        return dy * h + dx
+    }
+    return dy * w + dx
+}
+
+// `out_w` x `out_h` is the upright result, never larger than the upright source. `out` holds out_w * out_h pixels.
+fn start(src_w: u64, src_h: u64, orientation: u64, out: u64, out_w: u64, out_h: u64) -> bool {
+    finish()
+    s_w = src_w
+    s_h = src_h
+    t_w = out_w
+    t_h = out_h
+    if swaps_sides(orientation) {
+        t_w = out_h
+        t_h = out_w
+    }
+    s_out = out
+    s_next_row = 0
+    s_box_rows = 0
+    s_origin = turned_index(orientation, 0, 0)
+    s_step_x = turned_index(orientation, 1, 0) - s_origin
+    s_step_y = turned_index(orientation, 0, 1) - s_origin
+    if t_w == s_w && t_h == s_h {
+        return true
+    }
+    s_sums = rt.heap_alloc((t_w * SUM_BYTES) as usize)
+    return s_sums != 0
+}
+
+fn place(x: u64, y: u64, colour: u64) {
+    let at: i64 = s_origin + (x as i64) * s_step_x + (y as i64) * s_step_y
+    regio.write32_at(s_out, (at as u64) * PIXEL_BYTES, colour)
+}
+
+fn add_to_sum(at: u64, value: u64) {
+    regio.write64_at(s_sums, at, regio.read64_at(s_sums, at) + value)
+}
+
+fn accumulate(src: u64) {
+    var x: u64 = 0
+    var dx: u64 = 0
+    while dx < t_w {
+        let end: u64 = (dx + 1) * s_w / t_w
+        var a: u64 = 0
+        var r: u64 = 0
+        var g: u64 = 0
+        var b: u64 = 0
+        while x < end {
+            let c: u64 = regio.read32_at(src, x * PIXEL_BYTES)
+            a = a + (c >> 24)
+            r = r + ((c >> 16) & 255)
+            g = g + ((c >> 8) & 255)
+            b = b + (c & 255)
+            x = x + 1
+        }
+        let at: u64 = dx * SUM_BYTES
+        add_to_sum(at, a)
+        add_to_sum(at + 8, r)
+        add_to_sum(at + 16, g)
+        add_to_sum(at + 24, b)
+        dx = dx + 1
+    }
+}
+
+fn emit_box(ty: u64) {
+    var dx: u64 = 0
+    while dx < t_w {
+        let n: u64 = ((dx + 1) * s_w / t_w - dx * s_w / t_w) * s_box_rows
+        let at: u64 = dx * SUM_BYTES
+        let a: u64 = regio.read64_at(s_sums, at) / n
+        let r: u64 = regio.read64_at(s_sums, at + 8) / n
+        let g: u64 = regio.read64_at(s_sums, at + 16) / n
+        let b: u64 = regio.read64_at(s_sums, at + 24) / n
+        place(dx, ty, (a << 24) | (r << 16) | (g << 8) | b)
+        dx = dx + 1
+    }
+    rt.mem_set(s_sums, 0 as u8, (t_w * SUM_BYTES) as usize)
+    s_box_rows = 0
+}
+
+// Source row `y` as 0xAARRGGBB words; rows must come top to bottom.
+fn row(y: u64, src: u64) {
+    if t_w == s_w && t_h == s_h {
+        var x: u64 = 0
+        while x < s_w {
+            place(x, y, regio.read32_at(src, x * PIXEL_BYTES))
+            x = x + 1
+        }
+        return
+    }
+    if s_next_row >= t_h {
+        return
+    }
+    accumulate(src)
+    s_box_rows = s_box_rows + 1
+    if y + 1 == (s_next_row + 1) * s_h / t_h {
+        emit_box(s_next_row)
+        s_next_row = s_next_row + 1
+    }
+}
+
+fn finish() {
+    if s_sums != 0 {
+        rt.heap_free(s_sums, (t_w * SUM_BYTES) as usize)
+        s_sums = 0
+    }
+}

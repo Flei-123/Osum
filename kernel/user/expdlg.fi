@@ -12,32 +12,18 @@ import msg
 import fileop
 import appdir
 import expmodell
-import image
-import jpeg
 import pw
 import libc.text
-
-fn map_pages_hier(len: u64) -> u64 {
-    let prot: u64 = kcall.PROT_READ | kcall.PROT_WRITE
-    let flags: u64 = kcall.MAP_PRIVATE | kcall.MAP_ANONYMOUS
-    return kcall.map_anon(len, prot, flags)
-}
 
 export {
     own_make, own_ptr, own_lines, own_size, own_chunks,
     openwith_make, openwith_num, openwith_ptr,
     openwith_exec, openwith_name, openwith_start,
-    new_file, mini_ready, mini_load, mini_width, mini_height,
-    mini_data, mini_slot_load, mini_slot_data, mini_slot_width,
-    mini_slot_height, mini_slots, mini_edge, report
+    new_file, report
 }
 
 const MAXAPP: u64 = 24
 
-const PIXCAP: u64 = 4210688
-const DATCAP: u64 = 786432
-const MINIW: u64 = 64        // Kantenlaenge einer Miniatur
-const MINSLOT: u64 = 16      // so viele Miniaturen haelt die Symbolansicht
 
 const ST_UID: u64 = 28
 
@@ -58,18 +44,6 @@ static mut n_app: u64 = 0
 static mut ow_arg: [u8; 256] = [0 as u8; 256]
 static mut ow_argv: [u64; 2] = [0 as u64; 2]
 
-static mut m_da: u64 = 0
-static mut m_w: u64 = 0
-static mut m_h: u64 = 0
-static mut m_data: u64 = 0
-static mut m_pix: u64 = 0
-static mut m_dat: u64 = 0
-static mut m_cache: u64 = 0
-static mut m_kein: u64 = 0
-static mut bw: u64 = 0
-static mut bh: u64 = 0
-static mut s_w: [u64; 16] = [0 as u64; 16]
-static mut s_h: [u64; 16] = [0 as u64; 16]
 
 static mut k_name: [u8; 19] = "explorer.prop.name\0"
 static mut k_typ: [u8; 19] = "explorer.prop.type\0"
@@ -92,9 +66,6 @@ static mut s_st: [u8; 8] = "chunks=\0"
 static mut s_app: [u8; 22] = "explorer: openwith n=\0"
 static mut s_start: [u8; 26] = "explorer: openwith start=\0"
 static mut s_pid: [u8; 6] = "pid=\0\0"
-static mut s_mini: [u8; 18] = "explorer: mini w=\0"
-static mut s_mh: [u8; 3] = "h=\0"
-static mut s_ms: [u8; 6] = "slot=\0"
 static mut s_lz: [u8; 2] = " \0"
 
 static mut e_png: [u8; 4] = "png\0"
@@ -423,257 +394,8 @@ fn new_file(file_path: u64, inhalt: u64) -> u64 {
     return 0
 }
 
-// ------------------------------------------------------- Miniaturen
-
-fn buffer_present() -> bool {
-    if m_kein != 0 {
-        return false
-    }
-    if m_pix != 0 && m_dat != 0 && m_cache != 0 {
-        return true
-    }
-    if m_pix == 0 {
-        let p: u64 = map_pages_hier(PIXCAP)
-        if ulib.bad(p) || p == 0 {
-            m_kein = 1
-            return false
-        }
-        m_pix = p
-    }
-    if m_dat == 0 {
-        let d: u64 = map_pages_hier(DATCAP)
-        if ulib.bad(d) || d == 0 {
-            m_kein = 1
-            return false
-        }
-        m_dat = d
-    }
-    if m_cache == 0 {
-        let c: u64 = map_pages_hier(MINSLOT * MINIW * MINIW * 4)
-        if ulib.bad(c) || c == 0 {
-            m_kein = 1
-            return false
-        }
-        m_cache = c
-    }
-    return true
-}
-
-fn file_read(file_path: u64) -> u64 {
-    let fd: u64 = io.open(file_path, 0)
-    if ulib.bad(fd) {
-        return 0
-    }
-    var n: u64 = 0
-    var next: bool = true
-    while next {
-        let g: u64 = io.read(fd, m_dat + n, DATCAP - n)
-        if ulib.bad(g) || g == 0 {
-            next = false
-        } else {
-            n = n + g
-            if n >= DATCAP {
-                next = false
-            }
-        }
-    }
-    io.close(fd)
-    return n
-}
-
-fn image_get(file_path: u64) -> bool {
-    bw = 0
-    bh = 0
-    let n: u64 = file_read(file_path)
-    if n == 0 {
-        return false
-    }
-    if image.ist_png(m_dat, n) {
-        if !image.png_read(m_dat, n, m_pix, PIXCAP) {
-            return false
-        }
-        bw = image.width()
-        bh = image.height()
-        return bw != 0 && bh != 0
-    }
-    if image.ist_bmp(m_dat, n) {
-        if !image.bmp_read(m_dat, n, m_pix, PIXCAP) {
-            return false
-        }
-        bw = image.width()
-        bh = image.height()
-        return bw != 0 && bh != 0
-    }
-    if jpeg.is_jpeg(m_dat, n) {
-        if !jpeg.jpeg_read(m_dat, n, m_pix, PIXCAP) {
-            return false
-        }
-        bw = jpeg.width()
-        bh = jpeg.height()
-        return bw != 0 && bh != 0
-    }
-    return false
-}
-
-fn verkleinern(target: u64) -> u64 {
-    var i: u64 = 0
-    while i < MINIW * MINIW {
-        __mmio_write32((target + i * 4) as *mut u32, 0 as u32)
-        i = i + 1
-    }
-    var lang: u64 = bw
-    if bh > lang {
-        lang = bh
-    }
-    if lang == 0 {
-        return 0
-    }
-    var zw: u64 = bw * MINIW / lang
-    var zh: u64 = bh * MINIW / lang
-    if zw == 0 {
-        zw = 1
-    }
-    if zh == 0 {
-        zh = 1
-    }
-    var y: u64 = 0
-    while y < zh {
-        var x: u64 = 0
-        while x < zw {
-            let sx: u64 = x * bw / zw
-            let sy: u64 = y * bh / zh
-            if sx < bw && sy < bh {
-                let c: u64 = (__mmio_read32((m_pix + (sy * bw + sx) * 4)
-                    as *mut u32)) as u64
-                __mmio_write32((target + (y * zw + x) * 4) as *mut u32,
-                    c as u32)
-            }
-            x = x + 1
-        }
-        y = y + 1
-    }
-    m_w = zw
-    m_h = zh
-    return zw
-}
-
-fn mini_ready() -> bool {
-    return m_da != 0
-}
-
-fn mini_edge() -> u64 {
-    return MINIW
-}
-
-fn mini_slots() -> u64 {
-    return MINSLOT
-}
-
-fn slot_ptr(s: u64) -> u64 {
-    if m_cache == 0 || s >= MINSLOT {
-        return 0
-    }
-    return m_cache + s * MINIW * MINIW * 4
-}
-
-fn mini_load(file_path: u64) -> u64 {
-    m_da = 0
-    m_w = 0
-    m_h = 0
-    m_data = 0
-    if buffer_present() {
-        if image_get(file_path) {
-            let z: u64 = slot_ptr(0)
-            if z != 0 {
-                if verkleinern(z) != 0 {
-                    m_data = z
-                    m_da = 1
-                    s_w[(0) as usize] = m_w
-                    s_h[(0) as usize] = m_h
-                }
-            }
-        }
-    }
-    ulib.say((&s_mini[(0) as usize]) as u64)
-    ulib.sayn(m_w)
-    ulib.say((&s_lz[(0) as usize]) as u64)
-    ulib.say((&s_mh[(0) as usize]) as u64)
-    ulib.sayn(m_h)
-    ulib.nl()
-    return m_w
-}
-
-fn mini_slot_load(file_path: u64, slot: u64) -> u64 {
-    if slot >= MINSLOT {
-        return 0
-    }
-    s_w[(slot) as usize] = 0
-    s_h[(slot) as usize] = 0
-    var b: u64 = 0
-    if buffer_present() {
-        if image_get(file_path) {
-            let z: u64 = slot_ptr(slot)
-            if z != 0 {
-                b = verkleinern(z)
-                s_w[(slot) as usize] = m_w
-                s_h[(slot) as usize] = m_h
-                if b != 0 {
-                    m_da = 1
-                    m_data = z
-                }
-            }
-        }
-    }
-    ulib.say((&s_mini[(0) as usize]) as u64)
-    ulib.sayn(b)
-    ulib.say((&s_lz[(0) as usize]) as u64)
-    ulib.say((&s_ms[(0) as usize]) as u64)
-    ulib.sayn(slot)
-    ulib.nl()
-    return b
-}
-
-fn mini_slot_data(slot: u64) -> u64 {
-    if slot >= MINSLOT || s_w[(slot) as usize] == 0 {
-        return 0
-    }
-    return slot_ptr(slot)
-}
-
-fn mini_slot_width(slot: u64) -> u64 {
-    if slot >= MINSLOT {
-        return 0
-    }
-    return s_w[(slot) as usize]
-}
-
-fn mini_slot_height(slot: u64) -> u64 {
-    if slot >= MINSLOT {
-        return 0
-    }
-    return s_h[(slot) as usize]
-}
-
-fn mini_width() -> u64 {
-    return m_w
-}
-
-fn mini_height() -> u64 {
-    return m_h
-}
-
-fn mini_data() -> u64 {
-    return m_data
-}
-
 fn report() {
     ulib.say((&s_app[(0) as usize]) as u64)
     ulib.sayn(n_app)
-    ulib.nl()
-    ulib.say((&s_mini[(0) as usize]) as u64)
-    ulib.sayn(m_w)
-    ulib.say((&s_lz[(0) as usize]) as u64)
-    ulib.say((&s_mh[(0) as usize]) as u64)
-    ulib.sayn(m_h)
     ulib.nl()
 }

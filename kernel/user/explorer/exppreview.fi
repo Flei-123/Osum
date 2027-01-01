@@ -4,9 +4,8 @@ profile app
 
 import ulib
 import libc.io
-import image
-import jpeg
-import gif
+import picture.picload
+import picture.picfit
 import fuiapp.hosthead
 import expmodell
 import fuiscene
@@ -25,10 +24,10 @@ static mut pv_txt: [u8; 364] = [0 as u8; 364]
 static mut s_pvtxt: [u8; 23] = "explorer: preview txt \0"
 static mut s_pvtxt_n: [u8; 3] = "n=\0"
 
-// ---- X5: THE PICTURE IN THE PREVIEW PANE. PNG, BMP, JPEG, GIF (first frame) and binary PPM/PGM (P6/P5, maxval 255) are
-// decoded with the viewer's decoders into ONE buffer (mapped on the first use) and shown in a picture box that
-// fits the picture into the card. What does not decode (too big for the buffer, 16 bit, progressive, ...) shows the text only.
-// The decoded picture is cached by path + size + date, so a rebuild of the scene does not decode again.
+// ---- X5: THE PICTURE IN THE PREVIEW PANE. Pictures come from picture/picload.fi (large ones reduced), binary PPM/PGM
+// (P6/P5, maxval 255) from expwork; both land in ONE buffer (mapped on the first use). The card shows the text only
+// for anything that does not decode. The result is cached by path + size + date.
+// PV_DATCAP bounds the PPM/PGM file.
 const PV_DATCAP: u64 = 786432
 
 const PV_PIXCAP: u64 = 4210688
@@ -52,17 +51,8 @@ static mut s_pvimg_w: [u8; 3] = "w=\0"
 
 static mut s_pvimg_h: [u8; 3] = "h=\0"
 
-// Decodes the file into pv_pix. 1 = a picture is in the buffer (pv_w x pv_h), 2 = nothing to show.
-fn pv_decode(path: u64) -> u64 {
-    if pv_dat == 0 {
-        pv_dat = hosthead.map_surface(PV_DATCAP)
-        pv_pix = hosthead.map_surface(PV_PIXCAP)
-        if ulib.bad(pv_dat) || ulib.bad(pv_pix) {
-            pv_dat = 0
-            pv_pix = 0
-            return 2
-        }
-    }
+// Binary PPM/PGM, which the shared picture loader does not read.
+fn pv_ppm(path: u64) -> u64 {
     let fd: u64 = io.open(path, 0)
     if ulib.bad(fd) {
         return 2
@@ -84,42 +74,38 @@ fn pv_decode(path: u64) -> u64 {
     if n == 0 || n >= PV_DATCAP {
         return 2
     }
-    if image.ist_png(pv_dat, n) {
-        if image.png_read(pv_dat, n, pv_pix, PV_PIXCAP) {
-            expbase.pv_w = image.width()
-            expbase.pv_h = image.height()
-            return 1
-        }
-        return 2
-    }
-    if image.ist_bmp(pv_dat, n) {
-        if image.bmp_read(pv_dat, n, pv_pix, PV_PIXCAP) {
-            expbase.pv_w = image.width()
-            expbase.pv_h = image.height()
-            return 1
-        }
-        return 2
-    }
-    if jpeg.is_jpeg(pv_dat, n) {
-        if jpeg.jpeg_read(pv_dat, n, pv_pix, PV_PIXCAP) {
-            expbase.pv_w = jpeg.width()
-            expbase.pv_h = jpeg.height()
-            return 1
-        }
-        return 2
-    }
-    if gif.ist_gif(pv_dat, n) {
-        if gif.gif_read(pv_dat, n, pv_pix, PV_PIXCAP) {
-            expbase.pv_w = gif.width()
-            expbase.pv_h = gif.height()
-            return 1
-        }
-        return 2
-    }
     if expwork.ppm_read(pv_dat, n, pv_pix, PV_PIXCAP) {
         return 1
     }
     return 2
+}
+
+// Decodes the file into pv_pix. 1 = a picture is in the buffer (pv_w x pv_h), 2 = nothing to show.
+fn pv_decode(path: u64) -> u64 {
+    if pv_dat == 0 {
+        pv_dat = hosthead.map_surface(PV_DATCAP)
+        pv_pix = hosthead.map_surface(PV_PIXCAP)
+        if ulib.bad(pv_dat) || ulib.bad(pv_pix) {
+            pv_dat = 0
+            pv_pix = 0
+            return 2
+        }
+    }
+    var state: u64 = 2
+    if picload.open(path) == picload.OK {
+        let size: picfit.Size = picfit.within_pixels(picload.width(), picload.height(), PV_PIXCAP / 4)
+        if picload.decode(pv_pix, size.w, size.h) == picload.OK {
+            expbase.pv_w = size.w
+            expbase.pv_h = size.h
+            state = 1
+        }
+    }
+    let other: bool = picload.status() == picload.UNSUPPORTED
+    picload.close()
+    if other {
+        return pv_ppm(path)
+    }
+    return state
 }
 
 // FNV hash of the full path plus size and date: changes when the file is replaced.

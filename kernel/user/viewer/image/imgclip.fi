@@ -3,6 +3,9 @@
 
 profile app
 
+import libc.io
+import std.rt
+import tools
 import ulib
 import lineout
 import xfer
@@ -16,16 +19,40 @@ const LIST_CAP: u64 = 480
 const ONE_CAP: u64 = 400
 
 static mut s_tmp: [u8; 21] = "/tmp/viewer-clip.png\0"
+static mut s_pasted: u64 = 0
 static mut s_list: [u8; 480] = [0 as u8; 480]
+
+// Fills the selection from the file just saved. The clipboard takes no more than xfer.SIZE_MAX anyway.
+fn fill_from(sel: u64, mime: u64, path: u64) -> u64 {
+    let buf: u64 = imgload.map(xfer.SIZE_MAX)
+    let fd: u64 = tools.openr(path)
+    var n: u64 = 0
+    var more: bool = buf != 0 && !ulib.bad(fd)
+    while more {
+        let got: u64 = io.read(fd, buf + n, xfer.SIZE_MAX - n)
+        more = !ulib.bad(got) && got != 0
+        if more {
+            n = n + got
+            more = n < xfer.SIZE_MAX
+        }
+    }
+    if !ulib.bad(fd) { io.close(fd) }
+    // A full buffer means the file goes on: half a PNG is no picture.
+    if n >= xfer.SIZE_MAX { n = 0 }
+    if buf != 0 {
+        let _f: u64 = xfer.fill(sel, mime, buf, n)
+        rt.heap_free(buf, xfer.SIZE_MAX as usize)
+    }
+    return n
+}
 
 fn provide(sel: u64, mime: u64) -> u64 {
     var n: u64 = 0
     var tmp_dir: [u8; 5] = "/tmp\0"
     let _m: u64 = ulib.sys(ulib.SYS_MKDIR, (&tmp_dir[0 as usize]) as u64, 0, 0)
     let tmp: u64 = (&s_tmp[0 as usize]) as u64
-    if imgsave.save_png(tmp) { n = imgload.file_read(tmp) }
+    if imgsave.save_png(tmp) { n = fill_from(sel, mime, tmp) }
     let _u: u64 = ulib.sys(ulib.SYS_UNLINK, tmp, 0, 0)
-    let _f: u64 = xfer.fill(sel, mime, imgload.dat, n)
     var s_f: [u8; 21] = "viewer: clip filled \0"
     lineout.add_text((&s_f[0 as usize]) as u64)
     lineout.add_unum(n)
@@ -48,13 +75,21 @@ fn copy() {
     lineout.end_line()
 }
 
+// A PNG on the clipboard, decoded from a buffer of its own.
+fn fetch_png() -> bool {
+    let buf: u64 = imgload.map(xfer.SIZE_MAX)
+    if buf == 0 { return false }
+    let n: u64 = xfer.get(xfer.SEL_CLIPBOARD, 0, xfer.MIME_PNG, buf, xfer.SIZE_MAX)
+    let ok: bool = !ulib.bad(n) && n > 0 && n <= xfer.SIZE_MAX && imgload.load_memory(buf, n)
+    if ok { s_pasted = n }
+    rt.heap_free(buf, xfer.SIZE_MAX as usize)
+    return ok
+}
+
 fn fetch() -> bool {
-    if !imgload.ready() { return false }
+    s_pasted = 0
     let kinds: u64 = xfer.types(xfer.SEL_CLIPBOARD, 0)
-    if (kinds & xfer.MIME_PNG) != 0 {
-        let n: u64 = xfer.get(xfer.SEL_CLIPBOARD, 0, xfer.MIME_PNG, imgload.dat, imgload.DATCAP)
-        return !ulib.bad(n) && n <= imgload.DATCAP && n > 0 && imgload.decode(n)
-    }
+    if (kinds & xfer.MIME_PNG) != 0 { return fetch_png() }
     if (kinds & (xfer.MIME_URIS | xfer.MIME_PATH)) == 0 { return false }
     let list: u64 = (&s_list[0 as usize]) as u64
     let n: u64 = xfer.get_files(xfer.SEL_CLIPBOARD, 0, list, LIST_CAP)
@@ -75,7 +110,7 @@ fn paste() -> bool {
         return false
     }
     lineout.add_text((&s_p[0 as usize]) as u64)
-    lineout.add_unum(imgload.datn)
+    lineout.add_unum(s_pasted)
     lineout.add_text((&s_w[0 as usize]) as u64)
     lineout.add_unum(imgload.bw)
     lineout.add_text((&s_h[0 as usize]) as u64)

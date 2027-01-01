@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Kind, stored size and EXIF orientation of a picture file from its headers, before anything is allocated.
+
+profile app
+
+import libc.regio
+import image
+import jpeg
+import gif
+
+export { Head, probe, known, NONE, PNG, BMP, JPEG, GIF }
+
+const NONE: u64 = 0
+const PNG: u64 = 1
+const BMP: u64 = 2
+const JPEG: u64 = 3
+const GIF: u64 = 4
+
+const PNG_HEAD_BYTES: u64 = 33
+const PNG_WIDTH_AT: u64 = 16
+const BMP_HEAD_BYTES: u64 = 30
+const BMP_WIDTH_AT: u64 = 18
+const GIF_HEAD_BYTES: u64 = 10
+const GIF_WIDTH_AT: u64 = 6
+
+struct Head { kind: u64, w: u64, h: u64, orientation: u64 }
+
+fn be32(p: u64) -> u64 {
+    let v: u64 = regio.read32(p)
+    return ((v & 255) << 24) | ((v & 0xFF00) << 8) | ((v >> 8) & 0xFF00) | (v >> 24)
+}
+
+// A negative BMP height means the rows are stored top down.
+fn magnitude(v: u64) -> u64 {
+    if v > 0x7FFFFFFF {
+        return 4294967296 - v
+    }
+    return v
+}
+
+// Enough of a file to tell whether it is a picture at all.
+const MAGIC_BYTES: u64 = 8
+
+fn known(p: u64, n: u64) -> bool {
+    return n >= MAGIC_BYTES && (image.ist_png(p, n) || image.ist_bmp(p, n) || jpeg.is_jpeg(p, n) || gif.ist_gif(p, n))
+}
+
+// false: a picture kind was recognised but its header is cut off or broken, or the file is no picture
+// (then `head.kind` stays NONE).
+fn probe(p: u64, n: u64, head: *mut Head) -> bool {
+    (*head).kind = NONE
+    (*head).w = 0
+    (*head).h = 0
+    (*head).orientation = 1
+    if image.ist_png(p, n) {
+        (*head).kind = PNG
+        if n < PNG_HEAD_BYTES { return false }
+        (*head).w = be32(p + PNG_WIDTH_AT)
+        (*head).h = be32(p + PNG_WIDTH_AT + 4)
+    } else if image.ist_bmp(p, n) {
+        (*head).kind = BMP
+        if n < BMP_HEAD_BYTES { return false }
+        (*head).w = regio.read32(p + BMP_WIDTH_AT)
+        (*head).h = magnitude(regio.read32(p + BMP_WIDTH_AT + 4))
+    } else if jpeg.is_jpeg(p, n) {
+        (*head).kind = JPEG
+        return jpeg.jpeg_header(p, n, &(*head).w, &(*head).h, &(*head).orientation)
+    } else if gif.ist_gif(p, n) {
+        (*head).kind = GIF
+        if n < GIF_HEAD_BYTES { return false }
+        (*head).w = regio.read16(p + GIF_WIDTH_AT)
+        (*head).h = regio.read16(p + GIF_WIDTH_AT + 2)
+    }
+    return (*head).w != 0 && (*head).h != 0
+}
