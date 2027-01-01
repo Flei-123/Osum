@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // lib/gpu/cpu/stages/tessellator.fi -- divides a patch: levels -> points and what lies between them.
 //
-// Triangles are made of rings around the middle, quads of a grid; between two rings, and between the grid and the edges, runs a strip for each
-// side. A strip depends on the two levels next to it alone.
+// Both are made of rings around the middle, and between two rings runs a strip for each side. A strip depends on the two levels next to it alone.
 import std.rt
 import gpu.ir.modes
 import gpu.cpu.stages.spacing
@@ -12,7 +11,6 @@ export { Patch, How, patch_new, patch_free, divide, POINT_WORDS }
 const MOST_POINTS: usize = 4400
 const MOST_INDICES: usize = 25600
 const POINT_WORDS: usize = 3
-const THIRD: f32 = 0.33333334f
 
 struct Patch {
     points: u64, // three numbers each; in a triangle they say how near the three corners are
@@ -135,10 +133,11 @@ fn inner_ring(p: *mut Patch, inside: *mut spacing.Edge, number: u32) -> [Side; 4
     var ring: [Side; 4] = [Side { first: (*p).npoints, step: 1, n: 0, last: (*p).npoints }; 4]
     let n: u32 = (*inside).n - 2 * number
     if n == 0 {
-        point(p, THIRD, THIRD, THIRD)
+        let third: f32 = spacing.third(1.0f)
+        point(p, third, third, 1.0f - third - third)
         return ring
     }
-    let half: f32 = (*inside).at[number as usize] * THIRD
+    let half: f32 = spacing.third((*inside).at[number as usize])
     var k: u32 = 0
     while k < 3 {
         ring[k as usize] = Side { first: (*p).npoints, step: 1, n: n, last: 0 }
@@ -212,18 +211,24 @@ fn grid(p: *mut Patch, x: *mut spacing.Edge, y: *mut spacing.Edge) -> u32 {
     return first
 }
 
-fn cells(p: *mut Patch, first: u32, across: u32, down: u32) {
+// what is left when a ring is one segment wide; first: its first corner
+fn cells(p: *mut Patch, first: u32, w: u32, h: u32, across: u32) {
     var k: u32 = 0
-    while k + 1 < down {
-        var i: u32 = 0
-        while i + 1 < across {
-            let a: u32 = first + k * across + i
-            triangle(p, a, a + 1, a + across)
-            triangle(p, a + 1, a + across + 1, a + across)
-            i = i + 1
-        }
+    while k < w * h {
+        let a: u32 = first + k / w * across + k % w
+        triangle(p, a, a + 1, a + across)
+        triangle(p, a + 1, a + across + 1, a + across)
         k = k + 1
     }
+}
+
+// the sides of a rectangle of points in the grid
+fn rectangle(first: u32, w: u32, h: u32, across: u32) -> [Side; 4] {
+    let far: u32 = first + h * across + w
+    return [
+        Side { first: first, step: 1, n: w, last: first + w }, Side { first: first + w, step: across as i32, n: h, last: far },
+        Side { first: far, step: -1, n: w, last: far - w }, Side { first: far - w, step: 0 - (across as i32), n: h, last: first },
+    ]
 }
 
 fn quads(p: *mut Patch, e: *mut [spacing.Edge; 4], x: *mut spacing.Edge, y: *mut spacing.Edge) {
@@ -235,19 +240,24 @@ fn quads(p: *mut Patch, e: *mut [spacing.Edge; 4], x: *mut spacing.Edge, y: *mut
     }
     let first: u32 = grid(p, x, y)
     let across: u32 = (*x).n - 1
-    let down: u32 = (*y).n - 1
-    cells(p, first, across, down)
-    let corner: [u32; 4] = [first, first + across - 1, first + across * down - 1, first + across * (down - 1)]
-    var inner: [Side; 4] = [
-        Side { first: corner[0], step: 1, n: across - 1, last: corner[1] }, Side { first: corner[1], step: across as i32, n: down - 1, last: corner[2] },
-        Side { first: corner[2], step: -1, n: across - 1, last: corner[3] }, Side { first: corner[3], step: 0 - (across as i32), n: down - 1, last: corner[0] },
-    ]
-    var k: u32 = 0
-    while k < 4 {
-        var inside: *mut spacing.Edge = x
-        if k % 2 == 1 { inside = y }
-        strip(p, &ring[k as usize], &(*e)[((k + 1) % 4) as usize], &inner[k as usize], inside, 0, 1)
-        k = k + 1
+    var number: u32 = 1 // of the ring, counted from the edges
+    while 2 * number <= (*x).n && 2 * number <= (*y).n {
+        let w: u32 = (*x).n - 2 * number
+        let h: u32 = (*y).n - 2 * number
+        let corner: u32 = first + (number - 1) * (across + 1)
+        var next: [Side; 4] = rectangle(corner, w, h, across)
+        var k: u32 = 0
+        while k < 4 {
+            var inside: *mut spacing.Edge = x
+            if k % 2 == 1 { inside = y }
+            var edge: *mut spacing.Edge = inside
+            if number == 1 { edge = &(*e)[((k + 1) % 4) as usize] }
+            strip(p, &ring[k as usize], edge, &next[k as usize], inside, number - 1, number)
+            k = k + 1
+        }
+        if w == 1 || h == 1 { cells(p, corner, w, h, across) }
+        ring = next
+        number = number + 1
     }
 }
 
