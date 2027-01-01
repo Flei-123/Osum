@@ -1,6 +1,9 @@
 # tools/xremote
 
-X-Remote (FreeViewer host) for OrientOS: guest builds, staging, store package and QEMU gates.
+X-Remote for OrientOS. One store package `xremote` holds the window (`kernel/user/fvviewer.fi` +
+`xrcard.fi`, built by `build-ui.sh` as the bundle's `start`) and the host (`xremoted` + `freeviewer-host`). The real
+Linux GUI is not shipped: it needs a Mesa/LLVM runtime of about 80 MB that packages cannot depend on yet
+(`docs/xremote/linux-gui.md`). Here: guest builds, staging, store package and QEMU gates.
 Entry points: `publish.sh` (release to the store), `stage.sh` (build the package tree/opk),
 `store.sh`, `guest*.sh`, `fps.sh`, `relayloss.sh` (gates `xrstore`, `xremote*`, `xrfps`, `xrrelayloss`).
 

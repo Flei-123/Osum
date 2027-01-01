@@ -12,7 +12,7 @@ One service moves data between programs: the **clipboard** (with history), the *
 | `kernel/user/xfer.fi` | the one API for programs (terminal and window programs alike) |
 | `lib/urilist.fi` | text/uri-list: `file://` and `smb://` to paths and back (kernel and Ring 3) |
 | `kernel/user/xclip.fi` | command line door and test tool (`/bin/xclip`) |
-| `kernel/user/cliphist.fi` | the history popup (Win+V) |
+| `kernel/user/cliphist.fi` | the history popup (Win+V); a second Win+V closes it (`kernel/user/popupsingle.fi`) |
 
 ## Item model
 
@@ -115,7 +115,8 @@ with a mutated copy of the tree each (no adoption, no lazy handover, no release)
 * Wayland clients see text (up to 4096 octets) and `image/png`; file lists, `text/html`, `image/bmp` and jpeg are not bridged and
   there is no BMP<->PNG conversion. A picture above 2 MiB is dropped, never cut; an item holds one representation.
 * No X server on Osum (`docs/xremote/linux-gap.md`): Firefox runs on wayd, so the Wayland bridge is the only foreign door.
-* `cliphist` has no thumbnails (needs a PNG decoder in the popup; `lib/pngfit` only encodes).
+* `cliphist` shows PNG entries as previews (`kernel/user/cliphist/`, up to 4096 x 4096); the ring keeps no time of copying,
+  so a tile cannot say when.
 * `cliphist` shows other non-text entries as `[mime]` rows.
 * A lazy offer whose owner exits before anybody pasted is lost, except where the program calls `xfer.flush()` at exit
   (the viewer does).

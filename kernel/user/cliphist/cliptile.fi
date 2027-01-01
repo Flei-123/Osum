@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One tile of the history grid: the digit that picks it, then the picture preview or up to three lines of text.
+profile app
+
+import fuiscene
+import textfit
+import cliphist.clipitems
+import cliphist.clipthumb
+
+export { TILE_W, TILE_H, preview_w, preview_h, paint }
+
+const TILE_W: u64 = 228
+const TILE_H: u64 = 96
+const PAD: u64 = 8
+const NUM_W: u64 = 18
+const TEXT_PX: u64 = 13
+const LINE_H: u64 = 22
+const LINES: u64 = 3
+const LINE_CAP: u64 = 200
+
+static mut s_line: [u8; 200] = [0 as u8; 200]
+static mut s_fit: [u8; 200] = [0 as u8; 200]
+
+// Size of the preview area in device pixels.
+fn preview_w() -> u64 {
+    return fuiscene.sp(TILE_W - 3 * PAD - NUM_W)
+}
+
+fn preview_h() -> u64 {
+    return fuiscene.sp(TILE_H - 2 * PAD)
+}
+
+// Copies the source line at p into s_line (control characters become blanks); returns the bytes consumed.
+fn take_line(p: u64) -> u64 {
+    var n: u64 = 0
+    var c: u8 = *(p as *mut u8)
+    while c != 0 as u8 && c != 10 as u8 && n < LINE_CAP - 1 {
+        if c < 32 as u8 {
+            c = 32 as u8
+        }
+        s_line[n as usize] = c
+        n = n + 1
+        c = *((p + n) as *mut u8)
+    }
+    s_line[n as usize] = 0 as u8
+    return n
+}
+
+fn skip_break(p: u64) -> u64 {
+    var at: u64 = p
+    while *(at as *mut u8) == 32 as u8 || *(at as *mut u8) == 10 as u8 || *(at as *mut u8) == 13 as u8 {
+        at = at + 1
+    }
+    return at
+}
+
+// The last line takes all that is left and ends in an ellipsis when that does not fit.
+fn paint_text(p: u64, x: u64, y: u64, w: u64) {
+    let px: u64 = fuiscene.sp(TEXT_PX)
+    let line: u64 = (&s_line[0 as usize]) as u64
+    var at: u64 = skip_break(p)
+    var k: u64 = 0
+    while k < LINES && *(at as *mut u8) != 0 as u8 {
+        var used: u64 = take_line(at)
+        var shown: u64 = line
+        if k + 1 < LINES {
+            used = textfit.wrap_cut(line, w, px)
+            s_line[used as usize] = 0 as u8
+        } else {
+            shown = (&s_fit[0 as usize]) as u64
+            textfit.fit_ellipsis(line, w, px, shown, LINE_CAP)
+        }
+        fuiscene.text_role(x, y + fuiscene.sp(TEXT_PX + 2) + k * fuiscene.sp(LINE_H), w, shown, px, false,
+            fuiscene.R_TEXT)
+        at = skip_break(at + used)
+        k = k + 1
+    }
+}
+
+fn paint_picture(i: u64, x: u64, y: u64, w: u64, h: u64) {
+    let tw: u64 = clipthumb.width(i)
+    let th: u64 = clipthumb.height(i)
+    fuiscene.cv_image(clipthumb.pixels(i), tw, th, x + (w - tw) / 2, y + (h - th) / 2, tw, th)
+}
+
+fn paint(i: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    if i >= clipitems.count() {
+        return
+    }
+    let pad: u64 = fuiscene.sp(PAD)
+    if i < 9 {
+        var digit: [u8; 2] = [0 as u8; 2]
+        digit[0] = (49 + i) as u8
+        fuiscene.text_role(x + pad, y + pad + fuiscene.sp(TEXT_PX + 2), fuiscene.sp(NUM_W),
+            (&digit[0 as usize]) as u64, fuiscene.sp(TEXT_PX), true, fuiscene.R_MUTED)
+    }
+    let cx: u64 = x + 2 * pad + fuiscene.sp(NUM_W)
+    if clipitems.is_image(i) && clipthumb.pixels(i) != 0 {
+        paint_picture(i, cx, y + pad, preview_w(), preview_h())
+        return
+    }
+    paint_text(clipitems.text_of(i), cx, y + pad, preview_w())
+}

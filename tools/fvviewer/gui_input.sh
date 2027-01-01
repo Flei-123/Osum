@@ -169,7 +169,7 @@ EOF
 
 # the extern lines of M() contain the literal marker text; make sure the file is ASCII
 DESIGNBUILD="$BUILD" EH_APP_PROGS=fvviewer \
-    EH_MKFS_EXTRA="/etc/fvviewer.test=$D/fvviewer.test@0644 /etc/fvviewer-ca.pem=$D/ca.pem@0644 /apps/ /apps/fvviewer.osp/ /apps/fvviewer.osp/INFO=pakete/fvviewer/INFO@0644 /apps/fvviewer.osp/start@/bin/fvviewer" \
+    EH_MKFS_EXTRA="/etc/fvviewer.test=$D/fvviewer.test@0644 /etc/fvviewer-ca.pem=$D/ca.pem@0644 /apps/ /apps/xremote.osp/ /apps/xremote.osp/INFO=pakete/xremote/INFO@0644 /apps/xremote.osp/start@/bin/fvviewer" \
     timeout 1700 bash tools/design/eh6.sh "$D/out" "res=$RES" accel=kvm netz=ja moreprogs=fvviewer tafel=nein "drehbuch=$D/script.txt" > "$D/eh6.log" 2>&1
 }
 while :; do

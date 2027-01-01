@@ -159,7 +159,6 @@ Totals (KiB): base 39119, dev 1234, package 15958
 
 | package | version | payload KiB | recipe |
 |---|---|---|---|
-| fvviewer | 1.0.0 | - | pakete/fvviewer |
 | jarvisd | 1.0.0 | 357 | pakete/jarvisd |
 | jarvismini | 1.0.0 | 1017 | pakete/jarvismini |
 | mail | 1.0.0 | - | pakete/mail |

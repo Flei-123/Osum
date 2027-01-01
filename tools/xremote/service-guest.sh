@@ -67,6 +67,11 @@ echo "SV-BUS-GET1 id=$(act_q call settings.get key=remote.id)"
 echo "SV-BUS-GET2 password=$(act_q call settings.get key=remote.password)"
 echo "SV-BUS-GET3 status=$(act_q call settings.get key=remote.status)"
 echo "SV-BUS-GET4 enabled=$(act_q call settings.get key=remote.enabled) conf=$($B tr '\n' ' ' < $CONF)"
+# A program inside the bundle carries the label app:xremote, like the X-Remote window.
+$B cp /bin/act /apps/xremote.osp/bin/uiprobe
+$B chmod 755 /apps/xremote.osp/bin/uiprobe
+echo "SV-UI-WHO $(/apps/xremote.osp/bin/uiprobe whoami 2>&1 | $B tr '\n' ' ')"
+echo "SV-UI-STATUS $(/apps/xremote.osp/bin/uiprobe call xremote.status 2>&1 | $B tr '\n' ' ')"
 echo "SV-WINDOW1"
 nap @WINDOW@
 echo "SV-LOG1-BEGIN"

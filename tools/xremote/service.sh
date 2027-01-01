@@ -54,12 +54,13 @@ grep -E '/@755$|^/(bin|sbin)/|^/usr/(bin|sbin)/[a-z0-9_.-]*->/bin/busybox|^/lib/
 OPKPY=${OPK:-$(python3 tools/lib/opkpfad.py)}
 PKGSRC="$T/pkgsrc"; PKGROOT="$T/pkgroot"
 mkdir -p "$PKGSRC/bau" "$PKGROOT"
-cp pakete/xremote/INFO pakete/xremote/start "$PKGSRC/"
+cp pakete/xremote/INFO pakete/xremote/ACTIONS pakete/xremote/SETTINGS "$PKGSRC/"
 grep -vE "^datei=(INITTAB|DEFAULTS|bin/xremoted?) " pakete/xremote/rezept > "$PKGSRC/rezept"
 cp "$HOSTBIN" "$PKGSRC/bau/freeviewer-host"
 cp "$LDMUSL" "$PKGSRC/bau/ld-musl-x86_64.so.1"
 cp "$LIBGCC" "$PKGSRC/bau/libgcc_s.so.1"
 python3 tools/k15/mksymbol.py pakete/xremote "$PKGSRC/bau/symbol" > /dev/null
+bash tools/xremote/build-ui.sh "$PKGSRC/bau/ui"
 (cd "$PKGSRC" && python3 "$OPKPY" bauen rezept -o "$T/xremote.opk") > "$T/opkbuild.log" 2>&1 || { echo "XRSERVICE: opk build failed"; cat "$T/opkbuild.log"; exit 1; }
 python3 "$OPKPY" installieren --wurzel "$PKGROOT" "$T/xremote.opk" > "$T/opkinstall.log" 2>&1 || { echo "XRSERVICE: opk install failed"; cat "$T/opkinstall.log"; exit 1; }
 APPDIR="$PKGROOT/apps/xremote.osp"
@@ -171,6 +172,8 @@ L=$(line 'SV-B ')
 chk "$(has "$L" 'service=running pwlen=8 samepw=1')" "phase B: enabled -> running, 8-char password, info equals password file ($L)"
 ID=$(grep -a '^SV-ID ' "$C" | head -1 | cut -d' ' -f2)
 PW=$(grep -a '^SV-PW ' "$C" | head -1 | cut -d' ' -f2)
+L=$(line 'SV-UI-WHO'); chk "$(has "$L" 'app:xremote')" "a program of the bundle is labelled app:xremote ($L)"
+L=$(line 'SV-UI-STATUS'); chk "$(has "$L" "password=$PW.*id=$ID")" "the window's own label may read ID and password (xremote.status)"
 L=$(line 'SV-BUS-GET1'); chk "$(has "$L" "value=$ID")" "bus: settings.get remote.id returns the ID of the state file ($L)"
 L=$(line 'SV-BUS-GET2'); chk "$(has "$L" "value=$PW")" "bus: settings.get remote.password returns the password ($L)"
 L=$(line 'SV-BUS-GET3'); chk "$(has "$L" 'value=')" "bus: settings.get remote.status answers ($L)"
