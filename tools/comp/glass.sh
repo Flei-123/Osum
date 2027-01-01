@@ -31,12 +31,8 @@ MIN_BAR_COLOURS=40
 cat > "$D/dreh.txt" <<DREH
 warteauf 'launcher: ready' || 90
 warte 25
-klickauf start
-warte 4
-klickauf start_File Explorer
+klickauf netz
 warte 14
-klickauf start
-warte 12
 foto s
 taste f12
 warte 3
