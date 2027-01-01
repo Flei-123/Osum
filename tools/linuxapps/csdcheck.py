@@ -60,7 +60,7 @@ def buttons_drawn(img, box, scale_pct=100):
 
 def launcher_is_csd():
     """The shipped launcher must not force a system title bar: that is what hid the caption buttons on the device."""
-    launcher = open(os.path.join(REPO, "kernel/user/xfxrun.fi")).read()
+    launcher = "".join(open(os.path.join(REPO, "kernel/user", n)).read() for n in ("xfxrun.fi", "fxenv.fi", "fxprofile.fi"))
     prefs = open(os.path.join(REPO, "assets/xfx/user.js")).read()
     return "GTK_CSD" not in launcher and "MOZ_GTK_TITLEBAR_DECORATION" not in launcher and 'browser.tabs.inTitlebar", 1' in prefs
 
