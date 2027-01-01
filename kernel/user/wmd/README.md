@@ -17,7 +17,7 @@ the `u_start` entry that dispatches to `run_observe` or `run_present`.
 - `wmd_judge.fi`: compares the composed picture with the screen and fills the counters.
 - `wmd_run.fi`: `run_observe` (the cycle loop and the cycle line).
 - `wmd_present.fi`: `run_present`, the presenting compositor.
-- `wmd_dump.fi`: `dump=K` writes the input of judged cycle K and the kernel screen to the console (tools/gpudesk/replay.sh).
+- `wmd_dump.fi`: `dumpshown=N` writes the input of a settled cycle with N windows on screen, and the kernel screen, to the console (tools/gpudesk/replay.sh).
 
 The chrome painters (`wmd_ch*.fi`) draw on `wmd_base.canvas`; `tools/gpudesk/decor.fi` uses them too.
 

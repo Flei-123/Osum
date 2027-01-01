@@ -3,7 +3,7 @@
 // process, and the kernel then composes on the CPU again (CP_F_OWN). While the lock screen or the magnifier are on, the
 // kernel keeps the screen; the compositor waits and attaches again (takeover.fi).
 //
-//     gpudesk      (bounded run: `timeout 60 gpudesk`; killing it gives the screen back)
+//     gpudesk      (at sign-in with /etc/gpudesk.on, kernel/user/gpusession.fi; bounded run: `timeout 60 gpudesk`; killing it gives the screen back)
 
 import std.io
 import std.rt
@@ -13,13 +13,10 @@ import gpu.vk_mem
 import gpu.vk_dmabuf
 import decor
 import drm_scanout
-import blurpass
+import composer
 import pictures
-import pointer
-import winglass
 import pipeline
 import rect
-import render
 import scene
 import shmimport
 import takeover
@@ -32,18 +29,18 @@ const WAIT_MS: i64 = 500
 const REPORT_FRAMES: u64 = 300
 const RETRY_MS: u64 = 250
 const DESK_BYTES: usize = 65536
+const SYS_OPEN: i64 = 2
+const SYS_FLOCK: i64 = 73
+const OPEN_CREATE_WRITE: i64 = 0x41
+const LOCK_EXCLUSIVE_NOW: i64 = 6
 
 struct Desk {
     v: vk.Vk,
     x: vk_mem.X,
     card: i64,
-    pipe: pipeline.Pipeline,
-    target: render.Target,
-    pointer: pointer.Shape,
+    comp: composer.Composer,
     screen: rect.Rect,
-    scene: scene.Scene,
     cache: pictures.Cache,
-    decor: decor.Decor,
     table: [u64; 464],
     page: u64,
     frames: u64,
@@ -73,43 +70,12 @@ fn blank_desk() -> *mut Desk {
     unsafe {
         (*d).v = vk.vk_new()
         (*d).x = vk_mem.x_new()
-        (*d).scene = scene.blank()
+        composer.blank(&(*d).comp)
         (*d).cache = pictures.blank()
-        (*d).decor = decor.blank()
-        (*d).pointer = pointer.blank()
         (*d).frames = 0
         (*d).busy_us = 0
     }
     return d
-}
-
-// The two blur rectangles of frost.fi and the cells of the software pointer.
-fn open_scratch(d: *mut Desk, bytes: u64, frame: u64) -> bool {
-    unsafe {
-        let a: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
-        let b: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
-        let cells: vk_mem.Buf = vk_mem.buf_make(&(*d).x, pointer.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
-        if !a.ok || !b.ok || !cells.ok {
-            return false
-        }
-        blurpass.bind(&(*d).x, &(*d).pipe, frame, a.buf, b.buf)
-        pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.POINTER_SET, cells.buf, frame)
-        (*d).pointer.cells = cells.ptr
-    }
-    return true
-}
-
-fn open_glazier(d: *mut Desk, bytes: u64, frame: vk_mem.Buf) -> bool {
-    unsafe {
-        let out: vk_mem.Buf = vk_mem.buf_make(&(*d).x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
-        let work: u64 = rt.heap_alloc(winglass.WORK_BYTES as usize)
-        if !out.ok || work == 0 {
-            return false
-        }
-        pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.FROSTED_SET, out.buf, frame.buf)
-        (*d).target.glazier = winglass.Glazier { frame: frame.ptr, out: out.ptr, work: work }
-    }
-    return true
 }
 
 fn open_screen(d: *mut Desk) -> bool {
@@ -130,12 +96,9 @@ fn open_screen(d: *mut Desk) -> bool {
             return fail("cannot import the scan-out or allocate the frame")
         }
         (*d).screen = rect.make(0, 0, sc.width as i64, sc.height as i64)
-        (*d).target = render.Target { frame: frame.buf, scanout: lit.buf, pitch: sc.pitch, screen: (*d).screen,
-            glazier: winglass.none() }
-        if !open_scratch(d, sc.pitch * sc.height, frame.buf) || !open_glazier(d, sc.pitch * sc.height, frame) {
+        if !composer.open(&(*d).comp, &(*d).x, frame, lit.buf, sc.pitch, (*d).screen) {
             return fail("no memory for the blur and the pointer")
         }
-        pipeline.bind_buffers(&(*d).x, &(*d).pipe, pipeline.BACKDROP_SET, frame.buf, frame.buf)
     }
     return true
 }
@@ -145,8 +108,8 @@ fn start(d: *mut Desk) -> bool {
         if !vk.open(&(*d).v, false, false) || !vk_mem.x_open(&(*d).x, &(*d).v) || !vk.has_dmabuf(&(*d).v) {
             return fail("no Vulkan GPU with dma-buf import")
         }
-        (*d).pipe = pipeline.open(&(*d).x)
-        if !(*d).pipe.ok {
+        (*d).comp.pipe = pipeline.open(&(*d).x)
+        if !(*d).comp.pipe.ok {
             return fail("cannot build the compose pipeline")
         }
         if !open_screen(d) {
@@ -183,18 +146,19 @@ fn compose(d: *mut Desk) -> bool {
         if wmclient.take() < 0 || !wmclient.snapshot((*d).page, &(*d).table) {
             return fail("cannot read the window table")
         }
-        scene.plan(&(*d).scene, &(*d).table, (*d).screen)
+        composer.plan(&(*d).comp, &(*d).table)
         if !decor.snapshot((*d).page) {
             return fail("cannot read the chrome page")
         }
-        pointer.update(&(*d).pointer, (*d).scene.pointer)
-        if !pictures.update(&(*d).x, &(*d).v, (*d).card, &(*d).cache, &(*d).pipe, (*d).target.frame, &(*d).scene) {
+        if !pictures.update(&(*d).x, &(*d).v, (*d).card, &(*d).cache, &(*d).comp.pipe, (*d).comp.target.frame,
+            &(*d).comp.scene) {
             return fail("a window picture cannot be imported")
         }
-        if !decor.update(&(*d).x, &(*d).decor, &(*d).pipe, (*d).target.frame, &(*d).scene, (*d).screen) {
+        let drawn: u64 = composer.draw(&(*d).comp, &(*d).x, &(*d).v)
+        if drawn == composer.NO_MEMORY {
             return fail("no memory for a title bar")
         }
-        if !render.frame(&(*d).x, &(*d).v, &(*d).pipe, (*d).target, &(*d).scene) {
+        if drawn == composer.GPU_HUNG {
             return fail("the GPU did not finish the frame")
         }
         if wmclient.present() < 0 {
@@ -237,7 +201,7 @@ fn serve(d: *mut Desk) {
             }
             takeover.attached(inout runs, now_us() / 1000)
             // the kernel has painted the screen in between: draw all of it again
-            (*d).scene.started = false
+            (*d).comp.scene.started = false
             if !draw_while_attached(d) {
                 // a frame or present cut short by the take-back is not a fault of this process
                 if wmclient.wait(0, 0) >= 0 {
@@ -252,7 +216,21 @@ fn serve(d: *mut Desk) {
     }
 }
 
+// One compositor per machine: a second one (every sign-in starts one) would wait for the screen forever.
+// The lock lives as long as the descriptor, so a dead compositor never blocks the next.
+fn only_instance() -> bool {
+    var path: [u8; 18] = "/run/gpudesk.lock\0"
+    unsafe {
+        let fd: i64 = syscall(SYS_OPEN, (&path[0]) as u64 as i64, OPEN_CREATE_WRITE, 384, 0, 0, 0)
+        return fd >= 0 && syscall(SYS_FLOCK, fd, LOCK_EXCLUSIVE_NOW, 0, 0, 0, 0) == 0
+    }
+}
+
 fn main() -> i32 {
+    if !only_instance() {
+        let _f: bool = fail("another compositor is running")
+        return 1
+    }
     let d: *mut Desk = blank_desk()
     if d as u64 == 0 || !start(d) {
         return 1

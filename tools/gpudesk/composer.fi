@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One composed frame from a window table: the buffers the passes need and the order of the steps. gpudesk and the
+// replay of a kernel dump use this same code, so a difference the replay finds is a difference on the device.
+
+import std.rt
+import gpu.vk
+import gpu.vk_mem
+import blurpass
+import decor
+import pipeline
+import pointer
+import rect
+import render
+import scene
+import winglass
+
+export { Composer, blank, open, plan, draw, DRAWN, NO_MEMORY, GPU_HUNG }
+
+const DRAWN: u64 = 0
+const NO_MEMORY: u64 = 1
+const GPU_HUNG: u64 = 2
+
+struct Composer {
+    pipe: pipeline.Pipeline,
+    target: render.Target,
+    scene: scene.Scene,
+    decor: decor.Decor,
+    pointer: pointer.Shape,
+}
+
+fn blank(c: *mut Composer) {
+    unsafe {
+        (*c).scene = scene.blank()
+        (*c).decor = decor.blank()
+        (*c).pointer = pointer.blank()
+    }
+}
+
+// The two blur rectangles of frost.fi and the cells of the software pointer.
+fn open_scratch(c: *mut Composer, x: *mut vk_mem.X, bytes: u64, frame: u64) -> bool {
+    unsafe {
+        let a: vk_mem.Buf = vk_mem.buf_make(x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        let b: vk_mem.Buf = vk_mem.buf_make(x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_DEVICE)
+        let cells: vk_mem.Buf = vk_mem.buf_make(x, pointer.BYTES, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+        if !a.ok || !b.ok || !cells.ok {
+            return false
+        }
+        blurpass.bind(x, &(*c).pipe, frame, a.buf, b.buf)
+        pipeline.bind_buffers(x, &(*c).pipe, pipeline.POINTER_SET, cells.buf, frame)
+        (*c).pointer.cells = cells.ptr
+    }
+    return true
+}
+
+fn open_glazier(c: *mut Composer, x: *mut vk_mem.X, bytes: u64, frame: vk_mem.Buf) -> bool {
+    unsafe {
+        let out: vk_mem.Buf = vk_mem.buf_make(x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+        let work: u64 = rt.heap_alloc(winglass.WORK_BYTES as usize)
+        if !out.ok || work == 0 {
+            return false
+        }
+        pipeline.bind_buffers(x, &(*c).pipe, pipeline.FROSTED_SET, out.buf, frame.buf)
+        (*c).target.glazier = winglass.Glazier { frame: frame.ptr, out: out.ptr, work: work }
+    }
+    return true
+}
+
+// `frame` must be host cached (winglass.fi reads it back); `pipe` is set. `scanout` 0 keeps the result in `frame`.
+fn open(c: *mut Composer, x: *mut vk_mem.X, frame: vk_mem.Buf, scanout: u64, pitch: u64, screen: rect.Rect) -> bool {
+    unsafe {
+        (*c).target = render.Target { frame: frame.buf, scanout: scanout, pitch: pitch, screen: screen,
+            glazier: winglass.none() }
+        let bytes: u64 = pitch * (screen.y1 as u64)
+        if !open_scratch(c, x, bytes, frame.buf) || !open_glazier(c, x, bytes, frame) {
+            return false
+        }
+        pipeline.bind_buffers(x, &(*c).pipe, pipeline.BACKDROP_SET, frame.buf, frame.buf)
+    }
+    return true
+}
+
+fn plan(c: *mut Composer, table: &[u64; 464]) {
+    unsafe {
+        scene.plan(&(*c).scene, table, (*c).target.screen)
+        pointer.update(&(*c).pointer, (*c).scene.pointer)
+    }
+}
+
+// The window pictures of the plan must be bound, and wmd_base.chr1 must hold the chrome page of the same table.
+fn draw(c: *mut Composer, x: *mut vk_mem.X, v: *mut vk.Vk) -> u64 {
+    unsafe {
+        if !decor.update(x, &(*c).decor, &(*c).pipe, (*c).target.frame, &(*c).scene, (*c).target.screen) {
+            return NO_MEMORY
+        }
+        if !render.frame(x, v, &(*c).pipe, (*c).target, &(*c).scene) {
+            return GPU_HUNG
+        }
+    }
+    return DRAWN
+}

@@ -140,8 +140,34 @@ uint glassMix(uint backdrop, uint plate) {
     return mixColour(backdrop, plate & 0xFFFFFFu, a * 255u / 100u);
 }
 
+// lib/corner.fi `corner_cov`, 8x8 samples of the quarter circle: rounded edges are the kernel's to the bit.
 float coverageAt(ivec2 at) {
-    return p.radius == 0u ? 1.0 : clamp(0.5 - distanceToShape(at), 0.0, 1.0);
+    if (p.radius == 0u)
+        return 1.0;
+    if (any(lessThan(at, p.shape.xy)) || any(greaterThanEqual(at, p.shape.zw)))
+        return 0.0;
+    if (!inCornerSquare(at))
+        return 1.0;
+    int r = int(p.radius);
+    uvec2 d;
+    d.x = uint(at.x < p.shape.x + r ? p.shape.x + r - 1 - at.x : at.x - (p.shape.z - r));
+    // the nearer edge decides: a tooltip's radius is larger than half its height (wmfrost `lay_row`)
+    d.y = uint(r - 1 - min(at.y - p.shape.y, p.shape.w - 1 - at.y));
+    uint rr = p.radius * p.radius;
+    if ((d.x + 1u) * (d.x + 1u) + (d.y + 1u) * (d.y + 1u) <= rr)
+        return 1.0;
+    if (d.x * d.x + d.y * d.y >= rr)
+        return 0.0;
+    uint inside = 0u;
+    for (uint iy = 0u; iy < 8u; iy++) {
+        uint sy = d.y * 16u + iy * 2u + 1u;
+        for (uint ix = 0u; ix < 8u; ix++) {
+            uint sx = d.x * 16u + ix * 2u + 1u;
+            if (sx * sx + sy * sy <= rr * 256u)
+                inside++;
+        }
+    }
+    return float((inside * 255u + 32u) / 64u) / 255.0;
 }
 
 // The integer passes of the frosted backdrop. `local` is the position inside the blur rectangle.
@@ -224,7 +250,7 @@ void main() {
         }
         if (p.mode == OPAQUE_PICTURE || p.mode == SOLID)
             colour.a = 1.0;
-        float coverage = p.radius == 0u ? 1.0 : clamp(0.5 - distanceToShape(at), 0.0, 1.0);
+        float coverage = coverageAt(at);
         colour *= coverage * float(p.opacity) / 255.0; // premultiplied: colour and alpha scale together
     }
     vec4 below = unpackUnorm4x8(target[index]);

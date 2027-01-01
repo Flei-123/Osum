@@ -4,6 +4,10 @@
 #
 #   bash tools/comp/glass.sh        (start it through /root/jarvis/bin/heavy)
 #
+# RED since the shell moved to glass windows (wmfrost): taskbar, menu and cards no longer take the blur path this gate
+# judges, so its three blur checks find no window. The differ check still holds; glass windows are compared pixel for
+# pixel by tools/gpudesk/replay.sh. Open: delete wmblur / wmd_blur with these checks, or give them a window.
+#
 # Standard theme, `/bin/wmd` as the observer; the file manager is open and the start menu lies over it (a backdrop with edges and text: a
 # blur of a smooth wallpaper would be invisible). The taskbar, the desktop widget cards and the start menu are blur windows (backdrop blurred
 # four times, tinted, grain; the panel gets a second glass blur; the plate is mixed over it with the glass key). The kernel publishes the
