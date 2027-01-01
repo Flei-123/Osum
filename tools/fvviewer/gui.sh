@@ -11,7 +11,7 @@
 #   tlsold   wss:// with the OLD lib/fv/client.fi ($GUI_OLD_REV, default 4f0aa6ec): informational counter-test
 #            of the "tls_read closes the socket on timeout" finding; never fails the gate
 #   opk      the window starts FROM THE INSTALLED PACKAGE: the image has NO /bin/fvviewer and no hand-copied
-#            /apps/fvviewer.osp; the signed fvviewer-1.0.0.opk is installed with the host tool (opk.py installieren)
+#            /apps/fvviewer.osp; the signed xremote.opk is installed with the host tool (opk.py installieren)
 #            into a root tree, and store/ + apps/ + generation 1 of that tree are put into the image. Then the
 #            launcher starts /apps/xremote.osp/start and the same session checks as plain run
 #   wprobe   `fvviewer -w 000000001` against the REAL relay (freeviewer.fleitec.com) from the guest
@@ -65,8 +65,8 @@ gui_stage() { # name tls(0|1) oldclient(0|1) [pkg(0|1)]
     local HEAD="" MORE=fvviewer EXTRA_APPS="/apps/ /apps/xremote.osp/ /apps/xremote.osp/INFO=pakete/xremote/INFO@0644 /apps/xremote.osp/start@/bin/fvviewer"
     if [ "$pkg" = 1 ]; then
         local P="$O/pkg"; mkdir -p "$P"
-        bash pakete/bauen.sh "$P/pk" > "$P/bauen.log" 2>&1 && [ -f "$P/pk/fvviewer-1.0.0.opk" ] || { bad "$name: pakete/bauen.sh"; tail -3 "$P/bauen.log"; bash tools/fvviewer/th.sh "$O/th" down; return; }
-        bash tools/install/pakete.sh "$P" > "$P/pak.log" 2>&1 && python3 tools/update/signpak.py "$P/geheim.key" "$P/pk/fvviewer-1.0.0.opk" > /dev/null \
+        bash pakete/bauen.sh "$P/pk" > "$P/bauen.log" 2>&1 && cp "$P"/pk/xremote-*.opk "$P/pk/xremote.opk" || { bad "$name: pakete/bauen.sh"; tail -3 "$P/bauen.log"; bash tools/fvviewer/th.sh "$O/th" down; return; }
+        bash tools/install/pakete.sh "$P" > "$P/pak.log" 2>&1 && python3 tools/update/signpak.py "$P/geheim.key" "$P/pk/xremote.opk" > /dev/null \
             || { bad "$name: signing the package"; tail -3 "$P/pak.log"; bash tools/fvviewer/th.sh "$O/th" down; return; }
         MORE=opk
         # Install the package into a root tree with the host tool (same format the on-device `opk` reads and
@@ -74,7 +74,7 @@ gui_stage() { # name tls(0|1) oldclient(0|1) [pkg(0|1)]
         # Typing `opk install` into the desktop terminal lost keys under load (r43), so nothing is typed.
         local OPKPY W="$P/wurzel"; OPKPY=${OPK:-$(python3 tools/lib/opkpfad.py)}
         rm -rf "$W"; mkdir -p "$W"
-        python3 "$OPKPY" installieren --wurzel "$W" "$P/pk/fvviewer-1.0.0.opk" --schluessel "$P/schluessel.pub" > "$P/hostinst.log" 2>&1 \
+        python3 "$OPKPY" installieren --wurzel "$W" "$P/pk/xremote.opk" --schluessel "$P/schluessel.pub" > "$P/hostinst.log" 2>&1 \
             || { bad "$name: host-side opk install"; tail -3 "$P/hostinst.log"; bash tools/fvviewer/th.sh "$O/th" down; return; }
         EXTRA_APPS="/apps/ /system/ /store/ /tmp/ /system/schluessel.pub=$P/schluessel.pub"
         local x
@@ -90,7 +90,7 @@ $HEAD
 taste meta_l
 warte 2
 foto 05-launcher
-klickauf start_FreeViewer
+klickauf start_X-Remote
 warteaufmuss 'fvviewer: rect name=go' || 60
 warte 2
 warte 1
