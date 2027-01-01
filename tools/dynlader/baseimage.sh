@@ -3,22 +3,7 @@
 
 BUILD_SCRIPT=${BUILD_SCRIPT:-tools/usbimg/build.sh}
 
-unguarded_musl_lines() {
-    awk '
-        /^[[:space:]]*#/ { next }
-        /^BBLIBC=/ || /^\[ -r "\$BBLIBC" \]/ { next }
-        /^if \[ "\$BBSH" = 1 \]; then/ { guarded = 1; next }
-        /^fi/ { guarded = 0; next }
-        /ld-musl/ && !guarded { print NR ": " $0 }
-    ' "$BUILD_SCRIPT"
-}
-
-default_is_opt_in() {
-    grep -q '^BBSH=${BBSH:-auto}' "$BUILD_SCRIPT" &&
-        grep -q '^    BBSH=0$' "$BUILD_SCRIPT" &&
-        grep -q '\[ "\$IMAGE_PROFILE" = test \] && \[ -r "\$BBDYN" \]' "$BUILD_SCRIPT"
-}
-
+# True when the image build puts a musl loader on the image itself (it comes with Store packages only).
 base_image_has_musl() {
-    [ -n "$(unguarded_musl_lines)" ] || ! default_is_opt_in
+    grep -v '^[[:space:]]*#' "$BUILD_SCRIPT" | grep 'ld-musl' > /dev/null
 }
