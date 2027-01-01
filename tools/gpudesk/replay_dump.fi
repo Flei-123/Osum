@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Reads the `wd` lines of `wmd dump=K` (kernel/user/wmd/wmd_dump.fi) out of a serial log into memory.
+
+import std.rt
+import wmd.wmd_base
+
+export { Dump, load, table, MAX_ROWS }
+
+const MAX_ROWS: usize = 32
+const SECTION_SCREEN: u64 = 0
+const SECTION_TABLE: u64 = 1
+const SECTION_CHROME: u64 = 2
+const SECTION_SYMBOLS: u64 = 3
+const SECTION_PICTURE: u64 = 10
+const FIRST_ROW: usize = 16
+const ROW_WORDS: usize = 12
+const CHROME_WORDS: u64 = 352
+const NEWLINE: u64 = 10
+const SPACE: u64 = 32
+const ZERO: u64 = 48
+
+static mut table: [u64; 464] = [0 as u64; 464]
+
+struct Dump {
+    width: u64,
+    height: u64,
+    screen: u64, // width * height u32
+    symbols: u64, // wmd_base.SYM_PAGES pages
+    pictures: [u64; 32], // by table row, 0 = not dumped
+    sizes: [u64; 32], // pixels of that picture
+    ended: bool, // the `wd-end` line was seen
+}
+
+struct Cursor {
+    at: u64,
+    end: u64,
+}
+
+fn byte(at: u64) -> u64 {
+    unsafe {
+        return __mmio_read8(at as *mut u8) as u64
+    }
+}
+
+fn digit(at: u64) -> bool {
+    let b: u64 = byte(at)
+    return b >= ZERO && b < ZERO + 10
+}
+
+// The next number of the line; false at its end.
+fn number(c: *mut Cursor, value: *mut u64) -> bool {
+    unsafe {
+        while (*c).at < (*c).end && byte((*c).at) == SPACE {
+            (*c).at = (*c).at + 1
+        }
+        if (*c).at >= (*c).end || !digit((*c).at) {
+            return false
+        }
+        var v: u64 = 0
+        while (*c).at < (*c).end && digit((*c).at) {
+            v = v *% 10 +% (byte((*c).at) - ZERO)
+            (*c).at = (*c).at + 1
+        }
+        *value = v
+    }
+    return true
+}
+
+fn starts(at: u64, end: u64, word: str) -> bool {
+    if at + (word.n as u64) > end {
+        return false
+    }
+    var i: u64 = 0
+    while i < word.n as u64 {
+        if byte(at + i) != byte(word.p as u64 + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Words of the table row's picture, allocated on first use.
+fn picture(d: *mut Dump, row: usize) -> u64 {
+    unsafe {
+        if (*d).pictures[row] == 0 {
+            let at: usize = FIRST_ROW + row * ROW_WORDS
+            let pixels: u64 = table[at + 4] * table[at + 5]
+            (*d).pictures[row] = rt.heap_alloc((pixels * 4) as usize)
+            (*d).sizes[row] = pixels
+        }
+        return (*d).pictures[row]
+    }
+}
+
+// Stores `count` copies of `value` from word `first` of a section; false when they do not fit.
+fn store(d: *mut Dump, section: u64, first: u64, count: u64, value: u64) -> bool {
+    var base: u64 = 0
+    var limit: u64 = 0
+    var wide: bool = false
+    unsafe {
+        if section == SECTION_SCREEN {
+            base = (*d).screen
+            limit = (*d).width * (*d).height
+        } else if section == SECTION_TABLE {
+            base = (&table[0 as usize]) as u64
+            limit = 464
+            wide = true
+        } else if section == SECTION_CHROME {
+            base = (&wmd_base.chr1[0 as usize]) as u64
+            limit = CHROME_WORDS
+            wide = true
+        } else if section == SECTION_SYMBOLS {
+            base = (*d).symbols
+            limit = wmd_base.SYM_PAGES * wmd_base.SYM_PAGE_BYTES / 4
+        } else if section >= SECTION_PICTURE && section < SECTION_PICTURE + MAX_ROWS as u64 {
+            let row: usize = (section - SECTION_PICTURE) as usize
+            base = picture(d, row)
+            limit = (*d).sizes[row]
+        }
+        if base == 0 || first + count > limit {
+            return false
+        }
+        var i: u64 = first
+        while i < first + count {
+            if wide {
+                __mmio_write64((base + i * 8) as *mut u64, value)
+            } else {
+                __mmio_write32((base + i * 4) as *mut u32, value as u32)
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+// `wd <section> <first> (<count> <value>)...`
+fn data_line(d: *mut Dump, at: u64, end: u64) -> bool {
+    var c: Cursor = Cursor { at: at, end: end }
+    var section: u64 = 0
+    var first: u64 = 0
+    if !number(&c, &section) || !number(&c, &first) {
+        return false
+    }
+    var count: u64 = 0
+    var value: u64 = 0
+    while number(&c, &count) {
+        if !number(&c, &value) || !store(d, section, first, count, value) {
+            return false
+        }
+        first = first + count
+    }
+    return true
+}
+
+fn head_line(d: *mut Dump, at: u64, end: u64) -> bool {
+    var c: Cursor = Cursor { at: at, end: end }
+    var w: u64 = 0
+    var h: u64 = 0
+    if !number(&c, &w) || !number(&c, &h) || w == 0 || h == 0 || w * h > wmd_base.MAXPX {
+        return false
+    }
+    unsafe {
+        (*d).width = w
+        (*d).height = h
+        (*d).screen = rt.heap_alloc((w * h * 4) as usize)
+        (*d).symbols = rt.heap_alloc((wmd_base.SYM_PAGES * wmd_base.SYM_PAGE_BYTES) as usize)
+        return (*d).screen != 0 && (*d).symbols != 0
+    }
+}
+
+// False: a line of the dump cannot be read.
+fn load(d: *mut Dump, text: u64, length: u64) -> bool {
+    var at: u64 = text
+    let stop: u64 = text + length
+    while at < stop {
+        var end: u64 = at
+        while end < stop && byte(end) != NEWLINE {
+            end = end + 1
+        }
+        var good: bool = true
+        if starts(at, end, "wd-head ") {
+            good = head_line(d, at + 8, end)
+        } else if starts(at, end, "wd-end") {
+            unsafe {
+                (*d).ended = true
+            }
+        } else if starts(at, end, "wd ") {
+            good = data_line(d, at + 3, end)
+        }
+        if !good {
+            return false
+        }
+        at = end + 1
+    }
+    return true
+}

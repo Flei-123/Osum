@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host replay of one cycle dumped by `wmd dump=K`: composes the dumped scene with the compositor's own modules on the
+// host's Vulkan driver. Reads `dump.txt`, writes `screen.raw` (the kernel's picture) and `replay.raw` (ours), both
+// XRGB rows, into the current folder. replay_diff.py compares them. Exit 2 = no Vulkan device.
+
+import std.io
+import std.rt
+import gpu.vk
+import gpu.vk_mem
+import composer
+import pipeline
+import rect
+import replay_dump
+import wmd.wmd_base
+
+const ROWS_WORD: usize = 2
+const FIRST_ROW: usize = 16
+const ROW_WORDS: usize = 12
+const COMPOSER_BYTES: usize = 65536
+
+fn fail(what: str) -> i32 {
+    io.print("replay: ")
+    io.print_line(what)
+    return 1
+}
+
+// Every layer of the plan gets its dumped picture, bound where the device binds the imported window buffer.
+fn bind_pictures(c: *mut composer.Composer, x: *mut vk_mem.X, d: &replay_dump.Dump) -> bool {
+    unsafe {
+        var i: usize = 0
+        while i < (*c).scene.count {
+            let slot: usize = (*c).scene.layers[i].slot
+            var row: usize = 0
+            var found: bool = false
+            while row < replay_dump.MAX_ROWS && (row as u64) < replay_dump.table[ROWS_WORD] {
+                if (replay_dump.table[FIRST_ROW + row * ROW_WORDS] >> 32) == slot as u64 && (*d).pictures[row] != 0 {
+                    let bytes: u64 = (*d).sizes[row] * 4
+                    var b: vk_mem.Buf = vk_mem.buf_make(x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_UPLOAD)
+                    if !b.ok {
+                        return false
+                    }
+                    rt.mem_copy(b.ptr, (*d).pictures[row], bytes as usize)
+                    pipeline.bind_buffers(x, &(*c).pipe, slot, b.buf, (*c).target.frame)
+                    found = true
+                }
+                row = row + 1
+            }
+            if !found {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+fn compose(v: *mut vk.Vk, x: *mut vk_mem.X, d: &replay_dump.Dump) -> i32 {
+    let c: *mut composer.Composer = rt.heap_alloc(COMPOSER_BYTES) as *mut composer.Composer
+    let bytes: u64 = (*d).width * (*d).height * 4
+    var frame: vk_mem.Buf = vk_mem.buf_make(x, bytes, vk_mem.U_STORAGE, vk_mem.MEM_READBACK)
+    if c as u64 == 0 || !frame.ok {
+        return fail("no memory for the frame")
+    }
+    composer.blank(c)
+    unsafe {
+        (*c).pipe = pipeline.open(x)
+        let screen: rect.Rect = rect.make(0, 0, (*d).width as i64, (*d).height as i64)
+        if !(*c).pipe.ok || !composer.open(c, x, frame, 0, (*d).width * 4, screen) {
+            return fail("cannot set up the compositor")
+        }
+        wmd_base.p_sym = (*d).symbols
+        composer.plan(c, &replay_dump.table)
+        if !bind_pictures(c, x, d) {
+            return fail("a shown window has no picture in the dump")
+        }
+        if composer.draw(c, x, v) != composer.DRAWN {
+            return fail("the frame was not drawn")
+        }
+        var out: str = "replay.raw\0"
+        var screen_out: str = "screen.raw\0"
+        if !io.write_file(out.p as u64, frame.ptr, bytes as usize)
+            || !io.write_file(screen_out.p as u64, (*d).screen, bytes as usize) {
+            return fail("cannot write the pictures")
+        }
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    var v: vk.Vk = vk.vk_new()
+    var x: vk_mem.X = vk_mem.x_new()
+    if !vk.open(&v, false, true) || !vk_mem.x_open(&x, &v) {
+        io.print_line("SKIP no Vulkan device")
+        return 2
+    }
+    var text: rt.Buf = rt.buf_new()
+    var path: str = "dump.txt\0"
+    if !io.read_file(path.p as u64, &text) {
+        return fail("cannot read dump.txt")
+    }
+    var none: [u64; 32] = [0; 32]
+    var d: replay_dump.Dump = replay_dump.Dump { width: 0, height: 0, screen: 0, symbols: 0, pictures: none,
+        sizes: none, ended: false }
+    if !replay_dump.load(&d, text.ptr, text.len as u64) {
+        return fail("a line of the dump cannot be read")
+    }
+    if !d.ended || d.width == 0 {
+        return fail("the dump is incomplete")
+    }
+    return compose(&v, &x, &d)
+}
