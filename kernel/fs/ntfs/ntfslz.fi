@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfslz.fi -- LZNT1 decompression (NTFS compressed files). Pure, bounds checked.
+
+import libc.octets
+
+export { expand }
+
+const CHUNK: u64 = 4096
+
+// One compressed chunk [p, end) into out[0..cap); returns the bytes produced, CHUNK + 1 on damage.
+fn chunk(p: u64, end: u64, out: u64, cap: u64) -> u64 {
+    var at: u64 = p
+    var n: u64 = 0
+    while at < end {
+        var flags: u64 = octets.ld8(at, 0)
+        at = at + 1
+        var bit: u64 = 0
+        while bit < 8 && at < end {
+            if (flags & 1) == 0 {
+                if n >= cap {
+                    return CHUNK + 1
+                }
+                octets.st8(out, n, octets.ld8(at, 0))
+                at = at + 1
+                n = n + 1
+            } else {
+                if end - at < 2 || n == 0 {
+                    return CHUNK + 1
+                }
+                let token: u64 = octets.ld8(at, 0) | (octets.ld8(at, 1) << 8)
+                at = at + 2
+                // The split of the token into distance and length moves with the position in the chunk.
+                var mask: u64 = 0xFFF
+                var shift: u64 = 12
+                var i: u64 = n - 1
+                while i >= 0x10 {
+                    mask = mask >> 1
+                    shift = shift - 1
+                    i = i >> 1
+                }
+                let len: u64 = (token & mask) + 3
+                let back: u64 = (token >> shift) + 1
+                if back > n || len > cap - n {
+                    return CHUNK + 1
+                }
+                var k: u64 = 0
+                while k < len {
+                    octets.st8(out, n, octets.ld8(out, n - back))
+                    n = n + 1
+                    k = k + 1
+                }
+            }
+            flags = flags >> 1
+            bit = bit + 1
+        }
+    }
+    return n
+}
+
+// Expands a compression unit; bytes the stream does not cover are zero. False: damaged.
+fn expand(src: u64, src_len: u64, out: u64, out_len: u64) -> bool {
+    octets.zero(out, out_len)
+    var at: u64 = 0
+    var done: u64 = 0
+    while at + 2 <= src_len && done < out_len {
+        let head: u64 = octets.ld8(src, at) | (octets.ld8(src, at + 1) << 8)
+        if head == 0 {
+            return true
+        }
+        let size: u64 = (head & 0xFFF) + 1
+        at = at + 2
+        if size > src_len - at {
+            return false
+        }
+        var room: u64 = out_len - done
+        if room > CHUNK {
+            room = CHUNK
+        }
+        if (head & 0x8000) != 0 {
+            if chunk(src + at, src + at + size, out + done, room) > room {
+                return false
+            }
+        } else {
+            if size > room {
+                return false
+            }
+            octets.copy(out + done, src + at, size)
+        }
+        at = at + size
+        done = done + CHUNK
+    }
+    return true
+}

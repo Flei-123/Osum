@@ -70,7 +70,7 @@ else
 fi
 hat "$TMPD/karte.txt" "0 collisions" "keine zwei Bereiche ueberschneiden sich"
 
-for r in EXT4_OFF NTFS_OFF; do
+for r in EXT4_OFF; do
     v=$(grep -aE "^const $r: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
         | head -1 | grep -oE '0x[0-9A-Fa-f]+')
     d=$((v))

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsvol.fi -- geometry of each mounted volume and the scratch memory of the driver.
+//
+// One set of buffers for all mounts: every entry into the driver holds the file system lock.
+
+import mm.mmframe
+import fs.volio
+
+export {
+    up, valid, set_valid, cluster, clusters, record, index_block, mft_start, set_geometry, hibernated, set_hibernated,
+    rec_slot, index_buf, upcase_buf, list_buf, comp_in, comp_out, read, read_clusters,
+    MAX_MNT, REC_SLOTS, REC_BYTES, PINNED_SLOT, LIST_BYTES, UNIT_BYTES
+}
+
+const MAX_MNT: u64 = 8
+const PAGE: u64 = 4096
+const REC_BYTES: u64 = 4096
+const REC_SLOTS: u64 = 8
+const PINNED_SLOT: u64 = 8      // record 0 of the mount in use
+const LIST_BYTES: u64 = 0x10000 // largest $ATTRIBUTE_LIST we follow
+const UNIT_BYTES: u64 = 0x10000 // largest compression unit (16 clusters of 4 KiB)
+const UPCASE_BYTES: u64 = 0x20000
+
+const INDEX_AT: u64 = 0x9000    // behind REC_SLOTS + 1 record buffers
+const LIST_AT: u64 = 0xA000
+const COMP_IN_AT: u64 = 0x1A000
+const COMP_OUT_AT: u64 = 0x2A000
+const UPCASE_AT: u64 = 0x3A000
+const SCRATCH: u64 = 0x5A000
+
+static mut mem: u64 = 0
+static mut ok: [u64; 8] = [0 as u64; 8]
+static mut clus: [u64; 8] = [0 as u64; 8]
+static mut total: [u64; 8] = [0 as u64; 8]
+static mut rec: [u64; 8] = [0 as u64; 8]
+static mut idx: [u64; 8] = [0 as u64; 8]
+static mut mft: [u64; 8] = [0 as u64; 8]
+static mut hiber: [u64; 8] = [0 as u64; 8]
+
+fn up(state: u64) -> bool {
+    if mem == 0 {
+        mem = mmframe.frame_run(state, SCRATCH / PAGE)
+    }
+    return mem != 0
+}
+
+fn valid(m: u64) -> bool {
+    return m < MAX_MNT && ok[m as usize] != 0
+}
+
+fn set_valid(m: u64, v: bool) {
+    if m < MAX_MNT {
+        ok[m as usize] = 0
+        if v {
+            ok[m as usize] = 1
+        }
+    }
+}
+
+// All callers pass m < MAX_MNT with valid(m) or from the mount probe.
+fn set_geometry(m: u64, cluster_bytes: u64, cluster_count: u64, record_bytes: u64, index_bytes: u64, mft_lcn: u64) {
+    let k: usize = m as usize
+    clus[k] = cluster_bytes
+    total[k] = cluster_count
+    rec[k] = record_bytes
+    idx[k] = index_bytes
+    mft[k] = mft_lcn
+    hiber[k] = 0
+}
+
+fn cluster(m: u64) -> u64 {
+    return clus[m as usize]
+}
+
+fn clusters(m: u64) -> u64 {
+    return total[m as usize]
+}
+
+fn record(m: u64) -> u64 {
+    return rec[m as usize]
+}
+
+fn index_block(m: u64) -> u64 {
+    return idx[m as usize]
+}
+
+fn mft_start(m: u64) -> u64 {
+    return mft[m as usize]
+}
+
+fn hibernated(m: u64) -> bool {
+    return hiber[m as usize] != 0
+}
+
+fn set_hibernated(m: u64) {
+    hiber[m as usize] = 1
+}
+
+fn rec_slot(i: u64) -> u64 {
+    return mem + i * REC_BYTES
+}
+
+fn index_buf() -> u64 {
+    return mem + INDEX_AT
+}
+
+fn list_buf() -> u64 {
+    return mem + LIST_AT
+}
+
+fn comp_in() -> u64 {
+    return mem + COMP_IN_AT
+}
+
+fn comp_out() -> u64 {
+    return mem + COMP_OUT_AT
+}
+
+fn upcase_buf() -> u64 {
+    return mem + UPCASE_AT
+}
+
+fn read(state: u64, m: u64, off: u64, dst: u64, len: u64) -> bool {
+    return volio.read(state, m, off, dst, len)
+}
+
+// `len` bytes from byte `within` of cluster `lcn`; the whole range must lie on the volume.
+fn read_clusters(state: u64, m: u64, lcn: u64, within: u64, dst: u64, len: u64) -> bool {
+    let c: u64 = cluster(m)
+    let n: u64 = clusters(m)
+    if lcn >= n || within > (n - lcn) * c || len > (n - lcn) * c - within {
+        return false
+    }
+    return volio.read(state, m, lcn * c + within, dst, len)
+}

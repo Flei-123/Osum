@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/winvol/wvscan.fi -- data partitions of the disks: what is on them and what they are called.
+//
+// EFI, MSR and recovery partitions have their own GPT types and are never listed (only "basic data" and Linux).
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.octets
+import diskscan
+import disks.table
+import bitlocker.volume
+import winvol.wvread
+
+export { scan, count, disk, part, source, start, bytes, kind, label, mounted, source_disk, K_NTFS, K_LOCKED, K_CONVERTING, K_EXFAT, K_FAT, K_EXT4, MAXV }
+
+const K_NONE: u64 = 0
+const K_NTFS: u64 = 1
+const K_LOCKED: u64 = 2
+const K_CONVERTING: u64 = 3
+const K_EXFAT: u64 = 4
+const K_FAT: u64 = 5
+const K_EXT4: u64 = 6
+const MAXV: u64 = 16
+const LABEL_BYTES: u64 = 64
+const SRC_BYTES: u64 = 24
+
+static mut n: u64 = 0
+static mut v_disk: [u64; 16] = [0 as u64; 16]
+static mut v_part: [u64; 16] = [0 as u64; 16]
+static mut v_start: [u64; 16] = [0 as u64; 16]
+static mut v_bytes: [u64; 16] = [0 as u64; 16]
+static mut v_kind: [u64; 16] = [0 as u64; 16]
+static mut v_labels: [u8; 1024] = [0 as u8; 1024]
+static mut v_src: [u8; 384] = [0 as u8; 384]
+static mut sector: [u8; 4096] = [0 as u8; 4096]
+
+fn count() -> u64 {
+    return n
+}
+
+fn disk(i: u64) -> u64 {
+    return v_disk[i as usize]
+}
+
+fn part(i: u64) -> u64 {
+    return v_part[i as usize]
+}
+
+fn start(i: u64) -> u64 {
+    return v_start[i as usize]
+}
+
+fn bytes(i: u64) -> u64 {
+    return v_bytes[i as usize]
+}
+
+fn kind(i: u64) -> u64 {
+    return v_kind[i as usize]
+}
+
+fn label(i: u64) -> u64 {
+    return (&v_labels[0 as usize]) as u64 + i * LABEL_BYTES
+}
+
+// The mount source of volume i, "/dev/nvme0p4".
+fn source(i: u64) -> u64 {
+    return (&v_src[0 as usize]) as u64 + i * SRC_BYTES
+}
+
+fn source_disk(i: u64) -> u64 {
+    return diskscan.path(v_disk[i as usize])
+}
+
+fn mounted(i: u64) -> u64 {
+    return diskscan.part_mount(v_disk[i as usize], v_part[i as usize])
+}
+
+fn make_source(i: u64, dpath: u64, ordinal: u64) {
+    let out: u64 = source(i)
+    let _a: u64 = ulib.strncpy(out, dpath, SRC_BYTES - 3)
+    var at: u64 = 0
+    while octets.ld8(out, at) != 0 {
+        at = at + 1
+    }
+    // The kernel calls partition k of the NVMe disk "/dev/nvme0pk", others "/dev/hdbk".
+    if octets.ld8(out, at - 1) == 48 {
+        octets.st8(out, at, 112)
+        at = at + 1
+    }
+    octets.st8(out, at, 48 + ordinal)
+    octets.st8(out, at + 1, 0)
+}
+
+fn detect(fd: u64, first: u64) -> u64 {
+    let s: u64 = (&sector[0 as usize]) as u64
+    if !wvread.at(fd, first * 512, s, 2048) {
+        return K_NONE
+    }
+    if volume.is_bitlocker(s) {
+        return K_LOCKED
+    }
+    if volume.is_converting(s) {
+        return K_CONVERTING
+    }
+    if octets.le32(s + 3) == 0x5346544E {
+        return K_NTFS
+    }
+    if octets.le32(s + 3) == 0x41465845 {
+        return K_EXFAT
+    }
+    if octets.le32(s + 82) == 0x33544146 {
+        return K_FAT
+    }
+    if octets.le16(s + 1080) == 0xEF53 {
+        return K_EXT4
+    }
+    return K_NONE
+}
+
+fn add(d: u64, fd: u64, i: u64, ordinal: u64) {
+    let tab: u64 = diskscan.table_of(d)
+    let tk: u64 = table.kind_of(tab, i)
+    if n >= MAXV || ordinal > 9 || (tk != table.K_BASIC && tk != table.K_LINUX) {
+        return
+    }
+    let first: u64 = table.start_of(tab, i)
+    let found: u64 = detect(fd, first)
+    if found == K_NONE {
+        return
+    }
+    v_disk[n as usize] = d
+    v_part[n as usize] = i
+    v_start[n as usize] = first
+    v_bytes[n as usize] = table.sectors_of(tab, i) * 512
+    v_kind[n as usize] = found
+    make_source(n, diskscan.path(d), ordinal)
+    wvread.label(fd, first * 512, found == K_NTFS, found == K_LOCKED, label(n), LABEL_BYTES)
+    n = n + 1
+}
+
+fn scan() {
+    n = 0
+    diskscan.scan()
+    var d: u64 = 0
+    while d < diskscan.count() {
+        let fd: u64 = io.open(diskscan.path(d), 0)
+        if !ulib.bad(fd) {
+            var i: u64 = 0
+            while i < table.count(diskscan.table_of(d)) {
+                add(d, fd, i, i + 1)
+                i = i + 1
+            }
+            let _c: u64 = io.close(fd)
+        }
+        d = d + 1
+    }
+}

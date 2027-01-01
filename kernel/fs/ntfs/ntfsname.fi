@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsname.fi -- NTFS names are UTF-16LE; the system speaks UTF-8.
+
+import libc.octets
+import fs.ntfs.ntfsvol
+
+export { to_utf8, to_utf16, compare, MAX_UNITS }
+
+const MAX_UNITS: u64 = 255
+const REPLACEMENT: u64 = 0xFFFD
+
+fn utf8_len(cp: u64) -> u64 {
+    if cp < 0x80 {
+        return 1
+    }
+    if cp < 0x800 {
+        return 2
+    }
+    if cp < 0x10000 {
+        return 3
+    }
+    return 4
+}
+
+fn put_utf8(out: u64, cp: u64, n: u64) {
+    if n == 1 {
+        octets.st8(out, 0, cp)
+        return
+    }
+    var lead: u64 = 0xF0
+    if n == 2 {
+        lead = 0xC0
+    } else if n == 3 {
+        lead = 0xE0
+    }
+    octets.st8(out, 0, lead | (cp >> (6 * (n - 1))))
+    var i: u64 = 1
+    while i < n {
+        octets.st8(out, i, 0x80 | ((cp >> (6 * (n - 1 - i))) & 63))
+        i = i + 1
+    }
+}
+
+// `units` UTF-16 units to a terminated string of at most `cap` bytes (terminator included), cut on a character.
+fn to_utf8(src: u64, units: u64, out: u64, cap: u64) {
+    var i: u64 = 0
+    var n: u64 = 0
+    while i < units {
+        var cp: u64 = octets.le16(src + i * 2)
+        i = i + 1
+        if cp >= 0xD800 && cp < 0xDC00 && i < units && (octets.le16(src + i * 2) & 0xFC00) == 0xDC00 {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (octets.le16(src + i * 2) - 0xDC00)
+            i = i + 1
+        } else if cp >= 0xD800 && cp < 0xE000 {
+            cp = REPLACEMENT
+        }
+        if cp == 0 || cp == 47 { // neither may appear in a name we hand out
+            cp = REPLACEMENT
+        }
+        let k: u64 = utf8_len(cp)
+        if n + k + 1 > cap {
+            i = units
+        } else {
+            put_utf8(out + n, cp, k)
+            n = n + k
+        }
+    }
+    octets.st8(out, n, 0)
+}
+
+// Terminated UTF-8 into `out` (room for MAX_UNITS); returns the units, 0 = empty, malformed or too long.
+fn to_utf16(src: u64, out: u64) -> u64 {
+    var i: u64 = 0
+    var n: u64 = 0
+    while octets.ld8(src, i) != 0 {
+        let c: u64 = octets.ld8(src, i)
+        var cp: u64 = c
+        var more: u64 = 0
+        if c >= 0xF0 && c < 0xF8 {
+            cp = c & 7
+            more = 3
+        } else if c >= 0xE0 && c < 0xF0 {
+            cp = c & 15
+            more = 2
+        } else if c >= 0xC0 && c < 0xE0 {
+            cp = c & 31
+            more = 1
+        } else if c >= 0x80 {
+            return 0
+        }
+        var k: u64 = 1
+        while k <= more {
+            let t: u64 = octets.ld8(src, i + k)
+            if (t & 0xC0) != 0x80 {
+                return 0
+            }
+            cp = (cp << 6) | (t & 63)
+            k = k + 1
+        }
+        i = i + 1 + more
+        var need: u64 = 1
+        if cp >= 0x10000 {
+            need = 2
+        }
+        if n + need > MAX_UNITS || cp > 0x10FFFF {
+            return 0
+        }
+        if need == 2 {
+            octets.st16(out, n * 2, 0xD800 + ((cp - 0x10000) >> 10))
+            octets.st16(out, n * 2 + 2, 0xDC00 + ((cp - 0x10000) & 1023))
+        } else {
+            octets.st16(out, n * 2, cp)
+        }
+        n = n + need
+    }
+    return n
+}
+
+// The order of a directory: unit by unit through the $UpCase table of the volume. 0 = less, 1 = equal, 2 = greater.
+fn compare(a: u64, an: u64, b: u64, bn: u64) -> u64 {
+    let table: u64 = ntfsvol.upcase_buf()
+    var i: u64 = 0
+    while i < an && i < bn {
+        let x: u64 = octets.le16(table + octets.le16(a + i * 2) * 2)
+        let y: u64 = octets.le16(table + octets.le16(b + i * 2) * 2)
+        if x < y {
+            return 0
+        }
+        if x > y {
+            return 2
+        }
+        i = i + 1
+    }
+    if an < bn {
+        return 0
+    }
+    if an > bn {
+        return 2
+    }
+    return 1
+}

@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/bitlocker/unlock.fi -- from a key protector to the volume key. Secrets live in caller memory and stack only.
+
+import libc.octets
+import crypto.aes
+import crypto.sha256
+import bitlocker.entries
+import bitlocker.volume
+
+export {
+    protectors, unlock, recovery_key, P_CLEAR, P_RECOVERY, P_PASSWORD, P_TPM, P_STARTUP,
+    KEY_MAX, OK, E_WRONG, E_NO_PROTECTOR, E_SYNTAX, E_DAMAGED
+}
+
+const P_CLEAR: u64 = 1
+const P_RECOVERY: u64 = 2
+const P_PASSWORD: u64 = 4
+const P_TPM: u64 = 8
+const P_STARTUP: u64 = 16
+
+const OK: u64 = 0
+const E_WRONG: u64 = 1        // the secret does not open any protector of that kind
+const E_NO_PROTECTOR: u64 = 2
+const E_SYNTAX: u64 = 3       // not a recovery password (digit groups and their check)
+const E_DAMAGED: u64 = 4
+
+const KEY_MAX: u64 = 64
+const ET_VMK: u64 = 2
+const ET_FVEK: u64 = 3
+const VT_KEY: u64 = 1
+const VT_STRETCH: u64 = 3
+const VT_CCM: u64 = 5
+const VT_VMK: u64 = 8
+const VMK_NESTED: u64 = 36 // GUID, time, unknown, protection kind
+const STRETCH_ROUNDS: u64 = 0x100000
+const PLAIN_KEY_AT: u64 = 12 // an opened key is itself an entry: 8 bytes head, 4 bytes method, key
+const PLAIN_MAX: u64 = 96
+const PW_MAX: u64 = 256
+
+fn kind_of(protection: u64) -> u64 {
+    if protection == 0x0000 {
+        return P_CLEAR
+    }
+    if protection == 0x0800 {
+        return P_RECOVERY
+    }
+    if protection == 0x2000 {
+        return P_PASSWORD
+    }
+    if protection == 0x0200 {
+        return P_STARTUP
+    }
+    return P_TPM
+}
+
+fn next_vmk(at: u64, end: u64) -> u64 {
+    let e: u64 = entries.find(at, end, ET_VMK, VT_VMK)
+    if e != 0 && entries.entry_size(e) < VMK_NESTED {
+        return 0
+    }
+    return e
+}
+
+// Which kinds of protectors the volume has (bit set of P_*).
+fn protectors(block: u64, v: &volume.Volume) -> u64 {
+    var out: u64 = 0
+    var at: u64 = block + v.entries
+    let end: u64 = block + v.entries_end
+    var e: u64 = next_vmk(at, end)
+    while e != 0 {
+        out = out | kind_of(octets.le16(e + 34))
+        at = e + entries.entry_size(e)
+        e = next_vmk(at, end)
+    }
+    return out
+}
+
+// Opens an AES-CCM entry: 12 bytes nonce, 16 bytes tag, ciphertext. Writes the plaintext, returns its length or 0.
+fn ccm_open(e: u64, key: u64, out: u64) -> u64 {
+    let size: u64 = entries.entry_size(e)
+    if size < 8 + 12 + 16 + PLAIN_KEY_AT || size - 36 > PLAIN_MAX {
+        return 0
+    }
+    let n: u64 = size - 36
+    var joined: [u8; 112] = [0 as u8; 112]
+    let j: u64 = (&joined[0 as usize]) as u64
+    octets.copy(j, e + 36, n)
+    octets.copy(j + n, e + 20, 16)
+    var k: aes.Key = aes.key_new()
+    if !aes.key_set(&k, key, 32) {
+        return 0
+    }
+    if !aes.ccm_decrypt(&k, e + 8, 12, 0, 0, j, (n + 16) as usize, 16, out) {
+        return 0
+    }
+    return n
+}
+
+// The recovery password: 8 groups of 6 digits, each a multiple of 11; value/11 is 16 bit of the key.
+fn recovery_key(text: u64, len: u64, out: u64) -> bool {
+    var digits: u64 = 0
+    var value: u64 = 0
+    var group: u64 = 0
+    var i: u64 = 0
+    while i < len {
+        let c: u64 = octets.ld8(text, i)
+        if c >= 48 && c <= 57 {
+            value = value * 10 + (c - 48)
+            digits = digits + 1
+            if digits == 6 {
+                if group >= 8 || value % 11 != 0 || value / 11 > 65535 {
+                    return false
+                }
+                octets.st16(out, group * 2, value / 11)
+                group = group + 1
+                digits = 0
+                value = 0
+            }
+        } else if (c != 45 && c != 32) || digits != 0 {
+            return false
+        }
+        i = i + 1
+    }
+    return group == 8 && digits == 0
+}
+
+// UTF-8 to UTF-16LE; returns bytes written, 0 on bad input or overflow.
+fn utf16le(src: u64, len: u64, out: u64, cap: u64) -> u64 {
+    var i: u64 = 0
+    var n: u64 = 0
+    while i < len {
+        let c: u64 = octets.ld8(src, i)
+        var cp: u64 = c
+        var more: u64 = 0
+        if c >= 0xF0 {
+            cp = c & 7
+            more = 3
+        } else if c >= 0xE0 {
+            cp = c & 15
+            more = 2
+        } else if c >= 0xC0 {
+            cp = c & 31
+            more = 1
+        }
+        if i + more >= len || n + 4 > cap {
+            return 0
+        }
+        var k: u64 = 0
+        while k < more {
+            cp = (cp << 6) | (octets.ld8(src, i + 1 + k) & 63)
+            k = k + 1
+        }
+        i = i + 1 + more
+        if cp >= 0x10000 {
+            cp = cp - 0x10000
+            octets.st16(out, n, 0xD800 | ((cp >> 10) & 1023))
+            octets.st16(out, n + 2, 0xDC00 | (cp & 1023))
+            n = n + 4
+        } else {
+            octets.st16(out, n, cp)
+            n = n + 2
+        }
+    }
+    return n
+}
+
+// Key stretching: SHA-256 over {last hash, initial hash, salt, counter}, 2^20 times. `initial` is 32 bytes.
+fn stretch(initial: u64, salt: u64, out: u64) {
+    var block: [u8; 88] = [0 as u8; 88]
+    let b: u64 = (&block[0 as usize]) as u64
+    octets.copy(b + 32, initial, 32)
+    octets.copy(b + 64, salt, 16)
+    var i: u64 = 0
+    while i < STRETCH_ROUNDS {
+        octets.st64(b, 80, i)
+        sha256.hash(b, 88, b)
+        i = i + 1
+    }
+    octets.copy(out, b, 32)
+    octets.zero(b, 88)
+}
+
+fn initial_hash(kind: u64, secret: u64, len: u64, out: u64) -> u64 {
+    var wide: [u8; 512] = [0 as u8; 512]
+    let w: u64 = (&wide[0 as usize]) as u64
+    if kind == P_RECOVERY {
+        if !recovery_key(secret, len, w) {
+            return E_SYNTAX
+        }
+        sha256.hash(w, 16, out)
+    } else {
+        var n: u64 = 0
+        if len <= PW_MAX {
+            n = utf16le(secret, len, w, 512)
+        }
+        if n == 0 {
+            return E_SYNTAX
+        }
+        var once: [u8; 32] = [0 as u8; 32]
+        sha256.hash(w, n as usize, (&once[0 as usize]) as u64)
+        sha256.hash((&once[0 as usize]) as u64, 32, out)
+        octets.zero((&once[0 as usize]) as u64, 32)
+    }
+    octets.zero(w, 512)
+    return OK
+}
+
+// The key that opens this protector's CCM entry: stored (clear key) or stretched from the secret.
+fn protector_key(vmk: u64, kind: u64, initial: u64, out: u64) -> bool {
+    let from: u64 = vmk + VMK_NESTED
+    let end: u64 = vmk + entries.entry_size(vmk)
+    if kind == P_CLEAR {
+        let k: u64 = entries.find(from, end, 0xFFFF, VT_KEY)
+        if k == 0 || entries.entry_size(k) < PLAIN_KEY_AT + 32 {
+            return false
+        }
+        octets.copy(out, k + PLAIN_KEY_AT, 32)
+        return true
+    }
+    let s: u64 = entries.find(from, end, 0xFFFF, VT_STRETCH)
+    if s == 0 || entries.entry_size(s) < 28 {
+        return false
+    }
+    stretch(initial, s + 12, out)
+    return true
+}
+
+// Tries one protector; `vmk_out` gets the 32-byte volume master key.
+fn try_protector(vmk: u64, kind: u64, initial: u64, vmk_out: u64) -> bool {
+    var key: [u8; 32] = [0 as u8; 32]
+    let k: u64 = (&key[0 as usize]) as u64
+    if !protector_key(vmk, kind, initial, k) {
+        return false
+    }
+    var plain: [u8; 96] = [0 as u8; 96]
+    let p: u64 = (&plain[0 as usize]) as u64
+    let c: u64 = entries.find(vmk + VMK_NESTED, vmk + entries.entry_size(vmk), 0xFFFF, VT_CCM)
+    var ok: bool = false
+    if c != 0 && ccm_open(c, k, p) >= PLAIN_KEY_AT + 32 {
+        octets.copy(vmk_out, p + PLAIN_KEY_AT, 32)
+        ok = true
+    }
+    octets.zero(k, 32)
+    octets.zero(p, 96)
+    return ok
+}
+
+fn open_fvek(block: u64, v: &volume.Volume, vmk: u64, out: u64) -> u64 {
+    let e: u64 = entries.find(block + v.entries, block + v.entries_end, ET_FVEK, VT_CCM)
+    if e == 0 {
+        return E_DAMAGED
+    }
+    var plain: [u8; 96] = [0 as u8; 96]
+    let p: u64 = (&plain[0 as usize]) as u64
+    let n: u64 = ccm_open(e, vmk, p)
+    if n < PLAIN_KEY_AT + 16 || n - PLAIN_KEY_AT > KEY_MAX {
+        return E_DAMAGED
+    }
+    octets.zero(out, KEY_MAX)
+    octets.copy(out, p + PLAIN_KEY_AT, n - PLAIN_KEY_AT)
+    octets.zero(p, 96)
+    return OK
+}
+
+// `kind` is P_CLEAR, P_RECOVERY or P_PASSWORD; `fvek` receives KEY_MAX bytes.
+fn unlock(block: u64, v: &volume.Volume, kind: u64, secret: u64, len: u64, fvek: u64) -> u64 {
+    var initial: [u8; 32] = [0 as u8; 32]
+    let h: u64 = (&initial[0 as usize]) as u64
+    if kind != P_CLEAR {
+        let r: u64 = initial_hash(kind, secret, len, h)
+        if r != OK {
+            return r
+        }
+    }
+    var vmk: [u8; 32] = [0 as u8; 32]
+    let m: u64 = (&vmk[0 as usize]) as u64
+    var result: u64 = E_NO_PROTECTOR
+    var at: u64 = block + v.entries
+    let end: u64 = block + v.entries_end
+    var e: u64 = next_vmk(at, end)
+    while e != 0 && result != OK {
+        if kind_of(octets.le16(e + 34)) == kind {
+            result = E_WRONG
+            if try_protector(e, kind, h, m) {
+                result = OK
+            }
+        }
+        at = e + entries.entry_size(e)
+        e = next_vmk(at, end)
+    }
+    if result == OK {
+        result = open_fvek(block, v, m, fvek)
+    }
+    octets.zero(h, 32)
+    octets.zero(m, 32)
+    return result
+}

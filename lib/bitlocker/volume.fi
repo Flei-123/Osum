@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/bitlocker/volume.fi -- volume header and metadata block of a BitLocker volume.
+
+import libc.octets
+
+export {
+    Volume, is_bitlocker, is_converting, metadata_offset, parse, METADATA_BYTES, METADATA_COPIES,
+    M_CBC128_DIFFUSER, M_CBC256_DIFFUSER, M_CBC128, M_CBC256, M_XTS128, M_XTS256
+}
+
+const M_CBC128_DIFFUSER: u64 = 0x8000
+const M_CBC256_DIFFUSER: u64 = 0x8001
+const M_CBC128: u64 = 0x8002
+const M_CBC256: u64 = 0x8003
+const M_XTS128: u64 = 0x8004
+const M_XTS256: u64 = 0x8005
+
+const METADATA_BYTES: u64 = 65536 // room Windows reserves for each of the metadata copies
+const METADATA_COPIES: u64 = 3
+const OFFSETS_AT: u64 = 176 // in the volume header, behind the identifier GUID
+const BLOCK_HEAD: u64 = 64
+const HEAD_BYTES: u64 = 48
+const E_VOLUME_HEADER: u64 = 0x000F
+
+struct Volume {
+    unit: u64,            // sector size of the volume; tweak and IV count in these
+    encrypted_bytes: u64, // data beyond this is still plaintext (conversion not finished)
+    header_offset: u64,   // where the original first sectors were moved to
+    header_bytes: u64,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    method: u64,
+    entries: u64,         // offset of the first entry inside the metadata block
+    entries_end: u64
+}
+
+fn signature_at(p: u64) -> bool {
+    return octets.le64(p) == 0x2D53462D4556462D
+}
+
+fn is_bitlocker(boot: u64) -> bool {
+    return signature_at(boot + 3) && octets.le32(boot + OFFSETS_AT - 16) == 0x4967D63B
+}
+
+// "Encrypt on write" (conversion still running, own identifier): locked for the user, but not readable by us.
+fn is_converting(boot: u64) -> bool {
+    return signature_at(boot + 3) && octets.le32(boot + OFFSETS_AT - 16) == 0x92A84D3B
+}
+
+fn metadata_offset(boot: u64, copy: u64) -> u64 {
+    return octets.le64(boot + OFFSETS_AT + copy * 8)
+}
+
+// Size of the relocated header; the entry is authoritative, the block header's sector count is the fallback.
+fn header_size(block: u64, v: &Volume, sectors: u64) -> u64 {
+    var at: u64 = v.entries
+    while at + 8 <= v.entries_end {
+        let size: u64 = octets.le16(block + at)
+        if size < 8 || at + size > v.entries_end {
+            return sectors * v.unit
+        }
+        if octets.le16(block + at + 2) == E_VOLUME_HEADER && size >= 24 {
+            return octets.le64(block + at + 16)
+        }
+        at = at + size
+    }
+    return sectors * v.unit
+}
+
+// `block` holds `len` bytes of one metadata copy, `unit` is the sector size from the volume header.
+fn parse(block: u64, len: u64, unit: u64, v: *mut Volume) -> bool {
+    if len < BLOCK_HEAD + HEAD_BYTES || !signature_at(block + 0) || octets.le16(block + 10) != 2 {
+        return false
+    }
+    let size: u64 = octets.le32(block + BLOCK_HEAD)
+    if size < HEAD_BYTES || size > len - BLOCK_HEAD || octets.le32(block + BLOCK_HEAD + 8) != HEAD_BYTES {
+        return false
+    }
+    v.unit = unit
+    v.encrypted_bytes = octets.le64(block + 16)
+    v.meta0 = octets.le64(block + 32)
+    v.meta1 = octets.le64(block + 40)
+    v.meta2 = octets.le64(block + 48)
+    v.header_offset = octets.le64(block + 56)
+    v.method = octets.le16(block + BLOCK_HEAD + 36)
+    v.entries = BLOCK_HEAD + HEAD_BYTES
+    v.entries_end = BLOCK_HEAD + size
+    v.header_bytes = header_size(block, v, octets.le32(block + 28))
+    return unit >= 512 && unit <= 4096 && v.header_bytes <= METADATA_BYTES
+}

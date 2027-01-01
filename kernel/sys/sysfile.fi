@@ -43,6 +43,9 @@ import ipc.perm
 import ipc.appfs
 import sched.ctr
 import fs.vfs
+import fs.volio
+import winvol.mountdata
+import libc.octets
 import fs.vfscreate
 import fs.mnt
 import fs.vfsops
@@ -890,8 +893,23 @@ fn source_dev(state: u64, p: u64, out_part: u64) -> u64 {
     return 99
 }
 
+// Windows volumes hold another system's files: only root mounts them (/bin/winvol asks for a password first).
+// `data` is a winvol.mountdata record and holds the BitLocker key, hence the wipe of the kernel copy.
+fn pass_mount_data(state: u64, me: u64, data: u64) -> u64 {
+    if data == 0 {
+        return 0
+    }
+    let buf: u64 = sysuser.blockb(state)
+    if !sysuser.copy_in(state, me, buf, data, mountdata.BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    volio.set_pending(buf)
+    octets.zero(buf, mountdata.BYTES)
+    return 0
+}
+
 fn do_vfs_mount(state: u64, me: u64, src: u64, target: u64, kind: u64,
-    flags: u64) -> u64 {
+    flags: u64, data: u64) -> u64 {
     if !vfs.ready(state) {
         return sysuser.neg(errno.E_NOSYS)
     }
@@ -914,6 +932,15 @@ fn do_vfs_mount(state: u64, me: u64, src: u64, target: u64, kind: u64,
     let ft: u64 = fstype_of(state, kbuf)
     if ft == vfsops.FS_NONE {
         return sysuser.neg(errno.E_NODEV)
+    }
+    if ft == vfsops.FS_NTFS {
+        if perm.euid(state, me) != 0 {
+            return sysuser.neg(errno.E_PERM)
+        }
+        let bad: u64 = pass_mount_data(state, me, data)
+        if bad != 0 {
+            return bad
+        }
     }
     var mflags: u64 = 0
     if (flags & MNT_RDONLY) != 0 {
@@ -968,6 +995,17 @@ fn do_vfs_mount(state: u64, me: u64, src: u64, target: u64, kind: u64,
     return 0
 }
 
+// An opened Windows drive may be closed by root or by the account that opened it.
+fn may_umount(state: u64, me: u64, path: u64) -> bool {
+    let m: u64 = vfs.mount_for(state, path)
+    if m >= vfs.MAX_MNT || mnt.fstype(state, m) != vfsops.FS_NTFS {
+        return true
+    }
+    let owner: u64 = volio.owner(m)
+    let euid: u64 = perm.euid(state, me)
+    return owner == volio.EVERYONE || euid == 0 || euid == owner
+}
+
 fn do_vfs_umount(state: u64, me: u64, target: u64) -> u64 {
     if !vfs.ready(state) {
         return sysuser.neg(errno.E_NOSYS)
@@ -976,6 +1014,9 @@ fn do_vfs_umount(state: u64, me: u64, target: u64) -> u64 {
     let tl: u64 = sysuser.fetch_path(state, me, target, tbuf, sysconst.MAX_NAME)
     if errno.is_error(tl) {
         return tl
+    }
+    if !may_umount(state, me, tbuf) {
+        return sysuser.neg(errno.E_PERM)
     }
     let r: u64 = vfs.umount_path(state, tbuf)
     if r != 0 {

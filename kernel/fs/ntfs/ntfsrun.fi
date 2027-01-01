@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsrun.fi -- the run list of a non-resident attribute.
+
+import libc.octets
+
+export { Run, find }
+
+const MAX_RUNS: u64 = 0x100000
+const LIMIT: u64 = 0x10000000000 // no cluster number or run length is larger than 2^40
+
+struct Run {
+    found: bool,
+    sparse: bool,
+    lcn: u64,  // cluster of the asked VCN (0 when sparse)
+    left: u64  // clusters from there to the end of the run
+}
+
+fn number(p: u64, n: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        v = v | (octets.ld8(p, i) << (i * 8))
+        i = i + 1
+    }
+    return v
+}
+
+fn extend_sign(v: u64, n: u64) -> u64 {
+    if n == 0 || n >= 8 || (v >> (n * 8 - 1)) == 0 {
+        return v
+    }
+    return v | ((0 -% 1) << (n * 8))
+}
+
+// Looks up `vcn` in the list [p, end) whose first run starts at VCN `first`.
+fn find(p: u64, end: u64, first: u64, vcn: u64) -> Run {
+    let none: Run = Run { found: false, sparse: false, lcn: 0, left: 0 }
+    var at: u64 = p
+    var lcn: u64 = 0
+    var start: u64 = first
+    var round: u64 = 0
+    while at < end && round < MAX_RUNS {
+        let head: u64 = octets.ld8(at, 0)
+        let llen: u64 = head & 15
+        let olen: u64 = head >> 4
+        if head == 0 || llen == 0 || llen > 8 || olen > 8 || end - at < 1 + llen + olen {
+            return none
+        }
+        let length: u64 = number(at + 1, llen)
+        if length == 0 || length >= LIMIT || start >= LIMIT {
+            return none
+        }
+        lcn = lcn +% extend_sign(number(at + 1 + llen, olen), olen)
+        if olen != 0 && lcn >= LIMIT {
+            return none
+        }
+        if vcn >= start && vcn - start < length {
+            if olen == 0 {
+                return Run { found: true, sparse: true, lcn: 0, left: length - (vcn - start) }
+            }
+            return Run { found: true, sparse: false, lcn: lcn + (vcn - start), left: length - (vcn - start) }
+        }
+        start = start + length
+        at = at + 1 + llen + olen
+        round = round + 1
+    }
+    return none
+}

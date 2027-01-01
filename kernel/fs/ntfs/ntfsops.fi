@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/ntfs/ntfsops.fi -- the VFS operations. A node is the number of the MFT record.
+//
+// Reparse points (junctions, symbolic links) are never followed, so no link can make a loop. Data that is not on this
+// volume or that we cannot decode is an error, never an empty or zero-filled file.
+
+import libc.octets
+import lib.errno
+import fs.vfsops
+import fs.pathseg
+import fs.volio
+import fs.ntfs.ntfsvol
+import fs.ntfs.ntfsboot
+import fs.ntfs.ntfsrec
+import fs.ntfs.ntfsdata
+import fs.ntfs.ntfsdir
+import fs.ntfs.ntfsname
+
+export { lookup, readdir, attr, read, space }
+
+const DOT: u64 = 46
+const NAME_CAP: u64 = 504      // the readdir record keeps its last word for the position
+const SEG_MAX: u64 = 1024
+const FA_REPARSE: u64 = 0x400
+const FA_OFFLINE: u64 = 0x1000
+const FA_RECALL: u64 = 0x440000
+const TAG_WOF: u64 = 0x80000017
+const TAG_CLOUD: u64 = 0x9000001A
+const TAG_CLOUD_MASK: u64 = 0xFFFF0FFF
+const DIR_MODE: u64 = 320      // 0o500: only the account that opened the drive, and root
+const FILE_MODE: u64 = 256     // 0o400
+const OPEN_DIR_MODE: u64 = 365 // 0o555, mounts without an owner
+const OPEN_FILE_MODE: u64 = 292 // 0o444
+const EPOCH_GAP: u64 = 11644473600
+
+fn live(m: u64, node: u64) -> bool {
+    return ntfsvol.valid(m) && node != 0
+}
+
+fn is_dir(state: u64, m: u64, nr: u64) -> bool {
+    let rec: u64 = ntfsrec.load(state, m, nr)
+    return rec != 0 && (octets.le16(rec + 22) & 2) != 0
+}
+
+// The name directory `nr` calls its parent.
+fn parent(state: u64, m: u64, nr: u64) -> u64 {
+    let a: u64 = ntfsrec.find(state, m, nr, ntfsrec.A_NAME, ntfsrec.PLAIN, 0)
+    if a == 0 || octets.ld8(a, 8) != 0 || ntfsrec.value_len(a) < 8 {
+        return ntfsboot.ROOT
+    }
+    return octets.le64(ntfsrec.value(a)) & ntfsrec.BASE_MASK
+}
+
+fn child(state: u64, m: u64, dir: u64, seg: u64) -> u64 {
+    var wide: [u8; 512] = [0 as u8; 512]
+    let w: u64 = (&wide[0 as usize]) as u64
+    let units: u64 = ntfsname.to_utf16(seg, w)
+    if units == 0 || !is_dir(state, m, dir) {
+        return 0
+    }
+    return ntfsdir.lookup(state, m, dir, w, units)
+}
+
+fn lookup(state: u64, m: u64, path: u64) -> u64 {
+    if !ntfsvol.valid(m) {
+        return 0
+    }
+    var seg: [u8; 1024] = [0 as u8; 1024]
+    let s: u64 = (&seg[0 as usize]) as u64
+    var at: u64 = 0
+    var nr: u64 = ntfsboot.ROOT
+    while nr != 0 {
+        at = pathseg.segment(path, at, s, SEG_MAX)
+        if octets.ld8(s, 0) == 0 {
+            return nr
+        }
+        if octets.ld8(s, 0) == DOT && octets.ld8(s, 1) == DOT && octets.ld8(s, 2) == 0 {
+            nr = parent(state, m, nr)
+        } else if !(octets.ld8(s, 0) == DOT && octets.ld8(s, 1) == 0) {
+            nr = child(state, m, nr, s)
+        }
+    }
+    return 0
+}
+
+fn dots(out: u64, n: u64) {
+    octets.st8(out, 0, DOT)
+    octets.st8(out, 1, 0)
+    if n == 2 {
+        octets.st8(out, 1, DOT)
+        octets.st8(out, 2, 0)
+    }
+}
+
+fn readdir(state: u64, m: u64, dir: u64, pos: u64, out: u64) -> u64 {
+    if !live(m, dir) || !is_dir(state, m, dir) {
+        return 0
+    }
+    if pos == 0 {
+        dots(out, 1)
+        return dir
+    }
+    if pos == 1 {
+        dots(out, 2)
+        return parent(state, m, dir)
+    }
+    var after: u64 = 0
+    let node: u64 = ntfsdir.next(state, m, dir, pos - 2, out, NAME_CAP, (&after) as u64)
+    if node != 0 {
+        vfsops.set_next_pos(out, after + 2)
+    }
+    return node
+}
+
+fn mode_of(m: u64, dir: bool) -> u64 {
+    let open: bool = volio.owner(m) == volio.EVERYONE
+    if dir && open {
+        return OPEN_DIR_MODE
+    }
+    if dir {
+        return DIR_MODE
+    }
+    if open {
+        return OPEN_FILE_MODE
+    }
+    return FILE_MODE
+}
+
+// Unix seconds of an NTFS time in $STANDARD_INFORMATION (100 ns since 1601).
+fn time_at(state: u64, m: u64, nr: u64, field: u64) -> u64 {
+    let a: u64 = ntfsrec.find(state, m, nr, ntfsrec.A_STANDARD, ntfsrec.PLAIN, 0)
+    if a == 0 || octets.ld8(a, 8) != 0 || ntfsrec.value_len(a) < field + 8 {
+        return 0
+    }
+    let seconds: u64 = octets.le64(ntfsrec.value(a) + field) / 10000000
+    if seconds < EPOCH_GAP {
+        return 0
+    }
+    return seconds - EPOCH_GAP
+}
+
+fn attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
+    if !live(m, node) {
+        return 0
+    }
+    let dir: bool = is_dir(state, m, node)
+    if what == vfsops.A_TYPE {
+        if dir {
+            return vfsops.N_DIR
+        }
+        return vfsops.N_FILE
+    }
+    if what == vfsops.A_SIZE {
+        if dir {
+            return ntfsvol.index_block(m)
+        }
+        let i: ntfsdata.Info = ntfsdata.info(state, m, node, ntfsrec.A_DATA, ntfsrec.PLAIN)
+        return i.size
+    }
+    if what == vfsops.A_MODE {
+        return mode_of(m, dir)
+    }
+    if what == vfsops.A_NLINK {
+        return 1
+    }
+    if what == vfsops.A_BLKSIZE {
+        return ntfsvol.cluster(m)
+    }
+    if what == vfsops.A_UID {
+        if volio.owner(m) == volio.EVERYONE {
+            return 0
+        }
+        return volio.owner(m)
+    }
+    if what == vfsops.A_MTIME {
+        return time_at(state, m, node, 8)
+    }
+    if what == vfsops.A_CTIME {
+        return time_at(state, m, node, 16)
+    }
+    if what == vfsops.A_ATIME {
+        return time_at(state, m, node, 24)
+    }
+    return 0
+}
+
+fn reparse_tag(state: u64, m: u64, nr: u64) -> u64 {
+    var tag: [u8; 4] = [0 as u8; 4]
+    let p: u64 = (&tag[0 as usize]) as u64
+    if ntfsdata.read(state, m, nr, ntfsrec.A_REPARSE, ntfsrec.PLAIN, 0, p, 4) != 4 {
+        return 0
+    }
+    return octets.le32(p)
+}
+
+// 0 when the unnamed data is the file's content, else the errno that says why it cannot be read.
+fn unreadable(state: u64, m: u64, nr: u64) -> u64 {
+    var flags: u64 = 0
+    let a: u64 = ntfsrec.find(state, m, nr, ntfsrec.A_STANDARD, ntfsrec.PLAIN, 0)
+    if a != 0 && octets.ld8(a, 8) == 0 && ntfsrec.value_len(a) >= 36 {
+        flags = octets.le32(ntfsrec.value(a) + 32)
+    }
+    if (flags & FA_REPARSE) != 0 {
+        let tag: u64 = reparse_tag(state, m, nr)
+        if tag == TAG_WOF {
+            return errno.E_OPNOTSUPP
+        }
+        if (tag & TAG_CLOUD_MASK) == TAG_CLOUD && (flags & (FA_RECALL | FA_OFFLINE)) != 0 {
+            return errno.E_NODATA
+        }
+        if (tag & TAG_CLOUD_MASK) != TAG_CLOUD {
+            return errno.E_OPNOTSUPP
+        }
+    } else if (flags & FA_OFFLINE) != 0 {
+        return errno.E_NODATA
+    }
+    let i: ntfsdata.Info = ntfsdata.info(state, m, nr, ntfsrec.A_DATA, ntfsrec.PLAIN)
+    if (i.flags & ntfsdata.FL_ENCRYPTED) != 0 {
+        return errno.E_OPNOTSUPP
+    }
+    return 0
+}
+
+fn read(state: u64, m: u64, node: u64, off: u64, dst: u64, len: u64) -> u64 {
+    if !live(m, node) || is_dir(state, m, node) {
+        return 0
+    }
+    let why: u64 = unreadable(state, m, node)
+    if why != 0 {
+        return errno.neg(why)
+    }
+    let n: u64 = ntfsdata.read(state, m, node, ntfsrec.A_DATA, ntfsrec.PLAIN, off, dst, len)
+    if n == ntfsdata.FAIL {
+        return errno.neg(errno.E_IO)
+    }
+    return n
+}
+
+// Total and free bytes.
+fn space(m: u64, total: *mut u64, free: *mut u64) {
+    *total = 0
+    *free = 0
+    if ntfsvol.valid(m) {
+        *total = ntfsvol.clusters(m) * ntfsvol.cluster(m)
+        *free = ntfsboot.free_clusters(m) * ntfsvol.cluster(m)
+    }
+}

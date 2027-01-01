@@ -28,7 +28,6 @@ REGIONS = [
     ("R_BOUNCE",   "bootreclaim.fi", "BOUNCE_OFF",  "BOUNCE_MAX"),
     ("PT",         "kstate.fi", "PT_OFF",         "0x2000"),
     ("EXT4",       "kstate.fi", "EXT4_OFF",       "EXT4_MAX"),
-    ("NTFS",       "kstate.fi", "NTFS_OFF",       "NTFS_MAX"),
     ("EXFAT",      "kstate.fi", "EXFAT_OFF",      "EXFAT_MAX"),
     ("BLOCK",      "kstate.fi", "BLOCK_OFF",      "BLOCK_MAX"),
     ("NAME",       "kstate.fi", "NAME_OFF",       "NAME_MAX"),
@@ -181,16 +180,6 @@ EXT4_PIECES = [
     ("ext4.fi", "NAMBUF",   0x100),
 ]
 
-NTFS_PIECES = [
-    ("ntfs.fi", "SB_OFF",   0x400),
-    ("ntfs.fi", "NODE_OFF", 0x380),
-    ("ntfs.fi", "MFTBUF",   0x1000),
-    ("ntfs.fi", "IDXBUF",   0x1000),
-    ("ntfs.fi", "DATBUF",   0x200),
-    ("ntfs.fi", "NAMBUF",   0x100),
-    ("ntfs.fi", "CNVBUF",   0x100),
-]
-
 EXFAT_PIECES = [
     ("exfat.fi", "SB_OFF",    0x400),
     ("exfat.fi", "NODE_OFF",  0x900),
@@ -336,7 +325,7 @@ def main():
               "virtio.fi", "hv.fi",
               "xhci.fi", "usbbase.fi", "usbbind.fi", "usbdevbase.fi", "usbdevclass.fi", "usbdevenum.fi",
               "vfs.fi", "mnt.fi", "fat.fi", "procfs.fi", "devfs.fi",
-              "ext4.fi", "ntfs.fi", "exfat.fi",
+              "ext4.fi", "exfat.fi",
               "part.fi", "ofs.fi",
               "fs.fi",
               "rootsel.fi", "ehci.fi", "blkdev.fi",
@@ -388,7 +377,6 @@ def main():
 
     named = {(d, k) for _, _, _, d, k in pieces}
     named |= {(d, k) for d, k, _ in EXT4_PIECES}
-    named |= {(d, k) for d, k, _ in NTFS_PIECES}
     named |= {(d, k) for d, k, _ in EXFAT_PIECES}
     named |= {(file, start_name) for _, file, start_name, _ in REGIONS}
     for file, w in files.items():
@@ -477,7 +465,7 @@ def main():
             if prev17 < e0:
                 print("       ---- free 0x%05X..0x%05X" % (prev17, e0))
 
-    for name, items in (("EXT4", EXT4_PIECES), ("NTFS", NTFS_PIECES),
+    for name, items in (("EXT4", EXT4_PIECES),
                         ("EXFAT", EXFAT_PIECES)):
         file0 = items[0][0]
         if file0 not in files:

@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/winvol.fi -- /bin/winvol (setuid root): lists and opens the internal Windows drives, read only.
+//
+//   winvol list                           source <tab> state <tab> bytes <tab> mountpoint or "-" <tab> label
+//   winvol open <source>                  stdin: account password (not asked of root), unlock secret (may be empty)
+//   winvol unlock <source> recovery|password     same stdin
+//
+// Exit: 0 done, 1 usage, 2 password refused, 3 unlock secret wrong, 4 cannot be read, 5 mount refused.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.octets
+import libc.kcall
+import libc.clockapi
+import winvol.mountdata
+import bitlocker.unlock
+import diskscan
+import winvol.wvscan
+import winvol.wvunlock
+import winvol.wvauth
+
+export { u_start }
+
+const SYS_GETUID: u64 = 102
+const SYS_MOUNT: u64 = 165
+const SYS_RMDIR: u64 = 84
+const MNT_RDONLY: u64 = 1
+const E_USAGE: u64 = 1
+const MAX_TARGETS: u64 = 8
+const E_PASSWORD: u64 = 2
+const E_SECRET: u64 = 3
+const E_READ: u64 = 4
+const E_MOUNT: u64 = 5
+const LINE: u64 = 300
+const REFUSAL_PAUSE_MS: u64 = 1500
+
+static mut password: [u8; 300] = [0 as u8; 300]
+static mut secret: [u8; 300] = [0 as u8; 300]
+static mut data: [u8; 152] = [0 as u8; 152]
+static mut target: [u8; 32] = "/medien/win0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+
+fn text(p: u64) {
+    let _w: u64 = io.write_text(1, p)
+}
+
+fn field(p: u64) {
+    var tab: [u8; 2] = "\t\0"
+    text(p)
+    text((&tab[0 as usize]) as u64)
+}
+
+static mut w_ntfs: [u8; 5] = "ntfs\0"
+static mut w_locked: [u8; 7] = "locked\0"
+static mut w_converting: [u8; 11] = "converting\0"
+static mut w_exfat: [u8; 6] = "exfat\0"
+static mut w_fat: [u8; 4] = "fat\0"
+static mut w_ext4: [u8; 5] = "ext4\0"
+static mut w_vfat: [u8; 5] = "vfat\0" // what the mount call names FAT
+
+fn state_word(k: u64) -> u64 {
+    if k == wvscan.K_NTFS {
+        return (&w_ntfs[0 as usize]) as u64
+    }
+    if k == wvscan.K_LOCKED {
+        return (&w_locked[0 as usize]) as u64
+    }
+    if k == wvscan.K_CONVERTING {
+        return (&w_converting[0 as usize]) as u64
+    }
+    if k == wvscan.K_EXFAT {
+        return (&w_exfat[0 as usize]) as u64
+    }
+    if k == wvscan.K_FAT {
+        return (&w_fat[0 as usize]) as u64
+    }
+    return (&w_ext4[0 as usize]) as u64
+}
+
+fn number(v: u64) {
+    var buf: [u8; 24] = [0 as u8; 24]
+    var at: u64 = 22
+    var x: u64 = v
+    var going: bool = true
+    while going {
+        buf[at as usize] = (48 + x % 10) as u8
+        x = x / 10
+        at = at - 1
+        going = x != 0
+    }
+    field((&buf[0 as usize]) as u64 + at + 1)
+}
+
+fn list() -> u64 {
+    var dash: [u8; 2] = "-\0"
+    var nl: [u8; 2] = "\n\0"
+    var i: u64 = 0
+    while i < wvscan.count() {
+        field(wvscan.source(i))
+        field(state_word(wvscan.kind(i)))
+        number(wvscan.bytes(i))
+        let m: u64 = wvscan.mounted(i)
+        if m == 0 {
+            field((&dash[0 as usize]) as u64)
+        } else {
+            field(m)
+        }
+        text(wvscan.label(i))
+        text((&nl[0 as usize]) as u64)
+        i = i + 1
+    }
+    return 0
+}
+
+// One line of stdin without its newline; the rest of a long line is dropped.
+fn read_line(out: u64) -> u64 {
+    var c: [u8; 1] = [0 as u8; 1]
+    let cp: u64 = (&c[0 as usize]) as u64
+    var n: u64 = 0
+    var going: bool = true
+    while going {
+        if io.read(0, cp, 1) != 1 || c[0 as usize] == 10 as u8 {
+            going = false
+        } else if n + 1 < LINE {
+            octets.st8(out, n, c[0 as usize] as u64)
+            n = n + 1
+        }
+    }
+    octets.st8(out, n, 0)
+    return n
+}
+
+// The first /medien/winN with nothing mounted on it; leaves its path in `target`. A directory left behind by an
+// earlier unmount is used again.
+fn make_target() -> bool {
+    var base: [u8; 8] = "/medien\0"
+    let _m: u64 = ulib.sys(ulib.SYS_MKDIR, (&base[0 as usize]) as u64, 493, 0)
+    var k: u64 = 0
+    while k < MAX_TARGETS {
+        target[11 as usize] = (48 + k) as u8
+        if !diskscan.path_mounted((&target[0 as usize]) as u64) {
+            let _t: u64 = ulib.sys(ulib.SYS_MKDIR, (&target[0 as usize]) as u64, 493, 0)
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn fs_word(k: u64) -> u64 {
+    if k == wvscan.K_NTFS || k == wvscan.K_LOCKED {
+        return (&w_ntfs[0 as usize]) as u64
+    }
+    if k == wvscan.K_FAT {
+        return (&w_vfat[0 as usize]) as u64
+    }
+    return state_word(k)
+}
+
+fn mount(i: u64) -> u64 {
+    var d: u64 = 0
+    let word: u64 = fs_word(wvscan.kind(i))
+    if wvscan.kind(i) == wvscan.K_NTFS || wvscan.kind(i) == wvscan.K_LOCKED {
+        d = (&data[0 as usize]) as u64
+    }
+    if !make_target() {
+        return E_MOUNT
+    }
+    let r: u64 = kcall.sys5(SYS_MOUNT, wvscan.source(i), (&target[0 as usize]) as u64, word, MNT_RDONLY, d)
+    if ulib.bad(r) {
+        let _u: u64 = ulib.sys(SYS_RMDIR, (&target[0 as usize]) as u64, 0, 0)
+        return E_MOUNT
+    }
+    var nl: [u8; 2] = "\n\0"
+    text((&target[0 as usize]) as u64)
+    text((&nl[0 as usize]) as u64)
+    return 0
+}
+
+fn prepare(i: u64, uid: u64, kind: u64, secret_len: u64) -> u64 {
+    let d: u64 = (&data[0 as usize]) as u64
+    if wvscan.kind(i) == wvscan.K_NTFS {
+        wvunlock.plain(d, uid)
+        return 0
+    }
+    if wvscan.kind(i) != wvscan.K_LOCKED {
+        if wvscan.kind(i) == wvscan.K_CONVERTING {
+            return E_READ
+        }
+        return 0
+    }
+    let fd: u64 = io.open(wvscan.source_disk(i), 0)
+    if ulib.bad(fd) {
+        return E_READ
+    }
+    let r: u64 = wvunlock.encrypted(fd, wvscan.start(i) * 512, uid, kind, (&secret[0 as usize]) as u64,
+        secret_len, d)
+    let _c: u64 = io.close(fd)
+    if r == wvunlock.E_WRONG {
+        return E_SECRET
+    }
+    if r != wvunlock.OK {
+        return E_READ
+    }
+    return 0
+}
+
+fn wipe() {
+    octets.zero((&password[0 as usize]) as u64, LINE)
+    octets.zero((&secret[0 as usize]) as u64, LINE)
+    octets.zero((&data[0 as usize]) as u64, mountdata.BYTES)
+}
+
+fn find(source: u64) -> u64 {
+    var i: u64 = 0
+    while i < wvscan.count() {
+        if ulib.streq(wvscan.source(i), source) {
+            return i
+        }
+        i = i + 1
+    }
+    return wvscan.MAXV
+}
+
+fn open(source: u64, kind: u64) -> u64 {
+    let i: u64 = find(source)
+    if i >= wvscan.count() || wvscan.mounted(i) != 0 {
+        return E_READ
+    }
+    let uid: u64 = ulib.sys(SYS_GETUID, 0, 0, 0)
+    let _p: u64 = read_line((&password[0 as usize]) as u64)
+    let len: u64 = read_line((&secret[0 as usize]) as u64)
+    if !wvauth.allowed(uid, (&password[0 as usize]) as u64) {
+        let _s: u64 = clockapi.sleep_ms(REFUSAL_PAUSE_MS)
+        return E_PASSWORD
+    }
+    var r: u64 = prepare(i, uid, kind, len)
+    if r == 0 {
+        r = mount(i)
+    }
+    return r
+}
+
+fn kind_named(p: u64) -> u64 {
+    var recovery: [u8; 9] = "recovery\0"
+    var pass: [u8; 9] = "password\0"
+    if ulib.streq(p, (&recovery[0 as usize]) as u64) {
+        return unlock.P_RECOVERY
+    }
+    if ulib.streq(p, (&pass[0 as usize]) as u64) {
+        return unlock.P_PASSWORD
+    }
+    return 0
+}
+
+fn run(args: u64) -> u64 {
+    var w_list: [u8; 5] = "list\0"
+    var w_open: [u8; 5] = "open\0"
+    var w_unlock: [u8; 7] = "unlock\0"
+    let argc: u64 = ulib.arg_count(args)
+    if argc == 2 && ulib.streq(ulib.arg_at(args, 1), (&w_list[0 as usize]) as u64) {
+        wvscan.scan()
+        return list()
+    }
+    if argc == 3 && ulib.streq(ulib.arg_at(args, 1), (&w_open[0 as usize]) as u64) {
+        wvscan.scan()
+        return open(ulib.arg_at(args, 2), 0)
+    }
+    if argc == 4 && ulib.streq(ulib.arg_at(args, 1), (&w_unlock[0 as usize]) as u64)
+        && kind_named(ulib.arg_at(args, 3)) != 0 {
+        wvscan.scan()
+        return open(ulib.arg_at(args, 2), kind_named(ulib.arg_at(args, 3)))
+    }
+    return E_USAGE
+}
+
+fn u_start(args: u64) -> u64 {
+    let r: u64 = run(args)
+    wipe()
+    return r
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

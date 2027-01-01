@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/winvol/wvunlock.fi -- builds the mount data of a volume. Key material is wiped after use.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.octets
+import crypto.sha256
+import bitlocker.volume
+import bitlocker.unlock
+import winvol.mountdata
+import winvol.wvread
+
+export { plain, encrypted, OK, E_WRONG, E_UNSUPPORTED, E_READ }
+
+const OK: u64 = 0
+const E_WRONG: u64 = 1
+const E_UNSUPPORTED: u64 = 2
+const E_READ: u64 = 3
+
+fn plain(out: u64, owner: u64) {
+    var v: volume.Volume = volume.Volume { unit: 0, encrypted_bytes: 0, header_offset: 0, header_bytes: 0,
+        meta0: 0, meta1: 0, meta2: 0, method: 0, entries: 0, entries_end: 0 }
+    mountdata.pack(out, owner, &v, 0, false)
+}
+
+fn supported(method: u64) -> bool {
+    return method == volume.M_XTS128 || method == volume.M_XTS256 || method == volume.M_CBC128
+        || method == volume.M_CBC256
+}
+
+// Opens the BitLocker volume at byte `first`: a clear key (suspended protection) needs no secret; otherwise `kind`
+// (P_RECOVERY or P_PASSWORD) and the secret. The protection itself is never worked around.
+fn encrypted(fd: u64, first: u64, owner: u64, kind: u64, secret: u64, len: u64, out: u64) -> u64 {
+    var v: volume.Volume = volume.Volume { unit: 0, encrypted_bytes: 0, header_offset: 0, header_bytes: 0,
+        meta0: 0, meta1: 0, meta2: 0, method: 0, entries: 0, entries_end: 0 }
+    let block: u64 = wvread.metadata(fd, first, &v)
+    if block == 0 {
+        return E_READ
+    }
+    if !supported(v.method) {
+        return E_UNSUPPORTED
+    }
+    var use_kind: u64 = kind
+    if (unlock.protectors(block, &v) & unlock.P_CLEAR) != 0 {
+        use_kind = unlock.P_CLEAR
+    }
+    if use_kind == 0 {
+        return E_WRONG
+    }
+    var fvek: [u8; 64] = [0 as u8; 64]
+    let k: u64 = (&fvek[0 as usize]) as u64
+    let r: u64 = unlock.unlock(block, &v, use_kind, secret, len, k)
+    if r != unlock.OK {
+        return E_WRONG
+    }
+    mountdata.pack(out, owner, &v, k, true)
+    octets.zero(k, 64)
+    return OK
+}
