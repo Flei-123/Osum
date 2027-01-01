@@ -44,9 +44,7 @@ wait "$layers" && ck "counter-proof: mutant layers builds" ok || ck "counter-pro
 wait "$loops" && ck "counter-proof: mutant loops builds" ok || ck "counter-proof: mutant loops builds" no
 wait "$offsets" && ck "counter-proof: mutant offsets builds" ok || ck "counter-proof: mutant offsets builds" no
 wait "$forms" && ck "counter-proof: mutant forms builds" ok || ck "counter-proof: mutant forms builds" no
-wait "$stale" && ck "counter-proof: mutant forms gles/fixed.fi 's/= forms_of(c)/= setup.forms_none()/' & forms=$!
-mutant stale builds" ok || ck "counter-proof: mutant forms gles/fixed.fi 's/= forms_of(c)/= setup.forms_none()/' & forms=$!
-mutant stale builds" no
+wait "$stale" && ck "counter-proof: mutant stale builds" ok || ck "counter-proof: mutant stale builds" no
 
 cat tools/gles/functional.txt tools/gles/khronos.txt > "$D/groups"
 conformance() { # <name> <library>
@@ -56,6 +54,9 @@ conformance() { # <name> <library>
 }
 conformance "lowest row first" "$D/ours/libEGL.so.1"
 conformance "highest row first" "$D/upside/out/libEGL.so.1"
+# windows keep blue first and the highest row, so these copies take other ways than between pictures of the application; the sample may miss them
+printf '%s\n' "gles3 dEQP-GLES3.functional.fbo.invalidate.*.unbind_blit_msaa_*" "khr-gl33 KHR-GL33.framebuffer_blit.*" > "$D/group"
+cases "$D/upside/out/libEGL.so.1" "$D/results" --groups "$D/group" > "$D/totals" && ck "copies into a window" ok || { ck "copies into a window" no; grep '^WRONG' "$D/totals" | cut -c1-220; }
 
 program() { gcc -O1 -o "$D/$1" "tools/gles/tests/$1.c" -L"$2" -l:libEGL.so.1 -Wl,--allow-shlib-undefined && LD_LIBRARY_PATH="$2" OSUM_VULKAN=cpu timeout 60 "$D/$1"; } # <name> <folder>
 passes() { # <name> <command ...>
