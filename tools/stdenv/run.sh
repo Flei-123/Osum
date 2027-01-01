@@ -64,8 +64,9 @@ for a in "$@"; do echo "[$a]"; done
 echo n=$#
 SCRIPT
 # A script runs completely or not at all: the statement table once ended after 512 commands without a word.
-{ yes : | head -1500; echo 'echo long-script-end'; } > "$T/long.sh"
-{ yes : | head -5000; echo 'echo cut-in-half'; } > "$T/toomany.sh"
+{ yes : | head -5000; echo 'echo long-script-end'; } > "$T/long.sh"
+# Larger than the shell's arena: it has to refuse before the first line, never run a part of it.
+{ echo 'echo cut-in-half'; yes : | head -1500000; } > "$T/toomany.sh"
 
 LONG=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ
 {
@@ -123,7 +124,7 @@ status=127
 [d]
 n=3
 long-script-end
-sh: script too big
+sh: out of memory
 toomany=2
 HOME=/users/tester
 PATH=/users/tester/.local/bin:/usr/local/bin:/usr/bin:/bin
