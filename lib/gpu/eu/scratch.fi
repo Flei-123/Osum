@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/scratch.fi -- memory of its own that a thread has for what finds no room in the registers: values and arrays.
+//
+// Everything counts in registers of eight words, one per lane. A value that lives here visits one of the SEATS while an instruction works
+// with it: read() fetches it, write() gives the result a seat, settle() behind the instruction writes back what has changed.
+// The registers of this file are the last ones in front of the constants: the header of all messages, the offset of every lane, the seats.
+
+import gpu.eu.inst
+
+export { Scratch, scratch_new, prolog, read, write, settle, load, store, clear, gather, scatter, steps_for, REGISTERS, MOST }
+
+const SEATS: usize = 6 // an instruction has at most five values that must be there at once
+const REGISTERS: u32 = 8
+const MOST: u32 = 4096 // registers per thread; some chips run a thousand of them
+const NOBODY: u32 = 0xFFFFFFFF
+
+// messages to the memory of the thread: the table entry means addresses that count from the header
+const OWN_MEMORY: u32 = 253
+const BLOCK_READ: u32 = OWN_MEMORY | 0x200 // one register
+const BLOCK_WRITE: u32 = OWN_MEMORY | 0x20200
+const LARGE_WRITE: u32 = OWN_MEMORY | 0x20400 // LARGE registers
+const LARGE: u32 = 4
+const LANES_READ: u32 = OWN_MEMORY | 0x10800 // a word per lane, every one at an address of its own
+const LANES_WRITE: u32 = OWN_MEMORY | 0x30800
+
+const PLACE: u32 = 8 // bytes in the header: where a block starts, in 16 bytes
+const SIZE: u32 = 12 // ... and of the memory of a thread
+const BASE: u32 = 20 // ... and where it starts
+const SIZE_BITS: u32 = 15
+const BASE_BITS: u32 = 0xFFFFFC00 // the others hold the number of the thread
+const COUNT_UP: u32 = 0x76543210
+
+struct Scratch {
+    on: bool,
+    first: u32, // register
+    unit: [u32; 6], // who sits there
+    place: [u32; 6],
+    filled: [bool; 6], // the register holds the value from before the instruction
+    changed: [bool; 6],
+    next: usize,
+}
+
+fn scratch_new(on: bool, first: u32) -> Scratch {
+    return Scratch { on: on, first: first, unit: [NOBODY; 6], place: [0 as u32; 6], filled: [false; 6], changed: [false; 6], next: 0 }
+}
+
+fn lanes_at(s: *mut Scratch) -> u32 { return (*s).first + 1 }
+fn seat(s: *mut Scratch, k: usize) -> u32 { return (*s).first + 2 + k as u32 }
+
+fn whole(l: *mut inst.List, op: u32, d: inst.Reg, a: inst.Reg, b: inst.Reg) -> *mut inst.Inst {
+    let x: *mut inst.Inst = inst.add(l, op)
+    (*x).size = 8
+    (*x).first = 0
+    (*x).all_lanes = true
+    (*x).dst = d
+    (*x).a = a
+    (*x).b = b
+    return x
+}
+
+fn word(l: *mut inst.List, op: u32, d: inst.Reg, a: inst.Reg, b: inst.Reg) { (*whole(l, op, d, a, b)).size = 1 }
+
+fn prolog(l: *mut inst.List, s: *mut Scratch) {
+    if !(*s).on { return }
+    let h: u32 = (*s).first
+    whole(l, inst.MOV, inst.grf(h, inst.UD), inst.imm(inst.UD, 0), inst.nothing())
+    word(l, inst.AND, inst.scalar(h, SIZE, inst.UD), inst.scalar(0, SIZE, inst.UD), inst.imm(inst.UD, SIZE_BITS))
+    word(l, inst.AND, inst.scalar(h, BASE, inst.UD), inst.scalar(0, BASE, inst.UD), inst.imm(inst.UD, BASE_BITS))
+    // the hardware writes such a list as words only
+    let words: inst.Reg = inst.grf(seat(s, 0), inst.UW)
+    whole(l, inst.MOV, words, inst.imm(inst.V, COUNT_UP), inst.nothing())
+    whole(l, inst.SHL, inst.grf(lanes_at(s), inst.UD), words, inst.imm(inst.UD, 2))
+}
+
+// ---- blocks: all lanes at the same place
+
+fn block(l: *mut inst.List, s: *mut Scratch, at: u32, desc: u32) -> *mut inst.Inst {
+    word(l, inst.MOV, inst.scalar((*s).first, PLACE, inst.UD), inst.imm(inst.UD, at * 2), inst.nothing())
+    let x: *mut inst.Inst = inst.add(l, inst.SEND)
+    (*x).size = 8
+    (*x).dst = inst.null_reg(inst.UD)
+    (*x).a = inst.grf((*s).first, inst.UD)
+    (*x).a_len = 1
+    (*x).header = true
+    (*x).function = inst.SF_CACHE
+    (*x).desc = desc
+    return x
+}
+
+// fills the register for every lane, also for those that are off
+fn load(l: *mut inst.List, s: *mut Scratch, to: u32, at: u32) {
+    let x: *mut inst.Inst = block(l, s, at, BLOCK_READ)
+    (*x).dst = inst.grf(to, inst.UD)
+    (*x).dst_len = 1
+    (*x).all_lanes = true
+}
+
+// only the words of the running lanes change
+fn store(l: *mut inst.List, s: *mut Scratch, from: u32, at: u32) {
+    let x: *mut inst.Inst = block(l, s, at, BLOCK_WRITE)
+    (*x).b = inst.grf(from, inst.UD)
+    (*x).b_len = 1
+}
+
+// zero for every lane; `spare`: LARGE registers
+fn clear(l: *mut inst.List, s: *mut Scratch, spare: u32, at: u32, count: u32) {
+    var k: u32 = 0
+    while k < LARGE {
+        whole(l, inst.MOV, inst.grf(spare + k, inst.UD), inst.imm(inst.UD, 0), inst.nothing())
+        k = k + 1
+    }
+    k = 0
+    while k < count {
+        var n: u32 = 1
+        if count - k >= LARGE { n = LARGE }
+        var desc: u32 = BLOCK_WRITE
+        if n == LARGE { desc = LARGE_WRITE }
+        let x: *mut inst.Inst = block(l, s, at + k, desc)
+        (*x).b = inst.grf(spare, inst.UD)
+        (*x).b_len = n
+        (*x).all_lanes = true
+        if n == LARGE { (*x).size = 16 }
+        k = k + n
+    }
+}
+
+// ---- lanes at places of their own
+
+// The message in two registers from `to` on: header and addresses for register `at` + index of the lane
+fn addresses(l: *mut inst.List, s: *mut Scratch, to: u32, at: u32, index: inst.Reg) {
+    let a: inst.Reg = inst.grf(to + 1, inst.UD)
+    whole(l, inst.SHL, a, index, inst.imm(inst.UD, 5))
+    whole(l, inst.ADD, a, a, inst.grf(lanes_at(s), inst.UD))
+    whole(l, inst.ADD, a, a, inst.imm(inst.UD, at * 32))
+    whole(l, inst.MOV, inst.grf(to, inst.UD), inst.grf((*s).first, inst.UD), inst.nothing())
+    word(l, inst.MOV, inst.scalar(to, PLACE, inst.UD), inst.imm(inst.UD, 0), inst.nothing()) // it would be added to every address
+}
+
+fn lanes(l: *mut inst.List, message: u32, desc: u32) -> *mut inst.Inst {
+    let x: *mut inst.Inst = inst.add(l, inst.SEND)
+    (*x).size = 8
+    (*x).dst = inst.null_reg(inst.UD)
+    (*x).a = inst.grf(message, inst.UD)
+    (*x).a_len = 2
+    (*x).header = true
+    (*x).function = inst.SF_CACHE
+    (*x).desc = desc
+    return x
+}
+
+// the instruction that reads, for the caller to restrict to some lanes
+fn gather(l: *mut inst.List, s: *mut Scratch, message: u32, to: u32, at: u32, index: inst.Reg) -> *mut inst.Inst {
+    addresses(l, s, message, at, index)
+    let x: *mut inst.Inst = lanes(l, message, LANES_READ)
+    (*x).dst = inst.grf(to, inst.UD)
+    (*x).dst_len = 1
+    return x
+}
+
+fn scatter(l: *mut inst.List, s: *mut Scratch, message: u32, from: u32, at: u32, index: inst.Reg) -> *mut inst.Inst {
+    addresses(l, s, message, at, index)
+    let x: *mut inst.Inst = lanes(l, message, LANES_WRITE)
+    (*x).b = inst.grf(from, inst.UD)
+    (*x).b_len = 1
+    return x
+}
+
+// ---- seats
+
+fn put_back(l: *mut inst.List, s: *mut Scratch, k: usize) {
+    if (*s).changed[k] { store(l, s, seat(s, k), (*s).place[k]) }
+    (*s).changed[k] = false
+    (*s).unit[k] = NOBODY
+}
+
+fn seat_of(s: *mut Scratch, unit: u32) -> usize {
+    var k: usize = 0
+    while k < SEATS && (*s).unit[k] != unit { k = k + 1 }
+    return k
+}
+
+// whoever came first leaves
+fn sit(l: *mut inst.List, s: *mut Scratch, unit: u32, place: u32) -> usize {
+    let k: usize = (*s).next
+    (*s).next = (k + 1) % SEATS
+    put_back(l, s, k)
+    (*s).unit[k] = unit
+    (*s).place[k] = place
+    (*s).filled[k] = false
+    return k
+}
+
+// Register with the value of a unit. The result may have got its seat first and be the same unit: an instruction reads before it writes.
+fn read(l: *mut inst.List, s: *mut Scratch, unit: u32, place: u32) -> u32 {
+    var k: usize = seat_of(s, unit)
+    if k == SEATS { k = sit(l, s, unit, place) }
+    if !(*s).filled[k] { load(l, s, seat(s, k), place) }
+    (*s).filled[k] = true
+    return seat(s, k)
+}
+
+// register for a new value of it
+fn write(l: *mut inst.List, s: *mut Scratch, unit: u32, place: u32) -> u32 {
+    var k: usize = seat_of(s, unit)
+    if k == SEATS { k = sit(l, s, unit, place) }
+    (*s).changed[k] = true
+    return seat(s, k)
+}
+
+fn settle(l: *mut inst.List, s: *mut Scratch) {
+    if !(*s).on { return }
+    var k: usize = 0
+    while k < SEATS {
+        put_back(l, s, k)
+        k = k + 1
+    }
+}
+
+// the size of the memory as the hardware wants it: 0 = 1 KB, 1 = twice that and so on
+fn steps_for(registers: u32) -> u32 {
+    var steps: u32 = 0
+    while (32 as u32) << steps < registers { steps = steps + 1 }
+    return steps
+}

@@ -51,7 +51,8 @@ mutant() { # <name> <file below lib> <sed expression> [blocks]
     mutant notesize gpu/gfx/side.fi 's/down: 512/down: 1024/' &
     mutant notevalue gpu/gfx/surface.fi 's/(\*r).map + 48/(*r).map + 52/' &
     mutant noteddepth gpu/gfx/draw/tests.fi 's/rt.st32(c, 1, (\*x).value\[0\])/rt.st32(c, 1, 0)/' &
-    mutant depthlevel gpu/gfx/draw/tests.fi 's/rt.st32(c, 7, (\*i).level << 16)/rt.st32(c, 7, 0)/' &
+    mutant depthlevel gpu/gfx/draw/tests.fi 's/extent | ((\*i).level << 16)/extent/' &
+    mutant depthslices gpu/gfx/draw/tests.fi 's/let most: u32 = (\*i).slices - 1/let most: u32 = (*i).slice + (*i).slices - 1/' &
     mutant samplebits gpu/gfx/surface.fi 's/^const FOUR_SAMPLES: u32 = 2 << 3/const FOUR_SAMPLES: u32 = 3 << 3/' &
     mutant samplenotes gpu/gfx/side.fi 's/down: 32, step: 4/down: 64, step: 4/' &
     mutant weaving gpu/pixel/weave.fi 's/(pixels + 1) \/ 2 \* 4/pixels * 2/' &

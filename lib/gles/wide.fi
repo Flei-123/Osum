@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/wide.fi -- pixels of the application in all the orders and types OpenGL without ES has. They have numbers behind those of client.fi
+// and go through cells: whole numbers or floats in the order r g b a, which convert.fi turns into what a picture keeps.
+import std.rt
+import gles.formats
+import gles.gl
+import gles.halves
+
+export { number, is, is_layout, is_type, is_whole, bytes_of, unit_of, unpack, pack }
+
+const FIRST: u32 = 0x20000
+const TYPE_BITS: u32 = 5
+
+// at: where the parts of a pixel go; whole: numbers stay as they are
+struct Layout { name: u32, n: usize, at: [usize; 4], whole: bool }
+
+static LAYOUTS: [Layout; 18] = [
+    Layout { name: gl.RED, n: 1, at: [0, 0, 0, 0], whole: false },
+    Layout { name: gl.GREEN, n: 1, at: [1, 0, 0, 0], whole: false },
+    Layout { name: gl.BLUE, n: 1, at: [2, 0, 0, 0], whole: false },
+    Layout { name: gl.RG, n: 2, at: [0, 1, 0, 0], whole: false },
+    Layout { name: gl.RGB, n: 3, at: [0, 1, 2, 0], whole: false },
+    Layout { name: gl.BGR, n: 3, at: [2, 1, 0, 0], whole: false },
+    Layout { name: gl.RGBA, n: 4, at: [0, 1, 2, 3], whole: false },
+    Layout { name: gl.BGRA_EXT, n: 4, at: [2, 1, 0, 3], whole: false },
+    Layout { name: gl.RED_INTEGER, n: 1, at: [0, 0, 0, 0], whole: true },
+    Layout { name: gl.GREEN_INTEGER, n: 1, at: [1, 0, 0, 0], whole: true },
+    Layout { name: gl.BLUE_INTEGER, n: 1, at: [2, 0, 0, 0], whole: true },
+    Layout { name: gl.RG_INTEGER, n: 2, at: [0, 1, 0, 0], whole: true },
+    Layout { name: gl.RGB_INTEGER, n: 3, at: [0, 1, 2, 0], whole: true },
+    Layout { name: gl.BGR_INTEGER, n: 3, at: [2, 1, 0, 0], whole: true },
+    Layout { name: gl.RGBA_INTEGER, n: 4, at: [0, 1, 2, 3], whole: true },
+    Layout { name: gl.BGRA_INTEGER, n: 4, at: [2, 1, 0, 3], whole: true },
+    Layout { name: gl.DEPTH_COMPONENT, n: 1, at: [0, 0, 0, 0], whole: false },
+    Layout { name: gl.STENCIL_INDEX, n: 1, at: [0, 0, 0, 0], whole: true },
+]
+const LAYOUT_COUNT: usize = 18
+
+const UNSIGNED: u32 = 0
+const SIGNED: u32 = 1
+const FLOATS: u32 = 2
+
+// bytes: of one number in memory; parts: components inside of it, 0 = just one of any layout; low_first: the first one in its lowest bits
+struct Type { name: u32, bytes: u32, form: u32, parts: usize, low_first: bool, bits: [u32; 4] }
+
+static TYPES: [Type; 20] = [
+    Type { name: gl.UNSIGNED_BYTE, bytes: 1, form: UNSIGNED, parts: 0, low_first: false, bits: [8, 0, 0, 0] },
+    Type { name: gl.BYTE, bytes: 1, form: SIGNED, parts: 0, low_first: false, bits: [8, 0, 0, 0] },
+    Type { name: gl.UNSIGNED_SHORT, bytes: 2, form: UNSIGNED, parts: 0, low_first: false, bits: [16, 0, 0, 0] },
+    Type { name: gl.SHORT, bytes: 2, form: SIGNED, parts: 0, low_first: false, bits: [16, 0, 0, 0] },
+    Type { name: gl.UNSIGNED_INT, bytes: 4, form: UNSIGNED, parts: 0, low_first: false, bits: [32, 0, 0, 0] },
+    Type { name: gl.INT, bytes: 4, form: SIGNED, parts: 0, low_first: false, bits: [32, 0, 0, 0] },
+    Type { name: gl.HALF_FLOAT, bytes: 2, form: FLOATS, parts: 0, low_first: false, bits: [16, 0, 0, 0] },
+    Type { name: gl.FLOAT, bytes: 4, form: FLOATS, parts: 0, low_first: false, bits: [32, 0, 0, 0] },
+    Type { name: gl.UNSIGNED_BYTE_3_3_2, bytes: 1, form: UNSIGNED, parts: 3, low_first: false, bits: [3, 3, 2, 0] },
+    Type { name: gl.UNSIGNED_BYTE_2_3_3_REV, bytes: 1, form: UNSIGNED, parts: 3, low_first: true, bits: [3, 3, 2, 0] },
+    Type { name: gl.UNSIGNED_SHORT_5_6_5, bytes: 2, form: UNSIGNED, parts: 3, low_first: false, bits: [5, 6, 5, 0] },
+    Type { name: gl.UNSIGNED_SHORT_5_6_5_REV, bytes: 2, form: UNSIGNED, parts: 3, low_first: true, bits: [5, 6, 5, 0] },
+    Type { name: gl.UNSIGNED_SHORT_4_4_4_4, bytes: 2, form: UNSIGNED, parts: 4, low_first: false, bits: [4, 4, 4, 4] },
+    Type { name: gl.UNSIGNED_SHORT_4_4_4_4_REV, bytes: 2, form: UNSIGNED, parts: 4, low_first: true, bits: [4, 4, 4, 4] },
+    Type { name: gl.UNSIGNED_SHORT_5_5_5_1, bytes: 2, form: UNSIGNED, parts: 4, low_first: false, bits: [5, 5, 5, 1] },
+    Type { name: gl.UNSIGNED_SHORT_1_5_5_5_REV, bytes: 2, form: UNSIGNED, parts: 4, low_first: true, bits: [5, 5, 5, 1] },
+    Type { name: gl.UNSIGNED_INT_8_8_8_8, bytes: 4, form: UNSIGNED, parts: 4, low_first: false, bits: [8, 8, 8, 8] },
+    Type { name: gl.UNSIGNED_INT_8_8_8_8_REV, bytes: 4, form: UNSIGNED, parts: 4, low_first: true, bits: [8, 8, 8, 8] },
+    Type { name: gl.UNSIGNED_INT_10_10_10_2, bytes: 4, form: UNSIGNED, parts: 4, low_first: false, bits: [10, 10, 10, 2] },
+    Type { name: gl.UNSIGNED_INT_2_10_10_10_REV, bytes: 4, form: UNSIGNED, parts: 4, low_first: true, bits: [10, 10, 10, 2] },
+]
+const TYPE_COUNT: usize = 20
+
+fn find_layout(name: u32) -> usize {
+    var i: usize = 0
+    while i < LAYOUT_COUNT && LAYOUTS[i].name != name { i = i + 1 }
+    return i
+}
+
+fn find_type(name: u32) -> usize {
+    var i: usize = 0
+    while i < TYPE_COUNT && TYPES[i].name != name { i = i + 1 }
+    return i
+}
+
+fn is_layout(name: u32) -> bool { return find_layout(name) != LAYOUT_COUNT }
+fn is_type(name: u32) -> bool { return find_type(name) != TYPE_COUNT }
+
+// does this layout keep whole numbers of colors
+fn is_whole(name: u32) -> bool {
+    let i: usize = find_layout(name)
+    return i != LAYOUT_COUNT && LAYOUTS[i].whole
+}
+
+fn is_color(name: u32) -> bool { return name != gl.DEPTH_COMPONENT && name != gl.STENCIL_INDEX }
+
+// Packed pixels of three parts are never turned around; floats are no whole numbers, but a stencil may be given in them.
+fn go_together(l: *mut Layout, t: *mut Type) -> bool {
+    if (*t).parts != 0 { return (*t).parts == (*l).n && is_color((*l).name) && (*l).name != gl.BGR && (*l).name != gl.BGR_INTEGER }
+    return !(*l).whole || (*t).form != FLOATS || !is_color((*l).name)
+}
+
+// formats.NONE = there is no such pair
+fn number(layout: u32, kind: u32) -> u32 {
+    let l: usize = find_layout(layout)
+    let t: usize = find_type(kind)
+    if l == LAYOUT_COUNT || t == TYPE_COUNT || !go_together(&LAYOUTS[l], &TYPES[t]) { return formats.NONE }
+    return FIRST | (l as u32) << TYPE_BITS | t as u32
+}
+
+fn is(x: u32) -> bool { return x >= FIRST }
+
+fn layout_of(x: u32) -> *mut Layout { return &LAYOUTS[((x - FIRST) >> TYPE_BITS) as usize] }
+fn type_of(x: u32) -> *mut Type { return &TYPES[(x & (((1 as u32) << TYPE_BITS) - 1)) as usize] }
+
+fn bytes_of(x: u32) -> u32 {
+    let t: *mut Type = type_of(x)
+    if (*t).parts != 0 { return (*t).bytes }
+    return (*t).bytes * (*layout_of(x)).n as u32
+}
+
+// bytes of the numbers a type consists of, 0 = no such type
+fn unit_of(kind: u32) -> u32 {
+    let t: usize = find_type(kind)
+    if t == TYPE_COUNT { return 0 }
+    return TYPES[t].bytes
+}
+
+// ---- single numbers
+
+fn most(bits: u32) -> f64 { return (((1 as u64) << bits) - 1) as f64 }
+
+fn value_in(t: *mut Type, bits: u32, word: u32, whole: bool) -> f64 {
+    if (*t).form == FLOATS {
+        if bits == 16 { return halves.to_float(word) as f64 }
+        var w: u32 = word
+        return (*((&w) as u64 as *mut f32)) as f64
+    }
+    if (*t).form == UNSIGNED {
+        if whole { return word as f64 }
+        return word as f64 / most(bits)
+    }
+    let x: f64 = ((word << (32 - bits)) as% i32 >> (32 - bits)) as f64
+    if whole { return x }
+    if x < -most(bits - 1) { return -1.0 }
+    return x / most(bits - 1)
+}
+
+fn within(x: f64, low: f64, high: f64) -> f64 {
+    if x > high { return high }
+    if x > low { return x }
+    return low // what is no number as well
+}
+
+fn nearest(x: f64) -> i64 {
+    if x < 0.0 { return (x - 0.5) as i64 }
+    return (x + 0.5) as i64
+}
+
+fn word_for(t: *mut Type, bits: u32, x: f64, whole: bool) -> u32 {
+    if (*t).form == FLOATS {
+        var f: f32 = x as f32
+        if bits == 16 { return halves.from_float(f) }
+        return *((&f) as u64 as *mut u32)
+    }
+    var scale: f64 = 1.0
+    if (*t).form == UNSIGNED {
+        if !whole { scale = most(bits) }
+        return nearest(within(x * scale, 0.0, most(bits))) as u64 as u32
+    }
+    if !whole { scale = most(bits - 1) }
+    var lowest: f64 = -most(bits - 1)
+    if whole { lowest = lowest - 1.0 }
+    return nearest(within(x * scale, lowest, most(bits - 1))) as% u32 & ((((1 as u64) << bits) - 1) as u32)
+}
+
+fn load(from: u64, bytes: u32) -> u32 {
+    var word: u32 = 0
+    rt.mem_copy((&word) as u64, from, bytes as usize)
+    return word
+}
+
+// where part k of a packed number starts
+fn shift_of(t: *mut Type, k: usize) -> u32 {
+    var before: u32 = 0
+    var i: usize = 0
+    while i < k {
+        before = before + (*t).bits[i]
+        i = i + 1
+    }
+    if (*t).low_first { return before }
+    return (*t).bytes * 8 - before - (*t).bits[k]
+}
+
+fn part_in(t: *mut Type, from: u64, k: usize, whole: bool) -> f64 {
+    if (*t).parts == 0 { return value_in(t, (*t).bits[0], load(from + (k as u32 * (*t).bytes) as u64, (*t).bytes), whole) }
+    let word: u32 = load(from, (*t).bytes) >> shift_of(t, k)
+    return value_in(t, (*t).bits[k], word & (((1 as u32) << (*t).bits[k]) - 1), whole)
+}
+
+// ---- rows; each: words of a cell; form: what the cells hold
+
+const LARGEST_INT: f64 = 2147483647.0
+const LARGEST_UINT: f64 = 4294967295.0
+
+fn cell_for(x: f64, form: u32) -> u32 {
+    if form == SIGNED { return nearest(within(x, -LARGEST_INT - 1.0, LARGEST_INT)) as% u32 }
+    if form == UNSIGNED { return nearest(within(x, 0.0, LARGEST_UINT)) as u64 as u32 }
+    var f: f32 = x as f32
+    return *((&f) as u64 as *mut u32)
+}
+
+fn cell_value(word: u32, form: u32) -> f64 {
+    if form == SIGNED { return (word as% i32) as f64 }
+    if form == UNSIGNED { return word as f64 }
+    var w: u32 = word
+    return (*((&w) as u64 as *mut f32)) as f64
+}
+
+// n pixels of the application -> cells. Parts that are missing are 0, 0, 0, 1.
+fn unpack(x: u32, from: u64, to: *mut [u32; 256], each: usize, form: u32, n: usize) {
+    let l: *mut Layout = layout_of(x)
+    let t: *mut Type = type_of(x)
+    let bytes: u64 = bytes_of(x) as u64
+    let last: u32 = cell_for(1.0, form)
+    var i: usize = 0
+    while i < n {
+        if each == 4 {
+            (*to)[i * 4] = 0
+            (*to)[i * 4 + 1] = 0
+            (*to)[i * 4 + 2] = 0
+            (*to)[i * 4 + 3] = last
+        }
+        var k: usize = 0
+        while k < (*l).n {
+            (*to)[i * each + (*l).at[k]] = cell_for(part_in(t, from + i as u64 * bytes, k, (*l).whole), form)
+            k = k + 1
+        }
+        i = i + 1
+    }
+}
+
+fn pack(x: u32, from: *mut [u32; 256], each: usize, form: u32, to: u64, n: usize) {
+    let l: *mut Layout = layout_of(x)
+    let t: *mut Type = type_of(x)
+    let bytes: u64 = bytes_of(x) as u64
+    var i: usize = 0
+    while i < n {
+        let at: u64 = to + i as u64 * bytes
+        var together: u32 = 0
+        var k: usize = 0
+        while k < (*l).n {
+            let v: f64 = cell_value((*from)[i * each + (*l).at[k]], form)
+            if (*t).parts == 0 {
+                var word: u32 = word_for(t, (*t).bits[0], v, (*l).whole)
+                rt.mem_copy(at + (k as u32 * (*t).bytes) as u64, (&word) as u64, (*t).bytes as usize)
+            } else { together = together | word_for(t, (*t).bits[k], v, (*l).whole) << shift_of(t, k) }
+            k = k + 1
+        }
+        if (*t).parts != 0 { rt.mem_copy(at, (&together) as u64, (*t).bytes as usize) }
+        i = i + 1
+    }
+}

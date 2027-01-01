@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Writes lib/gles/gl.fi and lib/egl/number.fi: the numbers of OpenGL ES and EGL the two libraries use, from the headers of Khronos."""
+"""Writes lib/gles/gl.fi and lib/egl/number.fi: the numbers of OpenGL and EGL the two libraries use, from the headers of Khronos."""
 import pathlib
 import re
 import sys
 
-HEADERS = {"gl": ["GLES3/gl32.h", "GLES2/gl2ext.h", "GLES3/gl3ext.h"], "egl": ["EGL/egl.h", "EGL/eglext.h"]}
+HEADERS = {"gl": ["GLES3/gl32.h", "GLES2/gl2ext.h", "GLES3/gl3ext.h", "GL/glcorearb.h"], "egl": ["EGL/egl.h", "EGL/eglext.h"]}
 NUMBER = r"^#define %s_(\w+)\s+(0x[0-9A-Fa-f]+|\d+)U?\b"
 SOURCES = ["lib/gles", "lib/egl"]
 

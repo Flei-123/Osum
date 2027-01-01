@@ -7,6 +7,7 @@
 import base64
 import gzip
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from bridge import Bridge
@@ -18,6 +19,7 @@ CHUNK_BYTES = 24000  # base64 of it stays below the size of one bridge job
 WRITERS = 8
 # parts that one program of the device joins
 JOINED = 50
+JOIN_SECONDS = 60
 
 
 def must(reply, what):
@@ -50,6 +52,19 @@ def exists(bridge, path):
 
 def size_of(bridge, path):
     return next((int(w) for w in listed(bridge, path).body.split() if w.isdigit()), -1)
+
+
+def join(bridge, script, shell):
+    """Runs a script that removes itself at the end, so a lost answer does not leave it open whether it is through. Twice would be wrong: it appends."""
+    reply = bridge.run("%s %s" % (shell, script), timeout=JOIN_SECONDS)
+    if reply.http != 0:
+        must(reply, "assemble")
+        return
+    end = time.monotonic() + JOIN_SECONDS
+    while exists(bridge, script):
+        if time.monotonic() > end:
+            raise SystemExit("assemble: the script does not end")
+        time.sleep(2)
 
 
 def join_lines(names, target, packed):
@@ -88,9 +103,9 @@ def main(device, source, target):
         list(pool.map(lambda name, part: write(bridge, name, part), names, parts))
     # a job may only have a few words, so the rest runs as a script
     for script in scripts(join_lines(names, target, unpacks)):
-        write(bridge, target + ".sh", script.encode())
-        must(bridge.run("%s %s.sh" % ("/bin/busybox sh" if unpacks else "/bin/sh", target), timeout=60), "assemble")
-    bridge.run("/bin/rm %s.sh" % target)
+        name = target + ".sh"
+        write(bridge, name, (script + "%srm %s\n" % ("/bin/busybox " if unpacks else "/bin/", name)).encode())
+        join(bridge, name, "/bin/busybox sh" if unpacks else "/bin/sh")
     size = size_of(bridge, target)
     if size != len(data):
         raise SystemExit("the copy has %d bytes instead of %d" % (size, len(data)))

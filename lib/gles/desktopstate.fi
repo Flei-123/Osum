@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/desktopstate.fi -- switches and numbers of the fixed parts that only OpenGL without ES has.
+import std.rt
+import gles.context
+import gles.desktop
+import gles.gl
+import gles.target
+
+export { switch, switched, set_hint, hint_of, logic_op, polygon_mode, point_size, point_parameterf, point_parameteri, point_parameterfv, point_parameteriv, primitive_restart_index, provoking_vertex, clamp_color }
+
+// 0 = there is no such switch
+fn switch(c: *mut context.Context, what: u32) -> *mut bool {
+    let d: *mut desktop.State = &(*c).desk
+    if what >= gl.CLIP_DISTANCE0 && what < gl.CLIP_DISTANCE0 + desktop.CLIPS as u32 { return &(*d).clips[(what - gl.CLIP_DISTANCE0) as usize] }
+    match what {
+        gl.COLOR_LOGIC_OP => { return &(*d).has_logic }
+        gl.DEPTH_CLAMP => { return &(*d).clamps_depth }
+        gl.FRAMEBUFFER_SRGB => { return &(*d).writes_curve }
+        gl.LINE_SMOOTH => { return &(*d).smooths_lines }
+        gl.POLYGON_SMOOTH => { return &(*d).smooths_polygons }
+        gl.MULTISAMPLE => { return &(*d).multisamples }
+        gl.POLYGON_OFFSET_LINE => { return &(*d).biases_lines }
+        gl.POLYGON_OFFSET_POINT => { return &(*d).biases_points }
+        gl.PRIMITIVE_RESTART => { return &(*d).restarts }
+        gl.PROGRAM_POINT_SIZE => { return &(*d).sizes_points }
+        gl.SAMPLE_ALPHA_TO_ONE => { return &(*d).full_alpha }
+        gl.TEXTURE_CUBE_MAP_SEAMLESS => { return &(*d).is_seamless }
+        _ => { return 0 as *mut bool }
+    }
+}
+
+// Afterwards: the pictures that are drawn to are seen with or without their curve.
+fn switched(c: *mut context.Context, what: u32) { if what == gl.FRAMEBUFFER_SRGB { target.leave(c) } }
+
+fn set(c: *mut context.Context, at: *mut u32, x: u32, allowed: bool) {
+    if !allowed {
+        context.fail(c, gl.INVALID_ENUM)
+        return
+    }
+    if *at == x { return }
+    *at = x
+    context.touch(c, context.LOOK)
+}
+
+// 0 = there is no such hint
+fn hint_of(c: *mut context.Context, what: u32) -> *mut u32 {
+    if what == gl.LINE_SMOOTH_HINT { return &(*c).desk.hint_line }
+    if what == gl.POLYGON_SMOOTH_HINT { return &(*c).desk.hint_polygon }
+    if what == gl.TEXTURE_COMPRESSION_HINT { return &(*c).desk.hint_compression }
+    return 0 as *mut u32
+}
+
+// false = there is no such hint
+fn set_hint(c: *mut context.Context, what: u32, x: u32) -> bool {
+    let at: *mut u32 = hint_of(c, what)
+    if at as u64 != 0 { *at = x }
+    return at as u64 != 0
+}
+
+fn logic_op(c: *mut context.Context, what: u32) { set(c, &(*c).desk.logic, what, what >= gl.CLEAR && what <= gl.SET) }
+
+fn polygon_mode(c: *mut context.Context, face: u32, mode: u32) {
+    let is_face: bool = face == gl.FRONT_AND_BACK || (!context.is_core(c) && (face == gl.FRONT || face == gl.BACK))
+    set(c, &(*c).desk.fill, mode, is_face && (mode == gl.FILL || mode == gl.LINE || mode == gl.POINT))
+}
+
+fn provoking_vertex(c: *mut context.Context, which: u32) { set(c, &(*c).desk.provoking, which, which == gl.FIRST_VERTEX_CONVENTION || which == gl.LAST_VERTEX_CONVENTION) }
+
+fn primitive_restart_index(c: *mut context.Context, index: u32) { set(c, &(*c).desk.restart, index, true) }
+
+fn clamp_color(c: *mut context.Context, what: u32, clamps: u32) {
+    let is_known: bool = what == gl.CLAMP_READ_COLOR && (clamps == gl.TRUE || clamps == gl.FALSE || clamps == gl.FIXED_ONLY)
+    set(c, &(*c).desk.clamps_read, clamps, is_known)
+}
+
+// ---- points
+
+fn point_size(c: *mut context.Context, size: f32) {
+    if size > 0.0f { (*c).desk.point_size = size } else { context.fail(c, gl.INVALID_VALUE) }
+    context.touch(c, context.LOOK)
+}
+
+fn point_parameterf(c: *mut context.Context, what: u32, x: f32) {
+    if what == gl.POINT_SPRITE_COORD_ORIGIN {
+        point_parameteri(c, what, x as i32)
+        return
+    }
+    if what != gl.POINT_FADE_THRESHOLD_SIZE { context.fail(c, gl.INVALID_ENUM) }
+    else if x < 0.0f { context.fail(c, gl.INVALID_VALUE) }
+    else { (*c).desk.point_fade = x }
+}
+
+fn point_parameteri(c: *mut context.Context, what: u32, x: i32) {
+    if what != gl.POINT_SPRITE_COORD_ORIGIN {
+        point_parameterf(c, what, x as f32)
+        return
+    }
+    let origin: u32 = x as% u32
+    set(c, &(*c).desk.point_origin, origin, origin == gl.UPPER_LEFT || origin == gl.LOWER_LEFT)
+}
+
+fn point_parameterfv(c: *mut context.Context, what: u32, x: u64) { point_parameterf(c, what, *(x as *mut f32)) }
+fn point_parameteriv(c: *mut context.Context, what: u32, x: u64) { point_parameteri(c, what, rt.ld32(x, 0) as% i32) }

@@ -6,6 +6,7 @@
 import std.vec
 import glsl.log
 import glsl.names
+import glsl.paste
 import glsl.scan
 import glsl.words
 
@@ -31,13 +32,14 @@ struct Macros {
     params: Vec[u32],
     waiting: Vec[scan.Token], // the next one last
     file: u32, // what #line says
+    is_loose: bool, // as GLSL without ES is: ## joins tokens, and macros of the language may go
 }
 
 // where tokens come from once none waits
 type Origin = fn(u64) -> scan.Token
 
 fn macros_new(l: *mut log.Log, n: *mut names.Names) -> Macros {
-    return Macros { log: l, names: n, of: Vec[u32].new(), list: Vec[Macro].new(), body: Vec[scan.Token].new(), params: Vec[u32].new(), waiting: Vec[scan.Token].new(), file: 0 }
+    return Macros { log: l, names: n, of: Vec[u32].new(), list: Vec[Macro].new(), body: Vec[scan.Token].new(), params: Vec[u32].new(), waiting: Vec[scan.Token].new(), file: 0, is_loose: false }
 }
 
 fn macros_free(m: *mut Macros) {
@@ -72,7 +74,7 @@ fn set(m: *mut Macros, name: u32, value: u32) {
 
 fn undefine(m: *mut Macros, line: u32, name: u32) {
     if !is_macro(m, name) { return }
-    if (*m).list[macro_of(m, name)].kind >= LINE_MACRO { log.fail_at((*m).log, line, name, (*m).names, "cannot undefine a macro of the language") }
+    if (*m).list[macro_of(m, name)].kind >= LINE_MACRO && !(*m).is_loose { log.fail_at((*m).log, line, name, (*m).names, "cannot undefine a macro of the language") }
     set(m, name, 0)
 }
 
@@ -127,10 +129,12 @@ fn define(m: *mut Macros, line: *mut Vec[scan.Token], from: usize, kind: u32) {
     }
     x.body = (*m).body.len() as u32
     while (*line)[i].kind != words.END {
+        if (*line)[i].kind == b'#' { log.fail((*m).log, (*line)[i].line, "a character that is no part of the language") }
         (*m).body.push((*line)[i])
         i = i + 1
     }
     x.nbody = (*m).body.len() as u32 - x.body
+    if joins(m, &x, 0) || (x.nbody != 0 && joins(m, &x, x.nbody - 1)) { log.fail((*m).log, (*line)[from].line, "## needs a token on both sides") }
     if is_macro(m, name) {
         let old: Macro = (*m).list[macro_of(m, name)]
         if old.kind >= LINE_MACRO || !same(m, old, x) { log.fail_at((*m).log, (*line)[from].line, name, (*m).names, "macro defined twice") }
@@ -225,29 +229,53 @@ fn expand_call(m: *mut Macros, c: *mut Call, done: *mut Call) {
     }
 }
 
-fn put_argument(m: *mut Macros, c: *mut Call, k: usize) {
-    var from: usize = 0
-    if k != 0 { from = (*c).ends[k - 1] }
-    var i: usize = (*c).ends[k]
-    while i > from {
-        i = i - 1
-        put_back(m, (*c).tokens[i])
+fn add_argument(c: *mut Call, k: usize, out: *mut Vec[scan.Token]) {
+    var i: usize = 0
+    if k != 0 { i = (*c).ends[k - 1] }
+    while i < (*c).ends[k] {
+        (*out).push((*c).tokens[i])
+        i = i + 1
     }
 }
 
-fn put_body(m: *mut Macros, which: usize, line: u32, c: *mut Call) {
+const JOIN: u32 = words.two(b'#', b'#')
+
+// is there a ## at place i of the body
+fn joins(m: *mut Macros, x: *mut Macro, i: u32) -> bool { return (*m).is_loose && i < (*x).nbody && (*m).body[((*x).body + i) as usize].kind == JOIN }
+
+// raw: the arguments as they were written, which is how ## takes them; c: with every macro in them replaced
+fn write_body(m: *mut Macros, x: *mut Macro, line: u32, raw: *mut Call, c: *mut Call, out: *mut Vec[scan.Token]) {
+    var i: u32 = 0
+    var is_left: bool = false // did the token or argument in front of ## leave something to join
+    while i < (*x).nbody {
+        let is_second: bool = i != 0 && joins(m, x, i - 1)
+        let before: usize = (*out).len()
+        var t: scan.Token = (*m).body[((*x).body + i) as usize]
+        t.line = line
+        t.flags = t.flags & ~scan.FIRST
+        let k: u32 = param_of(m, x, &t)
+        if k >= (*x).nparams { (*out).push(t) }
+        else if is_second || joins(m, x, i + 1) { add_argument(raw, k as usize, out) }
+        else { add_argument(c, k as usize, out) }
+        if is_second && is_left && !paste.join(out, before, (*m).names) { log.fail((*m).log, line, "these tokens cannot be joined") }
+        is_left = (*out).len() > before || (is_second && is_left)
+        i = i + 1
+        if joins(m, x, i) { i = i + 1 }
+    }
+}
+
+fn put_body(m: *mut Macros, which: usize, line: u32, raw: *mut Call, c: *mut Call) {
     var x: Macro = (*m).list[which]
     (*m).list[which].active = true
     put_back(m, scan.Token { kind: MARK, value: which as u32, line: line, flags: 0 })
-    var i: u32 = x.nbody
+    var text: Vec[scan.Token] = Vec[scan.Token].new()
+    write_body(m, &x, line, raw, c, &text)
+    var i: usize = text.len()
     while i > 0 {
         i = i - 1
-        var t: scan.Token = (*m).body[(x.body + i) as usize]
-        t.line = line
-        t.flags = t.flags & ~scan.FIRST
-        let k: u32 = param_of(m, &x, &t)
-        if k < x.nparams { put_argument(m, c, k as usize) } else { put_back(m, t) }
+        put_back(m, text[i])
     }
+    vec_free[scan.Token](&text)
 }
 
 fn call(m: *mut Macros, which: usize, t: *mut scan.Token, origin: Origin, of: u64) -> bool {
@@ -264,7 +292,7 @@ fn call(m: *mut Macros, which: usize, t: *mut scan.Token, origin: Origin, of: u6
         if !none && c.ends.len() != n as usize { log.fail_at((*m).log, (*t).line, (*t).value, (*m).names, "wrong number of arguments of a macro") }
         else {
             expand_call(m, &c, &done)
-            put_body(m, which, c.last, &done)
+            put_body(m, which, c.last, &c, &done)
         }
     }
     vec_free[scan.Token](&c.tokens)
@@ -291,6 +319,6 @@ fn replace(m: *mut Macros, t: *mut scan.Token, origin: Origin, of: u64) -> bool 
     }
     if x.kind == FUNCTION { return call(m, which, t, origin, of) }
     var none: Call = Call { tokens: Vec[scan.Token].new(), ends: Vec[usize].new(), last: 0 }
-    put_body(m, which, (*t).line, &none)
+    put_body(m, which, (*t).line, &none, &none)
     return true
 }

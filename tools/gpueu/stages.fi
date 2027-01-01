@@ -6,26 +6,17 @@ import std.rt
 import gpu.ir.op
 import gpu.ir.prog
 import gpu.eu.enc
-import gpu.eu.gen
+import gpu.eu.thread
 import gpu.eu.slots
 import gpu.eu.compile
 import gpu.gfx.program
-import gpu.gfx.draw.shade
+import gpu.gfx.draw.urb
 import cases
 import spirv.ir.interface
 
 const HALF: u32 = 0x3F000000
 const ONE: u32 = 0x3F800000
 const TWO: u32 = 0x40000000
-
-// quads side by side, the first pixel at (10, 20); four of them in each of two registers
-fn place_quads(c: *mut cases.Case) {
-    var q: u32 = 0
-    while q < 8 {
-        (*c).m.grf[(8 + q / 4 * 8 + 2 + q % 4) as usize] = (10 + q * 2) | (20 << 16)
-        q = q + 1
-    }
-}
 
 // ---- pixel position
 
@@ -38,7 +29,7 @@ fn position(which: u32, lanes: u32) -> bool {
     }
     var c: cases.Case = cases.empty()
     if !cases.prepare(&p, cases.pixels(which, lanes, 0), &c) { return false }
-    place_quads(&c)
+    cases.place_quads(&c)
     var l: u32 = 0
     while l < lanes {
         c.m.grf[cases.payload_of(lanes, 2, 0, l)] = HALF // depth
@@ -79,7 +70,7 @@ fn facing(which: u32, lanes: u32, back: bool) -> bool {
     c.m.grf[9] = 0
     if back && which == enc.GEN9 { c.m.grf[0] = 0x8004 }
     if back && which == enc.GEN12 { c.m.grf[9] = 0x8000 }
-    place_quads(&c)
+    cases.place_quads(&c)
     // lane 5 of eight is not covered, and in the second half lane 1
     c.m.grf[15] = 0xDFDF & all
     c.m.grf[23] = 0xFDFD
@@ -137,7 +128,7 @@ fn two_colors(which: u32) -> bool {
         k = k + 1
     }
     prog.stout(&p, slots.FRAG_DEPTH, prog.fconst(&p, 0.5f))
-    var wide: gen.Shader = compile.compile(&p, cases.pixels(which, 16, 0))
+    var wide: thread.Shader = compile.compile(&p, cases.pixels(which, 16, 0))
     var c: cases.Case = cases.empty()
     if wide.fault == 0 || !cases.prepare(&p, cases.pixels(which, 8, 0), &c) || !cases.run(&c) { return false }
     var fine: bool = cases.expect("depth", 7, HALF, c.m.color[8 * 8 + 7])
@@ -219,7 +210,7 @@ fn numbers(which: u32) -> bool {
     prog.stout(&p, slots.POSITION + 3, prog.un(&p, op.OP_I2F, sum))
     prog.stout(&p, 20, prog.ldin(&p, op.T_F, 9)) // location 5 from location 2, component 1
     var c: cases.Case = cases.empty()
-    if !cases.prepare(&p, cases.options(which, gen.VERTEX, 0), &c) { return false }
+    if !cases.prepare(&p, cases.options(which, thread.VERTEX, 0), &c) { return false }
     var l: usize = 0
     while l < 8 {
         c.m.grf[8 + l] = 77 + (l as u32)
@@ -256,7 +247,7 @@ fn workgroup(which: u32) -> bool {
     let at: u32 = prog.bin(&p, op.OP_IADD, prog.bin(&p, op.OP_IMUL, prog.ldin(&p, op.T_I, slots.LOCAL_INDEX), prog.iconst(&p, 4)), prog.iconst(&p, 160))
     prog.stbuf(&p, 3, at, at)
     var c: cases.Case = cases.empty()
-    if !cases.prepare(&p, cases.options(which, gen.COMPUTE, 0), &c) { return false }
+    if !cases.prepare(&p, cases.options(which, thread.COMPUTE, 0), &c) { return false }
     var memory: [u32; 48] = [0 as u32; 48]
     var table: [u64; 8] = [0 as u64; 8]
     table[6] = (&memory[0]) as u64
@@ -303,10 +294,10 @@ fn entry_of_a_vertex() -> bool {
     var p: program.Program = program.nothing()
     p.shader.ninputs = 8
     p.shader.noutputs = 1
-    let many_inputs: u32 = shade.entry_lines(&p)
+    let many_inputs: u32 = urb.vertex_lines(&p)
     p.shader.ninputs = 1
     p.shader.noutputs = 7
-    return cases.expect("lines of eight inputs", 0, 2, many_inputs) && cases.expect("lines of seven results", 0, 3, shade.entry_lines(&p))
+    return cases.expect("lines of eight inputs", 0, 2, many_inputs) && cases.expect("lines of seven results", 0, 3, urb.vertex_lines(&p))
 }
 
 fn main(start: u64) -> i32 {

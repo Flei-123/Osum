@@ -45,6 +45,8 @@ struct Blit {
     src_format: u32,
     dst_format: u32,
     samples: u32, // slices of the source that are mixed into each one of the target
+    cut_x: Range, // pixels of the target that may change, the lower end first
+    cut_y: Range,
 }
 
 // Coordinates fit into 16 bits. Two layers become a range like the slices of a volume.
@@ -78,12 +80,20 @@ fn vkCmdBlitImage(cb: u64, src: u64, src_layout: u32, dst: u64, dst_layout: u32,
     }
 }
 
+fn upwards(r: Range) -> Range {
+    if r.to < r.from { return Range { from: r.to, to: r.from } }
+    return r
+}
+
 fn blit_of(rec: u64) -> Blit {
     let w: u64 = rec + 24
+    let to_x: Range = unpacked(rt.ld32(w, 2))
+    let to_y: Range = unpacked(rt.ld32(w, 3))
     return Blit {
-        src: rt.ld64(rec, 1), dst: rt.ld64(rec, 2), src_x: unpacked(rt.ld32(w, 0)), src_y: unpacked(rt.ld32(w, 1)), dst_x: unpacked(rt.ld32(w, 2)),
-        dst_y: unpacked(rt.ld32(w, 3)), src_z: unpacked(rt.ld32(w, 4)), dst_z: unpacked(rt.ld32(w, 5)), src_level: rt.ld32(w, 6), dst_level: rt.ld32(w, 7),
+        src: rt.ld64(rec, 1), dst: rt.ld64(rec, 2), src_x: unpacked(rt.ld32(w, 0)), src_y: unpacked(rt.ld32(w, 1)), dst_x: to_x,
+        dst_y: to_y, src_z: unpacked(rt.ld32(w, 4)), dst_z: unpacked(rt.ld32(w, 5)), src_level: rt.ld32(w, 6), dst_level: rt.ld32(w, 7),
         linear: rt.ld32(w, 8) == LINEAR, src_format: vkimage.format_of(rt.ld64(rec, 1)), dst_format: vkimage.format_of(rt.ld64(rec, 2)), samples: 1,
+        cut_x: upwards(to_x), cut_y: upwards(to_y),
     }
 }
 
@@ -160,10 +170,10 @@ fn lowest(r: Range) -> i32 {
     return r.from
 }
 
-// middle of pixel i of the target, in the source; i counts from the lower end
+// middle of pixel i of the target, in the source
 fn across(src: Range, dst: Range, i: i32) -> f32 {
     let n: i32 = length(dst)
-    var at: f32 = ((i as f32) + 0.5f) / (n as f32)
+    var at: f32 = (((i - lowest(dst)) as f32) + 0.5f) / (n as f32)
     if dst.to < dst.from { at = 1.0f - at }
     return (src.from as f32) + at * ((src.to - src.from) as f32)
 }
@@ -189,15 +199,16 @@ fn store_pixels(outputs: u64, row: u64, bytes: u64, count: usize) {
 
 struct Work { e: exec.Exec, env: eval.Env, memory: exec.Work, rows: u64, bytes: u64 }
 
+// y counts from the first row of the cut
 fn draw_row(r: *mut Work, b: *mut Blit, y: i32) {
-    let w: i32 = length((*b).dst_x)
+    let w: i32 = length((*b).cut_x)
     let row: u64 = (*r).rows + (y as u64) * (w as u64) * (*r).bytes
     var x: i32 = 0
     while x < w {
         var l: usize = 0
         while l < eval.LANES {
-            store_float((*r).env.inputs, (IN_X as usize) * eval.LANES + l, across((*b).src_x, (*b).dst_x, x + l as i32))
-            store_float((*r).env.inputs, (IN_Y as usize) * eval.LANES + l, across((*b).src_y, (*b).dst_y, y))
+            store_float((*r).env.inputs, (IN_X as usize) * eval.LANES + l, across((*b).src_x, (*b).dst_x, (*b).cut_x.from + x + l as i32))
+            store_float((*r).env.inputs, (IN_Y as usize) * eval.LANES + l, across((*b).src_y, (*b).dst_y, (*b).cut_y.from + y))
             l = l + 1
         }
         exec.run(&(*r).e, &(*r).env, exec.ALL_LANES, &(*r).memory)
@@ -211,20 +222,20 @@ fn draw_row(r: *mut Work, b: *mut Blit, y: i32) {
 fn draw_slice(r: *mut Work, b: *mut Blit, i: i32) {
     let volume: bool = vkimage.is_volume((*b).src)
     var z: f32 = ((*b).src_z.from + i) as f32
-    if volume { z = across((*b).src_z, (*b).dst_z, i) }
+    if volume { z = across((*b).src_z, (*b).dst_z, lowest((*b).dst_z) + i) }
     var l: usize = 0
     while l < eval.LANES {
         store_float((*r).env.inputs, (IN_Z as usize) * eval.LANES + l, z)
         l = l + 1
     }
     var y: i32 = 0
-    while y < length((*b).dst_y) {
+    while y < length((*b).cut_y) {
         draw_row(r, b, y)
         y = y + 1
     }
     var p: vkimage.Part = vkimage.Part {
-        level: (*b).dst_level, slice: (lowest((*b).dst_z) + i) as u32, x: lowest((*b).dst_x) as u32, y: lowest((*b).dst_y) as u32, w: length((*b).dst_x) as u32,
-        h: length((*b).dst_y) as u32,
+        level: (*b).dst_level, slice: (lowest((*b).dst_z) + i) as u32, x: (*b).cut_x.from as u32, y: (*b).cut_y.from as u32, w: length((*b).cut_x) as u32,
+        h: length((*b).cut_y) as u32,
     }
     vkimage.transfer((*b).dst, &p, (*r).rows, (p.w as u64) * (*r).bytes, true)
 }
@@ -254,8 +265,8 @@ fn exec_blit(rec: u64) {
 }
 
 fn run(b: *mut Blit) {
-    let w: i32 = length((*b).dst_x)
-    let h: i32 = length((*b).dst_y)
+    let w: i32 = length((*b).cut_x)
+    let h: i32 = length((*b).cut_y)
     if !vkimage.has_memory((*b).src) || !vkimage.has_memory((*b).dst) || w == 0 || h == 0 { return }
     var blocks: vkview.View = source_view(b)
     var v: vkview.View = vkunpacked.refreshed(&blocks)

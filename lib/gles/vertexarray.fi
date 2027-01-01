@@ -12,11 +12,8 @@ import gles.targets
 
 export {
     array_new, let_go, gen_vertex_arrays, delete_vertex_arrays, is_vertex_array, bind_vertex_array, vertex_attrib_pointer, vertex_attrib_i_pointer, enable_vertex_attrib_array, disable_vertex_attrib_array,
-    vertex_attrib_divisor, vertex_attrib_1f, vertex_attrib_2f, vertex_attrib_3f, vertex_attrib_4f, vertex_attrib_1fv, vertex_attrib_2fv, vertex_attrib_3fv, vertex_attrib_4fv, vertex_attrib_i_4i,
-    vertex_attrib_i_4ui, vertex_attrib_i_4iv, vertex_attrib_i_4uiv, get_vertex_attribiv, get_vertex_attribfv, get_vertex_attrib_iiv, get_vertex_attrib_iuiv, get_vertex_attrib_pointerv, is_format, set_format,
+    vertex_attrib_divisor, get_vertex_attribiv, get_vertex_attribfv, get_vertex_attribdv, get_vertex_attrib_iiv, get_vertex_attrib_iuiv, get_vertex_attrib_pointerv, is_format, set_format,
 }
-
-const ONE: u32 = 0x3F800000
 
 // ---- objects
 
@@ -104,22 +101,29 @@ fn array_at(c: *mut context.Context, index: u32) -> *mut object.Array {
 
 fn is_packed(kind: u32) -> bool { return kind == gl.INT_2_10_10_10_REV || kind == gl.UNSIGNED_INT_2_10_10_10_REV }
 
-fn is_type(kind: u32, whole: bool) -> bool {
+fn is_type(c: *mut context.Context, kind: u32, whole: bool) -> bool {
     if kind >= gl.BYTE && kind <= gl.UNSIGNED_INT { return true }
+    if kind == gl.DOUBLE { return (*c).desktop != 0 && !whole }
     return !whole && (kind == gl.FLOAT || kind == gl.HALF_FLOAT || kind == gl.HALF_FLOAT_OES || kind == gl.FIXED || is_packed(kind))
 }
 
+// colors of Windows start with blue
+fn is_turned(c: *mut context.Context, size: i32, whole: bool) -> bool { return (*c).desktop != 0 && !whole && size == gl.BGRA as i32 }
+
 // can the numbers of an element be like this. false = the call has failed
-fn is_format(c: *mut context.Context, size: i32, kind: u32, whole: bool) -> bool {
-    if size < 1 || size > 4 { context.fail(c, gl.INVALID_VALUE) }
-    else if !is_type(kind, whole) { context.fail(c, gl.INVALID_ENUM) }
-    else if is_packed(kind) && size != 4 { context.fail(c, gl.INVALID_OPERATION) }
+fn is_format(c: *mut context.Context, size: i32, kind: u32, normalized: bool, whole: bool) -> bool {
+    let turned: bool = is_turned(c, size, whole)
+    if !turned && (size < 1 || size > 4) { context.fail(c, gl.INVALID_VALUE) }
+    else if !is_type(c, kind, whole) { context.fail(c, gl.INVALID_ENUM) }
+    else if (is_packed(kind) && !turned && size != 4) || (turned && (!normalized || !(is_packed(kind) || kind == gl.UNSIGNED_BYTE))) { context.fail(c, gl.INVALID_OPERATION) }
     else { return true }
     return false
 }
 
 fn set_format(a: *mut object.Array, size: i32, kind: u32, normalized: bool, whole: bool, offset: u32) {
+    (*a).is_turned = size == gl.BGRA as i32
     (*a).size = size as u32
+    if (*a).is_turned { (*a).size = 4 }
     (*a).kind = kind
     (*a).is_normalized = normalized
     (*a).is_integer = whole
@@ -133,7 +137,11 @@ fn point(c: *mut context.Context, index: u32, size: i32, kind: u32, normalized: 
         context.fail(c, gl.INVALID_VALUE)
         return
     }
-    if !is_format(c, size, kind, whole) { return }
+    if !is_format(c, size, kind, normalized, whole) { return }
+    if context.is_core(c) && (*c).vertex_array == (*c).plain_array {
+        context.fail(c, gl.INVALID_OPERATION)
+        return
+    }
     if (*c).vertex_array != (*c).plain_array && (*c).buffer[targets.ARRAY] as u64 == 0 && at != 0 {
         context.fail(c, gl.INVALID_OPERATION)
         return
@@ -171,62 +179,21 @@ fn vertex_attrib_divisor(c: *mut context.Context, index: u32, divisor: u32) {
     context.touch(c, context.INPUT)
 }
 
-// ---- single values
-
-fn give(c: *mut context.Context, index: u32, kind: u32, x: *mut [u32; 4]) {
-    if index as usize >= object.ATTRIBUTES {
-        context.fail(c, gl.INVALID_VALUE)
-        return
-    }
-    (*c).value[index as usize] = *x
-    (*c).value_kind[index as usize] = kind
-    context.touch(c, context.INPUT)
-}
+// ---- questions
 
 fn bits(x: f32) -> u32 {
     var f: f32 = x
     return *((&f) as u64 as *mut u32)
 }
 
-fn vertex_attrib_4f(c: *mut context.Context, index: u32, x: f32, y: f32, z: f32, w: f32) {
-    var v: [u32; 4] = [bits(x), bits(y), bits(z), bits(w)]
-    give(c, index, gl.FLOAT, &v)
-}
-
-fn vertex_attrib_1f(c: *mut context.Context, index: u32, x: f32) { vertex_attrib_4f(c, index, x, 0.0f, 0.0f, 1.0f) }
-fn vertex_attrib_2f(c: *mut context.Context, index: u32, x: f32, y: f32) { vertex_attrib_4f(c, index, x, y, 0.0f, 1.0f) }
-fn vertex_attrib_3f(c: *mut context.Context, index: u32, x: f32, y: f32, z: f32) { vertex_attrib_4f(c, index, x, y, z, 1.0f) }
-
-fn from_memory(c: *mut context.Context, index: u32, n: usize, kind: u32, last: u32, at: u64) {
-    var v: [u32; 4] = [0, 0, 0, last]
-    rt.mem_copy((&v[0]) as u64, at, n * 4)
-    give(c, index, kind, &v)
-}
-
-fn vertex_attrib_1fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 1, gl.FLOAT, ONE, at) }
-fn vertex_attrib_2fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 2, gl.FLOAT, ONE, at) }
-fn vertex_attrib_3fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 3, gl.FLOAT, ONE, at) }
-fn vertex_attrib_4fv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 4, gl.FLOAT, ONE, at) }
-fn vertex_attrib_i_4iv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 4, gl.INT, 1, at) }
-fn vertex_attrib_i_4uiv(c: *mut context.Context, index: u32, at: u64) { from_memory(c, index, 4, gl.UNSIGNED_INT, 1, at) }
-
-fn vertex_attrib_i_4i(c: *mut context.Context, index: u32, x: i32, y: i32, z: i32, w: i32) {
-    var v: [u32; 4] = [x as% u32, y as% u32, z as% u32, w as% u32]
-    give(c, index, gl.INT, &v)
-}
-
-fn vertex_attrib_i_4ui(c: *mut context.Context, index: u32, x: u32, y: u32, z: u32, w: u32) {
-    var v: [u32; 4] = [x, y, z, w]
-    give(c, index, gl.UNSIGNED_INT, &v)
-}
-
-// ---- questions
-
 fn asked(v: *mut object.VertexArray, a: *mut object.Array, what: u32, x: *mut u32) -> bool {
     let s: *mut object.Source = &(*v).source[(*a).source as usize]
     match what {
         gl.VERTEX_ATTRIB_ARRAY_ENABLED => { *x = (*a).is_on as u32 }
-        gl.VERTEX_ATTRIB_ARRAY_SIZE => { *x = (*a).size }
+        gl.VERTEX_ATTRIB_ARRAY_SIZE => {
+            *x = (*a).size
+            if (*a).is_turned { *x = gl.BGRA }
+        }
         gl.VERTEX_ATTRIB_ARRAY_STRIDE => { *x = (*a).stride }
         gl.VERTEX_ATTRIB_ARRAY_TYPE => { *x = (*a).kind }
         gl.VERTEX_ATTRIB_ARRAY_NORMALIZED => { *x = (*a).is_normalized as u32 }
@@ -273,6 +240,20 @@ fn get_vertex_attribiv(c: *mut context.Context, index: u32, what: u32, out: u64)
 fn get_vertex_attribfv(c: *mut context.Context, index: u32, what: u32, out: u64) { get(c, index, what, true, false, out) }
 fn get_vertex_attrib_iiv(c: *mut context.Context, index: u32, what: u32, out: u64) { get(c, index, what, false, false, out) }
 fn get_vertex_attrib_iuiv(c: *mut context.Context, index: u32, what: u32, out: u64) { get(c, index, what, false, false, out) }
+
+fn get_vertex_attribdv(c: *mut context.Context, index: u32, what: u32, out: u64) {
+    var x: [f32; 4] = [0.0f; 4]
+    let before: u32 = (*c).failure
+    get(c, index, what, true, false, (&x[0]) as u64)
+    if (*c).failure != before { return }
+    var n: usize = 1
+    if what == gl.CURRENT_VERTEX_ATTRIB { n = 4 }
+    var i: usize = 0
+    while i < n {
+        *((out + (i * 8) as u64) as *mut f64) = x[i] as f64
+        i = i + 1
+    }
+}
 
 fn get_vertex_attrib_pointerv(c: *mut context.Context, index: u32, what: u32, out: u64) {
     let a: *mut object.Array = array_at(c, index)
