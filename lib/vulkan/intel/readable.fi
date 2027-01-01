@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/vulkan/intel/readable.fi -- may the GPU read the pixels of this image by itself? Only ASTC depends on the chip, see chip.Chip: some lack
+// a size of blocks, some read a wrong color from blocks of one color. Images with such blocks are read unpacked (vkunpacked.fi).
+import std.rt
+import gpu.i915.chip
+import gpu.pixel.format
+import gpu.pixel.sheet
+import vulkan.vkimage
+import vulkan.vkview
+import vulkan.intel.engine
+
+export { is_readable, checked }
+
+const BLOCK: u64 = 16
+const KIND: u32 = 0x3FF // bits of the first word that tell blocks of one color with low range
+const ONE_COLOR: u32 = 0x1FC
+const COLOR: usize = 4 // the color is the upper half of the block, 16 bits for each part
+const PARTS: usize = 4
+const TOO_DARK: u16 = 4 // the GPU takes the parts as halves that are denormal below this
+
+fn has_size(c: *mut chip.Chip, number: u32) -> bool {
+    return (*c).astc && ((*c).astc_5x5 || format.pixels_across(number) != 5 || format.pixels_down(number) != 5)
+}
+
+fn is_dark_block(at: u64) -> bool {
+    if rt.ld32(at, 0) & KIND != ONE_COLOR { return false }
+    var i: usize = COLOR
+    while i < COLOR + PARTS {
+        let part: u16 = rt.ld16(at, i)
+        if part != 0 && part < TOO_DARK { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Looks at the gaps between the levels, too: whatever lies there can only make the image slower to read, not wrong.
+fn has_dark_block(rows: u64, bytes: u64) -> bool {
+    var at: u64 = 0
+    while at < bytes {
+        if is_dark_block(rows + at) { return true }
+        at = at + BLOCK
+    }
+    return false
+}
+
+// no memory for the copy = nothing to unpack from, either
+fn look(h: u64) {
+    let rows: u64 = vkimage.rows_for_cpu(h, false)
+    var s: sheet.Sheet = vkimage.sheet_of(h)
+    vkimage.set_checked(h, rows != 0 && has_dark_block(rows, sheet.bytes(&s)))
+}
+
+// while a draw is being put together, after checked() for the same image
+fn is_readable(v: *mut vkview.View) -> bool {
+    let c: *mut chip.Chip = &(*engine.device_of()).chip
+    if (*v).image == 0 || !format.is_astc((*v).format) { return true }
+    return has_size(c, (*v).format) && ((*c).astc_dark || !vkimage.is_dark((*v).image))
+}
+
+// the same for the blocks as they are now, which may end the job at hand
+fn checked(v: *mut vkview.View) -> bool {
+    let c: *mut chip.Chip = &(*engine.device_of()).chip
+    if (*v).image != 0 && format.is_astc((*v).format) && has_size(c, (*v).format) && !(*c).astc_dark && !vkimage.is_checked((*v).image) { look((*v).image) }
+    return is_readable(v)
+}

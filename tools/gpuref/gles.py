@@ -71,7 +71,7 @@ def cases_of(groups):
     for line in filter(str.strip, open(groups)):
         api, pattern = line.split()
         names += fnmatch.filter(every_case(api), pattern)
-    return names
+    return list(dict.fromkeys(names))  # groups may overlap, the suite refuses a name given twice
 
 
 def compare(names, found, path):

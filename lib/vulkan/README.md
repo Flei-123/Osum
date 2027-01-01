@@ -47,6 +47,7 @@ renderer in `lib/gpu/cpu`. `OSUM_VULKAN=cpu` keeps everything on the CPU, `OSUM_
 | `intel/pushes.fi` | constants the hardware puts into registers |
 | `intel/pieces.fi` | small device memory: pieces of shared GPU buffers |
 | `intel/targets.fi` `intel/textures.fi` | images and samplers as the GPU sees them |
+| `intel/readable.fi` | compressed images that a chip cannot read or reads wrong |
 | `intel/blending.fi` `intel/testing.fi` | blend, depth and stencil state in numbers of the hardware |
 
 ## Rules
