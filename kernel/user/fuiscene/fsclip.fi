@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The one way a scene text field reaches the system clipboard: entry, dialog field and memo all edit a TextBuf.
+profile app
+
+import fui.textbuf
+import fuiapp.hostkey
+import fuiapp.svcclip
+
+export { copy, paste, key }
+
+const CLIP_CAP: usize = 4096
+
+static mut s_clip: [u8; 4097] = [0 as u8; 4097]
+
+fn clip_ptr() -> u64 {
+    return (&s_clip[0 as usize]) as u64
+}
+
+fn byte_at(i: usize) -> u8 {
+    return __mmio_read8((clip_ptr() + i as u64) as *mut u8)
+}
+
+// A secret buffer hands out nothing (tb_copy refuses it), so there is nothing to check here.
+fn copy(tb: *mut textbuf.TextBuf) -> bool {
+    let n: usize = textbuf.tb_copy(tb, clip_ptr(), CLIP_CAP)
+    if n == 0 {
+        return false
+    }
+    return svcclip.clip_put(clip_ptr(), n as u64) != 0
+}
+
+// Keeps what the field accepts: one line unless `lines`, no control characters. Returns the new length.
+fn clean(n: usize, lines: bool) -> usize {
+    var i: usize = 0
+    var out: usize = 0
+    while i < n {
+        let c: u8 = byte_at(i)
+        let newline: bool = c == 10 as u8
+        if newline && !lines {
+            break
+        }
+        if c >= 32 as u8 || c == 9 as u8 || newline {
+            __mmio_write8((clip_ptr() + out as u64) as *mut u8, c)
+            out = out + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// The longest start of `n` bytes that fits `room` and does not end inside a UTF-8 character.
+fn whole_chars(n: usize, room: usize) -> usize {
+    var k: usize = n
+    if k > room {
+        k = room
+    }
+    while k > 0 && k < n && (byte_at(k) & 192 as u8) == 128 as u8 {
+        k = k - 1
+    }
+    return k
+}
+
+// Replaces the selection with the clipboard. An empty clipboard changes nothing. One byte of the field stays free
+// for the terminating zero.
+fn paste(tb: *mut textbuf.TextBuf, lines: bool) -> bool {
+    let got: usize = svcclip.clip_take(clip_ptr(), CLIP_CAP as u64 + 1) as usize
+    var n: usize = got
+    if n > CLIP_CAP {
+        n = whole_chars(got, CLIP_CAP)
+    }
+    n = clean(n, lines)
+    let kept: usize = textbuf.tb_len(tb) - (textbuf.tb_sel_b(tb) - textbuf.tb_sel_a(tb))
+    n = whole_chars(n, textbuf.tb_cap(tb) - 1 - kept)
+    if n == 0 {
+        return false
+    }
+    return textbuf.tb_insert(tb, clip_ptr(), n)
+}
+
+// Ctrl+C/X/V on a field. False = not a clipboard key.
+fn key(tb: *mut textbuf.TextBuf, k: u64, lines: bool) -> bool {
+    if k == hostkey.KEY_CTRL_C {
+        let _c: bool = copy(tb)
+    } else if k == hostkey.KEY_CTRL_X {
+        if copy(tb) {
+            let _d: bool = textbuf.tb_delete_sel(tb)
+        }
+    } else if k == hostkey.KEY_CTRL_V {
+        let _p: bool = paste(tb, lines)
+    } else {
+        return false
+    }
+    return true
+}
