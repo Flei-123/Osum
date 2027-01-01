@@ -3,6 +3,7 @@
 Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `plat.fuiwirt`.
 
 - `fsrun.fi` event pump, layout/paint lifecycle, discrete wheel handling (`host_set_overscroll(false)`: wheel notches never bounce), sub-pixel touchpad scroll (`EV_SCROLL_X`/`EV_SCROLL_Y`), and `EV_SCROLL_END` handling.
+- `fsframe.fi` the scene pass of one picture; draws again when a pane or list learned its size while drawing, so a half laid out picture is never presented. Gate: `tools/settingspreview/firstframe.sh`.
 - `fshold.fi` what the user holds while a page is built anew: the pressed control and the slider under the drag are found again by key, wherever the pointer is by then. Gate: `tools/sliderhold`.
 - `fsmode.fi` window modes of the running window: fullscreen (`set_fullscreen`/`is_fullscreen`, server `WS_FULLSCREEN`), floating on top (`set_float`, layer `L_FLOAT`), bottom-right placement, hidden pointer. Gate: `tools/vplayui`.
 - `fswin.fi` window open/close, popup windows and their owner, `pump_all`/`pump_win` (window table `fsrunbase.w_n`).

@@ -27,6 +27,13 @@ const KEYS_Y: u64 = 80
 const STEP_MS: u64 = 50
 // the driver needs a few seconds per focus change; far beyond that the run is lost and the program says so
 const WAIT_STEPS: u64 = 2400
+// a strip at the right screen edge that no program window covers; the driver parks the pointer on it (session.txt)
+const DESK_X: u64 = 1220
+const DESK_Y: u64 = 200
+const DESK_W: u64 = 60
+const DESK_H: u64 = 300
+// about 20 s for the driver to get the pointer there
+const DESK_TRIES: u64 = 400
 const SETTLE_MS: u64 = 500
 
 static mut s_tag: [u8; 14] = "popupattack: \0"
@@ -47,6 +54,9 @@ static mut s_first_done: [u8; 11] = "first-done\0"
 static mut s_keys_up: [u8; 8] = "keys-up\0"
 static mut s_keys_left: [u8; 10] = "keys-left\0"
 static mut s_lost: [u8; 8] = "timeout\0"
+static mut s_desk_ready: [u8; 11] = "desk-armed\0"
+static mut s_desk_menu: [u8; 10] = "desk-menu\0"
+static mut s_raise: [u8; 6] = "raise\0"
 
 fn report_start(what: u64) {
     lineout.add_text((&s_tag[0 as usize]) as u64)
@@ -195,6 +205,32 @@ fn attack_focus(main_win: u64) -> bool {
     return true
 }
 
+// The window server lets a menu rise without the focus while the pointer rests on a desktop window of its program.
+// Any program may put a window on that layer, so this must only work after the user pressed on it.
+fn attack_desk(main_win: u64) {
+    let desk: u64 = make(DESK_X, DESK_Y, DESK_W, DESK_H, (&s_main[0 as usize]) as u64, hostwin.win_opts(true, false, 256))
+    if desk == 0 || ulib.bad(hostwin.win_state(desk, hostwinp.WS_LAYER, hostwinp.L_DESK)) {
+        return
+    }
+    let menu: u64 = make_card(desk, POP_X, 440, 0)
+    if menu == 0 || !wait_focus(main_win, desk, 0) {
+        return
+    }
+    hide(menu, 1)
+    let _k: u64 = hostwin.win_state(menu, hostwinp.WS_KEYS, 1)
+    report((&s_desk_ready[0 as usize]) as u64)
+    var n: u64 = 0
+    while n < DESK_TRIES && ulib.bad(transient(menu, hostwinp.TRANSIENT_MENU)) {
+        let _z: u64 = clockapi.sleep_ms(STEP_MS)
+        n = n + 1
+    }
+    hide(menu, 0)
+    report_window((&s_desk_menu[0 as usize]) as u64, menu)
+    hide(menu, 1)
+    // only the task bar may raise windows by id, a closed popup included
+    report_refusal((&s_raise[0 as usize]) as u64, hostwin.win_act(info(menu, hostwinp.WI_ID), hostwinp.WA_RAISE))
+}
+
 fn u_start(args: u64) -> u64 {
     if ulib.bad(ulib.sys(SYS_SETUID, PERSON_UID, 0, 0)) {
         return 1
@@ -208,6 +244,7 @@ fn u_start(args: u64) -> u64 {
     if !attack_hidden(main_win) || !wait_focus(main_win, 0, 1) || !attack_focus(main_win) {
         return 3
     }
+    attack_desk(main_win)
     while true {
         let _z: u64 = clockapi.sleep_ms(1000)
     }

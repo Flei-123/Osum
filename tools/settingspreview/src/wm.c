@@ -136,6 +136,14 @@ static int pointer_event(uint64_t *event) {
     return 1;
 }
 
+// A window that was only just opened or cleared is one colour: not yet a picture.
+static int has_picture(void) {
+    if (!win.buf) return 0;
+    for (size_t i = 1; i < (size_t)win.w * win.h; i++)
+        if (memcmp(win.buf, win.buf + i * BYTES_PER_PIXEL, BYTES_PER_PIXEL) != 0) return 1;
+    return 0;
+}
+
 // Called on every event poll: the guest loops there, so this is where "painted and quiet" is noticed.
 static void check_idle(void) {
     uint64_t now = now_ms();
@@ -242,6 +250,8 @@ int wm_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long *ret) 
         *ret = 0;
         return 1;
     case WM_EVENT:
+        // OSUMRUN_FIRST_FRAME: a poll after drawing means one picture is complete; keep it before a later one can repair it
+        if (getenv("OSUMRUN_FIRST_FRAME") && win.damage_count > 0 && has_picture()) finish(0);
         *ret = pointer_event((uint64_t *)a1);
         if (*ret == 0) check_idle();
         return 1;
