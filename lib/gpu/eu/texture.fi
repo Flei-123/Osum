@@ -11,6 +11,7 @@ import gpu.ir.regs.alloc
 import gpu.eu.inst
 import gpu.eu.enc
 import gpu.eu.gen
+import gpu.eu.tables
 import gpu.eu.arith
 
 export { emit }
@@ -198,15 +199,25 @@ fn sample(g: *mut gen.Gen, i: u32) {
     var r: Read = read_of(g, i)
     // the sampler does not see what a shader has just written
     if r.mode == prog.TEX_READ || r.mode == prog.TEX_QUERY && (*g).stage != gen.PIXEL { gen.refuse(g, gen.E_UNSUPPORTED) }
-    let q: Request = request(g, &r, gen.sampler_of(g, (imm >> 8) & 255), components_of(g, i))
+    let q: Request = request(g, &r, tables.sampler_of(g, (imm >> 8) & 255), components_of(g, i))
     let x: *mut inst.Inst = gen.one(g, inst.SEND, inst.grf(gen.RESULT, inst.UD), inst.grf(gen.MESSAGE, inst.UD))
     (*x).function = inst.SF_SAMPLER
-    (*x).desc = gen.surface_of(g, imm & 255, true) | ((q.sampler % GROUP) << 8) | (q.message << 12) | (EIGHT_LANES * (*g).wide)
+    (*x).desc = tables.surface_of(g, imm & 255, true) | ((q.sampler % GROUP) << 8) | (q.message << 12) | (EIGHT_LANES * (*g).wide)
     (*x).header = q.first != 0
     (*x).a_len = q.registers
     (*x).dst_len = q.components * (*g).wide
     let home: u32 = alloc.group_of((*g).r, i)
-    if home != alloc.NOWHERE { (*x).dst = inst.grf(gen.placed(g, home), inst.UD) } else { fetch(g, i) }
+    if home == alloc.NOWHERE {
+        fetch(g, i)
+        return
+    }
+    (*x).dst = inst.grf(gen.placed(g, home), inst.UD)
+    // the registers were free when the read began, but another value may have taken them for the time after it
+    var k: u32 = 0
+    while k < q.components {
+        if !gen.is_unused(g, i + k) { gen.keep(g, i + k, gen.placed(g, home) + k) }
+        k = k + 1
+    }
 }
 
 // Components arrive at home when they have neighbouring registers, otherwise all of them in RESULT. The two halves of 32 lanes share that place,

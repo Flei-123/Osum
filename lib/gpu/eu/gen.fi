@@ -14,10 +14,11 @@ import gpu.ir.regs.shape
 import gpu.ir.regs.alloc
 import gpu.eu.inst
 import gpu.eu.enc
+import gpu.eu.scratch
 
 export {
     Gen, Scope, Shader, shader_new, VERTEX, PIXEL, COMPUTE, KEEP, NO_SLOT, T0, T1, RESULT, MESSAGE, POOL, POOL_REGS, POOL_WORDS, FLAG, LIVE,
-    src, reg_src, dst, home, placed, arg, reg_arg, is_const, ty_of, one, two, three, value_type, condition, surface_of, stored_image, image_words, sampler_of, refuse, reads_input, array_reg, is_unused,
+    src, reg_src, dst, home, seat, is_spilled, settle, keep, per_lane, placed, arg, reg_arg, is_const, ty_of, one, two, three, value_type, condition, refuse, reads_input, is_unused,
     E_REGISTERS, E_UNSUPPORTED, E_SURFACES, E_MEMORY, MAX_SURFACES, TEXTURE, STORED, WORDS, IMAGE, TARGET, Options, results, once, whole_register,
     eight, enter, halves, BLOCKS, BLOCK_BYTES, PUSHES, Push, aim, SLOTS, SEATS_APART, PER_PIXEL, PER_SAMPLE, AT_SAMPLE, MIDDLE, CENTROID, SAMPLE, WITHOUT_PERSPECTIVE,
 }
@@ -50,7 +51,6 @@ const AIMED: u32 = 0x80000000 // in Gen.fixed: | register, the value lives there
 const NO_SLOT: u32 = 0xFFFFFFFF
 const KEEP: u32 = 0xFFFFFFFF // no value
 const MAX_SURFACES: usize = 64
-const MAX_SAMPLERS: usize = 32
 const TEXTURE: u32 = 0x10000 // marks an image in Shader.surface
 const BLOCKS: usize = 16 // buffer pieces that are there from the start, see uniform.fi
 const BLOCK_BYTES: u32 = 32
@@ -79,6 +79,8 @@ struct Options {
     lanes: u32, // 8; pixel shaders also 16 and, when they run once per pixel, 32
     pushes: bool, // the driver sets up Shader.push
     runs: u32, // pixel shaders only
+    spills: bool, // what finds no register goes to the memory of the thread; eight lanes only
+    room: u32, // at most so many registers for values, 0 = all there are; for tests
 }
 
 // a piece of a buffer the hardware puts into registers before the thread starts; at: from the start of the buffer, a multiple of BLOCK_BYTES
@@ -86,10 +88,12 @@ struct Push { slot: u32, at: u32, blocks: u32 }
 
 // result: machine code and everything the driver has to set up for it
 struct Shader {
+    stage: u32,
     code: u64,
     bytes: u32,
     fault: u32,
     cycles: f32, // see cost.fi
+    scratch: u32, // registers in the memory every thread needs for itself, see scratch.fi
     surface: [u32; 64], // binding table entry -> buffer slot, image slot | TEXTURE, STORED or WORDS, or number of a color target | TARGET
     nsurfaces: usize,
     sampler: [u32; 32], // sampler slot per table entry
@@ -124,7 +128,7 @@ struct Shader {
 
 fn shader_new() -> Shader {
     return Shader {
-        code: 0, bytes: 0, fault: 0, cycles: 0.0f, surface: [0 as u32; 64], nsurfaces: 0, sampler: [0 as u32; 32], nsamplers: 0, payload: 0,
+        stage: VERTEX, code: 0, bytes: 0, fault: 0, cycles: 0.0f, scratch: 0, surface: [0 as u32; 64], nsurfaces: 0, sampler: [0 as u32; 32], nsamplers: 0, payload: 0,
         push: [Push { slot: 0, at: 0, blocks: 0 }; 3], npushes: 0, pushed: 0,
         input: [0 as u32; 32], ninputs: 0, draw_ids: false, output: [0 as u32; 32], noutputs: 0, flat: 0, weights: 0, runs: PER_PIXEL,
         reads_depth: false, reads_w: false, writes_depth: false, asks_for_weights: false, two_colors: false, discards: false, writes_memory: false, early_tests: false, waits: false, shared: 0, sized: false, point_coord: false,
@@ -147,7 +151,9 @@ struct Gen {
     half: u32, // 0, or 1 for the lanes from 16 on
     apart: u32, // pixel: from the weights, depth and w of the first half to those of the second one
     values: u32, // first register of the values
-    arrays: u32, // first register of the arrays
+    array_at: u64, // u32 per array, see arrays.fi
+    in_memory: u32, // registers of the arrays in scratch
+    scratch: scratch.Scratch,
     fixed: u64, // u32 per instruction: 0, 1 + register * 8 + word where all lanes find the value, or AIMED
     blocks: u32, // first register of the buffer pieces
     nblocks: usize,
@@ -213,9 +219,17 @@ fn is_aimed(g: *mut Gen, u: u32) -> bool { return u < (*(*g).p).n && rt.ld32((*g
 // register for the half at hand of the value the allocator put at this place
 fn placed(g: *mut Gen, place: u32) -> u32 { return (*g).values + (place + (*g).half * (*(*g).r).m.regs) * (*g).wide }
 
-// register of a value or variable
-fn home(g: *mut Gen, v: u32) -> u32 {
+// Is the home of this value the memory of the thread?
+fn is_spilled(g: *mut Gen, v: u32) -> bool {
     let u: u32 = alloc.unit_of((*g).r, v)
+    let place: u32 = alloc.place((*g).r, u)
+    return !is_aimed(g, u) && place != alloc.NOWHERE && place >= (*(*g).r).m.regs
+}
+
+// place of a value there, behind the arrays
+fn memory_of(g: *mut Gen, u: u32) -> u32 { return (*g).in_memory + alloc.place((*g).r, u) - (*(*g).r).m.regs }
+
+fn lives_at(g: *mut Gen, u: u32) -> u32 {
     if is_aimed(g, u) { return (rt.ld32((*g).fixed, u as usize) & (AIMED - 1)) + (*g).half * SEATS_APART }
     let place: u32 = alloc.place((*g).r, u)
     if place >= (*(*g).r).m.regs {
@@ -223,6 +237,28 @@ fn home(g: *mut Gen, v: u32) -> u32 {
         return (*g).values
     }
     return placed(g, place)
+}
+
+// register to read a value or variable from
+fn home(g: *mut Gen, v: u32) -> u32 {
+    let u: u32 = alloc.unit_of((*g).r, v)
+    if (*g).scratch.on && is_spilled(g, u) { return scratch.read((*g).l, &(*g).scratch, u, memory_of(g, u)) }
+    return lives_at(g, u)
+}
+
+// ... and to write a new one to
+fn seat(g: *mut Gen, v: u32) -> u32 {
+    let u: u32 = alloc.unit_of((*g).r, v)
+    if (*g).scratch.on && is_spilled(g, u) { return scratch.write((*g).l, &(*g).scratch, u, memory_of(g, u)) }
+    return lives_at(g, u)
+}
+
+// behind every instruction of the program: new values go to memory
+fn settle(g: *mut Gen) { scratch.settle((*g).l, &(*g).scratch) }
+
+// A value that arrived in some register goes to its home, if that is in memory.
+fn keep(g: *mut Gen, v: u32, register: u32) {
+    if (*g).scratch.on && is_spilled(g, v) { scratch.store((*g).l, &(*g).scratch, register, memory_of(g, alloc.unit_of((*g).r, v))) }
 }
 
 // nothing reads value i
@@ -263,11 +299,16 @@ fn reg_src(g: *mut Gen, v: u32, ty: u32) -> inst.Reg {
 
 fn arg(g: *mut Gen, i: u32, k: u32, ty: u32) -> inst.Reg { return src(g, prog.ins_arg((*g).p, i, k), ty) }
 fn reg_arg(g: *mut Gen, i: u32, k: u32, ty: u32) -> inst.Reg { return reg_src(g, prog.ins_arg((*g).p, i, k), ty) }
-fn dst(g: *mut Gen, i: u32, ty: u32) -> inst.Reg { return inst.grf(home(g, i), ty) }
+fn dst(g: *mut Gen, i: u32, ty: u32) -> inst.Reg { return inst.grf(seat(g, i), ty) }
 fn ty_of(g: *mut Gen, i: u32) -> u32 { return value_type(prog.ins_ty((*g).p, i)) }
 
-fn array_reg(g: *mut Gen, array: u32, k: u32) -> inst.Reg {
-    return inst.grf((*g).arrays + (prog.array_base((*g).p, array) + k) * (*g).whole + (*g).half * (*g).wide, value_type(prog.array_ty((*g).p, array)))
+// Value k of instruction i in registers, one word per lane: a constant goes to `spare`.
+fn per_lane(g: *mut Gen, i: u32, k: u32, spare: u32) -> inst.Reg {
+    let r: inst.Reg = arg(g, i, k, inst.UD)
+    if r.file == inst.GRF && r.vstride != 0 { return r }
+    let m: inst.Reg = inst.grf(spare, inst.UD)
+    one(g, inst.MOV, m, r)
+    return m
 }
 
 // ---- halves
@@ -365,44 +406,4 @@ fn condition(g: *mut Gen, v: u32) {
     (*i).cond = inst.C_NZ
     (*i).flag = FLAG
     (*g).condition = u
-}
-
-// ---- tables of the driver
-
-fn entry(g: *mut Gen, key: u32) -> u32 {
-    let o: *mut Shader = (*g).out
-    var n: usize = 0
-    while n < (*o).nsurfaces && (*o).surface[n] != key { n = n + 1 }
-    if n == MAX_SURFACES {
-        refuse(g, E_SURFACES)
-        return 0
-    }
-    if n == (*o).nsurfaces {
-        (*o).surface[n] = key
-        (*o).nsurfaces = n + 1
-    }
-    return n as u32
-}
-
-fn surface_of(g: *mut Gen, slot: u32, image: bool) -> u32 {
-    if image { return entry(g, slot | TEXTURE) }
-    return entry(g, slot)
-}
-
-fn stored_image(g: *mut Gen, slot: u32) -> u32 { return entry(g, slot | STORED) }
-fn image_words(g: *mut Gen, slot: u32) -> u32 { return entry(g, slot | WORDS) }
-
-fn sampler_of(g: *mut Gen, slot: u32) -> u32 {
-    let o: *mut Shader = (*g).out
-    var n: usize = 0
-    while n < (*o).nsamplers && (*o).sampler[n] != slot { n = n + 1 }
-    if n == MAX_SAMPLERS {
-        refuse(g, E_SURFACES)
-        return 0
-    }
-    if n == (*o).nsamplers {
-        (*o).sampler[n] = slot
-        (*o).nsamplers = n + 1
-    }
-    return n as u32
 }

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/gfx/threads.fi -- memory for threads whose values do not fit into the registers, see gpu.eu.scratch.
+//
+// The hardware gives every thread a part of a buffer by its number, so a stage needs one buffer for each size of these parts. Draws that want
+// the same size share it: two threads never run with the same number. The buffers stay until the device goes.
+
+import std.rt
+import gpu.i915.chip
+import gpu.i915.device
+import gpu.i915.memory
+import gpu.eu.scratch
+
+export { NOTHING, REFUSED, ask }
+
+const STAGES: usize = 6
+const SIZES: usize = 8 // from 1 KB, each twice the one before; the last one holds scratch.MOST registers
+const FIRST_BYTES: u64 = 1024
+const NOTHING: u32 = 0
+const REFUSED: u32 = 0xFFFFFFFF
+
+struct Table { buffer: [memory.Buffer; 48] }
+
+fn table(d: *mut device.Device) -> *mut Table {
+    if (*d).thread_memory == 0 {
+        (*d).thread_memory = rt.heap_alloc(size_of[Table]())
+        if (*d).thread_memory != 0 { unsafe { *((*d).thread_memory as *mut Table) = Table { buffer: [memory.nothing(); 48] } } }
+    }
+    return (*d).thread_memory as *mut Table
+}
+
+// For a shader of this stage (chip.VERTEX ...) that wants so many registers for each thread: the first of the two words its command takes, the
+// second one is zero. REFUSED = no memory
+fn ask(d: *mut device.Device, stage: usize, registers: u32) -> u32 {
+    if registers == 0 { return NOTHING }
+    let size: u32 = scratch.steps_for(registers)
+    let t: *mut Table = table(d)
+    if size as usize >= SIZES || t as u64 == 0 { return REFUSED }
+    let b: *mut memory.Buffer = &(*t).buffer[stage * SIZES + size as usize]
+    if (*b).handle == 0 {
+        unsafe { *b = memory.make(d, (chip.own_memories(&(*d).chip, stage) as u64) * (FIRST_BYTES << size), memory.STATE) }
+        if (*b).handle == 0 { return REFUSED }
+    }
+    return ((*b).at - memory.STATE_BASE) as u32 | size
+}

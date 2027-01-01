@@ -8,6 +8,8 @@ import gpu.i915.pool
 import gpu.eu.enc
 import gpu.eu.gen
 import gpu.eu.compile
+import gpu.i915.chip
+import gpu.gfx.threads
 
 export { Program, Set, load, unload, set_new, set_build, set_free, wide_of, widest_of, nothing, vertex_build, kernel_build, sampler_steps }
 
@@ -17,6 +19,7 @@ struct Program {
     shader: gen.Shader, // its code is gone, the copy below counts
     piece: pool.Piece,
     offset: u32, // start of the code, from the base the commands use
+    memory: u32, // word of the commands for what every thread has for itself, see threads.ask
 }
 
 // the shaders of a draw
@@ -30,13 +33,21 @@ struct Set {
     has_widest: bool,
 }
 
-fn nothing() -> Program { return Program { shader: gen.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0 } }
+fn nothing() -> Program { return Program { shader: gen.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0, memory: 0 } }
 
 fn set_new() -> Set { return Set { ready: false, vertex: nothing(), pixel: nothing(), pixel_wide: nothing(), has_wide: false, pixel_widest: nothing(), has_widest: false } }
 
+fn stage_of(s: *mut gen.Shader) -> usize {
+    if (*s).stage == gen.VERTEX { return chip.VERTEX }
+    if (*s).stage == gen.PIXEL { return chip.PIXEL }
+    return chip.COMPUTE
+}
+
 // takes the shader over; piece.map 0 = no memory
 fn load(p: *mut pool.Pool, s: *mut gen.Shader) -> Program {
-    var r: Program = Program { shader: gen.shader_new(), piece: pool.take(p, (*s).bytes as u64 + PREFETCH), offset: 0 }
+    var r: Program = nothing()
+    r.memory = threads.ask((*p).d, stage_of(s), (*s).scratch)
+    if r.memory != threads.REFUSED { r.piece = pool.take(p, (*s).bytes as u64 + PREFETCH) }
     if r.piece.map != 0 {
         rt.mem_copy(r.piece.map, (*s).code, (*s).bytes as usize)
         rt.mem_set(r.piece.map + ((*s).bytes as u64), 0, r.piece.bytes as usize - (*s).bytes as usize)
@@ -75,7 +86,7 @@ fn translate(p: *mut pool.Pool, source: *mut prog.Prog, o: gen.Options, out: *mu
 
 // Pushes: Gen12 has other commands for them, and compute shaders get their constants another way. Both still read them from the buffers.
 fn options(generation: u32, stage: u32) -> gen.Options {
-    return gen.Options { gen: generation, stage: stage, modes: 0, local: [1, 1, 1], lanes: 8, pushes: generation == enc.GEN9 && stage != gen.COMPUTE, runs: gen.PER_PIXEL }
+    return gen.Options { gen: generation, stage: stage, modes: 0, local: [1, 1, 1], lanes: 8, pushes: generation == enc.GEN9 && stage != gen.COMPUTE, runs: gen.PER_PIXEL, spills: false, room: 0 }
 }
 
 fn same_pushes(a: *mut gen.Shader, b: *mut gen.Shader) -> bool {

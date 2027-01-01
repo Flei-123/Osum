@@ -13,6 +13,7 @@ and the device tests in `tools/gpueu`.
 | `tile.fi` | how images lie in memory, copies between tiles and rows |
 | `sampler.fi` | how a texture is read: filters, wrap modes, levels, comparison |
 | `program.fi` | compiled shaders in GPU memory; `Set` = the shaders of a draw |
+| `threads.fi` | memory for the threads of shaders that do not get by with registers |
 | `compute.fi` | runs a compute shader |
 | `draw/pen.fi` | entry for draws; `draw/types.fi` describes one |
 | `draw/clear.fi` | fills a part of color, depth and stencil with one value |

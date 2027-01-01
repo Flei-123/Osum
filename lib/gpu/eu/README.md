@@ -10,6 +10,9 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 | `gen.fi` | state of the code generator, `Shader`, helpers |
 | `lower.fi` | rewrites only this hardware needs |
 | `arith.fi` `flow.fi` `memory.fi` `texture.fi` | instructions by topic |
+| `scratch.fi` | memory of a thread for what finds no register, the messages that reach it |
+| `arrays.fi` | arrays of a shader, in registers or in that memory |
+| `tables.fi` | binding table entries and samplers a shader uses |
 | `storage.fi` `texels.fi` | storage images: messages that know the format, packing texels where the hardware does not |
 | `interpolator.fi` | inputs at a place the shader names |
 | `target.fi` | a pixel shader reads the color that is there |
@@ -34,8 +37,9 @@ driver has to set up (`gen.Shader`) come out. Entry: `compile.fi`. Users: `lib/g
 - With `Options.pushes` the driver must set up every `Shader.push`; their registers lie between `Shader.payload` and the inputs.
 - The components of a texture read arrive in neighbouring registers where there are some (`alloc.group_of`). Reads are started early
   (`gpu.ir.opt.ahead`); when that takes too many registers, `compile()` tries again without.
-- No spilling: a program that needs more registers is refused (`E_REGISTERS`). The caller then does without so many
-  lanes, or draws on the CPU.
+- A program that needs more registers than there are is compiled once more with eight lanes and `Options.spills`: values and long arrays
+  live in the memory of the thread, `gen.home` and `gen.seat` move them, `gen.settle` ends every instruction. `Shader.scratch` tells the
+  driver how much memory that is (`gpu.gfx.threads`). With more lanes it is refused (`E_REGISTERS`), and the caller does without them.
 - A pixel shader runs once per pixel or once per sample (`gen.PER_PIXEL`, `gen.PER_SAMPLE`). Per sample there is only one width.
 - The cores treat denormals as zero in arithmetic, round `FMAD` once and only approximate sin, cos, exp2, log2, sqrt and division.
   The evaluator can do the same (`Env.gpu_floats`).

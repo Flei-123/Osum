@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gpu/eu/arrays.fi -- arrays of a shader: a register per element, or in the memory of the thread (scratch.fi) when there are too few.
+// In registers an index that is not constant is compared with every element, so only short arrays are meant to stay there.
+// Reads behind the end give zero, writes there do nothing.
+
+import std.rt
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.eu.inst
+import gpu.eu.gen
+import gpu.eu.scratch
+
+export { place, prolog, emit }
+
+const IN_MEMORY: u32 = 0x80000000 // in Gen.array_at: | place in the memory of the thread; otherwise a register
+const SHORT: u32 = 8 // elements
+const MOST_REGISTERS: u32 = 16 // of all arrays when values have to go to memory, too
+
+// ---- where they are
+
+fn stays(g: *mut gen.Gen, array: u32, taken: u32) -> bool {
+    if !(*g).scratch.on { return true }
+    let len: u32 = prog.array_len((*g).p, array)
+    return len <= SHORT && taken + len <= MOST_REGISTERS
+}
+
+// Returns the first register behind the arrays; notes how much memory they take.
+fn place(g: *mut gen.Gen, first: u32) -> u32 {
+    var taken: u32 = 0
+    var a: u32 = 0
+    while a < (*(*g).p).narrays {
+        let len: u32 = prog.array_len((*g).p, a)
+        if stays(g, a, taken) {
+            rt.st32((*g).array_at, a as usize, first + taken * (*g).whole)
+            taken = taken + len
+        } else {
+            rt.st32((*g).array_at, a as usize, IN_MEMORY | (*g).in_memory)
+            (*g).in_memory = (*g).in_memory + len
+        }
+        a = a + 1
+    }
+    return first + taken * (*g).whole
+}
+
+fn is_in_memory(g: *mut gen.Gen, array: u32) -> bool { return rt.ld32((*g).array_at, array as usize) & IN_MEMORY != 0 }
+fn place_of(g: *mut gen.Gen, array: u32) -> u32 { return rt.ld32((*g).array_at, array as usize) & ~IN_MEMORY }
+
+fn element(g: *mut gen.Gen, array: u32, k: u32) -> inst.Reg {
+    return inst.grf(place_of(g, array) + k * (*g).whole + (*g).half * (*g).wide, inst.UD)
+}
+
+// ---- the start
+
+// Does the program set all elements, one after the other, before it does anything else with the array?
+fn is_filled(g: *mut gen.Gen, array: u32) -> bool {
+    let p: *mut prog.Prog = (*g).p
+    let len: u32 = prog.array_len(p, array)
+    var next: u32 = 0
+    var i: u32 = 0
+    while i < (*p).n && next < len {
+        let c: u32 = prog.ins_op(p, i)
+        if op.is_flow(c) { return false }
+        if (c == op.OP_AGET || c == op.OP_ASET) && prog.ins_imm(p, i) == array {
+            let index: u32 = prog.ins_arg(p, i, 0)
+            if c == op.OP_AGET || !gen.is_const(g, index) || prog.ins_imm(p, index) != next { return false }
+            next = next + 1
+        }
+        i = i + 1
+    }
+    return next == len
+}
+
+fn zero(g: *mut gen.Gen, array: u32) {
+    let len: u32 = prog.array_len((*g).p, array)
+    if is_in_memory(g, array) {
+        scratch.clear((*g).l, &(*g).scratch, gen.MESSAGE, place_of(g, array), len)
+        return
+    }
+    var k: u32 = 0
+    while k < len {
+        gen.one(g, inst.MOV, element(g, array, k), inst.imm(inst.UD, 0))
+        k = k + 1
+    }
+}
+
+fn prolog(g: *mut gen.Gen) {
+    var a: u32 = 0
+    while a < (*(*g).p).narrays {
+        if !is_filled(g, a) { zero(g, a) }
+        a = a + 1
+    }
+}
+
+// ---- constant index
+
+fn read_at(g: *mut gen.Gen, d: inst.Reg, array: u32, at: u32) {
+    if at >= prog.array_len((*g).p, array) { gen.one(g, inst.MOV, d, inst.imm(inst.UD, 0)) }
+    else if is_in_memory(g, array) {
+        scratch.load((*g).l, &(*g).scratch, gen.T0, place_of(g, array) + at)
+        gen.one(g, inst.MOV, d, inst.grf(gen.T0, inst.UD))
+    } else { gen.one(g, inst.MOV, d, element(g, array, at)) }
+}
+
+fn write_at(g: *mut gen.Gen, i: u32, array: u32, at: u32) {
+    if at >= prog.array_len((*g).p, array) { return }
+    if is_in_memory(g, array) { scratch.store((*g).l, &(*g).scratch, gen.per_lane(g, i, 1, gen.T0).nr, place_of(g, array) + at) }
+    else { gen.one(g, inst.MOV, element(g, array, at), gen.arg(g, i, 1, inst.UD)) }
+}
+
+// ---- an index per lane
+
+fn where_index(g: *mut gen.Gen, i: u32, cond: u32, limit: u32) {
+    let x: *mut inst.Inst = gen.two(g, inst.CMP, inst.null_reg(inst.UD), gen.reg_arg(g, i, 0, inst.UD), inst.imm(inst.UD, limit))
+    (*x).cond = cond
+    (*x).flag = gen.FLAG
+}
+
+fn where_flag(x: *mut inst.Inst) {
+    (*x).predicated = true
+    (*x).flag = gen.FLAG
+}
+
+fn read_any(g: *mut gen.Gen, i: u32, array: u32) {
+    let len: u32 = prog.array_len((*g).p, array)
+    let t: inst.Reg = inst.grf(gen.T0, inst.UD)
+    gen.one(g, inst.MOV, t, inst.imm(inst.UD, 0))
+    if is_in_memory(g, array) {
+        where_index(g, i, inst.C_L, len)
+        where_flag(scratch.gather((*g).l, &(*g).scratch, gen.MESSAGE, t.nr, place_of(g, array), gen.reg_arg(g, i, 0, inst.UD)))
+    } else {
+        var k: u32 = 0
+        while k < len {
+            where_index(g, i, inst.C_Z, k)
+            where_flag(gen.one(g, inst.MOV, t, element(g, array, k)))
+            k = k + 1
+        }
+    }
+    (*g).condition = gen.KEEP
+    gen.one(g, inst.MOV, gen.dst(g, i, inst.UD), t)
+}
+
+fn write_any(g: *mut gen.Gen, i: u32, array: u32) {
+    let len: u32 = prog.array_len((*g).p, array)
+    if is_in_memory(g, array) {
+        let v: inst.Reg = gen.per_lane(g, i, 1, gen.MESSAGE + 2)
+        where_index(g, i, inst.C_L, len)
+        where_flag(scratch.scatter((*g).l, &(*g).scratch, gen.MESSAGE, v.nr, place_of(g, array), gen.reg_arg(g, i, 0, inst.UD)))
+    } else {
+        let v: inst.Reg = gen.arg(g, i, 1, inst.UD)
+        var k: u32 = 0
+        while k < len {
+            where_index(g, i, inst.C_Z, k)
+            where_flag(gen.one(g, inst.MOV, element(g, array, k), v))
+            k = k + 1
+        }
+    }
+    (*g).condition = gen.KEEP
+}
+
+fn emit(g: *mut gen.Gen, i: u32) -> bool {
+    let c: u32 = prog.ins_op((*g).p, i)
+    if c != op.OP_AGET && c != op.OP_ASET { return false }
+    let array: u32 = prog.ins_imm((*g).p, i)
+    let index: u32 = prog.ins_arg((*g).p, i, 0)
+    let fixed: bool = gen.is_const(g, index)
+    if c == op.OP_AGET && fixed { read_at(g, gen.dst(g, i, inst.UD), array, prog.ins_imm((*g).p, index)) }
+    else if c == op.OP_AGET { read_any(g, i, array) }
+    else if fixed { write_at(g, i, array, prog.ins_imm((*g).p, index)) }
+    else { write_any(g, i, array) }
+    return true
+}

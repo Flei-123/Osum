@@ -9,6 +9,7 @@ import gpu.ir.atomic
 import gpu.eu.inst
 import gpu.eu.gen
 import gpu.eu.enc
+import own
 
 export { Machine, machine_new, registers, send, lanes_of, is_released, E_REGISTER, E_ILLEGAL, E_MESSAGE, OUTPUT_WORDS }
 
@@ -36,13 +37,14 @@ struct Machine {
     released: u32, // lanes whose last color was written
     fault: u32,
     place: u32,
+    own: u64, // memory of the thread, Shader.scratch registers; there while it runs
 }
 
 fn machine_new(gen_: u32, shader: *mut gen.Shader, env: *mut eval.Env, lanes: u32, dispatched: u32) -> Machine {
     // registers nobody filled hold rubbish
     return Machine {
         gen: gen_, shader: shader, env: [env; 4], lanes: lanes, wide: 1, dispatched: dispatched, grf: [0xDEADBEEF; 1024], flags: [0xA5A5A5A5; 2], accumulator: [0xDEADBEEF; 8], entry: [0 as u32; 1088],
-        color: [0 as u32; 160], other: [0 as u32; 160], colored: 0, released: 0, fault: 0, place: 0,
+        color: [0 as u32; 160], other: [0 as u32; 160], colored: 0, released: 0, fault: 0, place: 0, own: 0,
     }
 }
 
@@ -321,6 +323,9 @@ fn send(m: *mut Machine, x: *mut inst.Inst, mask: u32) {
     else if f == inst.SF_SAMPLER { sample(m, x, mask) }
     else if f == inst.SF_URB { write_entry(m, x, mask) }
     else if f == inst.SF_RENDER { write_color(m, x, mask) }
+    else if f == inst.SF_CACHE && own.is_mine(x) {
+        if !own.serve((*m).own, (*(*m).shader).scratch, registers(m), x, mask) { (*m).fault = E_MESSAGE }
+    }
     else if f == inst.SF_CACHE { fence(m, x) }
     else if f != inst.SF_THREAD { (*m).fault = E_MESSAGE }
 }

@@ -135,7 +135,7 @@ fn store_vertex(m: *mut ports.Machine, shader: *mut gen.Shader, s: *mut state.St
 
 // ---- one program
 
-struct Run { stage: u32, gen: u32, modes: u64, lanes: u32, on: [u32; 4], data: u32 } // on: running lanes of each group of eight
+struct Run { stage: u32, gen: u32, modes: u64, lanes: u32, room: u32, on: [u32; 4], data: u32 } // on: running lanes of each group of eight; room: see gen.Options
 
 fn dispatched(r: *mut Run) -> u32 {
     var mask: u32 = 0
@@ -200,7 +200,7 @@ fn matches(want: *mut Groups, got: *mut Groups, r: *mut Run) -> bool {
 
 fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> bool {
     var l: inst.List = inst.list_new()
-    let options: gen.Options = gen.Options { gen: (*r).gen, stage: (*r).stage, modes: (*r).modes, local: [1, 1, 1], lanes: (*r).lanes, pushes: (*r).gen == enc.GEN9, runs: gen.PER_PIXEL }
+    let options: gen.Options = gen.Options { gen: (*r).gen, stage: (*r).stage, modes: (*r).modes, local: [1, 1, 1], lanes: (*r).lanes, pushes: (*r).gen == enc.GEN9, runs: gen.PER_PIXEL, spills: (*r).room != 0, room: (*r).room }
     var shader: gen.Shader = compile.compile_to_list(p, options, &l)
     if shader.fault == 0 && (*r).gen == enc.GEN12 {
         var waits: inst.List = inst.list_new()
@@ -213,7 +213,11 @@ fn agrees(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> b
         (*t).refused_32 = (*t).refused_32 + fine as u32
         (*t).ran_32 = (*t).ran_32 + (!fine) as u32
     }
-    if fine { (*t).refused = (*t).refused + ((*r).lanes != 32) as u32 }
+    if (*r).room != 0 && fine {
+        io.print("      registers ran out although values may go to memory\n")
+        fine = false
+    }
+    else if fine { (*t).refused = (*t).refused + ((*r).lanes != 32) as u32 }
     else if shader.fault != 0 { io.fmt_print(f"      refused: {shader.fault}\n") }
     else {
         (*t).ran = (*t).ran + 1
@@ -251,6 +255,19 @@ fn on_all(p: *mut prog.Prog, r0: Run, t: *mut Tally) -> str {
         if !agrees(p, &want, &r, t) { return names[k] }
         k = k + 1
     }
+    return with_memory(p, &want, &r, t)
+}
+
+const FEW_REGISTERS: u32 = 5
+
+// once more with so few registers that most values live in the memory of the thread
+fn with_memory(p: *mut prog.Prog, want: *mut Groups, r: *mut Run, t: *mut Tally) -> str {
+    (*r).lanes = 8
+    (*r).room = FEW_REGISTERS
+    (*r).gen = enc.GEN9
+    if !agrees(p, want, r, t) { return "Gen9, with memory" }
+    (*r).gen = enc.GEN12
+    if !agrees(p, want, r, t) { return "Gen12, with memory" }
     return ""
 }
 
@@ -278,7 +295,7 @@ fn run_for(i: u32, seed: u32, modes: *mut [u8; 128]) -> Run {
     let k: usize = (i % 3) as usize
     var stage: u32 = gen.VERTEX
     if i % 2 == 0 { stage = gen.PIXEL }
-    return Run { stage: stage, gen: enc.GEN9, modes: (&(*modes)[0]) as u64, lanes: 8, on: [masks[k], masks[(k * 2) % 3], masks[(k + 1) % 3], masks[0]], data: seed ^ 0x5A5A5A5A }
+    return Run { stage: stage, gen: enc.GEN9, modes: (&(*modes)[0]) as u64, lanes: 8, room: 0, on: [masks[k], masks[(k * 2) % 3], masks[(k + 1) % 3], masks[0]], data: seed ^ 0x5A5A5A5A }
 }
 
 fn main(start: u64) -> i32 {
