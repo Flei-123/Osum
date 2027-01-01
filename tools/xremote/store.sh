@@ -28,7 +28,7 @@ TMPD=$(mktemp -d)
 SRVPIDS=""
 cleanup() { for p in $SRVPIDS; do kill "$p" 2>/dev/null; done; [ -n "${XRSTORE_KEEP:-}" ] || rm -rf "$TMPD"; }
 trap cleanup EXIT
-BLOCKS=${BLOCKS:-60000}
+BLOCKS=${BLOCKS:-140000}
 export OSUM_CPU=${OSUM_CPU:-Haswell}
 PROGS="sh ls cat echo sleep mkdir cp chmod rm orientbus act su stored opk ota apprights"
 PORT=${XRSTORE_PORT:-$(( 19000 + ($$ % 900) ))}
