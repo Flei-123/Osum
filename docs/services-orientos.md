@@ -8,7 +8,7 @@ Manifest side: docs/manifest-v2.md (perm -> service call).
 
 | path | role |
 |---|---|
-| `lib/services/svcrules.fi` | status 0-6, capability bits 1-64, name/key rules, `store_dir`/`store_path` (`/data/<app>/services/<key>`), `status_name` |
+| `lib/services/svcrules.fi` | status 0-6, capability bits 1-64, name/key rules, `store_dir`/`store_path` (`<base><app>/services/<key>`; base from `kernel/user/services/svcroot.fi`: `/data/` for the administrator, `~/.appdata/` for other accounts), `status_name` |
 | `lib/services/svcqueue.fi` | reply queue, 28-octet 4-aligned record heads (total, id, op, status, index, name_len, data_len), compaction, request ids |
 | `kernel/user/services/svcosum.fi` | backend backend: `set_app caps copy_text paste_text message confirm file_open file_save store_set store_get store_remove store_has store_keys poll pending` |
 | `kernel/user/services/svcdlg.fi` | spawn `/bin/dialogd`, read `<app folder>/services/dialog-<id>.reply`, queue the file result |
