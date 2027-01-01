@@ -4,7 +4,7 @@
 #
 #   bash tools/gpudesk/replay.sh        (start it through /root/jarvis/bin/heavy)
 #
-# QEMU boots the desktop with `/bin/wmd dump=K`, which writes the input of one cycle and the screen to the console.
+# QEMU boots the desktop with `/bin/wmd dumpshown=N`, which writes the input of one cycle and the screen to the console.
 # replay.fi composes that input with the modules gpudesk runs on the device, on the host's Vulkan driver, and
 # replay_diff.py compares the two pictures. Counter-proofs replay the same dump with a broken shader.
 # REPLAY_KEEP=<folder> keeps the dump and the pictures; REPLAY_DUMP=<serial log> replays one without booting.
@@ -20,7 +20,8 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 finish() { summary_emit "$pass" "$fail" 0; exit; }
 
-DUMP_CYCLE=${REPLAY_CYCLE:-12}
+# wallpaper, taskbar, tray, file manager and start menu
+DUMP_SHOWN=${REPLAY_SHOWN:-5}
 MIN_COUNTER_DIFF=200
 
 boot() { # the desktop with the file manager open and the start menu over it
@@ -36,7 +37,7 @@ warteauf 'wd-end' || 120
 foto s
 DREH
     bash tools/design/capture.sh "$D/vm" uitrace=yes accel=kvm drehbuch="$D/dreh.txt" \
-        "extra=wigapp=/bin/wmd,blurwin=1,dump=$DUMP_CYCLE wighalt=150" \
+        "extra=wigapp=/bin/wmd,blurwin=1,dumpshown=$DUMP_SHOWN wighalt=150" \
         "progs=desktop taskbar settings launcher explorer edit sh echo ls cat theme wmd" > "$D/capture.log" 2>&1
     cp "$D/vm/serial.txt" "$D/serial.txt"
 }
@@ -69,7 +70,7 @@ mutant() { # mutant <name> <sed expression on compose.comp>   the comparison mus
 mkdir "$D/real" && cp tools/gpudesk/*.fi tools/gpudesk/compose.spv "$D/real/"
 build "$D/real" && ok "the replay builds" || { bad "the replay does not build"; tail -20 "$D/real/log"; finish; }
 if [ -n "${REPLAY_DUMP:-}" ]; then cp "$REPLAY_DUMP" "$D/serial.txt"; else boot; fi
-grep -aq '^wd-end' "$D/serial.txt" && ok "wmd dumped cycle $DUMP_CYCLE" \
+grep -aq '^wd-end' "$D/serial.txt" && ok "wmd dumped a scene with $DUMP_SHOWN windows" \
     || { bad "no complete dump"; grep -a '^wmd:' "$D/serial.txt" | tail -5; finish; }
 BASE=$(replay "$D/real")
 if [ -z "$BASE" ]; then
