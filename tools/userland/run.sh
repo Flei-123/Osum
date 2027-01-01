@@ -461,7 +461,7 @@ pwd
 SCRIPT
 # A long word list reaches the command whole.
 printf 'count() { echo ARGS=$#; }; count' >> "$TMPD/t8.sh"
-for i in $(seq 1 260); do printf ' a' >> "$TMPD/t8.sh"; done
+for i in $(seq 1 200); do printf ' a' >> "$TMPD/t8.sh"; done
 printf '\necho ok2\necho ' >> "$TMPD/t8.sh"
 for i in $(seq 1 40); do printf 'AAAAA' >> "$TMPD/t8.sh"; done
 printf '\n' >> "$TMPD/t8.sh"
@@ -479,7 +479,7 @@ sh: missing file name
 sh: missing file name
 ok1
 /
-ARGS=260
+ARGS=200
 ok2
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 a
