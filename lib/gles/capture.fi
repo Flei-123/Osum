@@ -2,14 +2,14 @@
 // lib/gles/capture.fi -- transform feedback: which outputs of the last stage in front of the pixels go where.
 import std.rt
 import std.vec
-import glsl.link as glsl_link
+import glsl.link
 import glsl.names
 import glsl.types
 import glsl.unit
 import spirv.ir.feedback
 import spirv.spv
 import gles.gl
-import gles.link
+import gles.linkwork
 import gles.names as texts
 import gles.object
 import gles.reflect
@@ -42,17 +42,17 @@ fn capture_words(c: *mut feedback.Captures, buffer: u32, offset: u32, slot: u32,
 struct Captured { ty: u32, slot: u32 } // ty = 0: there is no such output
 
 // The position leaves the vertex shader with another depth than it was written, so it is captured from a place of its own.
-fn capture_position(w: *mut link.Work) -> Captured {
+fn capture_position(w: *mut linkwork.Work) -> Captured {
     let v: *mut unit.Unit = (*w).unit[(*w).last]
     if (*v).captured == 0 { return Captured { ty: types.VEC4, slot: POSITION_SLOT } } // nobody writes it
     if (*v).captured_at == unit.NO_LOCATION {
         (*v).captured_at = (*w).free_location
-        glsl_link.decorate(&(*w).words[(*w).last], (*v).captured, spv.DEC_LOCATION, (*w).free_location)
+        link.decorate(&(*w).words[(*w).last], (*v).captured, spv.DEC_LOCATION, (*w).free_location)
     }
     return Captured { ty: types.VEC4, slot: (*w).free_location * 4 }
 }
 
-fn output_named(w: *mut link.Work, name: str) -> Captured {
+fn output_named(w: *mut linkwork.Work, name: str) -> Captured {
     let v: *mut unit.Unit = (*w).unit[(*w).last]
     if name.n == 11 && rt.mem_eq(name.p as u64, "gl_Position".p as u64, 11) { return capture_position(w) }
     if name.n == 12 && rt.mem_eq(name.p as u64, "gl_PointSize".p as u64, 12) { return Captured { ty: types.FLOAT, slot: POSITION_SLOT + 4 } }
@@ -84,21 +84,21 @@ fn member_named(v: *mut unit.Unit, whole: Captured, name: str) -> Captured {
     while types.is_struct(whole.ty) && i < types.struct_of(t, whole.ty).count {
         let m: types.Member = types.member_at(t, whole.ty, i)
         if names.is(&(*v).names, m.name, name) { return Captured { ty: m.ty, slot: slot } }
-        slot = slot + glsl_link.slots(t, m.ty) * 4
+        slot = slot + link.slots(t, m.ty) * 4
         i = i + 1
     }
     return Captured { ty: 0, slot: 0 }
 }
 
 // one name of glTransformFeedbackVaryings: words it takes, 0 = failed
-fn capture_one(w: *mut link.Work, c: *mut feedback.Captures, at: u32, n: u32, buffer: u32, offset: u32) -> u32 {
+fn capture_one(w: *mut linkwork.Work, c: *mut feedback.Captures, at: u32, n: u32, buffer: u32, offset: u32) -> u32 {
     let p: *mut object.Program = (*w).of[(*w).last]
     let v: *mut unit.Unit = (*w).unit[(*w).last]
     let text: u64 = texts.text_of(&(*p).captured_names, at)
     let part: texts.Indexed = texts.split_index(text, n)
     var found: Captured = output_named(w, str { p: rt.ptr_of(text), n: part.length as usize })
     if found.ty == 0 || types.is_struct(found.ty) {
-        link.fail(w, "an output for transform feedback does not exist")
+        linkwork.fail(w, "an output for transform feedback does not exist")
         return 0
     }
     var of: u32 = found.ty
@@ -114,7 +114,7 @@ fn capture_one(w: *mut link.Work, c: *mut feedback.Captures, at: u32, n: u32, bu
     var k: u32 = 0
     while k < count * types.columns(of) {
         if !capture_words(c, buffer, offset + k * types.rows(of) * 4, found.slot + k * 4, types.rows(of)) {
-            link.fail(w, "an output is captured twice")
+            linkwork.fail(w, "an output is captured twice")
             return 0
         }
         k = k + 1
@@ -126,11 +126,11 @@ fn capture_one(w: *mut link.Work, c: *mut feedback.Captures, at: u32, n: u32, bu
     return count * types.columns(of) * types.rows(of)
 }
 
-fn captures(w: *mut link.Work, c: *mut feedback.Captures) {
+fn captures(w: *mut linkwork.Work, c: *mut feedback.Captures) {
     let p: *mut object.Program = (*w).of[(*w).last]
     let separate: bool = (*p).capture_mode == gl.SEPARATE_ATTRIBS
     if separate && (*p).captured.len() as u32 / 2 > MOST_SEPARATE {
-        link.fail(w, "too many outputs for transform feedback")
+        linkwork.fail(w, "too many outputs for transform feedback")
         return
     }
     var used: u32 = 0
@@ -143,12 +143,12 @@ fn captures(w: *mut link.Work, c: *mut feedback.Captures) {
             offset = 0
         }
         let words: u32 = capture_one(w, c, (*p).captured[i], (*p).captured[i + 1], buffer, offset)
-        if separate && words > 4 { link.fail(w, "an output is too large for transform feedback") }
+        if separate && words > 4 { linkwork.fail(w, "an output is too large for transform feedback") }
         if words == 0 { return }
         used = used + words
         (*c).stride[buffer as usize] = offset + words * 4
         i = i + 2
     }
-    if used > MOST_CAPTURED { link.fail(w, "too many outputs for transform feedback") }
+    if used > MOST_CAPTURED { linkwork.fail(w, "too many outputs for transform feedback") }
     (*p).active_mode = (*p).capture_mode
 }

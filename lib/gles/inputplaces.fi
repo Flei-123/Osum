@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/gles/inputplaces.fi -- which place each input of the vertices gets: from the shader, from glBindAttribLocation, or a free one.
+import std.vec
+import glsl.link
+import glsl.names
+import glsl.unit
+import spirv.spv
+import gles.describe
+import gles.linkwork
+import gles.names as texts
+import gles.object
+
+export { inputs, place_inputs }
+
+const MOST_INPUTS: u32 = 16
+
+fn wanted_location(p: *mut object.Program, name: str) -> i32 {
+    var i: usize = 0
+    var found: i32 = -1
+    while i < (*p).wanted.len() {
+        if texts.same(&(*p).wanted_names, (*p).wanted[i], (*p).wanted[i + 1], name.p as u64, name.n as u32) { found = (*p).wanted[i + 2] as i32 }
+        i = i + 3
+    }
+    return found
+}
+
+fn mask_of(at: u32, n: u32) -> u32 { return (((1 as u32) << n) - 1) << at }
+
+// first place where n free ones lie side by side
+fn free_place(used: u32, n: u32) -> u32 {
+    var at: u32 = 0
+    while at + n <= MOST_INPUTS && used & mask_of(at, n) != 0 { at = at + 1 }
+    return at
+}
+
+fn is_input(x: *mut unit.Port) -> bool { return (*x).kind == unit.P_INPUT && (*x).id != 0 && (*x).flags & unit.BUILT_IN == 0 }
+
+fn put_input(w: *mut linkwork.Work, x: *mut unit.Port, at: u32) {
+    let p: *mut object.Program = (*w).p
+    let v: *mut unit.Unit = (*w).unit[object.VERTEX]
+    describe.input(p, v, x, at as i32)
+    link.decorate(&(*w).words[object.VERTEX], (*x).id, spv.DEC_LOCATION, at)
+}
+
+// the same places as when the program was linked
+fn place_inputs(w: *mut linkwork.Work) {
+    let p: *mut object.Program = (*w).p
+    let v: *mut unit.Unit = (*w).unit[object.VERTEX]
+    var i: u32 = 1
+    while i <= (*v).ports.len() as u32 {
+        let x: *mut unit.Port = unit.port(v, i)
+        i = i + 1
+        if !is_input(x) { continue }
+        let name: str = names.text(&(*v).names, (*x).name)
+        var k: usize = 0
+        while k < (*p).inputs.len() {
+            let known: object.Input = (*p).inputs[k]
+            if texts.same(&(*p).names, known.name, known.length, name.p as u64, name.n as u32) { link.decorate(&(*w).words[object.VERTEX], (*x).id, spv.DEC_LOCATION, known.location as u32) }
+            k = k + 1
+        }
+    }
+}
+
+// first those with a place, then all others
+fn inputs(w: *mut linkwork.Work) {
+    let v: *mut unit.Unit = (*w).unit[object.VERTEX]
+    var used: u32 = 0
+    var round: u32 = 0
+    while round < 2 {
+        var i: u32 = 1
+        while i <= (*v).ports.len() as u32 {
+            let x: *mut unit.Port = unit.port(v, i)
+            i = i + 1
+            if !is_input(x) { continue }
+            var at: i32 = (*x).said_location as% i32
+            if at < 0 { at = wanted_location((*w).p, names.text(&(*v).names, (*x).name)) }
+            if (at >= 0) != (round == 0) { continue }
+            let n: u32 = link.slots(&(*v).types, (*x).ty)
+            if at < 0 { at = free_place(used, n) as i32 }
+            if at as u32 + n > MOST_INPUTS || (used & mask_of(at as u32, n) != 0 && (*v).version >= 300) {
+                linkwork.fail(w, "the inputs of the vertices do not find a place each")
+                return
+            }
+            used = used | mask_of(at as u32, n)
+            put_input(w, x, at as u32)
+        }
+        round = round + 1
+    }
+}

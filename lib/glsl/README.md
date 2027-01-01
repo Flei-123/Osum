@@ -1,6 +1,6 @@
 # lib/glsl
 
-Translates shaders of OpenGL ES 2.0 to 3.2 (GLSL ES 1.00, 3.00, 3.10 and 3.20) into SPIR-V, which then takes the way of every other shader
+Translates shaders of OpenGL ES 2.0 to 3.2 (GLSL ES 1.00 to 3.20) and of OpenGL 2.1 to 3.3 (GLSL 1.20 to 3.30) into SPIR-V, which then takes the way of every other shader
 (`lib/spirv`, `lib/spirv/ir`, `lib/gpu/ir`). One pass over the text, no syntax tree: every expression writes its instructions at once.
 
     var u: unit.Unit = unit.unit_new(unit.VERTEX)
@@ -11,7 +11,8 @@ Translates shaders of OpenGL ES 2.0 to 3.2 (GLSL ES 1.00, 3.00, 3.10 and 3.20) i
 | file | job |
 |---|---|
 | `compile.fi` | entry point |
-| `pre.fi` `macros.fi` `condition.fi` `extensions.fi` | preprocessor |
+| `desktopversion.fi` `desktopwords.fi` `desktopvars.fi` `olderlines.fi` | GLSL without ES: versions, keywords, variables, old functions |
+| `pre.fi` `macros.fi` `paste.fi` `condition.fi` `extensions.fi` | preprocessor |
 | `scan.fi` `words.fi` `names.fi` `log.fi` | tokens, keywords, numbers for names, messages |
 | `unit.fi` | everything known about the shader at hand; the ports are what other stages and the application connect to |
 | `types.fi` `packing.fi` `shape.fi` | types, their std140 layout, their form in SPIR-V |
@@ -23,6 +24,7 @@ Translates shaders of OpenGL ES 2.0 to 3.2 (GLSL ES 1.00, 3.00, 3.10 and 3.20) i
 | `image.fi` `imageformat.fi` `atomic.fi` `counter.fi` | images, atomics, atomic counters |
 | `fold.fi` `foldmath.fi` | constant expressions |
 | `library.fi` `newer.fi` `builtin.fi` `texture.fi` `predefined.fi` `limits.fi` | functions, variables and limits of the language |
+| `places.fi` | places in textures of one dimension and in rectangles |
 | `rows.fi` | which way the rows of the picture are counted |
 | `samples.fi` `interpolate.fi` | samples of a pixel, inputs at another place of it |
 | `fetch.fi` | colors that are already there: `inout`, `gl_LastFragData` |
