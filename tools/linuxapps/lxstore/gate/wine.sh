@@ -32,19 +32,22 @@ ok "Wine package and signed feed"
 
 echo "== 3. guest =="
 TESTS=$WD/root/usr/share/wine
-# busybox is part of the system image (tools/usbimg, BBSH), not of the package; winerun is a script for it.
+# The guest test scripts need a BusyBox of their own; winerun uses the copy inside the Wine package.
 # No window manager: with one, the store's confirmation is a dialog that `act confirm` cannot answer. Windows are
 # covered by ../../wine-gate.sh and tools/wayland/fit.sh.
 gate_boot tools/linuxapps/lxstore/gate/wine-guest.sh "" "" \
     /users/tester/hello.exe="$TESTS/hello.exe" /users/tester/hello.msi="$TESTS/hello.msi" \
-    /t/wait.sh=tools/linuxapps/lxstore/gate/wine-wait.sh /bin/busybox="$WD/root/bin/busybox"
+    /t/wait.sh=tools/linuxapps/lxstore/gate/wine-wait.sh /bin/busybox="$WD/root/bin/busybox" \
+    /etc/handlers.conf=etc/handlers.conf
 
 echo "== 4. verdict =="
 grep -qa '^==FINISHED==' "$T/guest.clean" && ok "the guest finished" || bad "the guest did not finish"
 expect INSTALL EXE 'installed=yes install=done' "wine installed through the store"
-expect EXE MSI 'hello-from-mingw' "the .exe given to the starter ran"
+expect EXE STOPPED 'hello-from-mingw' "the .exe given to the starter ran"
+part STOPPED MSI | grep 'wineserver' | grep -v zombie > /dev/null && bad "stop left the Wine server running" || ok "stop ended the Wine server"
 expect MSI RUN 'found=yes' "the .msi given to the starter installed its program"
-expect RUN REMOVE 'hello-from-mingw' "the installed program ran"
+expect RUN OPEN 'hello-from-mingw' "the installed program ran"
+expect OPEN REMOVE 'hello-from-mingw' "opening an .exe starts it through the file handlers"
 part REMOVE END | grep '^wine ' > /dev/null && bad "wine is still listed by opk" || ok "wine left the package list"
 [ "$(part REMOVE END | grep -c 'exists=no')" = 3 ] && ok "wine payload removed" || bad "wine payload still there"
 [ "$fail" -eq 0 ] || grep -vE '^(elf: |osum: |execas: |sys: )' "$T/guest.clean" | tail -60 | sed 's/^/        /'

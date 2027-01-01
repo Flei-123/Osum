@@ -1,6 +1,7 @@
 # Waits of the winestore guest; busybox sh, which the Wine package brings along.
-#   wait.sh line <text> | installed | run-installed
-log=/var/log/lx-wine.log
+#   wait.sh line <text> | installed | run-installed | open <file>
+# The app runs as the session user, so its output is in that user's runtime folder.
+log=/run/xfx-1000/lx-wine.log
 installed="/users/tester/.wine/drive_c/Program Files (x86)/OrientHello/hello32.exe"
 limit=1500
 
@@ -25,6 +26,12 @@ case $1 in
     run-installed)
         : > "$log"
         lxapp wine start "$installed"
+        wait_until printed hello-from-mingw
+        cat "$log"
+        ;;
+    open)
+        : > "$log"
+        open "$2"
         wait_until printed hello-from-mingw
         cat "$log"
         ;;
