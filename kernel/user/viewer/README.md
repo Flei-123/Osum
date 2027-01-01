@@ -19,7 +19,7 @@ The old names `pdfview` and `vplay` are second names of the program (`kernel/use
 
 ## Modules
 
-`image/` pictures, `pdf/` documents, `playback/` video and music (engine and player parts in `../vplay/`).
+`image/` pictures (files are read through `../picture/`, limits there; the view keeps at most 16 MP), `pdf/` documents, `playback/` video and music (engine and player parts in `../vplay/`).
 
 A new type: one line per format in `vwkind.fi`; a new kind gets a folder exporting `module() -> vwapi.Module`
 and one line in `vwreg.fi`. Modules never import the shell.
@@ -34,4 +34,4 @@ player options `-t -n -p -q -g -w <ms>`.
 
 ## Gates
 
-`tools/bild`, `tools/viewerkind`, `tools/pdf`, `tools/pdfbar`, `tools/vplay`, `tools/vplayui`, `tools/vplaysubs`.
+`tools/bild`, `tools/picload`, `tools/viewerkind`, `tools/pdf`, `tools/pdfbar`, `tools/vplay`, `tools/vplayui`, `tools/vplaysubs`.
