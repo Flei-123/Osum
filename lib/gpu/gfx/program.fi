@@ -2,6 +2,7 @@
 // lib/gpu/gfx/program.fi -- compiled shaders in memory the GPU can run, together with what the hardware must know about them.
 
 import std.rt
+import gpu.ir.modes
 import gpu.ir.prog
 import gpu.i915.memory
 import gpu.i915.pool
@@ -11,7 +12,9 @@ import gpu.eu.compile
 import gpu.i915.chip
 import gpu.gfx.threads
 
-export { Program, Set, load, unload, set_new, set_build, set_free, wide_of, widest_of, nothing, vertex_build, kernel_build, sampler_steps }
+export {
+    Program, Set, Sources, sources_new, load, unload, set_new, set_build, set_free, wide_of, widest_of, nothing, vertex_build, kernel_build, sampler_steps, between_of, last_of, CONTROL, EVALUATION, GEOMETRY, BETWEEN,
+}
 
 const PREFETCH: u64 = 128 // the cores fetch ahead; behind the last program of a buffer there must be something to fetch
 
@@ -22,10 +25,30 @@ struct Program {
     memory: u32, // word of the commands for what every thread has for itself, see threads.ask
 }
 
-// the shaders of a draw
+// shaders between the vertices and the pixels: places in Sources.between and Set.between
+const CONTROL: usize = 0
+const EVALUATION: usize = 1
+const GEOMETRY: usize = 2
+const BETWEEN: usize = 3
+
+// The shaders of a draw in the intermediate language, 0 = there is none; they stay as they are.
+struct Sources {
+    vertex: *mut prog.Prog,
+    between: [*mut prog.Prog; 3],
+    divides: modes.Modes, // what both shaders of a tessellation say together
+    makes: modes.Modes, // what the geometry shader says
+    corners: u32, // vertices of a patch that goes into the control shader
+    pixel: *mut prog.Prog,
+    modes: u64, // interpolation per input of the pixel shader, see thread.Options
+    runs: u32, // how often it runs for a pixel, see there
+}
+
+// ... and as machine code
 struct Set {
     ready: bool, // false = one of them cannot run on the GPU
     vertex: Program,
+    between: [Program; 3],
+    has: [bool; 3],
     pixel: Program,
     pixel_wide: Program, // for sixteen pixels at a time
     has_wide: bool, // false = too many values for that
@@ -35,11 +58,24 @@ struct Set {
 
 fn nothing() -> Program { return Program { shader: thread.shader_new(), piece: pool.Piece { map: 0, at: 0, bytes: 0 }, offset: 0, memory: 0 } }
 
-fn set_new() -> Set { return Set { ready: false, vertex: nothing(), pixel: nothing(), pixel_wide: nothing(), has_wide: false, pixel_widest: nothing(), has_widest: false } }
+fn set_new() -> Set { return Set { ready: false, vertex: nothing(), between: [nothing(); BETWEEN], has: [false; BETWEEN], pixel: nothing(), pixel_wide: nothing(), has_wide: false, pixel_widest: nothing(), has_widest: false } }
 
+// without shaders in between
+fn sources_new(vertex: *mut prog.Prog, pixel: *mut prog.Prog) -> Sources {
+    return Sources {
+        vertex: vertex, between: [0 as *mut prog.Prog; BETWEEN], divides: modes.modes_none(), makes: modes.modes_none(), corners: 0, pixel: pixel, modes: 0,
+        runs: thread.PER_PIXEL,
+    }
+}
+
+// for chip.Chip
 fn stage_of(s: *mut thread.Shader) -> usize {
-    if (*s).stage == thread.VERTEX { return chip.VERTEX }
-    if (*s).stage == thread.PIXEL { return chip.PIXEL }
+    let stage: u32 = (*s).stage
+    if stage == thread.VERTEX { return chip.VERTEX }
+    if stage == thread.CONTROL { return chip.CONTROL }
+    if stage == thread.EVALUATION { return chip.EVALUATION }
+    if stage == thread.GEOMETRY { return chip.GEOMETRY }
+    if stage == thread.PIXEL { return chip.PIXEL }
     return chip.COMPUTE
 }
 
@@ -129,21 +165,45 @@ fn widen(p: *mut pool.Pool, source: *mut prog.Prog, o: thread.Options, narrow: *
 // A shader for twice as many pixels must take less than twice as long.
 fn pays(twice: *mut thread.Shader, once: *mut thread.Shader) -> bool { return (*twice).cycles < (*once).cycles * 2.0f }
 
-// modes: interpolation per input of the pixel shader, runs: how often it runs for a pixel, both see thread.Options. The sources stay as they are.
-fn set_build(p: *mut pool.Pool, generation: u32, vertex: *mut prog.Prog, pixel: *mut prog.Prog, modes: u64, runs: u32, out: *mut Set) {
-    var o: thread.Options = options(generation, thread.VERTEX)
-    *out = set_new()
-    if !translate(p, vertex, o, &(*out).vertex) { return }
-    o.stage = thread.PIXEL
-    o.modes = modes
-    o.runs = runs
-    (*out).ready = translate(p, pixel, o, &(*out).pixel)
+fn build_between(p: *mut pool.Pool, generation: u32, x: *mut Sources, k: usize, before: *mut Program, out: *mut Set) -> bool {
+    let stage: [u32; 3] = [thread.CONTROL, thread.EVALUATION, thread.GEOMETRY]
+    var o: thread.Options = options(generation, stage[k])
+    o.before = &(*before).shader
+    o.corners = (*x).corners
+    o.between = (*x).divides
+    if k == GEOMETRY { o.between = (*x).makes }
+    (*out).has[k] = translate(p, (*x).between[k], o, &(*out).between[k])
+    return (*out).has[k]
+}
+
+// everything in front of the pixels
+fn build_vertices(p: *mut pool.Pool, generation: u32, x: *mut Sources, out: *mut Set) -> bool {
+    if !vertex_build(p, generation, (*x).vertex, &(*out).vertex) { return false }
+    var k: usize = 0
+    while k < BETWEEN {
+        if (*x).between[k] as u64 != 0 && !build_between(p, generation, x, k, last_of(out), out) { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn build_pixels(p: *mut pool.Pool, generation: u32, x: *mut Sources, out: *mut Set) -> bool {
+    var o: thread.Options = options(generation, thread.PIXEL)
+    o.modes = (*x).modes
+    o.runs = (*x).runs
+    if !translate(p, (*x).pixel, o, &(*out).pixel) { return false }
     o.lanes = 16
-    if !(*out).ready || !widen(p, pixel, o, &(*out).pixel, &(*out).pixel_wide) { return }
-    (*out).has_wide = true
+    (*out).has_wide = widen(p, (*x).pixel, o, &(*out).pixel, &(*out).pixel_wide)
     o.lanes = 32
-    if runs != thread.PER_PIXEL || !widen(p, pixel, o, &(*out).pixel, &(*out).pixel_widest) { return }
-    if pays(&(*out).pixel_widest.shader, &(*out).pixel_wide.shader) { (*out).has_widest = true } else { unload(p, &(*out).pixel_widest) }
+    if !(*out).has_wide || (*x).runs != thread.PER_PIXEL || !widen(p, (*x).pixel, o, &(*out).pixel, &(*out).pixel_widest) { return true }
+    (*out).has_widest = pays(&(*out).pixel_widest.shader, &(*out).pixel_wide.shader)
+    if !(*out).has_widest { unload(p, &(*out).pixel_widest) }
+    return true
+}
+
+fn set_build(p: *mut pool.Pool, generation: u32, x: *mut Sources, out: *mut Set) {
+    *out = set_new()
+    (*out).ready = build_vertices(p, generation, x, out) && build_pixels(p, generation, x, out)
 }
 
 // only a vertex shader
@@ -159,6 +219,12 @@ fn kernel_build(p: *mut pool.Pool, generation: u32, source: *mut prog.Prog, loca
 
 fn set_free(p: *mut pool.Pool, s: *mut Set) {
     if (*s).vertex.piece.map != 0 { unload(p, &(*s).vertex) }
+    var k: usize = 0
+    while k < BETWEEN {
+        if (*s).has[k] { unload(p, &(*s).between[k]) }
+        (*s).has[k] = false
+        k = k + 1
+    }
     if (*s).pixel.piece.map != 0 { unload(p, &(*s).pixel) }
     if (*s).has_wide { unload(p, &(*s).pixel_wide) }
     if (*s).has_widest { unload(p, &(*s).pixel_widest) }
@@ -171,6 +237,26 @@ fn set_free(p: *mut pool.Pool, s: *mut Set) {
 fn wide_of(s: *mut Set) -> *mut Program {
     if (*s).has_wide { return &(*s).pixel_wide }
     return 0 as *mut Program
+}
+
+fn between_of(s: *mut Set) -> [*mut Program; 3] {
+    var r: [*mut Program; 3] = [0 as *mut Program; BETWEEN]
+    var k: usize = 0
+    while k < BETWEEN {
+        if (*s).has[k] { r[k] = &(*s).between[k] }
+        k = k + 1
+    }
+    return r
+}
+
+// the one whose results the next stage reads
+fn last_of(s: *mut Set) -> *mut Program {
+    var k: usize = BETWEEN
+    while k > 0 {
+        k = k - 1
+        if (*s).has[k] { return &(*s).between[k] }
+    }
+    return &(*s).vertex
 }
 
 fn widest_of(s: *mut Set) -> *mut Program {

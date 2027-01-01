@@ -9,6 +9,7 @@
 import std.rt
 import gpu.ir.op
 import gpu.ir.prog
+import gpu.ir.stages
 import gpu.eu.inst
 import gpu.eu.enc
 import gpu.eu.gen
@@ -22,9 +23,14 @@ import spirv.ir.interface
 export { layout, prolog, input, seats, finish, is_flat, plane_start, mode, interpolate }
 
 const PLACES: u32 = 1 // positions and coverage, a register for each half
+const MOST_INPUTS: usize = 32
 const PLANES: u32 = 2 // registers per attribute
 const FRONT_G9: u32 = 0 // bytes
 const FRONT_G12: u32 = 4
+const LAYER_G9: u32 = 0
+const LAYER_G12: u32 = 4
+const LAYER_SHIFT: u32 = 16
+const LAYER_MASK: u32 = 0x7FF
 const QUADS: u32 = 8 // byte offset of the quad positions
 const COVERAGE: u32 = 28 // byte offset of the pixel mask
 const QUAD_OFFSETS: u32 = 0x11001010 // x of four pixels, then y of the same four
@@ -83,7 +89,7 @@ fn note(g: *mut gen.Gen, i: u32, used: *mut u32, smooth: *mut u32) {
     else if slot == slots.FRAG_COORD + 3 { (*o).reads_w = true }
     else if slot == slots.FRAG_COORD || slot == slots.FRAG_COORD + 1 { (*g).reads_place = true }
     else if slot == slots.HELPER { (*g).reads_helper = true }
-    else if slot != slots.FRONT_FACING && !sample.is_input(slot) { gen.refuse(g, gen.E_UNSUPPORTED) }
+    else if slot != slots.FRONT_FACING && slot != stages.SLOT_PRIMITIVE && slot != stages.SLOT_LAYER && !sample.is_input(slot) { gen.refuse(g, gen.E_UNSUPPORTED) }
 }
 
 fn take(at: *mut u32, wanted: bool, count: u32) -> u32 {
@@ -94,6 +100,15 @@ fn take(at: *mut u32, wanted: bool, count: u32) -> u32 {
     }
 }
 
+fn add_input(o: *mut thread.Shader, location: u32) {
+    if (*o).ninputs == MOST_INPUTS {
+        (*o).fault = gen.E_UNSUPPORTED
+        return
+    }
+    (*o).input[(*o).ninputs] = location
+    (*o).ninputs = (*o).ninputs + 1
+}
+
 fn attributes(g: *mut gen.Gen, used: u32, smooth: u32) {
     let o: *mut thread.Shader = (*g).out
     // the setup unit interpolates a whole vec4 or none of it
@@ -102,17 +117,17 @@ fn attributes(g: *mut gen.Gen, used: u32, smooth: u32) {
     var b: u32 = 0
     while b < 32 {
         if (used >> b) & 1 != 0 {
-            let n: usize = (*o).ninputs
-            if ((*o).flat >> b) & 1 != 0 { flat = flat | (1 as u32) << (n as u32) }
-            (*o).input[n] = b
-            (*o).ninputs = n + 1
+            if ((*o).flat >> b) & 1 != 0 { flat = flat | (1 as u32) << ((*o).ninputs as u32) }
+            add_input(o, b)
         }
         b = b + 1
     }
+    if gen.wants(g, stages.SLOT_PRIMITIVE) {
+        flat = flat | (1 as u32) << ((*o).ninputs as u32)
+        add_input(o, stages.SLOT_PRIMITIVE / 4)
+    }
     (*o).flat = flat
-    if !(*o).point_coord { return }
-    (*o).input[(*o).ninputs] = slots.POINT_COORD / 4
-    (*o).ninputs = (*o).ninputs + 1
+    if (*o).point_coord { add_input(o, slots.POINT_COORD / 4) }
 }
 
 fn layout(g: *mut gen.Gen) -> u32 {
@@ -184,7 +199,8 @@ fn plane_start(g: *mut gen.Gen, slot: u32) -> inst.Reg {
 }
 
 fn is_flat(g: *mut gen.Gen, i: u32) -> bool {
-    return prog.ins_imm((*g).p, i) < slots.LOCATIONS * 4 && mode(g, i) == interface.FLAT
+    let slot: u32 = prog.ins_imm((*g).p, i)
+    return slot == stages.SLOT_PRIMITIVE || slot < slots.LOCATIONS * 4 && mode(g, i) == interface.FLAT
 }
 
 // weights: first register of those for the lanes at hand
@@ -239,6 +255,14 @@ fn front_facing(g: *mut gen.Gen, i: u32) {
     gen.one(g, inst.NOT, d, d)
 }
 
+fn layer(g: *mut gen.Gen, i: u32) {
+    var from: inst.Reg = inst.scalar(1, LAYER_G12, inst.UD)
+    if (*g).gen == enc.GEN9 { from = inst.scalar(0, LAYER_G9, inst.UD) }
+    let d: inst.Reg = gen.dst(g, i, inst.UD)
+    gen.two(g, inst.SHR, d, from, inst.imm(inst.UD, LAYER_SHIFT))
+    gen.two(g, inst.AND, d, d, inst.imm(inst.UD, LAYER_MASK))
+}
+
 fn helper(g: *mut gen.Gen, i: u32) {
     let d: inst.Reg = gen.dst(g, i, inst.UD)
     gen.one(g, inst.MOV, d, inst.imm(inst.UD, 1))
@@ -252,6 +276,7 @@ fn input(g: *mut gen.Gen, i: u32) {
     if slot < slots.FRONT_FACING && slot != slots.FRAG_COORD && slot / 4 != slots.FRAG_COORD / 4 { varying(g, i) }
     else if slot == slots.FRONT_FACING { front_facing(g, i) }
     else if slot == slots.HELPER { helper(g, i) }
+    else if slot == stages.SLOT_LAYER { layer(g, i) }
     else if sample.is_input(slot) { sample.input(g, i, slot) }
     else { coordinate(g, i, slot - slots.FRAG_COORD) }
 }

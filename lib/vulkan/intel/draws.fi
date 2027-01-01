@@ -4,6 +4,7 @@ import gpu.pixel.format
 import gpu.cpu.setup
 import gpu.cpu.state
 import gpu.cpu.raster
+import gpu.cpu.stages.plan
 import gpu.gfx.program
 import gpu.gfx.stream
 import gpu.gfx.surface
@@ -24,11 +25,12 @@ import vulkan.intel.targets
 import vulkan.intel.testing
 import vulkan.intel.textures
 
-export { Request, Kept, kept_new, number, draw }
+export { Request, Kept, kept_new, layers_of, writes_memory, number, draw }
 
 const MAX_STRIDE: u64 = 2048
 const MAX_OFFSET: u32 = 2047
-const TOPOLOGY_FAN: u32 = 5
+const TOPOLOGY_FAN: u32 = 5 // four kinds with neighbors follow
+const TOPOLOGY_PATCHES: u32 = 10
 
 static mut LAST: u64 = 0
 
@@ -48,6 +50,7 @@ struct Kept {
     fetch: types.Fetch,
     targets: tables.Targets,
     vertex_samplers: textures.List,
+    between_samplers: [textures.List; 3],
     pixel_samplers: textures.List,
 }
 
@@ -73,6 +76,12 @@ struct Request {
     instances: u64,
 }
 
+// that the primitives can go to
+fn layers_of(r: *mut Request) -> u32 {
+    if !vkstages.layered(&(*(*r).pipe).stages) { return 1 }
+    return (*(*r).attachments).layers
+}
+
 fn are_supported(a: *mut vkplaces.Attachments) -> bool {
     var k: usize = 0
     while k < vkplaces.PLACES {
@@ -94,10 +103,16 @@ fn has_second_color(r: *mut Request) -> bool {
     return false
 }
 
+// Patches go to a control shader and nothing else does; a geometry shader gets the primitives it was written for. The CPU knows what to do otherwise.
+fn fits(s: *mut vkstages.Stages, f: *mut vkstate.Fixed) -> bool {
+    let corners: [u32; 10] = [1, 2, 2, 3, 3, 3, 4, 4, 6, 6] // per topology
+    if (*s).has[plan.CONTROL] || (*f).topology == TOPOLOGY_PATCHES { return (*s).has[plan.CONTROL] && (*f).topology == TOPOLOGY_PATCHES }
+    return !(*s).has[plan.GEOMETRY] || (*s).plan.geometry_modes.corners == corners[(*f).topology as usize]
+}
+
 fn is_supported(r: *mut Request) -> bool {
     let p: *mut vkpipe.Pipe = (*r).pipe
     let fixed: *mut state.Pixel = &(*(*r).fixed).pixel
-    if vkstages.is_there(&(*p).stages) { return false }
     let set: *mut program.Set = vkpipe.programs_for(p, (*r).fixed)
     if !(*set).ready || (alpha_covers(r) && has_second_color(r)) || !are_supported((*r).attachments) { return false }
     var k: usize = 0
@@ -105,7 +120,7 @@ fn is_supported(r: *mut Request) -> bool {
         if !blending.is_supported(&(*fixed).output[k].blend, k == 0 && (*set).pixel.shader.two_colors) { return false }
         k = k + 1
     }
-    return (*(*r).fixed).topology <= TOPOLOGY_FAN
+    return fits(&(*p).stages, (*r).fixed)
 }
 
 // ---- vertex input
@@ -171,6 +186,13 @@ fn targets_of(r: *mut Request) -> [types.Target; 8] {
     return t
 }
 
+// Vulkan counts the kinds of primitives from 0 on.
+fn topology_of(f: *mut vkstate.Fixed) -> u32 {
+    if (*f).topology <= TOPOLOGY_FAN { return (*f).topology + types.POINTS }
+    if (*f).topology == TOPOLOGY_PATCHES { return types.PATCHES + (*f).patch }
+    return (*f).topology - TOPOLOGY_FAN - 1 + types.NEIGHBORS
+}
+
 // everything that lasts for a look
 fn describe(r: *mut Request, f: *mut types.Fetch) -> types.Draw {
     let set: *mut program.Set = vkpipe.programs_for((*r).pipe, (*r).fixed)
@@ -178,16 +200,16 @@ fn describe(r: *mut Request, f: *mut types.Fetch) -> types.Draw {
     let fixed: *mut vkstate.Fixed = (*r).fixed
     let nothing: types.Source = types.Source { at: 0, bytes: 0, stride: 0, per_instance: false, divisor: 1 }
     return types.Draw {
-        look: (*r).look, input: 0, vertex: &(*set).vertex, pixel: &(*set).pixel, pass: types.SHADE, pixel_wide: program.wide_of(set),
+        look: (*r).look, input: 0, vertex: &(*set).vertex, between: program.between_of(set), pixel: &(*set).pixel, pass: types.SHADE, pixel_wide: program.wide_of(set),
         pixel_widest: program.widest_of(set),
-        vertex_reads: types.reads_none(), pixel_reads: types.reads_none(), fetch: f,
-        topology: (*fixed).topology + types.POINTS, cull: cull_of(&(*fixed).cull), clockwise: (*fixed).cull.clockwise,
+        vertex_reads: types.reads_none(), between_reads: types.no_reads(), pixel_reads: types.reads_none(), fetch: f,
+        topology: topology_of(fixed), cull: cull_of(&(*fixed).cull), clockwise: (*fixed).cull.clockwise,
         bias: types.Bias { on: v.bias.on, constant: v.bias.constant, clamp: v.bias.clamp, slope: v.bias.slope }, restart: (*fixed).restart, counted: true,
         samples: (*(*r).attachments).samples, sample_mask: (*fixed).sample_mask & ((1 << (*(*r).attachments).samples) - 1), alpha_covers: alpha_covers(r),
         last_provokes: (*fixed).last_provokes, unclipped: (*fixed).unclipped, depth_clamp: (*fixed).pixel.depth_clamp,
         viewport: [v.x as f32, v.y as f32, v.w as f32, v.h as f32, v.near as f32, v.far as f32],
         area: types.Area { x0: (*r).rect.x0, y0: (*r).rect.y0, x1: (*r).rect.x1, y1: (*r).rect.y1 }, target: targets_of(r),
-        logic: blending.logic_of((*fixed).pixel.logic), blend_constant: (*fixed).pixel.blend_constant, tests: testing.tests_of(&(*fixed).pixel, (*r).attachments),
+        logic: blending.logic_of((*fixed).pixel.logic), blend_constant: (*fixed).pixel.blend_constant, tests: testing.tests_of(&(*fixed).pixel, (*r).attachments, layers_of(r)),
         indexed: false, indices: nothing, count: 0, first: 0, base: 0, instances: 0, first_instance: 0,
     }
 }
@@ -228,11 +250,17 @@ fn resources(r: *mut Request, p: *mut pen.Pen) {
     let stands: bool = pen.stands(p, (*k).look)
     if stands && (*k).version == (*b).version { return }
     if !stands {
-        (*k).targets = tables.targets_new((*r).attachments)
+        (*k).targets = tables.targets_new((*r).attachments, layers_of(r))
         (*k).vertex_samplers = textures.list_new()
+        (*k).between_samplers = [textures.list_new(); program.BETWEEN]
         (*k).pixel_samplers = textures.list_new()
     }
     reads(s, b, k, (*d).vertex, &(*d).vertex_reads, &(*k).vertex_samplers, stands)
+    var n: usize = 0
+    while n < program.BETWEEN {
+        if (*d).between[n] as u64 != 0 { reads(s, b, k, (*d).between[n], &(*d).between_reads[n], &(*k).between_samplers[n], stands) }
+        n = n + 1
+    }
     reads(s, b, k, (*d).pixel, &(*d).pixel_reads, &(*k).pixel_samplers, stands)
     (*k).version = (*b).version
 }
@@ -243,12 +271,20 @@ fn make_ready(r: *mut Request, p: *mut program.Program) {
     pushes.settle((*r).bindings, p)
 }
 
+// Does one of the shaders? After the draw.
+fn writes_memory(r: *mut Request) -> bool { return (*(*r).pipe).writes || (*(*(*r).kept).draw.pixel).shader.writes_memory }
+
 fn draw(r: *mut Request) -> bool {
     let k: *mut Kept = (*r).kept
     if !engine.present() || !renew(r) { return false }
     if (*k).look != (*r).look || (*k).version != (*(*r).bindings).version || (*k).job != engine.job_at_hand() {
         let set: *mut program.Set = vkpipe.programs_for((*r).pipe, (*r).fixed)
         make_ready(r, &(*set).vertex)
+        var n: usize = 0
+        while n < program.BETWEEN {
+            if (*set).has[n] { make_ready(r, &(*set).between[n]) }
+            n = n + 1
+        }
         make_ready(r, &(*set).pixel)
     }
     let p: *mut pen.Pen = engine.pen_of()
@@ -260,7 +296,7 @@ fn draw(r: *mut Request) -> bool {
     }
     numbers(r, &(*k).draw)
     resources(r, p)
-    if (*(*k).draw.pixel).shader.writes_memory { engine.note_write() } // vertex shaders cannot
+    if writes_memory(r) { engine.note_write() }
     pen.draw(p, &(*k).draw)
     return true
 }

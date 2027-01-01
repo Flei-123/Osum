@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/gpueu/primitives.fi -- shaders between the vertices and the pixels: geometry, tessellation control and evaluation. Registers and entries are
+// filled the way the hardware manuals describe them; what the shader leaves in its entries is compared word by word.
+
+import std.rt
+import gpu.ir.modes
+import gpu.ir.op
+import gpu.ir.prog
+import gpu.ir.stages
+import gpu.eu.control
+import gpu.eu.enc
+import gpu.eu.geometry
+import gpu.eu.thread
+import cases
+import urb
+
+const LANES: u32 = 8
+const ENTRY: u32 = 64 // handles from one entry to the next
+const INPUTS: u32 = 1000 // handle of the first vertex that goes in
+const ANSWER: u32 = 7 // location
+
+// ---- what comes in: position, then locations 0 and 5; every word says where it is from
+
+fn before() -> thread.Shader {
+    var s: thread.Shader = thread.shader_new()
+    s.output[0] = 0
+    s.output[1] = 5
+    s.noutputs = 2
+    return s
+}
+
+fn input_word(vertex: u32, slot: u32) -> u32 { return 0x10000 + vertex * 1000 + slot }
+
+fn fill_vertex(memory: u64, handle: u32, vertex: u32) {
+    let first: [u32; 3] = [128, 0, 20]
+    var r: u32 = 0
+    while r < 12 {
+        rt.st32(memory, (handle * 16 + 4 + r) as usize, input_word(vertex, first[(r / 4) as usize] + r % 4))
+        r = r + 1
+    }
+}
+
+fn corner_handle(vertex: u32) -> u32 { return INPUTS + vertex }
+
+fn fill_vertices(memory: u64) {
+    var v: u32 = 0
+    while v < 48 {
+        fill_vertex(memory, corner_handle(v), v)
+        v = v + 1
+    }
+}
+
+// ---- programs
+
+fn begin_loop(p: *mut prog.Prog, counter: u32, n: u32) -> u32 {
+    prog.ctl(p, op.OP_LOOP)
+    let i: u32 = prog.vget(p, counter)
+    prog.begin_if(p, prog.bin(p, op.OP_ULE, n, i))
+    prog.ctl(p, op.OP_BREAK)
+    prog.ctl(p, op.OP_ENDIF)
+    return i
+}
+
+fn end_loop(p: *mut prog.Prog, counter: u32, i: u32) {
+    prog.ctl(p, op.OP_CONTINUING)
+    prog.vset(p, counter, prog.bin(p, op.OP_IADD, i, prog.iconst(p, 1)))
+    prog.ctl(p, op.OP_ENDLOOP)
+}
+
+fn cut_behind(p: *mut prog.Prog, i: u32, every: u32) {
+    prog.begin_if(p, prog.bin(p, op.OP_IEQ, prog.bin(p, op.OP_UREM, i, prog.iconst(p, every)), prog.iconst(p, every - 1)))
+    prog.emit(p, op.OP_CUT, op.T_NONE, i, op.NONE, 0)
+    prog.ctl(p, op.OP_ENDIF)
+}
+
+const EVERY: u32 = 5 // vertices of a strip
+
+// makes `most` - (number of the primitive) % 4 vertices out of three
+fn strips(most: u32) -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let counter: u32 = prog.var_new(&p, op.T_I)
+    let number: u32 = prog.ldin(&p, op.T_I, stages.SLOT_PRIMITIVE)
+    let n: u32 = prog.bin(&p, op.OP_ISUB, prog.iconst(&p, most), prog.bin(&p, op.OP_AND, number, prog.iconst(&p, 3)))
+    let i: u32 = begin_loop(&p, counter, n)
+    let corner: u32 = prog.bin(&p, op.OP_UREM, i, prog.iconst(&p, 3))
+    var k: u32 = 0
+    while k < 4 {
+        prog.stvert(&p, 128 + k, prog.ldvert(&p, op.T_I, 128 + k, corner), i)
+        k = k + 1
+    }
+    prog.stvert(&p, ANSWER * 4, prog.ldvert(&p, op.T_I, 1, prog.iconst(&p, 2)), i)
+    prog.stvert(&p, ANSWER * 4 + 1, prog.ldvert(&p, op.T_I, 23, corner), i)
+    prog.stvert(&p, ANSWER * 4 + 3, prog.ldvert(&p, op.T_I, 9, corner), i) // nobody wrote that
+    prog.stvert(&p, stages.SLOT_LAYER, prog.ldin(&p, op.T_I, stages.SLOT_INVOCATION), i)
+    prog.stvert(&p, stages.SLOT_PRIMITIVE, number, i)
+    cut_behind(&p, i, EVERY)
+    end_loop(&p, counter, i)
+    prog.stout(&p, stages.SLOT_VERTEX_COUNT, n)
+    return p
+}
+
+fn say(what: str, fine: *mut bool, lane: u32, want: u32, got: u32) { unsafe { if *fine { *fine = cases.expect(what, lane, want, got) } } }
+
+fn check_strip(c: *mut cases.Case, lane: u32, most: u32, made: u32, fine: *mut bool) {
+    let s: *mut thread.Shader = &(*c).shader
+    let memory: u64 = (*c).m.urb
+    let entry: u32 = lane * ENTRY
+    let n: u32 = most - lane % 4
+    say("vertices", fine, lane, n, urb.word(memory, entry, 0))
+    say("location of the answer", fine, lane, ANSWER, (*s).output[0])
+    var i: u32 = 0
+    while i < n {
+        let at: u32 = (geometry.first_vertex(s) + i * geometry.vertex_rows(s)) * 4
+        let corner: u32 = lane * 3 + i % 3
+        if made != modes.POINTS { say("end of a strip", fine, lane, (i % EVERY == EVERY - 1) as u32, (urb.word(memory, entry, 8 + i / 32) >> (i % 32)) & 1) }
+        say("layer", fine, lane, lane % 4, urb.word(memory, entry, at + 1))
+        say("position", fine, lane, input_word(corner, 131), urb.word(memory, entry, at + 7))
+        say("word of a fixed vertex", fine, lane, input_word(lane * 3 + 2, 1), urb.word(memory, entry, at + 8))
+        say("word of any vertex", fine, lane, input_word(corner, 23), urb.word(memory, entry, at + 9))
+        say("word nobody wrote", fine, lane, 0, urb.word(memory, entry, at + 11))
+        say("number of the primitive", fine, lane, lane, urb.word(memory, entry, at + 15))
+        i = i + 1
+    }
+}
+
+fn geometry_case(which: u32, made: u32, most: u32, room: u32) -> bool {
+    var p: prog.Prog = strips(most)
+    var source: thread.Shader = before()
+    var o: thread.Options = cases.options(which, thread.GEOMETRY, 0)
+    o.before = &source
+    o.between.corners = 3
+    o.between.vertices = most
+    o.between.made = made
+    o.room = room
+    o.spills = room != 0
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, o, &c) { return false }
+    let memory: u64 = urb.urb_new()
+    c.m.urb = memory
+    fill_vertices(memory)
+    var l: u32 = 0
+    while l < LANES {
+        c.m.grf[(8 + l) as usize] = (l * ENTRY) | (l % 4) << 27 | 5 << 16
+        c.m.grf[(16 + l) as usize] = l
+        var k: u32 = 0
+        while k < 3 {
+            c.m.grf[(24 + k * 8 + l) as usize] = corner_handle(l * 3 + k)
+            k = k + 1
+        }
+        l = l + 1
+    }
+    var fine: bool = cases.run(&c) && c.shader.layered && c.shader.numbers && c.shader.cuts == (made != modes.POINTS)
+    l = 0
+    while l < LANES {
+        if fine { check_strip(&c, l, most, made, &fine) }
+        l = l + 1
+    }
+    urb.urb_free(memory)
+    return fine
+}
+
+// ---- a patch of five vertices out of three
+
+const PATCH: u32 = 5
+const CORNERS: u32 = 3
+
+fn patch_program() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let me: u32 = prog.ldin(&p, op.T_I, stages.SLOT_INVOCATION)
+    let corner: u32 = prog.bin(&p, op.OP_UREM, me, prog.iconst(&p, CORNERS))
+    var k: u32 = 0
+    while k < 4 {
+        prog.stvert(&p, 128 + k, prog.ldvert(&p, op.T_I, 128 + k, corner), me)
+        k = k + 1
+    }
+    prog.stvert(&p, ANSWER * 4 + 2, prog.bin(&p, op.OP_IADD, prog.ldin(&p, op.T_I, stages.SLOT_PRIMITIVE), me), me)
+    prog.ctl(&p, op.OP_BARRIER)
+    prog.stvert(&p, ANSWER * 4 + 3, prog.ldout(&p, op.T_I, 129, me), me)
+    prog.begin_if(&p, prog.bin(&p, op.OP_IEQ, me, prog.iconst(&p, 0)))
+    k = 0
+    while k < 6 {
+        prog.stout(&p, stages.SLOT_TESS_OUTER + k, prog.fconst(&p, (k + 1) as f32))
+        k = k + 1
+    }
+    prog.stout(&p, 9, prog.ldin(&p, op.T_I, stages.SLOT_PATCH_VERTICES))
+    prog.ctl(&p, op.OP_ENDIF)
+    return p
+}
+
+fn control_options(which: u32, domain: u32, source: *mut thread.Shader) -> thread.Options {
+    var o: thread.Options = cases.options(which, thread.CONTROL, 0)
+    o.before = source
+    o.corners = CORNERS
+    o.between.vertices = PATCH
+    o.between.domain = domain
+    return o
+}
+
+// Gen9: eight invocations of patch 0. Gen12: one of eight patches
+fn start_control(c: *mut cases.Case, which: u32, instance: u32) {
+    var l: u32 = 0
+    if which == enc.GEN9 {
+        (*c).m.grf[0] = 0
+        (*c).m.grf[1] = 40
+        (*c).m.grf[2] = instance << 17 | 3 << 13
+        while l < CORNERS {
+            (*c).m.grf[(8 + l) as usize] = corner_handle(l)
+            l = l + 1
+        }
+        return
+    }
+    (*c).m.grf[2] = instance << 16 | 3 << 24
+    while l < LANES {
+        (*c).m.grf[(8 + l) as usize] = l * ENTRY
+        (*c).m.grf[(16 + l) as usize] = 40 + l
+        var k: u32 = 0
+        while k < CORNERS {
+            (*c).m.grf[(24 + k * 8 + l) as usize] = corner_handle(l * CORNERS + k)
+            k = k + 1
+        }
+        l = l + 1
+    }
+}
+
+// where the hardware looks for the level, NONE = nowhere
+fn level_word(which: u32, domain: u32, k: u32) -> u32 {
+    let quads9: [u32; 6] = [7, 6, 5, 4, 3, 2]
+    let triangles9: [u32; 6] = [7, 6, 5, op.NONE, 4, op.NONE]
+    let triangles12: [u32; 6] = [0, 1, 2, op.NONE, 3, op.NONE]
+    let lines: [u32; 6] = [0, 1, op.NONE, op.NONE, op.NONE, op.NONE]
+    if domain == modes.LINES && k < 2 && which == enc.GEN9 { return 6 + lines[k as usize] }
+    if domain == modes.LINES && k < 2 { return 1 - lines[k as usize] }
+    if domain == modes.LINES { return op.NONE }
+    if domain == modes.TRIANGLES && which == enc.GEN9 { return triangles9[k as usize] }
+    if domain == modes.TRIANGLES { return triangles12[k as usize] }
+    if which == enc.GEN9 { return quads9[k as usize] }
+    return k
+}
+
+fn check_patch(memory: u64, which: u32, domain: u32, patch: u32, fine: *mut bool) {
+    let entry: u32 = patch * ENTRY
+    var k: u32 = 0
+    while k < 6 {
+        let w: u32 = level_word(which, domain, k)
+        if w != op.NONE { say("level", fine, patch, cases.bits((k + 1) as f32), urb.word(memory, entry, w)) }
+        k = k + 1
+    }
+    say("output of the patch", fine, patch, CORNERS, urb.word(memory, entry, 9))
+    k = 0
+    while k < PATCH {
+        let at: u32 = 12 + k * 12
+        let corner: u32 = patch * CORNERS + k % CORNERS
+        say("position", fine, patch, input_word(corner, 130), urb.word(memory, entry, at + 6))
+        say("patch and vertex", fine, patch, 40 + patch + k, urb.word(memory, entry, at + 10))
+        say("output read again", fine, patch, input_word(corner, 129), urb.word(memory, entry, at + 11))
+        k = k + 1
+    }
+}
+
+fn barrier_is_right(c: *mut cases.Case, which: u32) -> bool {
+    if which == enc.GEN9 { return cases.expect("barrier of a patch in one thread", 0, 0, (*c).m.met) }
+    return cases.expect("barrier", 0, 3 << 24 | PATCH << 8 | 1 << 15, (*c).m.met)
+}
+
+fn control_case(which: u32, domain: u32) -> bool {
+    let memory: u64 = urb.urb_new()
+    var source: thread.Shader = before()
+    fill_vertices(memory)
+    var fine: bool = true
+    var patches: u32 = 1
+    var instances: u32 = 1
+    if which == enc.GEN12 {
+        patches = LANES
+        instances = PATCH
+    }
+    var i: u32 = 0
+    while i < instances && fine {
+        var p: prog.Prog = patch_program()
+        var c: cases.Case = cases.empty()
+        fine = cases.prepare(&p, control_options(which, domain, &source), &c) && control.threads(&c.shader, which) == instances
+        c.m.urb = memory
+        start_control(&c, which, i)
+        fine = fine && cases.run(&c) && barrier_is_right(&c, which)
+        i = i + 1
+    }
+    i = 0
+    while i < patches {
+        check_patch(memory, which, domain, i, &fine)
+        i = i + 1
+    }
+    if fine && which == enc.GEN9 { fine = cases.expect("vertex behind the last one", 0, urb.RUBBISH, urb.word(memory, 0, 12 + PATCH * 12 + 4)) }
+    urb.urb_free(memory)
+    return fine
+}
+
+// ---- the new vertices of a patch
+
+fn patch_before() -> thread.Shader {
+    var s: thread.Shader = before()
+    s.patch[0] = 2
+    s.npatch = 1
+    s.between.vertices = PATCH
+    return s
+}
+
+fn place_program() -> prog.Prog {
+    var p: prog.Prog = prog.prog_new()
+    let who: u32 = prog.bin(&p, op.OP_UREM, prog.cast(&p, op.OP_BITI, prog.ldin(&p, op.T_F, stages.SLOT_TESS_PLACE + 1)), prog.iconst(&p, PATCH))
+    var k: u32 = 0
+    while k < 4 {
+        prog.stout(&p, 128 + k, prog.ldvert(&p, op.T_I, 128 + k, who))
+        k = k + 1
+    }
+    prog.stout(&p, 0, prog.ldin(&p, op.T_F, stages.SLOT_TESS_PLACE + 2))
+    prog.stout(&p, 1, prog.ldin(&p, op.T_I, 10)) // of the patch
+    prog.stout(&p, 2, prog.ldin(&p, op.T_F, stages.SLOT_TESS_INNER + 1))
+    prog.stout(&p, 3, prog.ldin(&p, op.T_F, stages.SLOT_TESS_OUTER + 2))
+    prog.stout(&p, 16, prog.ldin(&p, op.T_I, stages.SLOT_PATCH_VERTICES))
+    prog.stout(&p, 17, prog.ldin(&p, op.T_I, stages.SLOT_PRIMITIVE))
+    prog.stout(&p, 18, prog.ldvert(&p, op.T_I, 21, prog.iconst(&p, 4)))
+    return p
+}
+
+const OUTPUT: u32 = 100 // handle of the first output entry
+const THE_PATCH: u32 = 3 // ... and of the patch
+
+fn fill_patch(memory: u64) {
+    var k: u32 = 0
+    while k < 12 {
+        rt.st32(memory, (THE_PATCH * 16 + k) as usize, 500 + k)
+        k = k + 1
+    }
+    k = 0
+    while k < PATCH * 16 {
+        rt.st32(memory, (THE_PATCH * 16 + 12 + k) as usize, 1000 * (k / 16) + k % 16)
+        k = k + 1
+    }
+}
+
+fn evaluation_case(which: u32) -> bool {
+    var p: prog.Prog = place_program()
+    var source: thread.Shader = patch_before()
+    var o: thread.Options = cases.options(which, thread.EVALUATION, 0)
+    o.before = &source
+    o.between.domain = modes.QUADS
+    var c: cases.Case = cases.empty()
+    if !cases.prepare(&p, o, &c) { return false }
+    let memory: u64 = urb.urb_new()
+    c.m.urb = memory
+    fill_patch(memory)
+    c.m.grf[0] = THE_PATCH
+    c.m.grf[1] = 77
+    var l: u32 = 0
+    while l < LANES {
+        c.m.grf[(16 + l) as usize] = l
+        c.m.grf[(24 + l) as usize] = 900 + l
+        c.m.grf[(32 + l) as usize] = OUTPUT + l * 2
+        l = l + 1
+    }
+    var fine: bool = cases.run(&c)
+    l = 0
+    while l < LANES {
+        let h: u32 = OUTPUT + l * 2
+        say("position", &fine, l, 1000 * (l % PATCH) + 7, urb.word(memory, h, 7))
+        say("place", &fine, l, 900 + l, urb.word(memory, h, 8))
+        say("word of the patch", &fine, l, 510, urb.word(memory, h, 9))
+        say("inner level", &fine, l, 500 + level_word(which, modes.QUADS, 5), urb.word(memory, h, 10))
+        say("outer level", &fine, l, 500 + level_word(which, modes.QUADS, 2), urb.word(memory, h, 11))
+        say("vertices of the patch", &fine, l, PATCH, urb.word(memory, h, 12))
+        say("number of the patch", &fine, l, 77, urb.word(memory, h, 13))
+        say("word of a fixed vertex", &fine, l, 4013, urb.word(memory, h, 14))
+        l = l + 1
+    }
+    urb.urb_free(memory)
+    return fine
+}
+
+fn main() -> i32 {
+    var rc: i32 = 0
+    let both: [u32; 2] = [enc.GEN9, enc.GEN12]
+    var k: usize = 0
+    while k < 2 {
+        let g: u32 = both[k]
+        rc = rc | cases.verdict("geometry shader, points", g, 8, geometry_case(g, modes.POINTS, 9, 0))
+        rc = rc | cases.verdict("geometry shader, strips", g, 8, geometry_case(g, modes.TRIANGLES, 9, 0))
+        rc = rc | cases.verdict("geometry shader, more vertices than bits in a word", g, 8, geometry_case(g, modes.LINES, 48, 0))
+        rc = rc | cases.verdict("geometry shader with five registers", g, 8, geometry_case(g, modes.LINES, 48, 5))
+        rc = rc | cases.verdict("control shader, quads", g, 8, control_case(g, modes.QUADS))
+        rc = rc | cases.verdict("control shader, triangles", g, 8, control_case(g, modes.TRIANGLES))
+        rc = rc | cases.verdict("control shader, lines", g, 8, control_case(g, modes.LINES))
+        rc = rc | cases.verdict("evaluation shader", g, 8, evaluation_case(g))
+        k = k + 1
+    }
+    return rc
+}

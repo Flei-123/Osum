@@ -2,9 +2,13 @@
 // lib/gpu/gfx/draw/place.fi -- where triangles end up on the target: viewport, clipping, scissor and culling.
 
 import std.rt
+import gpu.ir.modes
 import gpu.eu.gen
+import gpu.i915.chip
+import gpu.gfx.program
 import gpu.gfx.stream
 import gpu.gfx.draw.types
+import gpu.gfx.draw.urb
 
 export { place, bounds, is_empty }
 
@@ -32,6 +36,9 @@ const SCISSOR_ON: u32 = 2
 const SAMPLE_RULES: u32 = 0x00801000 // of the newer APIs; they make a line a thin rectangle, which can cover two pixels of a step when they have one sample
 const CUT_DEPTH: u32 = 0x04000001 // at the near and the far plane; without it the depth is limited to that of the viewport
 const DEPTH_OFFSET: u32 = 1 << 9 // of filled triangles
+const ALONE: u32 = 1 << 29
+const FEW_EVALUATED: u32 = 324
+const FEW_VERTICES: u32 = 192
 const COUNTER_CLOCKWISE: u32 = 1 << 21
 
 const REACH: f32 = 16384.0 // pixels around the middle that the rasterizer can count
@@ -109,12 +116,10 @@ fn scissor(s: *mut stream.Stream, a: *mut types.Area) {
     rt.st32(stream.command(s, SCISSOR), 1, t.offset)
 }
 
-fn is_line(topology: u32) -> bool { return topology > types.POINTS && topology < types.LIST }
-
 fn clip_mode(r: *mut types.Draw) -> u32 {
     var x: u32 = CLIP_MODE | CLIP_FIRST
     if (*r).last_provokes { x = CLIP_MODE | CLIP_LAST }
-    if (*r).topology >= types.LIST { x = x | CLIP_SIDES }
+    if types.made_of(r) == modes.TRIANGLES { x = x | CLIP_SIDES }
     if (*(*r).pixel).shader.weights >> gen.WITHOUT_PERSPECTIVE != 0 { x = x | NON_PERSPECTIVE }
     return x
 }
@@ -122,11 +127,21 @@ fn clip_mode(r: *mut types.Draw) -> u32 {
 fn point_mode(r: *mut types.Draw) -> u32 {
     var x: u32 = SF_POINTS | SF_FIRST
     if (*r).last_provokes { x = SF_POINTS | SF_LAST }
-    if !(*(*r).vertex).shader.sized { x = x | ONE_SIZE }
+    if !(*types.last_of(r)).shader.sized { x = x | ONE_SIZE }
     return x
 }
 
-fn place(s: *mut stream.Stream, r: *mut types.Draw) {
+// d: how the stages share their memory. On Gen12 few entries, and those of a geometry shader, go back to it one
+// primitive at a time.
+fn gives_back(s: *mut stream.Stream, r: *mut types.Draw, d: *mut urb.Division) -> u32 {
+    if (*(*s).d).chip.gen != chip.GEN12 { return 0 }
+    if (*r).between[program.GEOMETRY] as u64 != 0 { return ALONE }
+    if (*r).between[program.EVALUATION] as u64 != 0 && (*d).entries[chip.EVALUATION] < FEW_EVALUATED { return ALONE }
+    if (*r).between[program.EVALUATION] as u64 == 0 && (*d).entries[chip.VERTEX] < FEW_VERTICES { return ALONE }
+    return 0
+}
+
+fn place(s: *mut stream.Stream, r: *mut types.Draw, d: *mut urb.Division) {
     viewport(s, r)
     scissor(s, &(*r).area)
     let c: u64 = stream.command(s, CLIP)
@@ -135,9 +150,10 @@ fn place(s: *mut stream.Stream, r: *mut types.Draw) {
     rt.st32(c, 3, CLIP_POINTS)
     let f: u64 = stream.command(s, SF)
     rt.st32(f, 1, SF_LINES)
+    rt.st32(f, 2, gives_back(s, r, d))
     rt.st32(f, 3, point_mode(r))
     var mode: u32 = SCISSOR_ON | ((*r).cull << 16)
-    if !is_line((*r).topology) || (*r).samples != 1 { mode = mode | SAMPLE_RULES }
+    if types.made_of(r) != modes.LINES || (*r).samples != 1 { mode = mode | SAMPLE_RULES }
     if !(*r).clockwise { mode = mode | COUNTER_CLOCKWISE }
     if !(*r).unclipped { mode = mode | CUT_DEPTH }
     if (*r).bias.on { mode = mode | DEPTH_OFFSET }
