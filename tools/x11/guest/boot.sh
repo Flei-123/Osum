@@ -1,7 +1,7 @@
 setsess 1000
 lxapp x11probe start
 echo "X11 start rc=$?"
-busybox tail -f /var/log/lx-x11probe.log &
+busybox tail -f /run/xfx-1000/lx-x11probe.log &
 # drive.py clicks where the display server says the windows are; the server logs to its own file.
 busybox tail -f /var/log/wayd.log &
 busybox sh /etc/x11-wait.sh

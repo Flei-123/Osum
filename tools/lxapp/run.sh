@@ -77,7 +77,7 @@ echo @@start
 echo rc=$?
 /bin/lxapp stubapp status
 /bin/xfxt procs
-/bin/xfxt exists /run/lx-stubapp.app
+/bin/xfxt exists /run/xfx-1000/lx-stubapp.app
 echo @@twice
 /bin/lxapp stubapp start
 echo rc=$?
@@ -114,15 +114,15 @@ echo @@closed
 /bin/lxapp otherapp stop
 /bin/xfxt procs
 echo @@stale
-/bin/echo 99999 1000 > /run/wayd-1000
+/bin/echo 99999 1000 > /run/xfx-1000/wayd.pid
 /bin/lxapp otherapp start
 echo rc=$?
-cat /run/wayd-1000
+cat /run/xfx-1000/wayd.pid
 echo
 echo @@log
 cat /var/log/wayd.log
 echo @@applog
-cat /var/log/lx-stubapp.log
+cat /run/xfx-1000/lx-stubapp.log
 echo @@xfxlog
 cat /var/log/xfx.log
 echo @@end

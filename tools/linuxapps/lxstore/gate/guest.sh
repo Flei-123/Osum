@@ -27,7 +27,7 @@ do
   xfxt procs
   echo ==SHOT-$app==
   sleep 6
-  cat /var/log/lx-$app.log | tail -20
+  cat /run/xfx-1000/lx-$app.log | tail -20
   echo ==STOP-$app==
   lxapp $app stop
   lxapp $app status

@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// foreigninst <file.deb|file.AppImage>   confirm with name, origin and size, then install for this user
+// foreigninst remove <name>              uninstall
+// Installs below ~/apps only and refuses to run as root; see lib/foreignpkg.
+
+profile app
+
+import std.rt
+import std.fs
+import ulib
+import xfxio
+import libc.octets
+import askwindow
+import foreigntext
+import userdata.udpath
+import foreignpkg.judge
+import foreignpkg.package
+import foreignpkg.userdir
+
+export { u_start }
+
+const PATH_CAP: u64 = 256
+const MIB: u64 = 1048576
+const EXIT_OK: u64 = 0
+const EXIT_FAILED: u64 = 1
+const EXIT_USAGE: u64 = 2
+
+static mut base_dir: [u8; 256] = [0 as u8; 256]
+static mut leaf_apps: [u8; 5] = "apps\0"
+
+fn text_of(p: u64) -> str {
+    unsafe {
+        return str { p: rt.ptr_of(p), n: rt.c_length(p) }
+    }
+}
+
+fn append(out: *mut rt.Buf, part: str) {
+    rt.buf_push_bytes(out, rt.addr_of(part.p), part.n)
+}
+
+fn append_number(out: *mut rt.Buf, value: u64) {
+    if value >= 10 {
+        append_number(out, value / 10)
+    }
+    rt.buf_push(out, 48 as u8 + (value % 10) as u8)
+}
+
+// Not the kernel's trusted dialog: that one answers root only.
+fn show(confirm: bool, title: str, text: str) -> bool {
+    var t: rt.Buf = rt.buf_new()
+    var b: rt.Buf = rt.buf_new()
+    append(&t, title)
+    rt.buf_push(&t, 0 as u8)
+    append(&b, text)
+    rt.buf_push(&b, 0 as u8)
+    if !askwindow.open(rt.buf_ptr(&t)) {
+        return false
+    }
+    var yes: bool = false
+    if confirm {
+        yes = askwindow.confirm(rt.buf_ptr(&t), rt.buf_ptr(&b))
+    } else {
+        askwindow.message(rt.buf_ptr(&t), rt.buf_ptr(&b))
+    }
+    askwindow.close()
+    return yes
+}
+
+fn note(title: str, text: str) {
+    let _seen: bool = show(false, title, text)
+}
+
+fn fail(text: str) -> u64 {
+    note(foreigntext.title(), text)
+    return EXIT_FAILED
+}
+
+fn asked(text: str) -> bool {
+    return show(true, foreigntext.title(), text)
+}
+
+fn confirmed(p: *mut package.Package, path: str) -> bool {
+    unsafe {
+        var b: rt.Buf = rt.buf_new()
+        append(&b, (*p).name)
+        if (*p).version.length() > 0 {
+            append(&b, " ")
+            append(&b, (*p).version)
+        }
+        append(&b, ", ")
+        append_number(&b, ((*p).bytes + MIB - 1) / MIB)
+        append(&b, foreigntext.origin_label())
+        append(&b, fs.path_name(path))
+        append(&b, foreigntext.question())
+        let text: str = str { p: rt.ptr_of(rt.buf_ptr(&b)), n: rt.buf_len(&b) }
+        return asked(text)
+    }
+}
+
+// The file name without folders and extension names an AppImage.
+fn stem_of(path: str) -> str {
+    let name: str = fs.path_name(path)
+    var n: usize = name.length()
+    while n > 0 && name.chars(n - 1) != 46 as u8 {
+        n = n - 1
+    }
+    if n <= 1 {
+        return name
+    }
+    return str { p: name.p, n: n - 1 }
+}
+
+fn note_read(ok: *mut bool) -> usize {
+    unsafe {
+        *ok = false
+    }
+    return 0
+}
+
+fn note_fs(ok: *mut bool) -> bool {
+    unsafe {
+        *ok = false
+    }
+    return false
+}
+
+fn base_text() -> str {
+    return text_of((&base_dir[0 as usize]) as u64)
+}
+
+// One line per change on the system log: what a person installed or removed.
+fn log_change(what: str, name: str) {
+    var b: rt.Buf = rt.buf_new()
+    append(&b, what)
+    append(&b, name)
+    rt.buf_push(&b, 0 as u8)
+    ulib.say(rt.buf_ptr(&b))
+    ulib.nl()
+}
+
+fn uninstall(name: str) -> u64 {
+    if userdir.remove_installed(base_text(), name) != userdir.DONE {
+        return fail(foreigntext.not_removed())
+    }
+    log_change("foreigninst: removed ", name)
+    note(foreigntext.removed(), name)
+    return EXIT_OK
+}
+
+fn system_has(name: str) -> bool {
+    return fs.exists(userdir.folder_of("/apps", name))
+}
+
+// Says so right away when the program could be installed but would not start.
+fn report_installed(name: str) {
+    log_change("foreigninst: installed ", name)
+    var b: rt.Buf = rt.buf_new()
+    append(&b, name)
+    if !fs.exists(fs.path_join("/usr/share/lx", "runtime-glibc-debian13.installed")) {
+        append(&b, foreigntext.runtime_missing())
+    }
+    let text: str = str { p: rt.ptr_of(rt.buf_ptr(&b)), n: rt.buf_len(&b) }
+    note(foreigntext.installed(), text)
+}
+
+fn install_result(result: u32, name: str) -> u64 {
+    if result == userdir.DONE {
+        report_installed(name)
+        return EXIT_OK
+    }
+    if result == userdir.NO_PROGRAM {
+        return fail(foreigntext.no_program())
+    }
+    return fail(foreigntext.failed())
+}
+
+fn install_file(path: str) -> u64 {
+    var data: rt.Buf = rt.buf_new()
+    var ok: bool = true
+    fs.read_file(path, &data) catch | e | (note_read(&ok))
+    if !ok {
+        return fail(foreigntext.unreadable())
+    }
+    var p: package.Package = package.inspect(rt.buf_ptr(&data), rt.buf_len(&data), stem_of(path))
+    if p.verdict != judge.OK {
+        return fail(judge.verdict_text(p.verdict))
+    }
+    if system_has(p.name) {
+        return fail(foreigntext.name_taken())
+    }
+    if fs.exists(userdir.folder_of(base_text(), p.name)) {
+        if asked(foreigntext.offer_remove()) {
+            return uninstall(p.name)
+        }
+        return EXIT_OK
+    }
+    if !confirmed(&p, path) {
+        return EXIT_FAILED
+    }
+    fs.mkdir_all(base_text()) catch | e | (note_fs(&ok))
+    return install_result(userdir.install(base_text(), rt.buf_ptr(&data), rt.buf_len(&data), &p, path), p.name)
+}
+
+fn remove(name: str) -> u64 {
+    if !asked(foreigntext.remove_question()) {
+        return EXIT_OK
+    }
+    return uninstall(name)
+}
+
+fn u_start(args: u64) -> u64 {
+    var usage: [u8; 51] = "usage: foreigninst <file> | foreigninst remove <n>\0"
+    var verb: [u8; 7] = "remove\0"
+    let count: u64 = ulib.arg_count(args)
+    if xfxio.is_root() {
+        return fail(foreigntext.no_root())
+    }
+    if !udpath.home_file((&leaf_apps[0 as usize]) as u64, (&base_dir[0 as usize]) as u64, PATH_CAP) {
+        return fail(foreigntext.no_home())
+    }
+    if count == 3 && ulib.streq(ulib.arg_at(args, 1), (&verb[0 as usize]) as u64) {
+        return remove(text_of(ulib.arg_at(args, 2)))
+    }
+    if count == 2 {
+        return install_file(text_of(ulib.arg_at(args, 1)))
+    }
+    ulib.say((&usage[0 as usize]) as u64)
+    ulib.nl()
+    return EXIT_USAGE
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

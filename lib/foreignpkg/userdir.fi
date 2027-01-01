@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Installed foreign packages below one user folder: <base>/<name>.osp/{start, lx.app, INFO, root/, origin.meta}. Uninstall removes
+// the folder, nothing is ever written outside it.
+
+import std.rt
+import std.fs
+import std.text
+import foreignpkg.judge
+import foreignpkg.package
+import foreignpkg.bundle
+
+export { folder_of, install, remove_installed, DONE, ALREADY_THERE, WRITE_FAILED, BAD_NAME, NOT_INSTALLED, REFUSED, NO_PROGRAM }
+
+const DONE: u32 = 0
+const ALREADY_THERE: u32 = 1
+const WRITE_FAILED: u32 = 2
+const BAD_NAME: u32 = 3
+const NOT_INSTALLED: u32 = 4
+const REFUSED: u32 = 5
+const NO_PROGRAM: u32 = 6
+
+fn folder_of(base: str, name: str) -> str {
+    var out: rt.Buf = rt.buf_new()
+    let plain: str = fs.path_join(base, name)
+    rt.buf_push_bytes(&out, rt.addr_of(plain.p), plain.n)
+    let tail: str = ".osp"
+    rt.buf_push_bytes(&out, rt.addr_of(tail.p), tail.n)
+    return str { p: rt.ptr_of(rt.buf_ptr(&out)), n: rt.buf_len(&out) }
+}
+
+fn note_fs(failed: *mut bool) -> bool {
+    unsafe {
+        *failed = true
+    }
+    return false
+}
+
+fn line(out: *mut rt.Buf, key: str, value: str) {
+    rt.buf_push_bytes(out, rt.addr_of(key.p), key.n)
+    var i: usize = 0
+    while i < value.length() && value.chars(i) != 10 as u8 {
+        rt.buf_push(out, value.chars(i))
+        i = i + 1
+    }
+    rt.buf_push(out, 10 as u8)
+}
+
+fn write_origin(path: str, p: *mut package.Package, source: str) -> bool {
+    unsafe {
+        var out: rt.Buf = rt.buf_new()
+        line(&out, "file=", source)
+        line(&out, "version=", (*p).version)
+        line(&out, "origin=", (*p).origin)
+        var failed: bool = false
+        fs.write_file(path, rt.buf_ptr(&out), rt.buf_len(&out)) catch | e | (note_count(&failed))
+        rt.buf_free(&out)
+        return !failed
+    }
+}
+
+fn note_count(failed: *mut bool) -> usize {
+    unsafe {
+        *failed = true
+    }
+    return 0
+}
+
+fn fill(staging: str, data: u64, n: usize, p: *mut package.Package, source: str) -> bool {
+    unsafe {
+        var failed: bool = false
+        let root: str = fs.path_join(staging, "root")
+        fs.mkdir_all(root) catch | e | (note_fs(&failed))
+        return !failed && package.extract_into(data, n, (*p).kind, root)
+            && write_origin(fs.path_join(staging, "origin.meta"), p, source)
+    }
+}
+
+// Unpacks into a staging folder first, so a failure leaves no half installed package.
+fn install(base: str, data: u64, n: usize, p: *mut package.Package, source: str) -> u32 {
+    unsafe {
+        if (*p).verdict != judge.OK {
+            return REFUSED
+        }
+        let target: str = folder_of(base, (*p).name)
+        let staging: str = fs.path_join(base, fs.path_join(".staging", (*p).name))
+        if fs.exists(target) {
+            return ALREADY_THERE
+        }
+        var failed: bool = false
+        if fs.exists(staging) {
+            fs.remove_tree(staging) catch | e | (note_fs(&failed))
+        }
+        var made: u32 = bundle.IO_FAILED
+        if !failed && fill(staging, data, n, p, source) {
+            made = bundle.write(staging, target, (*p).name, (*p).kind)
+        }
+        if made == bundle.WRITTEN {
+            fs.rename(staging, target) catch | e2 | (note_fs(&failed))
+        } else {
+            failed = true
+        }
+        if failed {
+            fs.remove_tree(staging) catch | e3 | (note_fs(&failed))
+            if made == bundle.NO_PROGRAM || made == bundle.PATH_TOO_LONG {
+                return NO_PROGRAM
+            }
+            return WRITE_FAILED
+        }
+        return DONE
+    }
+}
+
+fn plain_name(name: str) -> bool {
+    var i: usize = 0
+    while i < name.length() {
+        if name.chars(i) == 47 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    return name.length() > 0 && name.chars(0) != 46 as u8
+}
+
+fn remove_installed(base: str, name: str) -> u32 {
+    if !plain_name(name) {
+        return BAD_NAME
+    }
+    let target: str = folder_of(base, name)
+    if !fs.exists(fs.path_join(target, "origin.meta")) {
+        return NOT_INSTALLED
+    }
+    var failed: bool = false
+    fs.remove_tree(target) catch | e | (note_fs(&failed))
+    if failed {
+        return WRITE_FAILED
+    }
+    return DONE
+}

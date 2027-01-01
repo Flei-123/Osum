@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Writes everything one judged cycle was made of, and the kernel's screen, to the console: the input of the host replay
+// that composes the same scene with the GPU compositor (tools/gpudesk/replay.sh).
+//
+// Lines: `wd <section> <first word> <count> <value> ...` (run length encoded u32, the tables as u64 words).
+// Sections: 0 screen, 1 window table, 2 chrome page, 3 symbol pages, 10 + row = picture of that table row.
+// `wd-head <screen width> <screen height>` comes first, `wd-end` last.
+
+import lineout
+import wmd.wmd_base
+import wmd.wmd_screen
+
+export { run }
+
+const RUNS_PER_LINE: u64 = 12
+const SECTION_SCREEN: u64 = 0
+const SECTION_TABLE: u64 = 1
+const SECTION_CHROME: u64 = 2
+const SECTION_SYMBOLS: u64 = 3
+const SECTION_PICTURE: u64 = 10
+const TABLE_WORDS: u64 = 400
+const CHROME_WORDS: u64 = 352
+const FIRST_ROW: u64 = 16
+const ROW_WORDS: u64 = 12
+
+fn number(v: u64) {
+    var space: [u8; 2] = " \0"
+    lineout.add_text((&space[0 as usize]) as u64)
+    lineout.add_unum(v)
+}
+
+fn open_line(section: u64, first: u64) {
+    var word: [u8; 3] = "wd\0"
+    lineout.add_text((&word[0 as usize]) as u64)
+    number(section)
+    number(first)
+}
+
+fn value_at(address: u64, i: u64, wide: bool) -> u64 {
+    if wide {
+        return __mmio_read64((address + i * 8) as *mut u64)
+    }
+    return __mmio_read32((address + i * 4) as *mut u32) as u64
+}
+
+// `count` words at `address`, 64 bit ones when `wide`.
+fn section(id: u64, address: u64, count: u64, wide: bool) {
+    var i: u64 = 0
+    var runs: u64 = 0
+    while i < count {
+        let v: u64 = value_at(address, i, wide)
+        var n: u64 = 1
+        while i + n < count && value_at(address, i + n, wide) == v {
+            n = n + 1
+        }
+        if runs == 0 {
+            open_line(id, i)
+        }
+        number(n)
+        number(v)
+        runs = runs + 1
+        i = i + n
+        if runs == RUNS_PER_LINE || i == count {
+            lineout.end_line()
+            runs = 0
+        }
+    }
+}
+
+fn pictures() {
+    var row: u64 = 0
+    while row < wmd_base.tab1[2] && row < wmd_base.MAXWIN {
+        let at: u64 = FIRST_ROW + row * ROW_WORDS
+        let w: u64 = wmd_base.tab1[(at + 4) as usize]
+        let h: u64 = wmd_base.tab1[(at + 5) as usize]
+        let id: u64 = wmd_base.tab1[at as usize] & 0xFFFFFFFF
+        let object: u64 = wmd_base.tab1[(at + 9) as usize]
+        var picture: u64 = 0
+        if object != 0 && w != 0 && h != 0 {
+            picture = wmd_screen.buffer_of(row, id, w, h, object)
+        }
+        if picture != 0 {
+            section(SECTION_PICTURE + row, picture, w * h, false)
+        }
+        row = row + 1
+    }
+}
+
+fn run() {
+    var head: [u8; 8] = "wd-head\0"
+    lineout.add_text((&head[0 as usize]) as u64)
+    number(wmd_base.scr_w)
+    number(wmd_base.scr_h)
+    lineout.end_line()
+    section(SECTION_TABLE, (&wmd_base.tab1[0 as usize]) as u64, TABLE_WORDS, true)
+    section(SECTION_CHROME, (&wmd_base.chr1[0 as usize]) as u64, CHROME_WORDS, true)
+    if wmd_base.p_sym != 0 {
+        section(SECTION_SYMBOLS, wmd_base.p_sym, wmd_base.SYM_PAGES * wmd_base.SYM_PAGE_BYTES / 4, false)
+    }
+    pictures()
+    section(SECTION_SCREEN, wmd_base.p_fba, wmd_base.scr_w * wmd_base.scr_h, false)
+    var tail: [u8; 7] = "wd-end\0"
+    lineout.add_text((&tail[0 as usize]) as u64)
+    lineout.end_line()
+}

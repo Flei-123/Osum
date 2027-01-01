@@ -8,8 +8,10 @@ import libc.clockapi
 import xfxio
 import xfxproc
 import xfxready
+import pw
+import userdrop
 
-export { installed, prepare, ensure, OK, E_SPAWN, E_NOT_READY }
+export { installed, prepare, prepare_login, ensure, OK, E_SPAWN, E_NOT_READY }
 
 const OK: u64 = 0
 const E_SPAWN: u64 = 1
@@ -29,7 +31,7 @@ static mut P_WAYD: [u8; 10] = "/bin/wayd\0"
 static mut P_LOG: [u8; 18] = "/var/log/wayd.log\0"
 static mut N_WAYD: [u8; 5] = "wayd\0"
 static mut S_RUNTIME: [u8; 10] = "/run/xfx-\0"
-static mut S_RECORD: [u8; 11] = "/run/wayd-\0"
+static mut S_RECORD: [u8; 10] = "/wayd.pid\0"
 static mut S_LOCK: [u8; 6] = ".lock\0"
 static mut S_SOCKET: [u8; 11] = "/wayland-0\0"
 // Rounds of the main loop (practically endless) and "default idle limit".
@@ -47,12 +49,29 @@ fn user_path(prefix: u64, uid: u64, out: u64) {
     ulib.strcat(out, (&digits[0 as usize]) as u64)
 }
 
+// /var/log is root-only, so the server log has to exist and belong to the user before they can start the server.
+fn give_log(uid: u64, gid: u64) {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_LOG[0 as usize]) as u64, O_LOG, LOG_MODE)
+    if !ulib.bad(fd) {
+        ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    }
+    ulib.sys(SYS_CHOWN, (&P_LOG[0 as usize]) as u64, uid, gid)
+}
+
+// Root part of a sign-in: everything the session user needs later to start a server without privileges.
+fn prepare_login(uid: u64, gid: u64) {
+    var rd: [u8; 48] = [0 as u8; 48]
+    var sock: [u8; 80] = [0 as u8; 80]
+    prepare(uid, gid, (&rd[0 as usize]) as u64, (&sock[0 as usize]) as u64)
+}
+
 // Creates the XDG runtime directory of `uid` and names it and the session socket in it.
 fn prepare(uid: u64, gid: u64, runtime_dir: u64, socket: u64) {
     user_path((&S_RUNTIME[0 as usize]) as u64, uid, runtime_dir)
     ulib.sys(ulib.SYS_MKDIR, runtime_dir, DIR_MODE, 0)
     ulib.sys(SYS_CHOWN, runtime_dir, uid, gid)
     ulib.sys(SYS_CHMOD, runtime_dir, DIR_MODE, 0)
+    give_log(uid, gid)
     ulib.strcpy(socket, runtime_dir)
     ulib.strcat(socket, (&S_SOCKET[0 as usize]) as u64)
 }
@@ -122,12 +141,13 @@ fn start_server(record: u64, uid: u64, socket: u64) -> u64 {
 
 // Makes sure the server of `uid` answers on `socket`; a running one is left alone. The environment the server
 // inherits must already be set (`ulib.set_env`).
-fn ensure(uid: u64, socket: u64) -> u64 {
+fn ensure_here(uid: u64, socket: u64) -> u64 {
     var record: [u8; 64] = [0 as u8; 64]
     var guard: [u8; 72] = [0 as u8; 72]
     let at: u64 = (&record[0 as usize]) as u64
     let held: u64 = (&guard[0 as usize]) as u64
-    user_path((&S_RECORD[0 as usize]) as u64, uid, at)
+    user_path((&S_RUNTIME[0 as usize]) as u64, uid, at)
+    ulib.strcat(at, (&S_RECORD[0 as usize]) as u64)
     ulib.strcpy(held, at)
     ulib.strcat(held, (&S_LOCK[0 as usize]) as u64)
     lock(held)
@@ -137,4 +157,33 @@ fn ensure(uid: u64, socket: u64) -> u64 {
     }
     ulib.sys(ulib.SYS_RMDIR, held, 0, 0)
     return result
+}
+
+// Record and lock live in the user's own directory, so root must not touch them: a planted symlink would be
+// followed. A root caller therefore does the whole step in a child that already is the user.
+fn ensure(uid: u64, socket: u64) -> u64 {
+    if !xfxio.is_root() {
+        return ensure_here(uid, socket)
+    }
+    var name: [u8; 64] = [0 as u8; 64]
+    if !pw.name_of_uid(uid, (&name[0 as usize]) as u64, 64) {
+        return E_SPAWN
+    }
+    let gid: u64 = pw.gid_of_name((&name[0 as usize]) as u64)
+    let child: u64 = ulib.sys(ulib.SYS_FORK, 0, 0, 0)
+    if child == 0 {
+        var result: u64 = E_SPAWN
+        if userdrop.become((&name[0 as usize]) as u64, uid, gid) {
+            result = ensure_here(uid, socket)
+        }
+        ulib.sys(ulib.SYS_EXIT, result, 0, 0)
+    }
+    if ulib.bad(child) {
+        return E_SPAWN
+    }
+    let result: u64 = ulib.wait_code(child)
+    if result == OK || result == E_NOT_READY {
+        return result
+    }
+    return E_SPAWN
 }
