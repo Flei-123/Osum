@@ -97,3 +97,13 @@ Still needed for the Steam client (it is a 64-bit program in a container, but ke
 Vulkan: DXVK README lists no minimum Vulkan version and no required extensions (needs a recent driver; `VK_EXT_graphics_pipeline_library` optional). vkd3d-proton needs Vulkan 1.3, full descriptor indexing (>= 1,000,000 UpdateAfterBind descriptors), `samplerMirrorClampToEdge`, `shaderDrawParameters`, `VK_EXT_robustness2`, `VK_KHR_push_descriptor`. Our ICD is exercised with API 1.1 (tools/vulkan/client.c) and a 1.3 draw client (tools/vulkan/draw.c, 7 draws against lavapipe); descriptor indexing, robustness2 and push descriptors are not verified. Wine's `winevulkan` also needs `libvulkan.so.1` in the guest (`err:vulkan:vulkan_init_once Failed to load libvulkan.so.1` in the Notepad run) and a WSI surface through winewayland, which does not load yet.
 
 Blockers in order: (1) a Wine run on the new 32-bit kernel support (`int $0x80`, `set_thread_area`, `modify_ldt` exist), (2) libvulkan loader + ICD feature set for vkd3d-proton, (3) real GPU for playable speed.
+
+## Opening a downloaded .exe (02.01.2027)
+
+Path: Explorer, desktop, `open` and the portal (Firefox "Open File") all call `kernel/user/handler.fi`. Without Wine,
+`/bin/openhelp` asks to install it from the Store and opens the file when the Store job has finished. Gate `openfile`.
+
+Graphics: the package carries `mesa-vulkan-intel` and `mesa-vulkan-ati` beside lavapipe (`store-extra/wine.apks`); the
+Vulkan loader picks the card's driver when the program sees a `/dev/dri` render node, else lavapipe. QEMU has no such
+card, so only a device can show: that the render node exists for the Wine process, that `vulkaninfo`-level device
+creation works on ANV with our i915, that winewayland presents its images through wayd, and the frame rate.
