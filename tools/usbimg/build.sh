@@ -233,7 +233,7 @@ build_prog() {
         CRT=""
     fi
     # `-c` only translates, never links (see bc_cc): in profile `app` firnc would otherwise try to link.
-    if ! bc_cc "$OUT/$p.o" "kernel/user/$p.fi" "$CC" $PROF $OPTL > "$OUT/$p.err" 2>&1; then
+    if ! bc_cc "$OUT/$p.o" "kernel/user/$p.fi" "$CC" $PROF $OPTL $(prog_opt "$p") > "$OUT/$p.err" 2>&1; then
         echo "compile" > "$OUT/$p.fail"; return
     fi
     if ! ld $GCS -T kernel/user/user.ld --defsym=USER_ENTRY="_F$STUFE.u_start" \

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Plays a clip (stdin) in real time on the host with the player's media core and its own show/drop/wait
+// decision, without a window. STALL_MS adds that much work to every shown frame (counter-proof).
+
+profile app
+
+import std.io
+import std.env
+import std.time
+import vplay.vpmedia
+import vplay.vpclock
+
+static mut stdin_path: [u8; 11] = "/dev/stdin\0"
+
+struct Stats { shown: u64, dropped: u64, max_gap_ms: u64, last_ms: u64 }
+
+fn now_ms() -> u64 { return time.monotonic_ns() / 1000000 }
+
+fn line(name: str, v: u64) {
+    var f = io.fmt_text(io.fmt_new(), name.p as u64, name.n)
+    f = io.fmt_number(f, v as i64)
+    io.fmt_print(f)
+    io.new_line()
+}
+
+fn show(s: *mut Stats, stall_ms: u64) -> bool {
+    if vpmedia.media_convert() == 0 { return false }
+    if stall_ms > 0 { time.sleep_ms(stall_ms) }
+    let at: u64 = now_ms()
+    if (*s).shown > 0 && at - (*s).last_ms > (*s).max_gap_ms { (*s).max_gap_ms = at - (*s).last_ms }
+    (*s).last_ms = at
+    (*s).shown += 1
+    return true
+}
+
+fn play(s: *mut Stats, stall_ms: u64) {
+    let start: u64 = now_ms()
+    while vpmedia.media_step() == vpmedia.STEP_FRAME {
+        let pts: u64 = vpmedia.media_item_ms(vpmedia.media_cur())
+        var now: u64 = now_ms() - start
+        while vpclock.sync_decide(pts, now, false) == vpclock.DECISION_WAIT {
+            time.sleep_ms(vpclock.clock_wait_ms(pts, now))
+            now = now_ms() - start
+        }
+        if vpclock.sync_decide(pts, now, false) == vpclock.DECISION_DROP {
+            (*s).dropped += 1
+        } else if !show(s, stall_ms) {
+            return
+        }
+    }
+}
+
+fn main() -> i32 {
+    var s: Stats = Stats { shown: 0, dropped: 0, max_gap_ms: 0, last_ms: 0 }
+    if !vpmedia.media_open((&stdin_path[0]) as u64) { return 1 }
+    play(&s, env.get_int("STALL_MS", 0) as u64)
+    line("shown ", s.shown)
+    line("dropped ", s.dropped)
+    line("max_gap_ms ", s.max_gap_ms)
+    return 0
+}

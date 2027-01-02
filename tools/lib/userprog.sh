@@ -50,7 +50,7 @@ up_build_bed_program() {
     # EH_APP_PROGS="fvviewer": ring 3 app profile, linked like pakete/bauen.sh (no crt, no USER_ENTRY)
     case " ${EH_APP_PROGS:-} " in *" $program "*) profile=--profile=app; crt=""; entry="" ;; esac
     # shellcheck disable=SC2086
-    if ! "$FIRNC" $profile ${OPTL:-} -c "$source" -o "$dir/$program.o" > "$dir/e-$program" 2>&1; then
+    if ! "$FIRNC" $profile ${OPTL:-} $(prog_opt "$program") -c "$source" -o "$dir/$program.o" > "$dir/e-$program" 2>&1; then
         { echo "FAILED compiling $program"; head -30 "$dir/e-$program"; } > "$dir/failed-$program"
     elif ! ld ${GCS:-} -T kernel/user/user.ld $entry -o "$dir/$program.elf" $crt "$dir/$program.o" 2> "$dir/ld-$program"; then
         { echo "FAILED linking $program"; cat "$dir/ld-$program"; } > "$dir/failed-$program"
