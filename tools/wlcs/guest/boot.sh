@@ -20,7 +20,8 @@ echo "WLCS-TOTAL $($B wc -l < /tmp/list)"
 while read -r name; do
     $B timeout 60 $WLCS "--gtest_filter=$name" > /tmp/case.log 2>&1
     rc=$?
-    if $B grep -q '\[  SKIPPED \]' /tmp/case.log; then
+    # 77: the integration module refuses touch (the kernel cannot inject it).
+    if [ $rc -eq 77 ] || $B grep -q '\[  SKIPPED \]' /tmp/case.log; then
         verdict=SKIP
     elif [ $rc -eq 0 ] && $B grep -q '\[       OK \]' /tmp/case.log; then
         verdict=PASS

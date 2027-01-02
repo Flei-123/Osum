@@ -3,6 +3,8 @@
 Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.fi` (event loop, `wd_dispatch`).
 
 - `wd_dispatch` – routes a request to the handler of its interface.
+- `wd_region`, `wd_hit` – `wl_region`, input regions, and which (sub-)surface a pointer event belongs to.
+- `wd_testctl` – window placement for the conformance suite (`tools/wlcs`), off on a normal system.
 - `wd_surface`, `wd_xdgnav`, `wd_popup`, `wd_subtree` – surfaces, xdg_surface/toplevel/popup, window creation in the wm.
   A popup rises through `WS_TRANSIENT` (`wd_popup.raise_window`); keys it borrows go to the toplevel surface.
 - `wd_paint`, `wd_subpaint` – client pixels into windows. An ARGB popup or drag icon is a per-pixel-alpha window (the

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Which surface of a window's tree a pointer event belongs to: sub-surfaces lie above their parent, a point outside a
+// surface's input region falls through, and a pressed button keeps the surface it went down on (implicit grab).
+profile kernel
+
+import ulib
+import wlproto
+import wl_input
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_subtree
+import wayd.wd_region
+import wayd.wd_view
+import wayd.wd_wmcall
+
+export { target, sid, x, y, pointer, scroll_target, check_left }
+
+const MAX_DEPTH: u64 = 8
+const E_RELEASE: u64 = 3
+const E_MOTION: u64 = 4
+
+// The answer of the last target().
+static mut sid: u64 = 0
+static mut x: i64 = 0
+static mut y: i64 = 0
+
+fn is_child_of(c: u64, i: u64, par: u64) -> u64 {
+    let b: u64 = wd_objtab.obj_base(c, i)
+    if wd_state.objs[(b + wd_state.O_ID) as usize] == 0 || wd_state.objs[(b + wd_state.O_IFACE) as usize] != wlproto.IF_WL_SUBSURFACE
+        || wd_state.objs[(b + wd_state.O_B) as usize] != par {
+        return 0
+    }
+    return wd_state.objs[(b + wd_state.O_ID) as usize]
+}
+
+fn offset_x(c: u64, sub: u64) -> i64 {
+    return wd_wire.s32(wd_objtab.obj_get(c, sub, wd_state.O_C))
+}
+
+fn offset_y(c: u64, sub: u64) -> i64 {
+    return wd_wire.s32(wd_objtab.obj_get(c, sub, wd_state.O_D))
+}
+
+fn take(s: u64, px: i64, py: i64) -> bool {
+    sid = s
+    x = px
+    y = py
+    return true
+}
+
+// (px, py) relative to `par`. Later sub-surfaces are painted above earlier ones, so they are asked first.
+fn hit_children(c: u64, par: u64, px: i64, py: i64, depth: u64) -> bool {
+    if depth >= MAX_DEPTH {
+        return false
+    }
+    var i: u64 = wd_state.MAX_OBJ
+    while i > 0 {
+        i = i - 1
+        let sub: u64 = is_child_of(c, i, par)
+        if sub != 0 {
+            let child: u64 = wd_objtab.obj_get(c, sub, wd_state.O_A)
+            if wd_subtree.sub_visible(c, child) && hit_child(c, child, px - offset_x(c, sub), py - offset_y(c, sub), depth) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn hit_child(c: u64, child: u64, px: i64, py: i64, depth: u64) -> bool {
+    // A grandchild may stick out of its parent, so it is asked before the parent's bounds.
+    if hit_children(c, child, px, py, depth + 1) {
+        return true
+    }
+    let size: u64 = wd_view.logical_size(c, child, wd_objtab.obj_get(c, child, wd_state.O_F))
+    if px < 0 || py < 0 || px >= (size >> 32) as i64 || py >= (size & 0xFFFFFFFF) as i64 {
+        return false
+    }
+    return wd_region.contains(c, child, px, py) && take(child, px, py)
+}
+
+// The surface that holds the pointer for a pressed button, with the coordinates relative to it.
+fn held(c: u64, root: u64, px: i64, py: i64) -> bool {
+    let down: u64 = wl_input.pressed_surface(c)
+    if down == 0 || wd_subtree.root_surface(c, down) != root {
+        return false
+    }
+    var cur: u64 = down
+    var lx: i64 = px
+    var ly: i64 = py
+    var depth: u64 = 0
+    while cur != root && depth < MAX_DEPTH {
+        let sub: u64 = wd_subtree.sub_obj_of(c, cur)
+        if sub == 0 {
+            return false
+        }
+        lx = lx - offset_x(c, sub)
+        ly = ly - offset_y(c, sub)
+        cur = wd_objtab.obj_get(c, cur, wd_state.O_E)
+        depth = depth + 1
+    }
+    return take(down, lx, ly)
+}
+
+// (px, py) in logical coordinates of the window's surface `root`. False: nothing there takes input.
+fn target(c: u64, root: u64, typ: u64, buttons: u64, px: i64, py: i64) -> bool {
+    if (typ == E_RELEASE || (typ == E_MOTION && buttons != 0)) && held(c, root, px, py) {
+        return true
+    }
+    if hit_children(c, root, px, py, 0) {
+        return true
+    }
+    return wd_region.contains(c, root, px, py) && take(root, px, py)
+}
+
+// A button or motion event of the window whose surface is `root`, sent to whatever takes input at that point.
+fn pointer(c: u64, root: u64, typ: u64, px: i64, py: i64, btn: u64, buf: u64, len: u64) -> u64 {
+    if target(c, root, typ, btn & wd_wmcall.BTN_ANY, px, py) {
+        return wl_input.on_ptr(c, sid, typ, x, y, btn, buf, len)
+    }
+    return leave_tree(c, root, buf, len)
+}
+
+// Wheel and touchpad scrolling go where the pointer is, never to an implicit grab.
+fn scroll_target(c: u64, root: u64, px: i64, py: i64) -> bool {
+    return target(c, root, E_MOTION, 0, px, py)
+}
+
+fn leave_tree(c: u64, root: u64, buf: u64, len: u64) -> u64 {
+    let pointed: u64 = wl_input.pointed_surface(c)
+    if pointed == 0 || wd_subtree.root_surface(c, pointed) != root {
+        return len
+    }
+    return wl_input.pointer_leave(c, pointed, buf, len)
+}
+
+// Polled: the window server sends nothing once the pointer is gone, so the leave is ours to notice. A surface that
+// holds the pointer for a pressed button keeps it.
+fn check_left(c: u64, root: u64, win: u64, buf: u64, len: u64) -> u64 {
+    let pointed: u64 = wl_input.pointed_surface(c)
+    if pointed == 0 || wd_subtree.root_surface(c, pointed) != root {
+        return len
+    }
+    let mx: i64 = ulib.sys(wd_wmcall.WIG_SCREEN, wd_wmcall.WS_MX, 0, 0) as i64
+    let my: i64 = ulib.sys(wd_wmcall.WIG_SCREEN, wd_wmcall.WS_MY, 0, 0) as i64
+    let wx: i64 = (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_X, 0) as i64) + (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_INX, 0) as i64)
+    let wy: i64 = (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_Y, 0) as i64) + (ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_INY, 0) as i64)
+    let ww: i64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_W, 0) as i64
+    let wh: i64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_H, 0) as i64
+    if mx >= wx && mx < wx + ww && my >= wy && my < wy + wh {
+        return len
+    }
+    if wl_input.pressed_surface(c) == pointed && (ulib.sys(wd_wmcall.WIG_SCREEN, wd_wmcall.WS_BTN, 0, 0) & wd_wmcall.BTN_ANY) != 0 {
+        return len
+    }
+    return wl_input.pointer_leave(c, pointed, buf, len)
+}

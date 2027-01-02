@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// wl_region and wl_surface.set_input_region. A region is its list of add/subtract rectangles in request order, which
+// is exactly how the protocol defines it. A surface without a CURRENT entry accepts input everywhere.
+profile kernel
+
+import wlproto
+import wayd.wd_objtab
+import wayd.wd_wire
+
+export { region_created, surface_created, on_region, set_input_region, commit, contains }
+
+const POOL: u64 = 256
+const RECTS: u64 = 16
+const NONE: u64 = POOL
+
+const KIND_FREE: u64 = 0
+const KIND_REGION: u64 = 1 // a wl_region object
+const KIND_PENDING: u64 = 2 // set_input_region, waiting for the commit
+const KIND_CURRENT: u64 = 3
+
+static mut e_kind: [u64; 256] = [0 as u64; 256]
+static mut e_client: [u64; 256] = [0 as u64; 256]
+static mut e_id: [u64; 256] = [0 as u64; 256]
+static mut e_n: [u64; 256] = [0 as u64; 256]
+// 1: accepts everything. Also the fallback when the rectangles do not fit: losing clicks is worse than catching extra ones.
+static mut e_all: [u64; 256] = [0 as u64; 256]
+static mut r_add: [u64; 4096] = [0 as u64; 4096]
+static mut r_x: [i64; 4096] = [0 as i64; 4096]
+static mut r_y: [i64; 4096] = [0 as i64; 4096]
+static mut r_w: [i64; 4096] = [0 as i64; 4096]
+static mut r_h: [i64; 4096] = [0 as i64; 4096]
+
+fn find(c: u64, id: u64, kind: u64) -> u64 {
+    var e: u64 = 0
+    while e < POOL {
+        if e_kind[e as usize] == kind && e_client[e as usize] == c && e_id[e as usize] == id {
+            return e
+        }
+        e = e + 1
+    }
+    return NONE
+}
+
+fn drop_entry(c: u64, id: u64, kind: u64) {
+    let e: u64 = find(c, id, kind)
+    if e < POOL {
+        e_kind[e as usize] = KIND_FREE
+    }
+}
+
+// A client that goes away leaves its entries behind; they are free again once their object is gone.
+fn reclaim() {
+    var e: u64 = 0
+    while e < POOL {
+        var want: u64 = wlproto.IF_WL_SURFACE
+        if e_kind[e as usize] == KIND_REGION {
+            want = wlproto.IF_WL_REGION
+        }
+        if wd_objtab.obj_iface(e_client[e as usize], e_id[e as usize]) != want {
+            e_kind[e as usize] = KIND_FREE
+        }
+        e = e + 1
+    }
+}
+
+fn alloc(c: u64, id: u64, kind: u64) -> u64 {
+    var pass: u64 = 0
+    while pass < 2 {
+        var e: u64 = 0
+        while e < POOL {
+            if e_kind[e as usize] == KIND_FREE {
+                e_kind[e as usize] = kind
+                e_client[e as usize] = c
+                e_id[e as usize] = id
+                e_n[e as usize] = 0
+                e_all[e as usize] = 0
+                return e
+            }
+            e = e + 1
+        }
+        reclaim()
+        pass = pass + 1
+    }
+    return NONE
+}
+
+// Client ids are reused after delete_id, so a new object must not inherit an old entry.
+fn region_created(c: u64, id: u64) {
+    drop_entry(c, id, KIND_REGION)
+    let _e: u64 = alloc(c, id, KIND_REGION)
+}
+
+fn surface_created(c: u64, id: u64) {
+    drop_entry(c, id, KIND_PENDING)
+    drop_entry(c, id, KIND_CURRENT)
+}
+
+fn append(e: u64, add: u64, argp: u64) {
+    let n: u64 = e_n[e as usize]
+    if n >= RECTS {
+        e_all[e as usize] = 1
+        return
+    }
+    let at: u64 = e * RECTS + n
+    r_add[at as usize] = add
+    r_x[at as usize] = wd_wire.s32(wd_wire.rd32(argp))
+    r_y[at as usize] = wd_wire.s32(wd_wire.rd32(argp + 4))
+    r_w[at as usize] = wd_wire.s32(wd_wire.rd32(argp + 8))
+    r_h[at as usize] = wd_wire.s32(wd_wire.rd32(argp + 12))
+    e_n[e as usize] = n + 1
+}
+
+fn on_region(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_WL_REGION_DESTROY {
+        drop_entry(c, id, KIND_REGION)
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    let e: u64 = find(c, id, KIND_REGION)
+    if e < POOL {
+        var add: u64 = 0
+        if op == wlproto.RQ_WL_REGION_ADD {
+            add = 1
+        }
+        append(e, add, argp)
+    }
+}
+
+fn copy_rects(from: u64, to: u64) {
+    var k: u64 = 0
+    while k < e_n[from as usize] {
+        let a: u64 = from * RECTS + k
+        let b: u64 = to * RECTS + k
+        r_add[b as usize] = r_add[a as usize]
+        r_x[b as usize] = r_x[a as usize]
+        r_y[b as usize] = r_y[a as usize]
+        r_w[b as usize] = r_w[a as usize]
+        r_h[b as usize] = r_h[a as usize]
+        k = k + 1
+    }
+    e_n[to as usize] = e_n[from as usize]
+}
+
+// The region is copied now: the client may destroy it right after this request.
+fn set_input_region(c: u64, sid: u64, region: u64) {
+    drop_entry(c, sid, KIND_PENDING)
+    let e: u64 = alloc(c, sid, KIND_PENDING)
+    if e >= POOL {
+        return
+    }
+    var src: u64 = NONE
+    if region != 0 {
+        src = find(c, region, KIND_REGION)
+    }
+    if src >= POOL || e_all[src as usize] != 0 {
+        e_all[e as usize] = 1
+        return
+    }
+    copy_rects(src, e)
+}
+
+fn commit(c: u64, sid: u64) {
+    let e: u64 = find(c, sid, KIND_PENDING)
+    if e >= POOL {
+        return
+    }
+    drop_entry(c, sid, KIND_CURRENT)
+    if e_all[e as usize] != 0 {
+        e_kind[e as usize] = KIND_FREE
+        return
+    }
+    e_kind[e as usize] = KIND_CURRENT
+}
+
+// (x, y) in logical surface coordinates.
+fn contains(c: u64, sid: u64, x: i64, y: i64) -> bool {
+    let e: u64 = find(c, sid, KIND_CURRENT)
+    if e >= POOL {
+        return true
+    }
+    var inside: bool = false
+    var k: u64 = 0
+    while k < e_n[e as usize] {
+        let a: u64 = e * RECTS + k
+        if x >= r_x[a as usize] && y >= r_y[a as usize] && x < r_x[a as usize] + r_w[a as usize]
+            && y < r_y[a as usize] + r_h[a as usize] {
+            inside = r_add[a as usize] != 0
+        }
+        k = k + 1
+    }
+    return inside
+}

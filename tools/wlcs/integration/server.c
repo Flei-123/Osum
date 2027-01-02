@@ -12,6 +12,7 @@
 #include "osum.h"
 
 #define MAX_EXTENSIONS 64
+#define WLCS_OSUM_NO_TOUCH 77
 
 static WlcsExtensionDescriptor extensions[MAX_EXTENSIONS];
 static WlcsIntegrationDescriptor descriptor = { WLCS_INTEGRATION_DESCRIPTOR_VERSION, 0, extensions };
@@ -94,11 +95,11 @@ static WlcsPointer *create_pointer(WlcsDisplayServer *s)
     return osum_pointer_create();
 }
 
-/* The kernel has no touch injection, so touch cases cannot run. */
+/* The kernel cannot inject touch, so a case that asks for it ends here and is reported as not applicable. */
 static WlcsTouch *create_touch(WlcsDisplayServer *s)
 {
     (void)s;
-    return NULL;
+    exit(WLCS_OSUM_NO_TOUCH);
 }
 
 static const WlcsIntegrationDescriptor *get_descriptor(const WlcsDisplayServer *s)
