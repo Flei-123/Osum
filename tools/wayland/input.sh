@@ -577,7 +577,10 @@ keys a b
 klick $(gx 2 40) $(gy 2 30)
 hasnot "$(since B ${M[B]})" "key=" "LOCKED: no key reached the window"
 hasnot "$(since B ${M[B]})" "ptr " "LOCKED: no pointer event reached the window"
-sleep 12
+# without this the two checks above could pass or fail on input that arrived after the lock had already ended
+hasnot "$(since B ${M[B]})" "lock off" "the screen was still locked while the keys and the click were sent"
+for _ in $(seq 60); do L B | grep -qa "lock off r=0" && break; sleep 1; done
+sleep 2
 has "$(since B ${M[B]})" "lock off r=0" "the screen is unlocked again (by the program that locked it)"
 mark
 keys a

@@ -382,10 +382,10 @@ static void kb_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint3
         long r = syscall(SYS_OSUM_BUS, 10, 1, txt, (long)strlen(txt), 0, 0);
         say("native clip_set r=%ld", r);
     }
-    if (st == 1 && key == 68) { /* F10: lock the screen for 12 s (op 1 locks, op 4 makes this program the locker so that it can unlock) */
+    if (st == 1 && key == 68) { /* F10: lock the screen for LOCK_S seconds (op 1 locks, op 4 makes this program the locker so that it can unlock) */
         long r = syscall(SYS_OSUM_LOCK, 1, 0, 0);
         long r4 = syscall(SYS_OSUM_LOCK, 4, 0, 0);
-        lock_until = time(NULL) + 12;
+        lock_until = time(NULL) + LOCK_S;
         say("lock on r=%ld locker=%ld", r, r4);
     }
     if (st == 1 && key == 66 && ddm && ddev) /* F8: copy again */
@@ -443,6 +443,9 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl
     say("ptr motion x=%d y=%d", wl_fixed_to_int(x), wl_fixed_to_int(y));
 }
 #include "wlicon.h"
+
+/* Long enough for the gate to send keys and a click while locked, also on a loaded host. */
+#define LOCK_S 45
 static void start_text_drag(uint32_t serial)
 {
     struct wl_surface *icon = do_dragicon ? make_drag_icon() : NULL;
