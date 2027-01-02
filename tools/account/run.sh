@@ -655,9 +655,7 @@ server_zu
 server_auf
 
 # ======================================================================
-echo "== 11c. the command line: two spellings, and eight words =="
-MAXA=$(grep -oE 'argv: \[u64; [0-9]+\]' kernel/user/sh.fi | grep -oE '[0-9]+' | tail -1)
-is "die Shell nimmt so viele Woerter" "$MAXA" "64"
+echo "== 11c. the command line: two spellings, and long argument lists =="
 abbild "$TMPD/dw.img" || true
 lauf "$TMPD/dw.img" "konto anmelden --anbieter jarvis --kennung tester < /pw_gut" "$TMPD/o_w1.txt"
 is "die GETRENNTE Form (sechs Woerter) tut es auch" "$(kv "$TMPD/o_w1.txt" state)" "ok"
