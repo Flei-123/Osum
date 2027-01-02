@@ -5,6 +5,7 @@
 usage: client.py BUS_ADDRESS PICKER_LOG
 """
 import os
+import tempfile
 import sys
 import time
 
@@ -165,6 +166,18 @@ def test_errors(client):
     check(nothing == "org.freedesktop.portal.Error.NotFound", "a URI without handler is refused", nothing)
 
 
+def test_open_file(client):
+    """GLib passes local files as descriptors; the portal has to take them and answer with a request handle."""
+    with tempfile.NamedTemporaryFile(suffix=".exe") as handle:
+        fds = Gio.UnixFDList.new()
+        index = fds.append(handle.fileno())
+        answer = client.bus.call_with_unix_fd_list_sync(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.OpenURI",
+            "OpenFile", GLib.Variant("(sha{sv})", ("", index, {})), None, Gio.DBusCallFlags.NONE, 5000, fds, None)
+    check(answer[0].unpack()[0].startswith("/org/freedesktop/portal/desktop/request/"),
+          "OpenFile takes a descriptor and returns a request", answer)
+
+
 def main():
     client = Client(sys.argv[1])
     test_chooser(client, sys.argv[2])
@@ -173,6 +186,7 @@ def main():
     test_portal_notification(client)
     test_settings(client)
     test_errors(client)
+    test_open_file(client)
     return 1 if failed else 0
 
 

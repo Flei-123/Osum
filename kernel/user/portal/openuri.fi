@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// org.freedesktop.portal.OpenURI, through the system's handler table (/etc/handlers.conf).
+// org.freedesktop.portal.OpenURI, through the system's handler (kernel/user/handler.fi).
+// Files are always handed to it: it opens them or tells the person what is missing.
 profile app
 
 import std.rt
 import ulib
 import libc.text
+import libc.kcall
+import libc.octets
+import portal.log
 import dbus.wire
 import dbus.message
 import dbus.conn
@@ -15,6 +19,11 @@ import handler
 export { handle }
 
 const TARGET_CAP: u64 = 1024
+const SYS_CLOSE: u64 = 3
+const SYS_READLINK: u64 = 89
+const NO_FD: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut L_OPEN: [u8; 14] = "open file of \0"
 
 static mut E_ARGS: [u8; 41] = "org.freedesktop.portal.Error.InvalidArgs\0"
 static mut E_NONE: [u8; 38] = "org.freedesktop.portal.Error.NotFound\0"
@@ -62,21 +71,94 @@ fn open_uri(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) {
         }
     }
     var program: [u8; 96] = [0 as u8; 96]
-    if !handler.program_for(wanted, (&program[0 as usize]) as u64, 96) {
+    if !uri.is_file(address) && !handler.program_for(wanted, (&program[0 as usize]) as u64, 96) {
         conn.reply_error(c, m, (&E_NONE[0 as usize]) as u64, (&E_NONE[0 as usize]) as u64)
         return
     }
-    let started: u64 = handler.open_target(wanted)
+    launch(c, m, handle_path, wanted, out)
+}
+
+fn launch(c: *mut conn.Conn, m: *mut message.Message, handle_path: u64, target: u64, out: *mut rt.Buf) {
+    let started: u64 = handler.open_target(target)
     request.send_handle(c, m, handle_path, out)
     let response: u64 = if ulib.bad(started) { request.RESPONSE_CANCELLED } else { request.RESPONSE_SUCCESS }
     request.respond(c, (*m).sender, handle_path, response, 0, out)
 }
 
-fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) -> bool {
-    var m_open: [u8; 8] = "OpenURI\0"
-    if !text.equal((*m).member, (&m_open[0 as usize]) as u64) {
+// The path behind a descriptor the caller passed; false when it names no file.
+fn path_of_fd(fd: u64, out: u64, cap: u64) -> bool {
+    var link: [u8; 32] = [0 as u8; 32]
+    var prefix: [u8; 15] = "/proc/self/fd/\0"
+    let lp: u64 = (&link[0 as usize]) as u64
+    ulib.strcpy(lp, (&prefix[0 as usize]) as u64)
+    let _n: u64 = text.digits(fd, lp + 14, false)
+    let n: u64 = kcall.sys3(SYS_READLINK, lp, out, cap - 1)
+    if ulib.bad(n) || n == 0 || n >= cap {
         return false
     }
-    open_uri(c, m, out)
+    octets.st8(out, n, 0)
+    return octets.ld8(out, 0) == 47
+}
+
+fn parent_of(path: u64) {
+    var n: u64 = text.length(path)
+    while n > 1 && octets.ld8(path, n - 1) != 47 {
+        n = n - 1
+    }
+    if n > 1 {
+        n = n - 1
+    }
+    octets.st8(path, n, 0)
+}
+
+// OpenFile / OpenDirectory(parent_window s, fd h, options a{sv}) -> handle. GLib uses them for local files.
+fn open_fd(c: *mut conn.Conn, m: *mut message.Message, folder: bool, out: *mut rt.Buf) {
+    var expected: [u8; 8] = "sha{sv}\0"
+    let fd: u64 = conn.take_fd(c)
+    if fd == NO_FD || (*m).signature == 0 || !text.equal((*m).signature, (&expected[0 as usize]) as u64) {
+        close_fd(fd)
+        conn.reply_error(c, m, (&E_ARGS[0 as usize]) as u64, (&E_ARGS[0 as usize]) as u64)
+        return
+    }
+    var target: [u8; 1024] = [0 as u8; 1024]
+    let tp: u64 = (&target[0 as usize]) as u64
+    let found: bool = path_of_fd(fd, tp, TARGET_CAP)
+    close_fd(fd)
+    var r: wire.Reader = wire.reader((*m).body, (*m).body_len)
+    let _parent: u64 = wire.read_string(&r)
+    let _index: u64 = wire.read_u32(&r)
+    let token: u64 = read_token(&r, (*m).signature)
+    var path: [u8; 192] = [0 as u8; 192]
+    let handle_path: u64 = (&path[0 as usize]) as u64
+    if !found || r.failed || !request.make_path(handle_path, (*m).sender, token, (*m).serial) {
+        conn.reply_error(c, m, (&E_ARGS[0 as usize]) as u64, (&E_ARGS[0 as usize]) as u64)
+        return
+    }
+    if folder {
+        parent_of(tp)
+    }
+    log.line((&L_OPEN[0 as usize]) as u64, tp)
+    launch(c, m, handle_path, tp, out)
+}
+
+fn close_fd(fd: u64) {
+    if fd != NO_FD {
+        let _closed: u64 = kcall.sys1(SYS_CLOSE, fd)
+    }
+}
+
+fn handle(c: *mut conn.Conn, m: *mut message.Message, out: *mut rt.Buf) -> bool {
+    var m_open: [u8; 8] = "OpenURI\0"
+    var m_file: [u8; 9] = "OpenFile\0"
+    var m_dir: [u8; 14] = "OpenDirectory\0"
+    if text.equal((*m).member, (&m_open[0 as usize]) as u64) {
+        open_uri(c, m, out)
+    } else if text.equal((*m).member, (&m_file[0 as usize]) as u64) {
+        open_fd(c, m, false, out)
+    } else if text.equal((*m).member, (&m_dir[0 as usize]) as u64) {
+        open_fd(c, m, true, out)
+    } else {
+        return false
+    }
     return true
 }

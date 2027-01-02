@@ -4,10 +4,10 @@ profile kernel
 import ulib
 import libc.text
 import libc.pathname
+import openfile.oftype
 
-export { find, classify, program_for, open_target, NO_HANDLER }
+export { find, classify, program_for, can_open, open_target }
 
-const NO_HANDLER: u64 = 0xFFFFFFFFFFFFFFFF
 const KEY_MAX: u64 = 96
 const PROG_MAX: u64 = 96
 
@@ -108,15 +108,54 @@ fn program_for(target: u64, out: u64, max: u64) -> bool {
     return find((&kind[0 as usize]) as u64, (&key[0 as usize]) as u64, out, max)
 }
 
-fn open_target(target: u64) -> u64 {
-    var prog: [u8; 96] = [0 as u8; 96]
+static mut P_EDITOR: [u8; 11] = "/bin/nedit\0"
+static mut P_HELP: [u8; 14] = "/bin/openhelp\0"
+static mut P_FILES: [u8; 14] = "/bin/explorer\0"
+
+fn exists(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn run(prog: u64, target: u64) -> u64 {
     var name: [u8; 96] = [0 as u8; 96]
     var argv: [u64; 2] = [0 as u64; 2]
-    if !program_for(target, (&prog[0 as usize]) as u64, PROG_MAX) {
-        return NO_HANDLER
-    }
-    ulib.strcpy((&name[0 as usize]) as u64, pathname.base_name((&prog[0 as usize]) as u64))
+    ulib.strcpy((&name[0 as usize]) as u64, pathname.base_name(prog))
     argv[0 as usize] = (&name[0 as usize]) as u64
     argv[1 as usize] = target
-    return ulib.sys(ulib.SYS_EXEC, (&prog[0 as usize]) as u64, (&argv[0 as usize]) as u64, 2)
+    return ulib.sys(ulib.SYS_EXEC, prog, (&argv[0 as usize]) as u64, 2)
+}
+
+// True when the handler table names an installed program for `target`.
+fn can_open(target: u64) -> bool {
+    var prog: [u8; 96] = [0 as u8; 96]
+    return program_for(target, (&prog[0 as usize]) as u64, PROG_MAX) && exists((&prog[0 as usize]) as u64)
+}
+
+// Never silent: a target nothing can open ends in /bin/openhelp, which says why.
+fn open_target(target: u64) -> u64 {
+    var prog: [u8; 96] = [0 as u8; 96]
+    let help: u64 = (&P_HELP[0 as usize]) as u64
+    if program_for(target, (&prog[0 as usize]) as u64, PROG_MAX) {
+        if exists((&prog[0 as usize]) as u64) {
+            return run((&prog[0 as usize]) as u64, target)
+        }
+        return run(help, target)
+    }
+    if ulib.find(target, (&sep[0 as usize]) as u64) == ulib.EOF {
+        if ulib.is_dir(target) {
+            return run((&P_FILES[0 as usize]) as u64, target)
+        }
+        if oftype.is_text(target) {
+            return run((&P_EDITOR[0 as usize]) as u64, target)
+        }
+        if oftype.is_program(target) {
+            return ulib.sys(ulib.SYS_EXEC, target, 0, 0)
+        }
+    }
+    return run(help, target)
 }

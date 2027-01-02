@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// openhelp <target>: says why nothing opened `target`. When the program it needs is a Store app,
+// offers to install it and opens the target afterwards. Started by handler.open_target only.
+
+import ulib
+import libc.pathname
+import libc.text
+import libc.octets
+import libc.clockapi
+import msg
+import actcli
+import dialog
+import handler
+import startcat
+import opk.opkcatline
+
+export { u_start }
+
+const TEXT_CAP: u64 = 512
+const CAT_CAP: u64 = 24000
+const POLL_MS: u64 = 2000
+// 20 minutes: a large runtime over a slow line; after that the Store page still shows the state.
+const POLL_ROUNDS: u64 = 600
+
+static mut P_APPS: [u8; 7] = "/apps/\0"
+static mut P_CATALOG: [u8; 19] = "/var/store/katalog\0"
+static mut T_TITLE: [u8; 15] = "openhelp.title\0"
+static mut T_NONE: [u8; 14] = "openhelp.none\0"
+static mut T_MISSING: [u8; 17] = "openhelp.missing\0"
+static mut T_INSTALL: [u8; 17] = "openhelp.install\0"
+static mut T_ABSENT: [u8; 16] = "openhelp.absent\0"
+static mut T_FAILED: [u8; 16] = "openhelp.failed\0"
+static mut V_INSTALL: [u8; 19] = "call store.install\0"
+static mut V_STATUS: [u8; 18] = "call store.status\0"
+static mut K_NAME: [u8; 5] = "name\0"
+static mut W_FAILED: [u8; 13] = "phase=failed\0"
+static mut W_SEP: [u8; 3] = ": \0"
+
+static mut text_buf: [u8; 512] = [0 as u8; 512]
+static mut cat_buf: [u8; 24001] = [0 as u8; 24001]
+
+// "<translated message>: <subject>"
+fn compose(key: u64, subject: u64) -> u64 {
+    let out: u64 = (&text_buf[0 as usize]) as u64
+    ulib.strncpy(out, msg.get(key), TEXT_CAP - 200)
+    ulib.strcat(out, (&W_SEP[0 as usize]) as u64)
+    ulib.strncpy(out + text.length(out), subject, 190)
+    return out
+}
+
+fn tell(key: u64, subject: u64) {
+    let _a: u64 = dialog.show_error(msg.get((&T_TITLE[0 as usize]) as u64), compose(key, subject))
+}
+
+// "/apps/<app>.osp/start" -> "<app>"; false for any other program path.
+fn app_of(prog: u64, out: u64) -> bool {
+    let head: u64 = (&P_APPS[0 as usize]) as u64
+    if !ulib.strneq(prog, head, text.length(head)) {
+        return false
+    }
+    let from: u64 = prog + text.length(head)
+    var n: u64 = 0
+    while octets.ld8(from, n) != 0 && octets.ld8(from, n) != 46 && n < 48 {
+        octets.st8(out, n, octets.ld8(from, n))
+        n = n + 1
+    }
+    octets.st8(out, n, 0)
+    return n != 0 && octets.ld8(from, n) == 46
+}
+
+// Without a catalog yet the answer is "maybe": the install itself fetches it.
+fn store_offers(app: u64) -> bool {
+    let cat: u64 = (&cat_buf[0 as usize]) as u64
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_CATALOG[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return true
+    }
+    var n: u64 = ulib.sys(ulib.SYS_READ, fd, cat, CAT_CAP)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) {
+        n = 0
+    }
+    octets.st8(cat, n, 0)
+    return opkcatline.find(cat, app) != opkcatline.NONE
+}
+
+fn install_failed() -> bool {
+    actcli.req((&V_STATUS[0 as usize]) as u64)
+    if actcli.send(300) != actcli.R_OK {
+        return false
+    }
+    var line: [u8; 160] = [0 as u8; 160]
+    var k: u64 = 1
+    while actcli.line(k, (&line[0 as usize]) as u64, 160) {
+        if ulib.streq((&line[0 as usize]) as u64, (&W_FAILED[0 as usize]) as u64) {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// R_CONFIRM means the system asks the person itself; the job starts after their yes.
+fn request_install(app: u64) -> bool {
+    if !actcli.open() {
+        return false
+    }
+    actcli.req((&V_INSTALL[0 as usize]) as u64)
+    actcli.arg((&K_NAME[0 as usize]) as u64, app)
+    let rc: u64 = actcli.send(300)
+    return rc == actcli.R_OK || rc == actcli.R_CONFIRM
+}
+
+fn install_and_open(app: u64, prog: u64, target: u64) -> u64 {
+    if !request_install(app) {
+        tell((&T_FAILED[0 as usize]) as u64, app)
+        return 1
+    }
+    let _page: u64 = startcat.open_store_app(app)
+    var round: u64 = 0
+    while round < POLL_ROUNDS {
+        clockapi.sleep_ms(POLL_MS)
+        if handler.can_open(target) {
+            let _pid: u64 = handler.open_target(target)
+            return 0
+        }
+        // the first rounds may still show the status of an older job
+        if round > 2 && install_failed() {
+            tell((&T_FAILED[0 as usize]) as u64, app)
+            return 1
+        }
+        round = round + 1
+    }
+    return 1
+}
+
+fn u_start(args: u64) -> u64 {
+    if ulib.arg_count(args) < 2 {
+        return 2
+    }
+    let target: u64 = ulib.arg_at(args, 1)
+    let file: u64 = pathname.base_name(target)
+    var prog: [u8; 96] = [0 as u8; 96]
+    var app: [u8; 64] = [0 as u8; 64]
+    let pp: u64 = (&prog[0 as usize]) as u64
+    let ap: u64 = (&app[0 as usize]) as u64
+    if !handler.program_for(target, pp, 96) {
+        tell((&T_NONE[0 as usize]) as u64, file)
+        return 0
+    }
+    if !app_of(pp, ap) {
+        tell((&T_MISSING[0 as usize]) as u64, pp)
+        return 0
+    }
+    if !store_offers(ap) {
+        tell((&T_ABSENT[0 as usize]) as u64, ap)
+        return 0
+    }
+    if dialog.confirm(msg.get((&T_TITLE[0 as usize]) as u64), compose((&T_INSTALL[0 as usize]) as u64, file)) {
+        return install_and_open(ap, pp, target)
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

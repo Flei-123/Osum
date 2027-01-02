@@ -11,7 +11,7 @@ import libc.text
 import dbus.wire
 import dbus.message
 
-export { Conn, open, fill, next, consume, call, reply, reply_error, signal, hello, add_match, request_name }
+export { Conn, open, fill, next, consume, call, reply, reply_error, signal, hello, add_match, request_name, take_fd }
 
 const AF_UNIX: u64 = 1
 const SOCK_STREAM: u64 = 1
@@ -21,6 +21,14 @@ const READ_CHUNK: u64 = 4096
 const LINE_CAP: u64 = 256
 const NEWLINE: u64 = 10
 const NAME_FLAG_DO_NOT_QUEUE: u64 = 4
+const SYS_RECVMSG: u64 = 47
+const SOL_SOCKET: u64 = 1
+const SCM_RIGHTS: u64 = 1
+const MSG_CMSG_CLOEXEC: u64 = 0x40000000
+const FD_SLOTS: u64 = 8
+const CMSG_HEAD: u64 = 16
+const CONTROL_CAP: u64 = 64
+const NO_FD: u64 = 0xFFFFFFFFFFFFFFFF
 
 struct Conn {
     fd: u64,
@@ -29,6 +37,9 @@ struct Conn {
     frame: u64,
     output: rt.Buf,
     scratch: rt.Buf,
+    // descriptors received with the stream (SCM_RIGHTS), oldest first
+    fds: [u64; 8],
+    nfds: u64,
 }
 
 fn send_bytes(c: *mut Conn, p: u64, n: u64) -> bool {
@@ -102,7 +113,13 @@ fn authenticate(c: *mut Conn) -> bool {
     octets.st8(at, n, 13)
     octets.st8(at, n + 1, NEWLINE)
     var begin: [u8; 8] = "BEGIN\r\n\0"
-    return send_bytes(c, at, n + 2) && read_line(c, at) && octets.ld8(at, 0) == 'O' as u64 && octets.ld8(at, 1) == 'K' as u64 && send_bytes(c, (&begin[0 as usize]) as u64, 7)
+    var pass_fds: [u8; 20] = "NEGOTIATE_UNIX_FD\r\n\0"
+    if !send_bytes(c, at, n + 2) || !read_line(c, at) || octets.ld8(at, 0) != 'O' as u64 || octets.ld8(at, 1) != 'K' as u64 {
+        return false
+    }
+    // a refusal only means no descriptors: the answer is read and the session goes on
+    return send_bytes(c, (&pass_fds[0 as usize]) as u64, 19) && read_line(c, at)
+        && send_bytes(c, (&begin[0 as usize]) as u64, 7)
 }
 
 fn open(c: *mut Conn, path: u64) -> bool {
@@ -111,17 +128,63 @@ fn open(c: *mut Conn, path: u64) -> bool {
     (*c).input = rt.buf_new()
     (*c).output = rt.buf_new()
     (*c).scratch = rt.buf_new()
+    (*c).nfds = 0
     return connect_socket(c, path) && authenticate(c)
+}
+
+fn keep_fds(c: *mut Conn, control: u64, got: u64) {
+    if got < CMSG_HEAD || octets.ld32(control, 8) != SOL_SOCKET || octets.ld32(control, 12) != SCM_RIGHTS {
+        return
+    }
+    var at: u64 = CMSG_HEAD
+    let end: u64 = octets.ld64(control, 0)
+    while at + 4 <= end && at + 4 <= got {
+        let fd: u64 = octets.ld32(control, at)
+        if (*c).nfds < FD_SLOTS {
+            (*c).fds[(*c).nfds as usize] = fd
+            (*c).nfds = (*c).nfds + 1
+        } else {
+            let _closed: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
+        }
+        at = at + 4
+    }
+}
+
+// The oldest descriptor that arrived and was not taken yet (the caller closes it), or all-ones.
+fn take_fd(c: *mut Conn) -> u64 {
+    if (*c).nfds == 0 {
+        return NO_FD
+    }
+    let first: u64 = (*c).fds[0 as usize]
+    var i: u64 = 1
+    while i < (*c).nfds {
+        (*c).fds[(i - 1) as usize] = (*c).fds[i as usize]
+        i = i + 1
+    }
+    (*c).nfds = (*c).nfds - 1
+    return first
 }
 
 // Reads what the socket has (blocks if nothing is there); false = the bus is gone.
 fn fill(c: *mut Conn) -> bool {
     var chunk: [u8; 4096] = [0 as u8; 4096]
+    var control: [u8; 64] = [0 as u8; 64]
+    var iov: [u64; 2] = [0 as u64; 2]
+    // struct msghdr: name, namelen, iov, iovlen, control, controllen, flags
+    var head: [u64; 7] = [0 as u64; 7]
     let p: u64 = (&chunk[0 as usize]) as u64
-    let n: u64 = errno.check(kcall.sys3(kcall.SYS_READ, (*c).fd, p, READ_CHUNK))
+    let cp: u64 = (&control[0 as usize]) as u64
+    iov[0 as usize] = p
+    iov[1 as usize] = READ_CHUNK
+    head[2 as usize] = (&iov[0 as usize]) as u64
+    head[3 as usize] = 1
+    head[4 as usize] = cp
+    head[5 as usize] = CONTROL_CAP
+    let n: u64 = errno.check(kcall.sys3(SYS_RECVMSG, (*c).fd, (&head[0 as usize]) as u64, MSG_CMSG_CLOEXEC))
     if errno.failed(n) || n == 0 {
         return false
     }
+    keep_fds(c, cp, head[5 as usize])
     rt.buf_push_bytes(&(*c).input, p, n as usize)
     return true
 }
