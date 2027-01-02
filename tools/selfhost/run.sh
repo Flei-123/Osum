@@ -21,6 +21,8 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 same() { if [ "$2" = "$3" ]; then ok "$1: $2"; else bad "$1: '$2', expected '$3'"; fi; }
 differ() { if [ "$2" != "$3" ]; then ok "$1"; else bad "$1 (hashes equal: $2)"; fi; }
+# The guest disk holds one file per source of the module closure; the closure of firnc outgrew 256.
+INODES=512
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 field() { grep -a -m1 -oE "$2" "$1" 2>/dev/null | head -1; }
 
@@ -109,7 +111,7 @@ make_image() {
     local img=$1 entry=$2 base=$3
     mapfile -t specs < <(guest_specs "$entry" /src)
     mapfile -t dirs < <(printf '%s\n' "${specs[@]}" | dir_specs)
-    bash tools/mkfsfi/mkfs.sh build "$img" $BLOCKS --v3 --inodes=256 /bin/ "${dirs[@]}" \
+    bash tools/mkfsfi/mkfs.sh build "$img" $BLOCKS --v3 --inodes="$INODES" /bin/ "${dirs[@]}" \
         /bin/sh="$TMPD/sh" /bin/echo="$TMPD/echo" /bin/fas="$TMPD/fas" /bin/firnc="$TMPD/firnc" "${specs[@]}" > "$TMPD/mkfs.$base.txt" 2>&1
 }
 
@@ -144,7 +146,7 @@ for m in $MODULES; do
     sed -i -E '0,/^fn (main|u_start)\(.*\{$/s//&\n    let selfhost_control_marker: u64 = 4242/' "$TMPD/mut.$m/$m.fi"
     mapfile -t specs < <(guest_specs "$entry" /src | grep -v "^/src/$m.fi=")
     mapfile -t dirs < <(printf '%s\n' "${specs[@]}" | dir_specs)
-    bash tools/mkfsfi/mkfs.sh build "$TMPD/$m.mut.img" $blocks --v3 --inodes=256 /bin/ "${dirs[@]}" \
+    bash tools/mkfsfi/mkfs.sh build "$TMPD/$m.mut.img" $blocks --v3 --inodes="$INODES" /bin/ "${dirs[@]}" \
         /bin/sh="$TMPD/sh" /bin/echo="$TMPD/echo" /bin/fas="$TMPD/fas" /bin/firnc="$TMPD/firnc" "/src/$m.fi=$TMPD/mut.$m/$m.fi" "${specs[@]}" > "$TMPD/mkfs.mut.txt" 2>&1
     run_guest "$TMPD/$m.mut.img" "$S" "$TMPD/$m.mut.serial"
     bash tools/mkfsfi/mkfs.sh cat "$TMPD/$m.mut.img.after" "/$m.s" > "$TMPD/$m.mut.s" 2>/dev/null
