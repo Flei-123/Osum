@@ -29,7 +29,9 @@ while read -r name; do
         verdict=FAIL
     fi
     echo "WLCS $verdict $rc $name"
-    [ $verdict = FAIL ] && $B grep -vE '^\[|^$|^Note:|^Running' /tmp/case.log | $B head -6 | $B sed "s|^|WLCS-WHY $name: |"
+    # Without the gtest warnings about mocks, which otherwise push the real failure out of the excerpt.
+    [ $verdict = FAIL ] && $B grep -E -A4 ': Failure$|C\+\+ exception| seen | fell ' /tmp/case.log \
+        | $B grep -vE '^\[|^$|^--' | $B head -14 | $B sed "s|^|WLCS-WHY $name: |"
     if ! $B pidof wayd > /dev/null; then
         echo "WLCS-WAYD-DIED after $name"
         $B tail -5 /tmp/wayd.log

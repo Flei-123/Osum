@@ -58,6 +58,9 @@
 #include "server-decoration-client-protocol.h"
 #include "cursor-shape-v1-client-protocol.h"
 
+/* Long enough for the gate to send keys and a click while locked, also on a loaded host. */
+#define LOCK_S 45
+
 #define W 200
 #define H 120
 #define SYS_OSUM_BUS 1960
@@ -444,8 +447,6 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl
 }
 #include "wlicon.h"
 
-/* Long enough for the gate to send keys and a click while locked, also on a loaded host. */
-#define LOCK_S 45
 static void start_text_drag(uint32_t serial)
 {
     struct wl_surface *icon = do_dragicon ? make_drag_icon() : NULL;
