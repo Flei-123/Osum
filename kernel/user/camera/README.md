@@ -8,7 +8,7 @@ tree (`fuiscene`); icons come from `fui.ds_icons` (`dsword`), the focus ring fro
   open failed (any other open errno), bandwidth (STREAMON ENOSPC), fail (no stream).
 - `camconv.fi` YUYV (`lib/uvc` `yuy2_to_xrgb`) and MJPEG (`kernel/user/jpeg.fi`) to XRGB with alpha 0xFF.
 - `camres.fi` frame sizes of the open camera (`ENUM_FRAMESIZES`) and the text blob of the resolution flyout.
-- `camsave.fi` `/data/bilder/Kamera/Camera_YYYYMMDD_HHMMSS.png` (the explorer's Pictures folder), PNG writer, read-back check for the gate.
+- `camsave.fi` `<home>/Pictures/Camera/Camera_YYYYMMDD_HHMMSS.png` (`knownfolders.CAMERA`; accounts without a home use `/data`), PNG writer, read-back check for the gate.
 - `camthumb.fi` 64x48 thumbnail of the last photo.
 - `camview.fi` live page (preview, control rail: settings, camera switch, photo/video, shutter, thumbnail); `camempty.fi` the empty
   pages (one per state); `camshutter.fi` shutter tile painter; `camkeys.fi` control keys + window size; `camstr.fi` message keys.

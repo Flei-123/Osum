@@ -14,7 +14,7 @@ import uvcmodel
 
 HASH_SEED = 0xCBF29CE484222325
 HASH_PRIME = 0x100000001B3
-PHOTO_PATH = r"/data/bilder/Kamera/Camera_\d{8}_\d{6}(?:_\d+)?\.png"
+PHOTO_PATH = r"/(?:data|users/[^/ ]+)/Pictures/Camera/Camera_\d{8}_\d{6}(?:_\d+)?\.png"
 FMT_YUY2 = 1
 FRAME_DEFAULT = 1
 FRAME_SMALL = 2

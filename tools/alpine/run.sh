@@ -102,13 +102,16 @@ kernel_gaps() { # list distinct ENOSYS numbers and failing syscalls from fremdtr
     tr -d '\r' < "$D/$st.ser" | grep -a '^sys: ENOSYS nr' | sort | uniq -c | sed 's/^ */        ENOSYS /' | sort -u >> "$D/enosys.txt"
 }
 
+# the guest reads the emulated RTC, so the expected year is the host's
+sed "s/@HOST_YEAR@/$(date -u +%Y)/" "$HERE/probe.sh" > "$D/probe.sh"
+
 for ST in $STAGES; do
     echo "== stage $ST =="
     case "$ST" in
     root)
         grep -v '^/etc/inittab' "$D/spec.txt" > "$D/spec-root.txt"
         printf '::sysinit:/bin/sh /etc/probe.sh\n::shutdown:/bin/true\n' > "$D/inittab-root"
-        mkimage "$D/root.img" "$D/spec-root.txt" /proc/ /sys/ /run/ /w/ "/etc/probe.sh=$HERE/probe.sh" "/etc/inittab=$D/inittab-root" "${REPO_ROOT[@]}" \
+        mkimage "$D/root.img" "$D/spec-root.txt" /proc/ /sys/ /run/ /w/ "/etc/probe.sh=$D/probe.sh" "/etc/inittab=$D/inittab-root" "${REPO_ROOT[@]}" \
             && ok "[root] image built" || { bad "[root] image does not build"; tail -3 "$D/mkfs.log"; continue; }
         boot "$D/root.img" "$D/root.ser"; rc=$?
         echo "        qemu rc=$rc"
@@ -122,7 +125,7 @@ for ST in $STAGES; do
         printf '::sysinit:/bin/true\n' > /dev/null
         mkimage "$D/ch.img" "$D/spec-ch.txt" /bin/@755 /lib/@755 /etc/@755 /proc/ /dev/ /tmp/ /sbin/ /alpine/proc/ /alpine/sys/ /alpine/run/ "${REPO_ALPINE[@]}" \
             "/bin/busybox=$BB@755" "/lib/ld-musl-x86_64.so.1=$LD@755" "/bin/sh->/bin/busybox" "/bin/chroot->/bin/busybox" "/bin/true->/bin/busybox" \
-            "/sbin/init->/bin/busybox" "/etc/inittab=$D/inittab-ch" "/alpine/etc/probe.sh=$HERE/probe.sh" \
+            "/sbin/init->/bin/busybox" "/etc/inittab=$D/inittab-ch" "/alpine/etc/probe.sh=$D/probe.sh" \
             && ok "[chroot] image built" || { bad "[chroot] image does not build"; tail -3 "$D/mkfs.log"; continue; }
         boot "$D/ch.img" "$D/chroot.ser"; rc=$?
         echo "        qemu rc=$rc"
