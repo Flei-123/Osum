@@ -21,9 +21,10 @@ PRIMARY_XML = PROTOCOLS + "unstable/primary-selection/primary-selection-unstable
 TEXT_INPUT_V3_XML = PROTOCOLS + "unstable/text-input/text-input-unstable-v3.xml"
 FRACTIONAL_XML = PROTOCOLS + "staging/fractional-scale/fractional-scale-v1.xml"
 IDLE_INHIBIT_XML = PROTOCOLS + "unstable/idle-inhibit/idle-inhibit-unstable-v1.xml"
+TEST_CONTROL_XML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "wayland", "osum-test-control-v1.xml")
 # Read after the older protocols, so their interface numbers stay what they were.
 LATER_XML = (XDG_OUTPUT_XML, PRESENTATION_XML, ACTIVATION_XML, PRIMARY_XML, TEXT_INPUT_V3_XML, FRACTIONAL_XML,
-             IDLE_INHIBIT_XML)
+             IDLE_INHIBIT_XML, TEST_CONTROL_XML)
 
 LIMIT = [
     "wl_display", "wl_registry", "wl_callback", "wl_compositor",
@@ -48,6 +49,7 @@ LIMIT = [
     "zwp_text_input_manager_v3", "zwp_text_input_v3",
     "wp_fractional_scale_manager_v1", "wp_fractional_scale_v1",
     "zwp_idle_inhibit_manager_v1", "zwp_idle_inhibitor_v1",
+    "osum_test_control_v1",
 ]
 
 VERSION = {

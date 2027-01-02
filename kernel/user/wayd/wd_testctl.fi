@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// osum_test_control_v1: a client places its own toplevel at screen coordinates, for the conformance suite (tools/wlcs).
+profile kernel
+
+import ulib
+import wlproto
+import xfxio
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+import wayd.wd_wmcall
+import wayd.wd_xdgnav
+
+export { enabled, on_test_control }
+
+// Only a test image carries this file; /etc is not writable for the session, so a normal system never offers the global.
+fn enabled() -> bool {
+    var marker: [u8; 23] = "/etc/wayd-test-control\0"
+    return xfxio.exists((&marker[0 as usize]) as u64)
+}
+
+fn on_test_control(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_OSUM_TEST_CONTROL_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    let sid: u64 = wd_wire.rd32(argp)
+    if wd_objtab.obj_iface(c, sid) != wlproto.IF_WL_SURFACE {
+        wd_errors.send_error(c, id, 0)
+        return
+    }
+    let win: u64 = wd_xdgnav.window_of_surface(c, sid)
+    if win != 0 {
+        place(win, wd_wire.rd32(argp + 4), wd_wire.rd32(argp + 8))
+    }
+}
+
+// x/y name where the surface content lands; the window server wants the outer corner and cannot go below 0.
+fn place(win: u64, x: u64, y: u64) {
+    let left: u64 = outer(x, ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_INX, 0))
+    let top: u64 = outer(y, ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_INY, 0))
+    ulib.sys(wd_wmcall.WM_MOVE, win, (left << 16) | top, 0)
+}
+
+fn outer(wire: u64, inset: u64) -> u64 {
+    if wire >= 0x80000000 || wire < inset {
+        return 0
+    }
+    return (wire - inset) & 0xFFFF
+}
