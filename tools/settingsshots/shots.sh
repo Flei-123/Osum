@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/settingsshots/run.sh -- pictures of the main Settings pages for before/after layout reviews.
+# tools/settingsshots/shots.sh -- pictures of the main Settings pages for before/after layout reviews.
 #
-#   /root/jarvis/bin/heavy bash tools/settingsshots/run.sh <outdir> <scale 1|2> <light|dark> [page ...]
+#   /root/jarvis/bin/heavy bash tools/settingsshots/shots.sh <outdir> <scale 1|2> <light|dark> [page ...]
 #
 # One boot (tools/design/audit.sh), one picture per page (page numbers: kernel/user/settings.d/settings.pagemap).
 # SHOTS_LANG=de renders the German interface (default en).
 # Pictures land in <outdir>/run/*.png. No verdict: the run only fails when the boot or a page navigation fails.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-OUT=${1:?usage: run.sh <outdir> <scale> <light|dark> [page ...]}
+OUT=${1:?usage: shots.sh <outdir> <scale> <light|dark> [page ...]}
 SCALE=${2:-1}
 MODE=${3:-light}
 shift 3 || true

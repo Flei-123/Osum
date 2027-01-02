@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/appdesktop/run.sh <image> <guest app script> <outdir> [host steps script]
+# tools/appdesktop/boot.sh <image> <guest app script> <outdir> [host steps script]
 # Boots a full ODB=1 image (tools/appdesktop/build.sh), logs in, starts the app on the real desktop and takes
 # screenshots. The steps script gets <outdir> and the QEMU monitor socket and drives the pointer.
 set -uo pipefail

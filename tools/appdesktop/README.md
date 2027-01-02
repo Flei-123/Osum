@@ -5,7 +5,7 @@ Pictures of Linux apps on the **full desktop** (login screen, taskbar, theme) in
 
     W=/root/abbilder/appdesktop
     /root/jarvis/bin/heavy bash tools/appdesktop/build.sh $W <firefox-wd>/fxrun/spec.txt <vscodium-wd>/spec.txt
-    /root/jarvis/bin/heavy bash tools/appdesktop/run.sh $W/img/osum-usb.img tools/appdesktop/apps/vscodium.sh $W/vscodium
+    /root/jarvis/bin/heavy bash tools/appdesktop/boot.sh $W/img/osum-usb.img tools/appdesktop/apps/vscodium.sh $W/vscodium
 
 - `build.sh` + `spec.py` put the app trees of prepared roots into an `ODB=1` image (`tools/usbimg/build.sh`).
 - `run.sh` boots it, logs in over ODB, runs a guest script from `apps/` and saves `login.png`, `desktop.png`, `app.png`.
