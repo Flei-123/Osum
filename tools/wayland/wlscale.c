@@ -158,8 +158,14 @@ static const struct xdg_surface_listener xs_l = { xs_configure };
 
 static void tl_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s)
 {
+    // The window is also told its size when it becomes active; the gate has to tell that from the maximize answer.
+    int maximized = 0;
+    uint32_t *state;
+    wl_array_for_each(state, s)
+        if (*state == XDG_TOPLEVEL_STATE_MAXIMIZED)
+            maximized = 1;
     if (w > 0 && h > 0)
-        say("configure w=%d h=%d", w, h);
+        say("configure w=%d h=%d maximized=%d", w, h, maximized);
 }
 static void tl_close(void *d, struct xdg_toplevel *t) {}
 static const struct xdg_toplevel_listener tl_l = { tl_configure, tl_close };

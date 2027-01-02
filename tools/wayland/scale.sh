@@ -162,8 +162,8 @@ run_case() { # <ui scale>
         && ok "scale $S: the click on tab 1 arrives as logical 20,15" || bad "scale $S: tab 1 click '$line'"
 
     echo "== scale $S: maximize =="
-    waitfor "configure w=" $((MAXIMIZE_SECS + 20)) && ok "scale $S: xdg_toplevel.configure after set_maximized" || bad "scale $S: no configure"
-    cfg=$(L | grep -a "configure w=" | tail -1); note "$cfg"
+    waitfor "maximized=1" $((MAXIMIZE_SECS + 20)) && ok "scale $S: xdg_toplevel.configure after set_maximized" || bad "scale $S: no configure"
+    cfg=$(L | grep -a "configure w=.*maximized=1" | tail -1); note "$cfg"
     cw=$(num "$cfg" w)
     [ -n "$cw" ] && [ $((cw * S)) -le "$sw" ] && [ $((cw * S)) -ge $((sw * 8 / 10)) ] \
         && ok "scale $S: the configure width is logical: $cw x $S fills the $sw pixel screen" || bad "scale $S: configure width '$cw' x $S against screen $sw"
