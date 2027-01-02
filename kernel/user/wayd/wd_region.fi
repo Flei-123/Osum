@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // wl_region and wl_surface.set_input_region. A region is its list of add/subtract rectangles in request order, which
-// is exactly how the protocol defines it. A surface without a CURRENT entry accepts input everywhere.
+// is exactly how the protocol defines it. A surface without a CURRENT entry accepts input everywhere; one whose
+// buffer was detached (attach of no buffer, committed) accepts none.
 profile kernel
 
 import wlproto
 import wayd.wd_objtab
 import wayd.wd_wire
 
-export { region_created, surface_created, on_region, set_input_region, commit, contains }
+export { region_created, surface_created, on_region, set_input_region, attach, commit, contains, detached }
 
 const POOL: u64 = 256
 const RECTS: u64 = 16
@@ -17,6 +18,8 @@ const KIND_FREE: u64 = 0
 const KIND_REGION: u64 = 1 // a wl_region object
 const KIND_PENDING: u64 = 2 // set_input_region, waiting for the commit
 const KIND_CURRENT: u64 = 3
+const KIND_DETACHING: u64 = 4 // attach(no buffer), waiting for the commit
+const KIND_DETACHED: u64 = 5
 
 static mut e_kind: [u64; 256] = [0 as u64; 256]
 static mut e_client: [u64; 256] = [0 as u64; 256]
@@ -93,6 +96,8 @@ fn region_created(c: u64, id: u64) {
 fn surface_created(c: u64, id: u64) {
     drop_entry(c, id, KIND_PENDING)
     drop_entry(c, id, KIND_CURRENT)
+    drop_entry(c, id, KIND_DETACHING)
+    drop_entry(c, id, KIND_DETACHED)
 }
 
 fn append(e: u64, add: u64, argp: u64) {
@@ -159,7 +164,24 @@ fn set_input_region(c: u64, sid: u64, region: u64) {
     copy_rects(src, e)
 }
 
+fn attach(c: u64, sid: u64, buffer: u64) {
+    drop_entry(c, sid, KIND_DETACHING)
+    if buffer == 0 {
+        let _e: u64 = alloc(c, sid, KIND_DETACHING)
+    } else {
+        drop_entry(c, sid, KIND_DETACHED)
+    }
+}
+
+fn detached(c: u64, sid: u64) -> bool {
+    return find(c, sid, KIND_DETACHED) < POOL
+}
+
 fn commit(c: u64, sid: u64) {
+    let gone: u64 = find(c, sid, KIND_DETACHING)
+    if gone < POOL {
+        e_kind[gone as usize] = KIND_DETACHED
+    }
     let e: u64 = find(c, sid, KIND_PENDING)
     if e >= POOL {
         return
@@ -174,6 +196,9 @@ fn commit(c: u64, sid: u64) {
 
 // (x, y) in logical surface coordinates.
 fn contains(c: u64, sid: u64, x: i64, y: i64) -> bool {
+    if detached(c, sid) {
+        return false
+    }
     let e: u64 = find(c, sid, KIND_CURRENT)
     if e >= POOL {
         return true
