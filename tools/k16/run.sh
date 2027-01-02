@@ -115,6 +115,16 @@ else
     bad "fas and as+ld differ at:$diffs"
 fi
 
+# The vector instructions of compiled code must come out octet for octet as GNU as writes them.
+as --64 -o "$TMPD/simd.o" tools/k16/simd.s && objcopy -O binary -j .text "$TMPD/simd.o" "$TMPD/simd.gas"
+"$FAS" tools/k16/simd.s -o "$TMPD/simd.fas" --wirt > "$TMPD/simd.err" 2>&1
+if python3 -I -c 'import sys; want = open(sys.argv[1], "rb").read(); sys.exit(0 if want and want in open(sys.argv[2], "rb").read() else 1)' \
+        "$TMPD/simd.gas" "$TMPD/simd.fas" 2>/dev/null; then
+    ok "SIMD forms encode as GNU as does"
+else
+    bad "SIMD forms differ from GNU as"; head -5 "$TMPD/simd.err" | sed 's/^/        /'
+fi
+
 # The panic stack table (.uleb128, .balign, indexed loads) must survive fas: a shorter address
 # encoding once dropped the index and printed a mangled call stack without any error.
 printf 'profile app\n\nfn deeper(i: u64) -> u64 {\n    var a: [u8; 4] = [0 as u8; 4]\n    a[i as usize] = 1\n    return i\n}\n\nfn main() -> i32 {\n    return deeper(9) as i32\n}\n' > zz_stack_probe.fi

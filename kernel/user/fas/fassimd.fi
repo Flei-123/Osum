@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The SIMD instructions the Firn compiler emits for its vector code (SSE2, SSSE3), plus the two integer
+// instructions that come with it (bsr, cmovz). One table row per mnemonic.
+
+profile kernel
+
+import fas.fasbase
+import fas.fasemit
+import fas.fasenc
+import fas.fasops
+
+export { simd }
+
+const XMM_BYTES: u64 = 16
+
+fn refuse_operands() {
+    var t: [u8; 33] = "operands do not fit this SIMD op\0"
+    fasemit.oops((&t[0]) as u64)
+}
+
+fn is_xmm(kind: u64, size: u64) -> bool {
+    return kind == fasbase.K_REG && size == XMM_BYTES
+}
+
+fn xmm_form(pre: u64, esc: u64, op: u64) {
+    if !fasops.sse_two() { return }
+    if !is_xmm(fasbase.k0, fasbase.s0) || !(fasbase.k1 == fasbase.K_MEM || is_xmm(fasbase.k1, fasbase.s1)) {
+        refuse_operands()
+        return
+    }
+    fasops.sse_emitx(pre, esc, op, 0, false)
+}
+
+// Shift by an immediate: the ModRM reg field holds `ext`, the register is in rm.
+fn shift_imm(op: u64, ext: u64) {
+    if !is_xmm(fasbase.k0, fasbase.s0) {
+        refuse_operands()
+        return
+    }
+    fasemit.emit(0x66)
+    fasenc.rex(false, 0, 0, fasbase.r0, false)
+    fasemit.emit(0x0F)
+    fasemit.emit(op)
+    fasenc.modrm_reg(ext, fasbase.r0)
+    fasemit.emit(fasbase.d1 & 255)
+}
+
+fn shift(by_reg: u64, by_imm: u64, ext: u64) {
+    if !fasops.sse_two() { return }
+    if fasbase.k1 == fasbase.K_IMM {
+        shift_imm(by_imm, ext)
+    } else if by_reg != 0 {
+        xmm_form(0x66, 0x0, by_reg)
+    } else {
+        refuse_operands()
+    }
+}
+
+// shufps xmm, xmm/m128, imm8
+fn shuffle_floats() {
+    if fasbase.k2 != fasbase.K_IMM {
+        refuse_operands()
+        return
+    }
+    fasbase.k2_taken = true
+    // A rip-relative operand is measured from the end of the instruction, behind the immediate.
+    fasbase.after_disp = 1
+    xmm_form(0x0, 0x0, 0xC6)
+    fasbase.after_disp = 0
+    fasemit.emit(fasbase.d2 & 255)
+}
+
+// movlps: 64 bit between memory and the low half of an xmm register.
+fn move_low() {
+    if !fasops.sse_two() { return }
+    if fasbase.k0 == fasbase.K_MEM {
+        fasops.sse_emit(0x0, 0x13, 1, false)
+    } else {
+        fasops.sse_emit(0x0, 0x12, 0, false)
+    }
+}
+
+// A general register first: bsr r, r/m and cmovz r, r/m; pmovmskb r32, xmm.
+fn gpr_form(pre: u64, op: u64) {
+    if !fasops.sse_two() { return }
+    if fasbase.k0 != fasbase.K_REG {
+        refuse_operands()
+        return
+    }
+    fasops.sse_emit(pre, op, 0, fasbase.s0 == 8)
+}
+
+fn packed(a: u64, m: u64) -> bool {
+    var n0: [u8; 6] = "addps\0"
+    if fasops.ist(a, m, (&n0[0]) as u64) {
+        xmm_form(0x0, 0x0, 0x58)
+        return true
+    }
+    var n1: [u8; 6] = "mulps\0"
+    if fasops.ist(a, m, (&n1[0]) as u64) {
+        xmm_form(0x0, 0x0, 0x59)
+        return true
+    }
+    var n2: [u8; 6] = "subps\0"
+    if fasops.ist(a, m, (&n2[0]) as u64) {
+        xmm_form(0x0, 0x0, 0x5C)
+        return true
+    }
+    var n3: [u8; 6] = "minps\0"
+    if fasops.ist(a, m, (&n3[0]) as u64) {
+        xmm_form(0x0, 0x0, 0x5D)
+        return true
+    }
+    var n4: [u8; 6] = "maxps\0"
+    if fasops.ist(a, m, (&n4[0]) as u64) {
+        xmm_form(0x0, 0x0, 0x5F)
+        return true
+    }
+    var n5: [u8; 10] = "cvttps2dq\0"
+    if fasops.ist(a, m, (&n5[0]) as u64) {
+        xmm_form(0xF3, 0x0, 0x5B)
+        return true
+    }
+    var n6: [u8; 10] = "punpcklbw\0"
+    if fasops.ist(a, m, (&n6[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x60)
+        return true
+    }
+    var n7: [u8; 10] = "punpcklwd\0"
+    if fasops.ist(a, m, (&n7[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x61)
+        return true
+    }
+    var n8: [u8; 10] = "punpckldq\0"
+    if fasops.ist(a, m, (&n8[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x62)
+        return true
+    }
+    var n9: [u8; 9] = "packuswb\0"
+    if fasops.ist(a, m, (&n9[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x67)
+        return true
+    }
+    var n10: [u8; 10] = "punpckhwd\0"
+    if fasops.ist(a, m, (&n10[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x69)
+        return true
+    }
+    var n11: [u8; 10] = "punpckhdq\0"
+    if fasops.ist(a, m, (&n11[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x6A)
+        return true
+    }
+    var n12: [u8; 9] = "packssdw\0"
+    if fasops.ist(a, m, (&n12[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x6B)
+        return true
+    }
+    var n13: [u8; 11] = "punpcklqdq\0"
+    if fasops.ist(a, m, (&n13[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x6C)
+        return true
+    }
+    var n14: [u8; 11] = "punpckhqdq\0"
+    if fasops.ist(a, m, (&n14[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x6D)
+        return true
+    }
+    var n15: [u8; 8] = "pcmpgtd\0"
+    if fasops.ist(a, m, (&n15[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x66)
+        return true
+    }
+    var n16: [u8; 8] = "pcmpeqb\0"
+    if fasops.ist(a, m, (&n16[0]) as u64) {
+        xmm_form(0x66, 0x0, 0x74)
+        return true
+    }
+    var n17: [u8; 5] = "pand\0"
+    if fasops.ist(a, m, (&n17[0]) as u64) {
+        xmm_form(0x66, 0x0, 0xDB)
+        return true
+    }
+    var n18: [u8; 4] = "por\0"
+    if fasops.ist(a, m, (&n18[0]) as u64) {
+        xmm_form(0x66, 0x0, 0xEB)
+        return true
+    }
+    var n19: [u8; 8] = "pmaddwd\0"
+    if fasops.ist(a, m, (&n19[0]) as u64) {
+        xmm_form(0x66, 0x0, 0xF5)
+        return true
+    }
+    var n20: [u8; 7] = "psadbw\0"
+    if fasops.ist(a, m, (&n20[0]) as u64) {
+        xmm_form(0x66, 0x0, 0xF6)
+        return true
+    }
+    var n21: [u8; 6] = "psubw\0"
+    if fasops.ist(a, m, (&n21[0]) as u64) {
+        xmm_form(0x66, 0x0, 0xF9)
+        return true
+    }
+    var n22: [u8; 6] = "psubd\0"
+    if fasops.ist(a, m, (&n22[0]) as u64) {
+        xmm_form(0x66, 0x0, 0xFA)
+        return true
+    }
+    var n23: [u8; 6] = "paddw\0"
+    if fasops.ist(a, m, (&n23[0]) as u64) {
+        xmm_form(0x66, 0x0, 0xFD)
+        return true
+    }
+    var n24: [u8; 10] = "pmaddubsw\0"
+    if fasops.ist(a, m, (&n24[0]) as u64) {
+        xmm_form(0x66, 0x38, 0x4)
+        return true
+    }
+    return false
+}
+
+fn other(a: u64, m: u64) -> bool {
+    var s0: [u8; 6] = "psrlw\0"
+    if fasops.ist(a, m, (&s0[0]) as u64) {
+        shift(0xD1, 0x71, 2)
+        return true
+    }
+    var s1: [u8; 6] = "psrld\0"
+    if fasops.ist(a, m, (&s1[0]) as u64) {
+        shift(0xD2, 0x72, 2)
+        return true
+    }
+    var s2: [u8; 7] = "psrldq\0"
+    if fasops.ist(a, m, (&s2[0]) as u64) {
+        shift(0x0, 0x73, 3)
+        return true
+    }
+    var w_shuf: [u8; 7] = "shufps\0"
+    if fasops.ist(a, m, (&w_shuf[0]) as u64) {
+        shuffle_floats()
+        return true
+    }
+    var w_movl: [u8; 7] = "movlps\0"
+    if fasops.ist(a, m, (&w_movl[0]) as u64) {
+        move_low()
+        return true
+    }
+    var w_mask: [u8; 9] = "pmovmskb\0"
+    if fasops.ist(a, m, (&w_mask[0]) as u64) {
+        gpr_form(0x66, 0xD7)
+        return true
+    }
+    var w_bsr: [u8; 4] = "bsr\0"
+    if fasops.ist(a, m, (&w_bsr[0]) as u64) {
+        gpr_form(0x0, 0xBD)
+        return true
+    }
+    var w_cmovz: [u8; 6] = "cmovz\0"
+    if fasops.ist(a, m, (&w_cmovz[0]) as u64) {
+        gpr_form(0x0, 0x44)
+        return true
+    }
+    return false
+}
+
+fn simd(a: u64, m: u64) -> bool {
+    return packed(a, m) || other(a, m)
+}
