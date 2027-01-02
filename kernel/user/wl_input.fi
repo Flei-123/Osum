@@ -910,12 +910,49 @@ fn ptr_frame(c: u64, pt: u64, buf: u64, len: u64) -> u64 {
     return l
 }
 
+// pointer.leave for the surface in slot `k` of this client.
+fn ptr_leave(c: u64, k: u64, buf: u64, len: u64) -> u64 {
+    var l: u64 = len
+    let i: u64 = c * MAXS + k
+    let s: u64 = serial_next()
+    var j: u64 = 0
+    while j < p_n[c as usize] {
+        let pt: u64 = p_ids[(c * MAXI + j) as usize]
+        l = wl_msg.begin(buf, l, pt, wlproto.EV_WL_POINTER_LEAVE)
+        wl_msg.arg(s)
+        wl_msg.arg(s_id[i as usize])
+        l = wl_msg.end()
+        l = ptr_frame(c, pt, buf, l)
+        j = j + 1
+    }
+    i_last[c as usize] = s
+    s_pin[i as usize] = 0
+    n_leaves = n_leaves + 1
+    return l
+}
+
+// A client has one pointer focus. A popup lies over its toplevel, so the toplevel must be left although the pointer is
+// still inside its rectangle: without that it gets no new enter when the popup closes, and GTK drops every click.
+fn ptr_leave_others(c: u64, k: u64, buf: u64, len: u64) -> u64 {
+    var l: u64 = len
+    var q: u64 = 0
+    while q < MAXS {
+        let i: u64 = c * MAXS + q
+        if q != k && s_id[i as usize] != 0 && s_pin[i as usize] != 0 {
+            l = ptr_leave(c, q, buf, l)
+        }
+        q = q + 1
+    }
+    return l
+}
+
 fn ptr_enter_once(c: u64, sid: u64, x: i64, y: i64, buf: u64, len: u64) -> u64 {
     var l: u64 = len
     let k: u64 = slot_of(c, sid)
     if k >= MAXS || s_pin[(c * MAXS + k) as usize] != 0 {
         return l
     }
+    l = ptr_leave_others(c, k, buf, l)
     let s: u64 = serial_next()
     var j: u64 = 0
     while j < p_n[c as usize] {
@@ -1125,19 +1162,5 @@ fn ptr_check(c: u64, sid: u64, win: u64, buf: u64, len: u64) -> u64 {
     if i_down[c as usize] == sid && (ulib.sys(wd_wmcall.WIG_SCREEN, wd_wmcall.WS_BTN, 0, 0) & wd_wmcall.BTN_ANY) != 0 {
         return l
     }
-    let s: u64 = serial_next()
-    var j: u64 = 0
-    while j < p_n[c as usize] {
-        let pt: u64 = p_ids[(c * MAXI + j) as usize]
-        l = wl_msg.begin(buf, l, pt, wlproto.EV_WL_POINTER_LEAVE)
-        wl_msg.arg(s)
-        wl_msg.arg(sid)
-        l = wl_msg.end()
-        l = ptr_frame(c, pt, buf, l)
-        j = j + 1
-    }
-    i_last[c as usize] = s
-    s_pin[(c * MAXS + k) as usize] = 0
-    n_leaves = n_leaves + 1
-    return l
+    return ptr_leave(c, k, buf, l)
 }

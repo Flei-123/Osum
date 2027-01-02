@@ -10,7 +10,7 @@
 #      BASE_WAYD=<elf> runs the same client against an older wayd)
 #   2. xdg_popup: positioner placement (anchor + gravity), configure, a frameless window at the parent origin + placement,
 #      pixels on the screen, a click inside the popup reaches the popup surface, a click outside sends popup_done and the
-#      window goes away
+#      window goes away; the pointer gliding parent -> popup -> parent leaves and enters each surface in turn
 #   3. per-pixel alpha, inside the parent and hanging over its edge: there the desktop must show, not black
 #      (counter-proof: BASE_WAYD=<older wayd> paints black)
 #   4. the popup is never a program window: with the task bar running, Alt+Tab (section 7b) and the bar hold the program windows only.
@@ -121,11 +121,12 @@ waitfor() {
 }
 clean() { tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" | tr -d '\r'; }
 L() { clean | grep -ao "wlpop\[P\]: .*"; }
-klick() {
-    python3 tools/themestore/click.py "$1,$2" > "$TMPD/c.txt" 2>/dev/null
+mouse() { # a click.py path
+    python3 tools/themestore/click.py "$1" > "$TMPD/c.txt" 2>/dev/null
     python3 tools/wm/monitor.py "$SOCK" "$TMPD/c.txt" > /dev/null 2>&1
     sleep 2
 }
+klick() { mouse "$1,$2"; }
 shot() {
     printf 'screendump %s\n' "$1" | timeout 20 socat -t10 - "UNIX-CONNECT:$SOCK" >/dev/null 2>&1
     sleep 3
@@ -191,6 +192,14 @@ AFTER=$(L | tail -n +$((M + 1)))
 has "$AFTER" "ptr enter on=popup" "a click inside the popup: wl_pointer.enter on the popup surface"
 has "$AFTER" "ptr button button=272 state=1" "the button press reaches the client"
 hasnot "$AFTER" "popup done" "a click inside the popup does not dismiss it"
+
+echo "== 4c. one pointer focus: parent -> popup -> parent without leaving the parent's rectangle =="
+M=$(L | wc -l)
+mouse "hover:$((PGX + 250)),$((PGY + 150))>$((PX + 60)),$((PY + 40))>$((PGX + 250)),$((PGY + 150))"
+FOCUS=$(L | tail -n +$((M + 1)) | grep -oE "ptr (enter|leave) on=[a-z]+" | tail -5 | tr '\n' ';')
+WANT="ptr enter on=parent;ptr leave on=parent;ptr enter on=popup;ptr leave on=popup;ptr enter on=parent;"
+[ "$FOCUS" = "$WANT" ] && ok "every surface is left before the next one is entered, and the parent is entered again" \
+    || bad "pointer focus went '$FOCUS' (want '$WANT'): the client drops clicks after a popup"
 
 M=$(L | wc -l)
 klick $((PGX + 250)) $((PGY + 150))
