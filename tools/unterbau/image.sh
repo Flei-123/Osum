@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 . "$(dirname "${BASH_SOURCE[0]}")/devstones.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/firnenv.sh"
+firnenv_need_firnc1
 build_kernel() { # build_kernel <srcdir> <out.mb>
     ( cd "$1" && bash tools/build-kernel.sh "$2" --stufe 1 ) > "$2.log" 2>&1
 }
