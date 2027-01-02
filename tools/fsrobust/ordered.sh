@@ -3,6 +3,7 @@
 # One power failure against the ordered-data promises.
 # Usage: ordered.sh <journal image> <work dir> <run number>   (kernel: FSR_KERNEL)
 set -u
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 
 IMAGE=$1
@@ -17,7 +18,7 @@ S2="$DIR/o-v-$NR.txt"
 rm -f "$S1" "$S2"
 cp --sparse=always "$IMAGE" "$LIVE"
 
-QEMU=(qemu-system-x86_64 -accel tcg -kernel "$K" -m 512 -display none -no-reboot
+QEMU=($QEMU_X86 -kernel "$K" -m 512 -display none -no-reboot
     -drive "file=$LIVE,format=raw,if=ide,index=0,cache=directsync"
     -device "isa-debug-exit,iobase=0xf4,iosize=0x04")
 

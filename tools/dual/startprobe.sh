@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/brand-env.sh"
 set -uo pipefail
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 
 IMG=${1:?platte.img fehlt}
@@ -18,7 +19,7 @@ cp -f "$VARS" "$OUT/vars.fd"
 
 rm -f "$OUT/mon" "$OUT/menue.ppm" "$OUT/menue.png" "$OUT/ser.txt"
 
-qemu-system-x86_64 -accel tcg -m 512 \
+$QEMU_X86 -m 512 \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$CODE" \
     -drive "if=pflash,format=raw,unit=1,file=$OUT/vars.fd" \
     -drive "file=$IMG,format=raw,if=ide,index=0" \

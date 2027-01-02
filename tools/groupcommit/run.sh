@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 set -uo pipefail
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/firnenv.sh
@@ -35,7 +36,7 @@ scenario() {
     local name=$1 words=$2 script=$3 kill_after=$4
     local img=$TMPD/$name.img serial=$TMPD/$name.txt
     cp "$TMPD/base.img" "$img"
-    timeout 180 qemu-system-x86_64 -accel tcg -kernel "$KERNEL" -m 512 -append "osum vfs nokbd $words script=$script" \
+    timeout 180 $QEMU_X86 -kernel "$KERNEL" -m 512 -append "osum vfs nokbd $words script=$script" \
         -serial "file:$serial" -display none -no-reboot -drive "file=$img,format=raw,if=ide,index=0,cache=directsync" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1 &
     local pid=$!

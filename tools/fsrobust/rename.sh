@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/firnenv.sh
@@ -23,7 +24,7 @@ one() {
     local nr=$1 live="$TMPD/runs/l$1.img" s1="$TMPD/runs/w$1.txt" s2="$TMPD/runs/v$1.txt"
     cp --sparse=always "$TMPD/base.img" "$live"
     local drv=(-drive "file=$live,format=raw,if=ide,index=0,cache=directsync")
-    qemu-system-x86_64 -accel tcg -kernel "$TMPD/k.mb" -m 512 -append "osum vfs nokbd $EXTRA script=fsrren w" \
+    $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 -append "osum vfs nokbd $EXTRA script=fsrren w" \
         -serial "file:$s1" -display none -no-reboot "${drv[@]}" -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
     local q=$!
     for _ in $(seq 1 1200); do
@@ -33,7 +34,7 @@ one() {
     done
     sleep "$(awk "BEGIN{printf \"%.3f\", (120 + (($RANDOM*32768+$RANDOM) % 2600))/1000}")"
     kill -9 $q 2>/dev/null; wait $q 2>/dev/null
-    timeout 900 qemu-system-x86_64 -accel tcg -kernel "$TMPD/k.mb" -m 512 -append "osum vfs nokbd $EXTRA script=fsrren v;fsck /dev/hda;exit" \
+    timeout 900 $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 -append "osum vfs nokbd $EXTRA script=fsrren v;fsck /dev/hda;exit" \
         -serial "file:$s2" -display none -no-reboot "${drv[@]}" -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
     local t; t=$(tr -d '\000' < "$s2" 2>/dev/null)
     local pp ch bd fe at

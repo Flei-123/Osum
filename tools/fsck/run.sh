@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 set -uo pipefail
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 
 export FIRNLIB="$(pwd)/lib"
@@ -66,7 +67,7 @@ sed 's/^/        /' "$TMPD/gpt.txt"
 run_fsck() {
     cp --sparse=always "$1" "$TMPD/target.img"
     cp --sparse=always "$TMPD/root.img" "$TMPD/rootrun.img"
-    timeout 300 qemu-system-x86_64 -accel tcg -kernel "$TMPD/k.mb" -m 512 \
+    timeout 300 $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 \
         -append "osum vfs nokbd nowlock script=$2;exit" \
         -serial "file:$3" -display none -no-reboot \
         -drive "file=$TMPD/rootrun.img,format=raw,if=ide,index=0" \
