@@ -37,6 +37,18 @@ busybox sh /t/wait.sh run-installed
 lxapp wine stop
 echo ==OPEN==
 busybox sh /t/wait.sh open /users/tester/hello.exe
+if test -f /users/tester/app.exe
+then
+  echo ==APP==
+  open /users/tester/app.exe
+  echo open-rc=$?
+  sleep 240
+  echo ==SHOT-app==
+  sleep 20
+  cat /run/xfx-1000/lx-wine.log | tail -n 60
+  ps
+  lxapp wine stop
+fi
 echo ==REMOVE==
 lxapp wine stop
 act call store.remove name=wine

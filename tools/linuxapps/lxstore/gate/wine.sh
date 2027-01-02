@@ -5,6 +5,8 @@
 #
 # WINE_WD=<dir>      root prepared by ../../prep-wine.sh (built into the work directory when unset)
 # LXDEB_KEEP=<dir>   keep serial log, screenshots and server log there
+# WINE_EXE=<file>    also open this Windows program through the file handler and take a screenshot (evidence,
+#                    not part of the verdict)
 set -uo pipefail
 cd "$(dirname "$0")/../../../.."
 # 512-byte blocks: every package is stored twice during installation (archive and tree).
@@ -35,7 +37,9 @@ TESTS=$WD/root/usr/share/wine
 # The guest test scripts need a BusyBox of their own; winerun uses the copy inside the Wine package.
 # No window manager: with one, the store's confirmation is a dialog that `act confirm` cannot answer. Windows are
 # covered by ../../wine-gate.sh and tools/wayland/fit.sh.
-gate_boot tools/linuxapps/lxstore/gate/wine-guest.sh "" "" \
+APP_SPEC=()
+[ -z "${WINE_EXE:-}" ] || APP_SPEC=("/users/tester/app.exe=$WINE_EXE")
+gate_boot tools/linuxapps/lxstore/gate/wine-guest.sh "${WINE_EXE:+app}" "" "${APP_SPEC[@]}" \
     /users/tester/hello.exe="$TESTS/hello.exe" /users/tester/hello.msi="$TESTS/hello.msi" \
     /t/wait.sh=tools/linuxapps/lxstore/gate/wine-wait.sh /bin/busybox="$WD/root/bin/busybox" \
     /etc/handlers.conf=etc/handlers.conf
