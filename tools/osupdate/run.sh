@@ -48,7 +48,8 @@
 #      and the old kernel runs anyway -> the update is dropped as before, the apply-log tail in
 #      `ota system status` ends with that verdict and `ota system restart` says nothing is pending. The not-tried boot also
 #      replaces a stale ESP loader with the shipped one (apply ran in an older ota), so the next restart tries.
-#  29. Store apps are not touched by a system update (docs/APP-STORE-SPLIT.md): a device with a Store package of
+#  29. A system update never writes over a Store package but renews the image copy (docs/APP-STORE-SPLIT.md):
+#      calc = superseded bundle (parked copy renewed). A device with a Store package of
 #      settings (rev N+1) and an image bundle of explorer gets a system update whose image carries older/other
 #      bundle files for both; the kernel is exchanged and confirmed, the Store app files stay byte-identical, an app
 #      without a bundle (viewer) is laid by the update as the fallback. Counter-proof: the same section is red on the
@@ -1244,41 +1245,43 @@ if want 29; then
 echo "== 29. Store apps are not touched by a system update: package settings (rev N+1) and image bundle explorer stay, viewer (no bundle) is laid as the fallback =="
 bash tools/store/gen-storelist.sh --check && ok "lib/store/storelist.fi matches tools/store/preinstalled.txt" || bad "lib/store/storelist.fi is stale"
 fresh_disk
-rm -rf "$OUT/ovl-store"; mkdir -p "$OUT/ovl-store/apps/settings.osp" "$OUT/ovl-store/apps/explorer.osp" "$OUT/ovl-store/apps/viewer.osp"
+rm -rf "$OUT/ovl-store"; mkdir -p "$OUT/ovl-store/apps/settings.osp" "$OUT/ovl-store/apps/explorer.osp" "$OUT/ovl-store/apps/viewer.osp" "$OUT/ovl-store/apps/calc.osp"
 printf 'SYSTEM-PART-NEW\n' > "$OUT/ovl-store/gate-sysnew.txt"
-for prog in settings explorer viewer; do
+for prog in settings explorer viewer calc; do
     { cat "$OUT/bin/echo"; printf 'STORE-IMAGE-OLD-%s\n' "$prog"; } > "$OUT/ovl-store/$prog"
 done
 printf 'version=1.0.0-IMAGE-OLD\n' > "$OUT/ovl-store/apps/settings.osp/INFO"
 printf 'version=9.9.9-OTA-NEW\n' > "$OUT/ovl-store/apps/explorer.osp/INFO"
 printf 'version=0.0.1-FALLBACK\n' > "$OUT/ovl-store/apps/viewer.osp/INFO"
-printf '/apps/settings.osp/start /bin/settings\n/apps/explorer.osp/start /bin/explorer\n/apps/viewer.osp/start /bin/viewer\n' > "$OUT/store.links"
+printf 'version=1.0.0-CALC-IMAGE-NEW\n' > "$OUT/ovl-store/apps/calc.osp/INFO"
+printf '/apps/settings.osp/start /bin/settings\n/apps/explorer.osp/start /bin/explorer\n/apps/viewer.osp/start /bin/viewer\n/apps/calc.osp/start /bin/calc\n' > "$OUT/store.links"
 pubt "$OUT/img-new" "$OUT/feed-store" dev --count 700 --notes "$OUT/notes.txt" --overlay "$OUT/ovl-store" --links "$OUT/store.links" --gz \
-    && ok "store feed: build 700, new kernel, 7 overlay files (3 bundle INFO + 3 /bin + 1 system part), 3 syslinks" || { cat "$OUT/pub.log"; bad "publish store feed"; }
+    && ok "store feed: build 700, new kernel, 9 overlay files (4 bundle INFO + 4 /bin + 1 system part), 4 syslinks" || { cat "$OUT/pub.log"; bad "publish store feed"; }
 # Device: settings = active Store package (rev N+1, own start), explorer = image bundle (SYSTEM marker), viewer = no bundle at all
-rc=$(lauf t0 "mkdir /apps/settings.osp;echo version=3.0.0-STORE-PKG > /apps/settings.osp/INFO;cp /bin/echo /apps/settings.osp/start;chmod 755 /apps/settings.osp/start;mkdir /apps/explorer.osp;echo version=1.0.0-IMAGE > /apps/explorer.osp/INFO;echo x > /apps/explorer.osp/SYSTEM;shasum /apps/settings.osp/start;cat /apps/settings.osp/INFO;cat /apps/explorer.osp/INFO;exit")
+rc=$(lauf t0 "mkdir /apps/settings.osp;echo version=3.0.0-STORE-PKG > /apps/settings.osp/INFO;cp /bin/echo /apps/settings.osp/start;chmod 755 /apps/settings.osp/start;mkdir /apps/explorer.osp;echo version=1.0.0-IMAGE > /apps/explorer.osp/INFO;echo x > /apps/explorer.osp/SYSTEM;mkdir /apps/calc.osp;echo x > /apps/calc.osp/SYSTEM;echo version=9.0.0-CALC-PKG > /apps/calc.osp/INFO;echo version=1.0.0-CALC-IMAGE-OLD > /apps/calc.osp/INFO.image;shasum /apps/settings.osp/start;cat /apps/settings.osp/INFO;cat /apps/explorer.osp/INFO;exit")
 START_BEFORE=$(grep -aoE '^[0-9a-f]{64}' "$OUT/t0.txt" | head -1)
 [ -n "$START_BEFORE" ] && ok "precondition: package start hash $START_BEFORE" || bad "no start hash before the update"
 hat "$OUT/t0.txt" "version=3.0.0-STORE-PKG" "precondition: Store package settings is active"
 dienst "$OUT/feed-store" && ok "feed up" || bad "feed does not start"
 rc=$(lauf t1 "ota system search;ota system apply restart;exit")
 hat "$OUT/t1.txt" "system: staged in slot B" "apply stages slot B (kernel exchange)"
-rc=$(lauf t2 "cat /bin/gate-sysnew.txt;cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;shasum /bin/settings;cat /apps/explorer.osp/INFO;cat /apps/viewer.osp/INFO;ota system confirm;exit" keep)
+rc=$(lauf t2 "cat /bin/gate-sysnew.txt;cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;shasum /bin/settings;cat /apps/explorer.osp/INFO;cat /apps/viewer.osp/INFO;cat /apps/calc.osp/INFO;cat /apps/calc.osp/INFO.image;ota system confirm;exit" keep)
 gleich "the NEW kernel runs the trial" "$(commit_of "$OUT/t2.txt")" "$NEW"
 hat "$OUT/t2.txt" "SYSTEM-PART-NEW" "the system part of the update is there"
 hat "$OUT/t2.txt" "version=3.0.0-STORE-PKG" "Store package settings: version unchanged"
 hatnicht "$OUT/t2.txt" "IMAGE-OLD" "Store package settings: the older image INFO did not overwrite it"
 hat "$OUT/t2.txt" "$START_BEFORE" "Store package settings: start file byte-identical"
 hatnicht "$OUT/t2.txt" "$(sha256sum "$OUT/ovl-store/settings" | cut -d' ' -f1)" "no new /bin/settings of the image was laid"
-hat "$OUT/t2.txt" "version=1.0.0-IMAGE" "image bundle explorer: INFO unchanged"
-hatnicht "$OUT/t2.txt" "OTA-NEW" "image bundle explorer: no OTA INFO written"
+hat "$OUT/t2.txt" "version=9.9.9-OTA-NEW" "image bundle explorer without package: the update renews it"
+hat "$OUT/t2.txt" "version=9.0.0-CALC-PKG" "superseded bundle calc: the package stays in front"
+hat "$OUT/t2.txt" "version=1.0.0-CALC-IMAGE-NEW" "superseded bundle calc: the parked image copy is renewed"
 hat "$OUT/t2.txt" "version=0.0.1-FALLBACK" "fallback: viewer had no bundle, the update laid the image INFO"
 hat "$OUT/t2.txt" "system: new kernel confirmed and promoted to slot A" "confirm promotes the new kernel"
 rc=$(lauf t3 "cat /apps/settings.osp/INFO;shasum /apps/settings.osp/start;cat /apps/explorer.osp/INFO;ota system search;exit" keep)
 gleich "next boot (slot A) runs the new kernel" "$(commit_of "$OUT/t3.txt")" "$NEW"
 hat "$OUT/t3.txt" "version=3.0.0-STORE-PKG" "after the reboot: package settings still active"
 hat "$OUT/t3.txt" "$START_BEFORE" "after the reboot: package start still byte-identical"
-hat "$OUT/t3.txt" "version=1.0.0-IMAGE" "after the reboot: image bundle explorer unchanged"
+hat "$OUT/t3.txt" "version=9.9.9-OTA-NEW" "after the reboot: image bundle explorer stays renewed"
 hat "$OUT/t3.txt" "system: up to date" "search says up to date"
 dienst_aus
 

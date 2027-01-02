@@ -6,7 +6,7 @@ Implementation of `ota system apply` and the other `ota` commands, split out of 
 - `oabase`: shared strings, paths and constants.
 - `oaesp`: ESP / loader config handling, pending-apply marker, bridge guard.
 - `oaloader`: when the flows stage or confirm a new boot loader (rules in `../otaloader.fi`).
-- `oastore`: Store-owned apps (generated `lib/store/storelist.fi`): overlay/link/sysapp entries of an app whose bundle exists are skipped.
+- `oastore`: Store-owned apps (generated `lib/store/storelist.fi`): a system update renews their image copy (parked `*.image` while a package supersedes it) and never writes over a package.
 - `oafiles`: path checks, download-to-staging helpers, gunzip, symlink and exec-bit rules.
 - `oafetch`: fetch lock, kill/running checks.
 - `oadrivers`: the two line kinds of driver lines in the signed list (`driverpkg` package members, `driver` shared firmware); only installed packages are renewed. `otacmd` counts them into `su_nfiles`.

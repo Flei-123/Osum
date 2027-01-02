@@ -44,21 +44,22 @@ older app (additive keys only), since the system update and the store update arr
 bundle (or gives it back), `opk` points `/bin/<program>` at the new `start` (`kernel/user/opk/opkimage.fi`,
 `point_program`), so a caller of the `/bin` name never gets the older image copy. Gate: `tools/explorerpkg/run.sh`.
 
-## System update leaves Store apps alone
-Rule: the system feed (`system/<channel>`, overlay + `syslink` + `sysapp`) changes system parts only. An app of
-`tools/store/preinstalled.txt` is changed only by the Store; a system update never overwrites a newer Store version.
+## System update and Store apps
+Rule: **one version rule** (`opkver.is_newer`): only a strictly newer version replaces what is there. It decides the
+package/image takeover (`opkimage.supersede`), the Store's update list (`opkcat`, so auto-update never downgrades) and
+therefore what a system update ends up showing. The image build stamps the preinstalled bundles with the same release
+version their packages get (`tools/store/stamp-bundles.sh`).
 - **One list**: `tools/store/preinstalled.txt`. `bash tools/store/gen-storelist.sh` writes `lib/store/storelist.fi`
   (`<app>:<program>` per line, program from the bundle `start.txt`); `--check` fails when it is stale (osupdate gate 29).
-- **Device rule** (`kernel/user/ota/apply/oastore.fi`): an overlay entry is skipped when it names a file of a Store app
-  (`/apps/<app>.osp/...` or `/bin/<program>`) and the bundle `/apps/<app>.osp` exists, as image bundle or as active
-  package. Same for `syslink` lines of such a bundle (`oaoverlay.su_ovl_line`, `oafiles.su_link_line`: one filter for
-  stage, journal, swap, restore, so the journal never lists a Store file).
-- **Fallback**: no bundle at all -> the update lays the image version (offline start of a new app, same as before).
-  A fresh image installs the first version; from then on only the Store moves it.
+- **Device rule** (`kernel/user/ota/apply/oastore.fi`): the update renews the *image copy* of a Store app and never
+  writes over a package. Superseded bundle: INFO and program go into `*.image`, links and other members are skipped.
+  Package-only bundle: untouched. Missing bundle: the image version is laid.
+- **After the update or a rollback**: `stored serve` sees a changed `/etc/osversion` and runs `opk rebuild`, which picks
+  the newer of package and image (`stored/stsystem.fi`).
 - **sysapp**: `otaapps.plan` skips Store apps with `ota: app is updated by the Store, skipped: <name>`.
   `tools/store/publish-app.sh` refuses them and names `publish-bundles.sh`.
-- **No boot-time `opk rebuild` needed**: the update no longer touches the package files, so the package stays active
-  after the update (osupdate gate 29 checks INFO version + start hash after the new kernel is confirmed).
+- The rule lives in the updater that applies the update: a device coming from an older system still needs the app
+  packages published from the same stand (`publish-dev.sh` does that).
 - **Store checks live**: `stored serve` runs `stored work autoupdate` once ~180 s after start (min of the interval and 180 s),
   then every `autointervall=` s (default 21600 = 6 h) in `/etc/store.conf`. It installs every installed app with a
   newer signed version, image bundles included (catalog: installed + not current), max 16 per round, unless

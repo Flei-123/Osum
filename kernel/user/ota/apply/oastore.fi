@@ -2,90 +2,180 @@
 profile kernel
 
 // Store-owned apps (tools/store/preinstalled.txt, generated into lib/store/storelist.fi).
-// A system update never writes their bundle files or their /bin program: once the bundle
-// /apps/<app>.osp exists (image bundle or active Store package) only the Store changes them.
-// A missing bundle is the fallback case: the update may lay the image version.
+// A system update renews the image copy of such an app but never what an active Store package put
+// in front of it; `opk rebuild` then picks the newer of the two by version (opkimage.supersede).
+//   no bundle         -> the update lays the image version
+//   package bundle    -> Store only, nothing is written
+//   image bundle      -> written like any system file
+//   superseded bundle -> INFO and program go into the parked `*.image` copies, the rest is skipped
 
 import libc.regio
 import store.storeapps
 import ulib
 import ota.otacmd
 
-static mut P_ST_APPS: [u8; 7] = "/apps/\0"
+export { dest_is_store_owned, link_is_store_owned, sysapp_is_store_owned, park_redirect }
 
-static mut P_ST_BIN: [u8; 6] = "/bin/\0"
+const STATE_NONE: u64 = 0
 
-static mut W_ST_OSP: [u8; 5] = ".osp\0"
+const STATE_PACKAGE: u64 = 1
 
-static mut ST_KEY: [u8; 64] = [0 as u8; 64]
+const STATE_IMAGE: u64 = 2
+
+const STATE_SUPERSEDED: u64 = 3
+
+const NAME_MAX: u64 = 60
+
+const SLASH: u64 = 47
+
+static mut P_APPS: [u8; 7] = "/apps/\0"
+
+static mut P_BIN: [u8; 6] = "/bin/\0"
+
+static mut W_OSP: [u8; 5] = ".osp\0"
+
+static mut M_SYSTEM: [u8; 8] = "/SYSTEM\0"
+
+static mut M_INFO: [u8; 6] = "/INFO\0"
+
+static mut M_START: [u8; 7] = "/start\0"
+
+static mut M_PARKED: [u8; 7] = ".image\0"
 
 static mut ST_APP: [u8; 64] = [0 as u8; 64]
 
-static mut ST_PATH: [u8; 96] = [0 as u8; 96]
+static mut ST_PATH: [u8; 128] = [0 as u8; 128]
 
-const ST_NAME_MAX: u64 = 60
+fn lit_info() -> u64 {
+    return (&M_INFO[0 as usize]) as u64
+}
 
-const ST_SLASH: u64 = 47
+fn lit_start() -> u64 {
+    return (&M_START[0 as usize]) as u64
+}
 
-// True when `app` belongs to the Store; leaves its name in ST_APP for bundle_present.
-fn app_listed(app: u64) -> bool {
-    var program: [u8; 64] = [0 as u8; 64]
-    if otacmd.len(app) >= ST_NAME_MAX || !storeapps.by_app(app, (&program[0 as usize]) as u64, 64) {
+fn bundle_path(out: u64, app: u64, member: u64, suffix: u64) {
+    ulib.strcpy(out, (&P_APPS[0 as usize]) as u64)
+    ulib.strcat(out, app)
+    ulib.strcat(out, (&W_OSP[0 as usize]) as u64)
+    ulib.strcat(out, member)
+    ulib.strcat(out, suffix)
+}
+
+fn member_exists(app: u64, member: u64, suffix: u64) -> bool {
+    let path: u64 = (&ST_PATH[0 as usize]) as u64
+    bundle_path(path, app, member, suffix)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
         return false
     }
-    ulib.strcpy((&ST_APP[0 as usize]) as u64, app)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
     return true
 }
 
-fn bundle_present() -> bool {
+fn bundle_state(app: u64) -> u64 {
     let path: u64 = (&ST_PATH[0 as usize]) as u64
-    ulib.strcpy(path, (&P_ST_APPS[0 as usize]) as u64)
-    ulib.strcat(path, (&ST_APP[0 as usize]) as u64)
-    ulib.strcat(path, (&W_ST_OSP[0 as usize]) as u64)
-    return ulib.is_dir(path)
+    let none: u64 = (&W_OSP[4 as usize]) as u64
+    bundle_path(path, app, none, none)
+    if !ulib.is_dir(path) {
+        return STATE_NONE
+    }
+    if !member_exists(app, (&M_SYSTEM[0 as usize]) as u64, none) {
+        return STATE_PACKAGE
+    }
+    if member_exists(app, lit_info(), (&M_PARKED[0 as usize]) as u64) {
+        return STATE_SUPERSEDED
+    }
+    return STATE_IMAGE
 }
 
-// "/apps/<app>.osp/<member>" -> the app name in ST_KEY; false for any other shape.
-fn bundle_app_of(dest: u64) -> bool {
+// "/apps/<app>.osp/<member>" of a Store app -> app in ST_APP, returns the "/<member>" rest; else 0.
+fn store_member(dest: u64) -> u64 {
+    if !otacmd.su_prefix(dest, (&P_APPS[0 as usize]) as u64) {
+        return 0
+    }
     let rest: u64 = dest + 6
     var n: u64 = 0
-    while otacmd.g8(rest + n) != 0 && otacmd.g8(rest + n) != ST_SLASH && n < ST_NAME_MAX {
-        regio.write8((&ST_KEY[0 as usize]) as u64 + n, otacmd.g8(rest + n))
+    while otacmd.g8(rest + n) != 0 && otacmd.g8(rest + n) != SLASH && n < NAME_MAX {
+        regio.write8((&ST_APP[0 as usize]) as u64 + n, otacmd.g8(rest + n))
         n = n + 1
     }
-    regio.write8((&ST_KEY[0 as usize]) as u64 + n, 0)
+    regio.write8((&ST_APP[0 as usize]) as u64 + n, 0)
     // the bundle directory name carries the ".osp" suffix
-    if n < 5 || otacmd.g8(rest + n) != ST_SLASH {
-        return false
+    if n < 5 || otacmd.g8(rest + n) != SLASH
+        || !ulib.streq((&ST_APP[0 as usize]) as u64 + n - 4, (&W_OSP[0 as usize]) as u64) {
+        return 0
     }
-    if !ulib.streq((&ST_KEY[0 as usize]) as u64 + n - 4, (&W_ST_OSP[0 as usize]) as u64) {
-        return false
+    regio.write8((&ST_APP[0 as usize]) as u64 + n - 4, 0)
+    var program: [u8; 64] = [0 as u8; 64]
+    if !storeapps.by_app((&ST_APP[0 as usize]) as u64, (&program[0 as usize]) as u64, 64) {
+        return 0
     }
-    regio.write8((&ST_KEY[0 as usize]) as u64 + n - 4, 0)
-    return true
+    return rest + n
 }
 
-// `dest` is an entry of the signed list: a plain /bin name, "/bin/<name>" or an absolute path.
-fn dest_is_store_owned(dest: u64) -> bool {
-    if otacmd.su_prefix(dest, (&P_ST_APPS[0 as usize]) as u64) {
-        return bundle_app_of(dest) && app_listed((&ST_KEY[0 as usize]) as u64) && bundle_present()
-    }
+// A plain /bin name or "/bin/<name>" that is a Store app's program -> app in ST_APP.
+fn store_program(dest: u64) -> bool {
     var program: u64 = dest
-    if otacmd.su_prefix(dest, (&P_ST_BIN[0 as usize]) as u64) {
+    if otacmd.su_prefix(dest, (&P_BIN[0 as usize]) as u64) {
         program = dest + 5
-    } else if otacmd.g8(dest) == ST_SLASH {
+    } else if otacmd.g8(dest) == SLASH {
         return false
     }
-    if !storeapps.by_program(program, (&ST_APP[0 as usize]) as u64, ST_NAME_MAX) {
-        return false
-    }
-    return bundle_present()
+    return storeapps.by_program(program, (&ST_APP[0 as usize]) as u64, NAME_MAX)
 }
 
-// A sysapp line names a /bin program or the app itself.
-fn sysapp_is_store_owned(name: u64) -> bool {
-    if app_listed(name) {
-        return bundle_present()
+// True when the update must not write the overlay entry `dest`.
+fn dest_is_store_owned(dest: u64) -> bool {
+    let member: u64 = store_member(dest)
+    if member == 0 && !store_program(dest) {
+        return false
     }
-    return dest_is_store_owned(name)
+    let state: u64 = bundle_state((&ST_APP[0 as usize]) as u64)
+    if state == STATE_SUPERSEDED && member != 0 {
+        return !ulib.streq(member, lit_info()) && !ulib.streq(member, lit_start())
+    }
+    return state == STATE_PACKAGE
+}
+
+// Links would replace what a package put in place, so a superseded bundle gets none.
+fn link_is_store_owned(dest: u64) -> bool {
+    if store_member(dest) == 0 && !store_program(dest) {
+        return false
+    }
+    let state: u64 = bundle_state((&ST_APP[0 as usize]) as u64)
+    return state == STATE_PACKAGE || state == STATE_SUPERSEDED
+}
+
+// Rewrites the target of an entry to the parked image copy while a package supersedes the bundle.
+fn park_redirect(dest: u64, out: u64) {
+    var member: u64 = store_member(dest)
+    if member == 0 {
+        if !store_program(dest) {
+            return
+        }
+        member = lit_start()
+    } else if !ulib.streq(member, lit_info()) && !ulib.streq(member, lit_start()) {
+        return
+    }
+    if bundle_state((&ST_APP[0 as usize]) as u64) != STATE_SUPERSEDED {
+        return
+    }
+    var kind: u64 = lit_start()
+    if ulib.streq(member, lit_info()) {
+        kind = lit_info()
+    }
+    bundle_path(out, (&ST_APP[0 as usize]) as u64, kind, (&M_PARKED[0 as usize]) as u64)
+}
+
+// A sysapp line (single-app publish) names a /bin program or the app: Store apps with a bundle are
+// only changed by the Store.
+fn sysapp_is_store_owned(name: u64) -> bool {
+    var program: [u8; 64] = [0 as u8; 64]
+    if storeapps.by_app(name, (&program[0 as usize]) as u64, 64) {
+        ulib.strcpy((&ST_APP[0 as usize]) as u64, name)
+    } else if !store_program(name) {
+        return false
+    }
+    return bundle_state((&ST_APP[0 as usize]) as u64) != STATE_NONE
 }

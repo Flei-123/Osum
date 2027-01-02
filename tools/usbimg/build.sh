@@ -42,6 +42,7 @@ for r_ in locale assets/shapes assets/apps; do
     brand_render "$r_" "$RENDERED/$r_" > /dev/null \
         || fehler "brand placeholders in $r_ could not be rendered"
 done
+bash tools/store/stamp-bundles.sh "$RENDERED/assets/apps" || fehler "Store app versions could not be stamped"
 
 # ============================================ IMAGE PROFILES
 #
