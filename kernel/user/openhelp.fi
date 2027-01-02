@@ -36,6 +36,7 @@ static mut V_INSTALL: [u8; 19] = "call store.install\0"
 static mut V_STATUS: [u8; 18] = "call store.status\0"
 static mut K_NAME: [u8; 5] = "name\0"
 static mut W_FAILED: [u8; 13] = "phase=failed\0"
+static mut W_BUSY: [u8; 7] = "busy=1\0"
 static mut W_SEP: [u8; 3] = ": \0"
 
 static mut text_buf: [u8; 512] = [0 as u8; 512]
@@ -86,20 +87,31 @@ fn store_offers(app: u64) -> bool {
     return opkcatline.find(cat, app) != opkcatline.NONE
 }
 
-fn install_failed() -> bool {
+const JOB_UNKNOWN: u64 = 0
+const JOB_BUSY: u64 = 1
+const JOB_IDLE: u64 = 2
+const JOB_FAILED: u64 = 3
+
+// The package is linked before its payload is unpacked, so "the program exists" is not "ready".
+fn store_job() -> u64 {
     actcli.req((&V_STATUS[0 as usize]) as u64)
     if actcli.send(300) != actcli.R_OK {
-        return false
+        return JOB_UNKNOWN
     }
     var line: [u8; 160] = [0 as u8; 160]
+    let lp: u64 = (&line[0 as usize]) as u64
+    var state: u64 = JOB_IDLE
     var k: u64 = 1
-    while actcli.line(k, (&line[0 as usize]) as u64, 160) {
-        if ulib.streq((&line[0 as usize]) as u64, (&W_FAILED[0 as usize]) as u64) {
-            return true
+    while actcli.line(k, lp, 160) {
+        if ulib.streq(lp, (&W_FAILED[0 as usize]) as u64) {
+            return JOB_FAILED
+        }
+        if ulib.streq(lp, (&W_BUSY[0 as usize]) as u64) {
+            state = JOB_BUSY
         }
         k = k + 1
     }
-    return false
+    return state
 }
 
 // R_CONFIRM means the system asks the person itself; the job starts after their yes.
@@ -122,12 +134,13 @@ fn install_and_open(app: u64, prog: u64, target: u64) -> u64 {
     var round: u64 = 0
     while round < POLL_ROUNDS {
         clockapi.sleep_ms(POLL_MS)
-        if handler.can_open(target) {
+        let job: u64 = store_job()
+        if job == JOB_IDLE && handler.can_open(target) {
             let _pid: u64 = handler.open_target(target)
             return 0
         }
         // the first rounds may still show the status of an older job
-        if round > 2 && install_failed() {
+        if round > 2 && job == JOB_FAILED {
             tell((&T_FAILED[0 as usize]) as u64, app)
             return 1
         }
