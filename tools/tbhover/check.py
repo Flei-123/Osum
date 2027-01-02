@@ -173,8 +173,9 @@ we, wt, ws = strip_width(act, fe), strip_width(act, ft), strip_width(act, fs)
 print("        strip widths: explorer(focused)=%d taskmgr(running)=%d settings(idle)=%d" % (we, wt, ws))
 check(ws == 0, "idle pin: no strip", "idle pin carries a strip (%d px)" % ws)
 check(wt >= 3 * sc, "running program: short strip (%d px)" % wt, "running program without a strip (%d px)" % wt)
-check(wt >= 9 * sc, "running strip scales with uiscale (%d px, want >= %d)" % (wt, 9 * sc),
-      "running strip does not scale (%d px, want >= %d)" % (wt, 9 * sc))
+# 6 px at scale 1 is the design width of the idle pill (PILL_IDLE_W0); one scaled pixel of antialiasing slack
+check(abs(wt - 6 * sc) <= sc, "running strip scales with uiscale (%d px, want %d)" % (wt, 6 * sc),
+      "running strip does not scale (%d px, want %d)" % (wt, 6 * sc))
 ht = strip_height(act, ft)
 check(ht >= 3 * sc, "strip thickness scales with uiscale (%d px, want >= %d)" % (ht, 3 * sc),
       "strip thickness does not scale (%d px, want >= %d)" % (ht, 3 * sc))
