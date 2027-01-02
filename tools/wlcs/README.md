@@ -11,3 +11,5 @@ booted system (gate `wlcs`, start through `/root/jarvis/bin/heavy`).
   input injection. No touch: the kernel cannot inject it.
 - `tree.py`, `guest/boot.sh` -- guest files; every case runs in its own process.
 - `verdict.py`, `expected.tsv` -- the gate is red when a case fails that is not listed as red there.
+
+Known flakiness: popup placement cases are probed with injected pointer moves and can fail on a loaded host.
