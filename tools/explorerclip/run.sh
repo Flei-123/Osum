@@ -54,6 +54,9 @@ run_main() {
 WANT=${EXPLORERCLIP_ONLY:-}
 echo "== 1. explorer copy, cut and paste over the clipboard file list (scale $SCALE) =="
 [ -n "$WANT" ] || run_main clip script.txt "" clip 6
+# The paste writes into the shown folder: the inotify watch has to report it and reread the list.
+[ -n "$WANT" ] || { grep -a "explorer: followed n=" "$OUT/clip/serial.txt" > /dev/null \
+    && ok "the open folder follows the disk" || bad "no reread after a file appeared in the open folder"; }
 
 [ -n "${EXPLORERCLIP_NOMUT:-}" ] && [ -z "$WANT" ] && { echo "EXPLORERCLIP: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit; }
 echo
