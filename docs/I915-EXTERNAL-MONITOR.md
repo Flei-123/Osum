@@ -39,3 +39,17 @@ With a dark panel, copy it back over ssh or the remote helper and reboot.
 | `mirroring refused (N)` | scaler or bandwidth limit; the test card should be visible |
 
 Abort and reboot to the previous system if the panel stays dark, flickers, or the brightness no longer changes.
+
+## Extending the desktop: what is missing
+
+Today the kernel's multi-head model has one source, virtio-gpu (`ui/wm/headsync.fi` reads `vgpu.ext_*`), and a Linux
+display driver can only hand over one panel surface (`k_panel_attach`). One way for both, in this order:
+
+1. A head provider interface in the kernel (count, rectangle in the desktop, name); virtio-gpu becomes one provider and
+   `headsync` reads only the interface.
+2. The panel ABI gains head rectangles. The i915 client allocates one buffer over all outputs and gives every CRTC its
+   part through `drm_mode_set.x/y`, each output in its native mode; `settle()` in `kms_client.c` stays the last step.
+3. Hotplug changes the buffer size: the kernel needs a panel replace at run time, and windows on a removed head move back.
+4. Settings and Win+P then work through `displaymode`, which already hides the switch below two heads. Mirroring stays
+   the plane-scaled path of `kms_mirror.c`.
+5. The cursor plane has to follow the head under the pointer (today: screen CRTC only).
