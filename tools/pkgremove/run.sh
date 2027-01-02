@@ -25,7 +25,8 @@ state() { grep -aE "^$2 (running|stopped|done|waiting|failed) " "$1" | tail -1 |
 finish() { echo "PKGREMOVE: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit $?; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 OPK=${OPK:-$(python3 tools/lib/opkpfad.py)}
-PROGS="init svc sh ls cat echo sleep opk jarvisctl"
+. tools/usbimg/presets.sh
+PROGS="init svc sh ls cat echo sleep opk $(preset_payload_progs jarvisd)"
 
 mkdir -p "$T/bin" "$T/opk" "$T/keys"
 bash tools/sync/build.sh "$T/bin" 0 $PROGS > "$T/b.txt" 2>&1 && ok "programs build" || { bad "programs build"; tail -8 "$T/b.txt"; finish; }
