@@ -30,12 +30,13 @@ network_tab() {
     done
 }
 
+# Mini is a preinstalled package: its program is a payload program (never in /bin) and the recipe ships it as the bundle's start.
 mini_in_bundle() {
     local root=$1
     grep -q "prog=$MINI_START" "$root/$BUILD" || return 1
-    grep -q "$MINI_START=\$OUT/jarvismini.elf" "$root/$BUILD" || return 1
-    grep -q 'jarvismini) continue' "$root/$BUILD" || return 1
-    ! grep -q 'prog=/bin/jarvismini' "$root/$BUILD"
+    ! grep -q 'prog=/bin/jarvismini' "$root/$BUILD" || return 1
+    (. "$root/tools/usbimg/presets.sh"; preset_payload_progs jarvismini) | grep -qw jarvismini || return 1
+    grep -q '^datei=start bau/jarvismini.elf$' "$root/pakete/jarvismini/rezept"
 }
 
 twin_titles() {
@@ -70,6 +71,8 @@ mutant tools/loader/apps.tab '^zip|' 'top|top|1.1.0|x|x|x|konsole|runtime\nzip|'
 standalone_gone "$T/m" && bad "counter-proof: a top package row slipped through" || ok "counter-proof: a package row for top is caught"
 mutant "$BUILD" "prog=$MINI_START" "prog=/bin/jarvismini"
 mini_in_bundle "$T/m" && bad "counter-proof: a /bin Mini start slipped through" || ok "counter-proof: Mini started from /bin is caught"
+mutant tools/usbimg/presets.sh 'jarvismini) echo "jarvismini" ;;' 'jarvismini) echo "" ;;'
+mini_in_bundle "$T/m" && bad "counter-proof: Mini built as a /bin program slipped through" || ok "counter-proof: Mini missing from the package payload is caught"
 mutant locale/de/messages '^galculator.title = .*' 'galculator.title = Galculator'
 twin_titles "$T/m" > /dev/null && bad "counter-proof: unlabelled twin accepted" || ok "counter-proof: a twin title without Linux is caught"
 mutant kernel/user/tmpages.fi 'taskmgr.page.net' 'taskmgr.page.nex'
