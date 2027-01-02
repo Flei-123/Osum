@@ -139,6 +139,13 @@ METRICS = (
            exclude=("tools/unify/*",),
            guard="wait for the event: `warteauf <regex> || <deadline>` or `marke` + `warteneu`; if time itself has to pass, say why: "
                  "`warte 12 the lock timer is 10 s`"),
+    # hv and smp measure TCG itself, ahci repeats its KVM run under TCG on purpose.
+    Metric("harness", "gate_forced_tcg", "matches", TOOL_SCRIPTS,
+           ("tools/probe/run.sh", "qemu-system-x86_64 -accel tcg -m 512\n"),
+           "QEMU commands that emulate even where KVM would check the same",
+           pattern=r"^(?![ \t]*#).*qemu-system\S*.*?-accel[\"', =]+tcg",
+           exclude=("tools/unify/*", "tools/hv/*", "tools/smp/*", "tools/ahci/*", "tools/lib/qemu.sh"),
+           guard="source tools/lib/qemu.sh and start $QEMU_X86; a measured reason to emulate goes into tools/lib/accel-ausnahmen.txt"),
     Metric("build", "build_raw_firnc", "matching_files", ("tools/*.sh",),
            ("tools/probe/build.sh", "$FIRNC -c x.fi -o x.o\n"),
            "scripts calling firnc without tools/lib/firnenv.sh",

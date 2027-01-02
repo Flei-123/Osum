@@ -5,6 +5,7 @@
 #   2. test kernel without the boot word -> no key line; with `keylog` -> the keys (counter-proof)
 #   3. shipped (--product) kernel: no key line even with `keylog`, and no logging code inside
 set -uo pipefail
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
@@ -20,7 +21,7 @@ strays=$(grep -rnE '"(key: |kbd: alt c=|wm: plugkey)' kernel/drv kernel/ui kerne
 
 type_keys() { # kernel name extra-word
     local out=$W/$2.ser
-    timeout 90 qemu-system-x86_64 -accel tcg -kernel "$1" -m 128 -append "noring3 nosched noproc nofs $3" \
+    timeout 90 $QEMU_X86 -kernel "$1" -m 128 -append "noring3 nosched noproc nofs $3" \
         -serial "file:$out" -display none -no-reboot -monitor "unix:$W/$2.mon,server,nowait" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1 &
     local pid=$!

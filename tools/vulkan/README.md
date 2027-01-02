@@ -10,7 +10,7 @@ On the host:
 - `bench.sh`: speed of the CPU renderer.
 - `genproc.py`: writes `vkproc.fi` and `vkextlist.fi` from the exports and `extensions.txt`; run it after adding a function.
 
-On a device over the bridge (`hw.sh` is what they share; nothing is installed there):
+On a device over the bridge (`hw.sh` is what they share, with a lock that lets only one run at a time use a device; nothing is installed there):
 
 - `hwdraw.sh DEVICE`: the same pictures, drawn by the GPU.
 - `hwbench.sh DEVICE`: frame times of Vulkan against Mesa.

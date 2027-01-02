@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -u
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 
 ABBILD=$1
@@ -27,7 +28,7 @@ S2="$ARB/v-$NR.txt"
 rm -f "$LIVE" "$S1" "$S2"
 cp --sparse=always "$ABBILD" "$LIVE"
 
-qemu-system-x86_64 -accel tcg -kernel "$K" -m 512 \
+$QEMU_X86 -kernel "$K" -m 512 \
     -append "osum vfs nokbd $EXTRA script=fsrw endlos" \
     -serial "file:$S1" -display none -no-reboot \
     "${DRIVE_ARGS[@]}" \
@@ -52,7 +53,7 @@ kill -9 "$QPID" 2>/dev/null
 wait "$QPID" 2>/dev/null
 
 # ------------------------------------------------- 2. wieder hochfahren
-timeout 900 qemu-system-x86_64 -accel tcg -kernel "$K" -m 512 \
+timeout 900 $QEMU_X86 -kernel "$K" -m 512 \
     -append "osum vfs nokbd $EXTRA script=fsrv${FSCK_STEP};exit" \
     -serial "file:$S2" -display none -no-reboot \
     "${DRIVE_ARGS[@]}" \

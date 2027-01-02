@@ -2,6 +2,7 @@
 #
 # Benutzung:  bash tools/fsrobust/run.sh
 set -uo pipefail
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 
 export FIRNLIB="$(pwd)/lib"
@@ -64,7 +65,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/nj.img" 65536 --v3 --inodes=1024 \
 
 lauf() { # abbild anhang ausgabe [zeitlimit]
     local img=$1 app=$2 out=$3 t=${4:-600}
-    timeout "$t" qemu-system-x86_64 -accel tcg -kernel "$TMPD/k.mb" -m 512 \
+    timeout "$t" $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 \
         -append "osum vfs nokbd $app" \
         -serial "file:$out" -display none -no-reboot \
         -drive "file=$img,format=raw,if=ide,index=0,cache=directsync" \
@@ -236,7 +237,7 @@ for f in "$TMPD"/kaputt/*.img; do
     n=$(basename "$f" .img)
     cp --sparse=always "$f" "$TMPD/fk.img"
     cp --sparse=always "$TMPD/j.img" "$TMPD/fkboot.img"
-    timeout 300 qemu-system-x86_64 -accel tcg -kernel "$TMPD/k.mb" -m 512 \
+    timeout 300 $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 \
         -append "osum vfs nokbd script=fsck /dev/hdb;exit" \
         -serial "file:$TMPD/fk.txt" -display none -no-reboot \
         -drive "file=$TMPD/fkboot.img,format=raw,if=ide,index=0" \
@@ -270,7 +271,7 @@ done
 cp --sparse=always "$TMPD/kaputt/kaputt-lostblock.img" "$TMPD/rep.img"
 cp --sparse=always "$TMPD/j.img" "$TMPD/repboot.img"
 fsck2() {
-    timeout 300 qemu-system-x86_64 -accel tcg -kernel "$TMPD/k.mb" -m 512 \
+    timeout 300 $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 \
         -append "osum vfs nokbd nowlock script=fsck $1 /dev/hdb;exit" \
         -serial "file:$2" -display none -no-reboot \
         -drive "file=$TMPD/repboot.img,format=raw,if=ide,index=0" \

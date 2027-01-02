@@ -6,6 +6,7 @@
 # Usage: order.sh <journal image> <work dir> <run number>   (kernel: FSR_KERNEL)
 # FSR_TX_MAX also bounds the size of every journal transaction.
 set -u
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 
 IMAGE=$1
@@ -24,7 +25,7 @@ rm -f "$SER"
 WORDS=""
 [ $((NR % 2)) = 0 ] && WORDS="nowblazy"
 
-qemu-system-x86_64 -accel tcg -kernel "$K" -m 512 -display none -no-reboot \
+$QEMU_X86 -kernel "$K" -m 512 -display none -no-reboot \
     -blockdev "driver=file,filename=$LIVE,node-name=disk" \
     -blockdev "driver=file,filename=$LOG,node-name=log" \
     -blockdev "driver=blklogwrites,file=disk,log=log,node-name=traced" \

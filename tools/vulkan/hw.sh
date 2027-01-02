@@ -4,7 +4,17 @@
 . tools/lib/firnenv.sh
 ON_DEVICE=/tmp/hwvulkan
 
+# One run per device at a time: two of them would share the GPU and the files in /tmp there. The lock lives outside $TMPDIR,
+# which is private to every heavy run.
+hw_claim() {
+    exec {hw_lock}> "/tmp/osum-device-$DEVICE.lock"
+    flock -n "$hw_lock" && return
+    echo "$DEVICE is used by another run, waiting" >&2
+    flock -w "${DEVICE_WAIT:-7200}" "$hw_lock" || { echo "$DEVICE is still in use" >&2; exit 1; }
+}
+
 hw_online() {
+    hw_claim
     python3 - "$DEVICE" <<'EOF' || exit 1
 import sys
 sys.path.insert(0, "tools/qa/hw_walk")

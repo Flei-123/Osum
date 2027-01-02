@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 set -uo pipefail
+OSUM_ACCEL_STILL=${OSUM_ACCEL_STILL:-0} . "$(dirname "${BASH_SOURCE[0]}")/../lib/qemu.sh"   # $QEMU_X86
 cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
 T=$(mktemp -d)
@@ -30,7 +31,7 @@ run_case() {
         for _ in $(seq 50); do [ -S "$T/sock-$name" ] && break; sleep 0.1; done
         extra=(-chardev "socket,id=chrtpm,path=$T/sock-$name" -tpmdev emulator,id=tpm0,chardev=chrtpm -device "$dev,tpmdev=tpm0")
     fi
-    timeout 150 qemu-system-x86_64 -accel tcg -smp 1 -kernel "$T/k0.img" -m 512 -cpu max "${extra[@]}" \
+    timeout 150 $QEMU_X86 -smp 1 -kernel "$T/k0.img" -m 512 -cpu max "${extra[@]}" \
         -append "osum vfs nokbd script=sh /t/s.sh;exit" \
         -serial "file:$T/o-$name.txt" -display none -no-reboot \
         -drive "file=$T/d.img,format=raw,if=ide,index=0" \

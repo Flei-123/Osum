@@ -113,7 +113,7 @@ if [ "$IASL" = 1 ]; then
 import socket, json, subprocess, time, os, sys
 sock=sys.argv[1]; kern=sys.argv[2]; out=sys.argv[3]
 if os.path.exists(sock): os.unlink(sock)
-p=subprocess.Popen(['qemu-system-x86_64','-accel','tcg','-kernel',kern,
+p=subprocess.Popen(['qemu-system-x86_64','-accel',os.environ['OSUM_QEMU_ACCEL'],'-kernel',kern,
   '-m','512','-append','osum nopwr','-display','none','-no-reboot',
   '-qmp','unix:%s,server,nowait'%sock],
   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
