@@ -31,7 +31,8 @@ def read_apps(path=REGISTRY):
 
 
 def build(app, version, work, out_dir):
-    fields = dict(app, version=version)
+    # a web app is a web page: it needs the real network, like the browser it runs in
+    fields = dict(app, version=version, net="real")
     pkg_work = os.path.join(work, app["name"])
     os.makedirs(pkg_work)
     texts = {"web.app": "url=%s\n" % app["url"], "store.meta": store.meta_text(fields),
@@ -43,8 +44,7 @@ def build(app, version, work, out_dir):
     symbol = os.path.join(pkg_work, "symbol")
     store.build_symbol(store.icon_bundle(app["icon"]), symbol)
     files.append(("symbol", symbol))
-    recipe = os.path.join(pkg_work, "pkg.rezept")
-    store.write(recipe, store.recipe_text(fields, files, NEEDS))
+    recipe = store.write_recipe(pkg_work, fields, files, NEEDS)
     package = os.path.join(out_dir, "%s-%s.opk" % (app["name"], version.split(".")[0]))
     subprocess.run([sys.executable, "-I", opkpfad.path_2(), "bauen", recipe, "-o", package], check=True)
     shutil.copy(os.path.join(pkg_work, "store.meta"), os.path.join(out_dir, app["name"] + ".store.meta"))

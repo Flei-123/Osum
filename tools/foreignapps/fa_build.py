@@ -63,8 +63,7 @@ def build(plan, stage, out_dir, work):
         files.append((icon_name, os.path.join(work, icon_name)))
     keywords = dict.fromkeys([plan["name"]] + plan["title"].lower().split())  # ordered, no duplicates
     fields = dict(plan, keys=",".join(keywords))
-    recipe = os.path.join(work, "pkg.rezept")
-    mkpkgs.write(recipe, mkpkgs.recipe_text(fields, files, plan["runtimes"]))
+    recipe = mkpkgs.write_recipe(work, fields, files, plan["runtimes"])
     package = os.path.join(out_dir, "%s-%s.opk" % (plan["name"], plan["version"].split(".")[0].split("-")[0] or "1"))
     subprocess.run([sys.executable, "-I", opkpfad.path_2(), "bauen", recipe, "-o", package], check=True)
     return package

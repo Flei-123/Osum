@@ -61,7 +61,13 @@ def main():
         assert "absent" in str(error), error
     shared, own = mkpkgs.plan({"musl": {"deps": [], "provides": []}, "solo": {"deps": ["musl"], "provides": []}}, [{"name": "solo"}])
     assert shared == ["musl"] and own["solo"] == ["solo"], (shared, own)
-    print("8 checks")
+    # Without an INFO file the start menu skips the installed app.
+    fields = {"name": "one", "title": "One Note", "summary": "notes", "keys": "one,note", "version": "1.0.0"}
+    with tempfile.TemporaryDirectory() as work:
+        recipe = open(mkpkgs.write_recipe(work, fields, [], [])).read()
+        info = open(os.path.join(work, "INFO")).read()
+    assert "datei=INFO " in recipe and "name=One Note\n" in info and "keys=one,note\n" in info, (recipe, info)
+    print("9 checks")
 
 
 main()

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+// sendmsg/recvmsg on internet sockets. Several buffers are ordinary Linux (musl's resolver sends the
+// 2-octet length and the DNS query of its TCP fallback as two), so they are gathered and scattered here.
+
 import lib.errno
+import mm.mmlock
 import net.inet
 import sched.proc.procfault
+import sched.sched
 import sys.sysconst
 import sys.sysuser
 import sys.sysfd
@@ -14,62 +19,257 @@ const MH_NAMELEN: u64 = 8
 const IOV_BASE: u64 = 0
 const IOV_LEN: u64 = 8
 const IOV_BYTES: u64 = 16
+const IOV_MAX_COUNT: u64 = 1024
 const LEN32: u64 = 0xFFFFFFFF
+const MSG_PEEK_BIT: u64 = 2
+const MSG_TRUNC_BIT: u64 = 32
+
+struct Msg {
+    iov: u64,
+    count: u64,
+    total: u64,
+    name: u64,
+    namelen: u64,
+}
 
 fn is_inet(state: u64, me: u64, fd: u64) -> bool {
     return sysfd.sock_of(state, me, fd) < inet.SOCK_MAX
 }
 
-fn single_iov(state: u64, me: u64, mh: u64, base: *mut u64, len: *mut u64) -> u64 {
-    let iov: u64 = sysuser.get64u(state, me, mh + sysconst.MH_IOV)
-    let iovlen: u64 = sysuser.get64u(state, me, mh + sysconst.MH_IOVLEN)
-    if iovlen == 0 {
-        *base = 0
-        *len = 0
-        return 0
-    }
-    if iovlen != 1 {
-        return sysuser.neg(errno.E_INVAL)
-    }
-    if !procfault.user_ok(state, me, iov, IOV_BYTES) {
+fn iov_base(state: u64, me: u64, m: &Msg, k: u64) -> u64 {
+    return sysuser.get64u(state, me, m.iov + k * IOV_BYTES + IOV_BASE)
+}
+
+fn iov_len(state: u64, me: u64, m: &Msg, k: u64) -> u64 {
+    return sysuser.get64u(state, me, m.iov + k * IOV_BYTES + IOV_LEN)
+}
+
+// Reads the header and validates every buffer up front, so no transfer starts on a bad vector.
+fn load(state: u64, me: u64, mh: u64, m: inout Msg) -> u64 {
+    if !procfault.user_ok(state, me, mh, sysconst.MH_BYTES) {
         return sysuser.neg(errno.E_FAULT)
     }
-    *base = sysuser.get64u(state, me, iov + IOV_BASE)
-    *len = sysuser.get64u(state, me, iov + IOV_LEN)
+    m.iov = sysuser.get64u(state, me, mh + sysconst.MH_IOV)
+    m.count = sysuser.get64u(state, me, mh + sysconst.MH_IOVLEN)
+    m.name = sysuser.get64u(state, me, mh + MH_NAME)
+    m.namelen = sysuser.get64u(state, me, mh + MH_NAMELEN) & LEN32
+    if m.count > IOV_MAX_COUNT {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if m.count != 0 && !procfault.user_ok(state, me, m.iov, m.count * IOV_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var k: u64 = 0
+    while k < m.count {
+        let len: u64 = iov_len(state, me, m, k)
+        if len > LEN32 || (len != 0 && !procfault.user_ok(state, me, iov_base(state, me, m, k), len)) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        m.total = m.total + len
+        k = k + 1
+    }
     return 0
 }
 
-fn inet_sendmsg(state: u64, me: u64, fd: u64, mh: u64, flags: u64) -> u64 {
-    if !procfault.user_ok(state, me, mh, sysconst.MH_BYTES) {
-        return sysuser.neg(errno.E_FAULT)
+fn is_stream(state: u64, me: u64, fd: u64) -> bool {
+    return inet.sock_kind(state, sysfd.sock_of(state, me, fd)) == inet.SK_TCP
+}
+
+fn send_stream(state: u64, me: u64, fd: u64, m: &Msg, flags: u64) -> u64 {
+    var sent: u64 = 0
+    var k: u64 = 0
+    while k < m.count {
+        let len: u64 = iov_len(state, me, m, k)
+        if len != 0 {
+            let n: u64 = sysfd.do_sendto(state, me, fd, iov_base(state, me, m, k), len, m.name, m.namelen, flags)
+            if errno.is_error(n) {
+                if sent != 0 {
+                    return sent
+                }
+                return n
+            }
+            sent = sent + n
+            if n < len {
+                return sent
+            }
+        }
+        k = k + 1
     }
-    var base: u64 = 0
-    var len: u64 = 0
-    let r: u64 = single_iov(state, me, mh, &base, &len)
-    if errno.is_error(r) {
+    return sent
+}
+
+// One datagram out of all buffers; the bounce page is shared, so fill and send stay under its lock.
+fn send_datagram(state: u64, me: u64, fd: u64, m: &Msg) -> u64 {
+    if m.total > sysconst.MAX_IO {
+        return sysuser.neg(errno.E_MSGSIZE)
+    }
+    var a: u64 = 0
+    var port: u64 = 0
+    if m.name != 0 {
+        let r: u64 = sysfd.sa_in(state, me, m.name, m.namelen, &a, &port)
+        if errno.is_error(r) {
+            return r
+        }
+    }
+    let si: u64 = sysfd.sock_of(state, me, fd)
+    let bounce: u64 = inet.bounce(state)
+    let sfl: u64 = mmlock.scratch_lock(state)
+    var at: u64 = 0
+    var k: u64 = 0
+    var good: bool = true
+    while good && k < m.count {
+        let len: u64 = iov_len(state, me, m, k)
+        if len != 0 {
+            good = sysuser.copy_in(state, me, bounce + at, iov_base(state, me, m, k), len)
+            at = at + len
+        }
+        k = k + 1
+    }
+    var n: u64 = sysuser.neg(errno.E_FAULT)
+    if good && m.name != 0 {
+        n = inet.sock_sendto(state, si, bounce, at, a, port)
+    } else if good {
+        n = inet.sock_send(state, si, bounce, at)
+    }
+    mmlock.scratch_unlock(state, sfl)
+    return n
+}
+
+fn inet_sendmsg(state: u64, me: u64, fd: u64, mh: u64, flags: u64) -> u64 {
+    var m: Msg = Msg { iov: 0, count: 0, total: 0, name: 0, namelen: 0 }
+    let r: u64 = load(state, me, mh, inout m)
+    if r != 0 {
         return r
     }
-    let name: u64 = sysuser.get64u(state, me, mh + MH_NAME)
-    let namelen: u64 = sysuser.get64u(state, me, mh + MH_NAMELEN) & LEN32
-    return sysfd.do_sendto(state, me, fd, base, len, name, namelen, flags)
+    if m.count <= 1 {
+        var base: u64 = 0
+        if m.count == 1 {
+            base = iov_base(state, me, &m, 0)
+        }
+        return sysfd.do_sendto(state, me, fd, base, m.total, m.name, m.namelen, flags)
+    }
+    if is_stream(state, me, fd) {
+        return send_stream(state, me, fd, &m, flags)
+    }
+    return send_datagram(state, me, fd, &m)
+}
+
+// The first buffer may wait for data; the following ones only take what is already there.
+fn recv_stream(state: u64, me: u64, fd: u64, m: &Msg, flags: u64) -> u64 {
+    var got: u64 = 0
+    var k: u64 = 0
+    while k < m.count {
+        let len: u64 = iov_len(state, me, m, k)
+        if len != 0 {
+            var how: u64 = flags
+            if got != 0 {
+                how = flags | sysconst.MSG_DONTWAIT
+            }
+            let n: u64 = sysfd.do_recvfrom(state, me, fd, iov_base(state, me, m, k), len, 0, 0, how)
+            if errno.is_error(n) {
+                if got != 0 {
+                    return got
+                }
+                return n
+            }
+            got = got + n
+            // a peek reads from the same position again, so it ends after the first buffer
+            if n < len || (flags & MSG_PEEK_BIT) != 0 {
+                return got
+            }
+        }
+        k = k + 1
+    }
+    return got
+}
+
+// Copies the datagram in the bounce page into the buffers; true when all of it could be written.
+fn scatter(state: u64, me: u64, m: &Msg, from: u64, n: u64) -> bool {
+    var at: u64 = 0
+    var k: u64 = 0
+    while k < m.count && at < n {
+        var len: u64 = iov_len(state, me, m, k)
+        if len > n - at {
+            len = n - at
+        }
+        if len != 0 && !sysuser.copy_out(state, me, iov_base(state, me, m, k), from + at, len) {
+            return false
+        }
+        at = at + len
+        k = k + 1
+    }
+    return true
+}
+
+fn recv_datagram(state: u64, me: u64, fd: u64, m: &Msg, lenp: u64, flags: u64) -> u64 {
+    let si: u64 = sysfd.sock_of(state, me, fd)
+    var cap: u64 = m.total
+    if cap > sysconst.MAX_IO {
+        cap = sysconst.MAX_IO
+    }
+    let bounce: u64 = inet.bounce(state)
+    let nonblock: bool = inet.sock_nonblock(state, si) || (flags & sysconst.MSG_DONTWAIT) != 0
+    let deadline: u64 = sysfd.sock_deadline(state, si, false)
+    var a: u64 = 0
+    var port: u64 = 0
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        let sfl: u64 = mmlock.scratch_lock(state)
+        let n: u64 = inet.sock_recvfrom(state, si, bounce, cap, &a, &port)
+        var copied: bool = true
+        if !errno.is_error(n) {
+            copied = scatter(state, me, m, bounce, n)
+        }
+        mmlock.scratch_unlock(state, sfl)
+        if !copied {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        if !errno.is_error(n) {
+            if m.name != 0 {
+                let w: u64 = sysfd.sa_out(state, me, m.name, lenp, a, port)
+                if errno.is_error(w) {
+                    return w
+                }
+            }
+            return n
+        }
+        if n != sysuser.neg(errno.E_AGAIN) || nonblock {
+            return n
+        }
+        let stop: u64 = sysfd.sock_wait_error(state, me, deadline)
+        if stop != 0 {
+            return stop
+        }
+        let _slept: u64 = sysfd.net_wait(state, seen)
+    }
+    return sysuser.neg(errno.E_AGAIN)
+}
+
+fn receive(state: u64, me: u64, fd: u64, mh: u64, m: &Msg, flags: u64) -> u64 {
+    var lenp: u64 = 0
+    if m.name != 0 {
+        lenp = mh + MH_NAMELEN
+    }
+    if m.count <= 1 {
+        var base: u64 = 0
+        if m.count == 1 {
+            base = iov_base(state, me, m, 0)
+        }
+        return sysfd.do_recvfrom(state, me, fd, base, m.total, m.name, lenp, flags)
+    }
+    if is_stream(state, me, fd) {
+        return recv_stream(state, me, fd, m, flags)
+    }
+    return recv_datagram(state, me, fd, m, lenp, flags)
 }
 
 fn inet_recvmsg(state: u64, me: u64, fd: u64, mh: u64, flags: u64) -> u64 {
-    if !procfault.user_ok(state, me, mh, sysconst.MH_BYTES) {
-        return sysuser.neg(errno.E_FAULT)
-    }
-    var base: u64 = 0
-    var len: u64 = 0
-    let r: u64 = single_iov(state, me, mh, &base, &len)
-    if errno.is_error(r) {
+    var m: Msg = Msg { iov: 0, count: 0, total: 0, name: 0, namelen: 0 }
+    let r: u64 = load(state, me, mh, inout m)
+    if r != 0 {
         return r
     }
-    let name: u64 = sysuser.get64u(state, me, mh + MH_NAME)
-    var lenp: u64 = 0
-    if name != 0 {
-        lenp = mh + MH_NAMELEN
-    }
-    let n: u64 = sysfd.do_recvfrom(state, me, fd, base, len, name, lenp, flags)
+    let n: u64 = receive(state, me, fd, mh, &m, flags)
     if errno.is_error(n) {
         return n
     }

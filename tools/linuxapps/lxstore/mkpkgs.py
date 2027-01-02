@@ -157,6 +157,23 @@ def recipe_text(fields, files, needs):
     return "\n".join(lines) + "\n"
 
 
+def info_text(fields):
+    """The bundle's INFO: without it the start menu and its search skip the app."""
+    lines = ["name=%s" % fields["title"], "info=%s" % fields["summary"], "keys=%s" % fields["keys"],
+             "version=%s" % fields["version"], "role=app"]
+    if fields.get("net"):
+        lines.append("net=%s" % fields["net"])
+    return "\n".join(lines) + "\n"
+
+
+def write_recipe(work, fields, files, needs):
+    info = os.path.join(work, "INFO")
+    write(info, info_text(fields))
+    recipe = os.path.join(work, "pkg.rezept")
+    write(recipe, recipe_text(fields, files + [("INFO", info)], needs))
+    return recipe
+
+
 def build_symbol(bundle, out):
     subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "k15", "mksymbol.py"), bundle, out], check=True)
 
@@ -190,8 +207,7 @@ def build_package(fields, config, needs, tar_path, args, work, out_dir):
     symbol = os.path.join(pkg_work, "symbol")
     build_symbol(icon_bundle(fields["icon"]), symbol)
     files.append(("symbol", symbol))
-    recipe = os.path.join(pkg_work, "pkg.rezept")
-    write(recipe, recipe_text(fields, files, needs))
+    recipe = write_recipe(pkg_work, fields, files, needs)
     package = os.path.join(out_dir, "%s-%s.opk" % (fields["name"], fields["version"].split(".")[0]))
     subprocess.run([sys.executable, "-I", opkpfad.path_2(), "bauen", recipe, "-o", package], check=True)
     shutil.copy(os.path.join(pkg_work, "store.meta"), os.path.join(out_dir, fields["name"] + ".store.meta"))
