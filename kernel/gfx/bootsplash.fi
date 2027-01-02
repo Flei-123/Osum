@@ -38,7 +38,8 @@ const S_WAIT_SINCE: u64 = 15
 const S_ENDED: u64 = 16
 const S_STEP_TSC: u64 = 17
 const S_PAUSE_MAX: u64 = 18
-const SLOTS: u64 = 19
+const S_STRAY: u64 = 19
+const SLOTS: u64 = 20
 
 const PHASE_ARMED: u64 = 0
 const PHASE_RUNNING: u64 = 1
@@ -56,7 +57,7 @@ const HANDOVER_TIMEOUT_TICKS: u64 = 1000
 // Flushes of other cores that were under way at the handover are done long before the surface is freed.
 const SURFACE_RETIRE_TICKS: u64 = 100
 
-static mut slots: [u64; 19] = [0 as u64; 19]
+static mut slots: [u64; 20] = [0 as u64; 20]
 
 fn get(i: u64) -> u64 {
     return slots[i as usize]
@@ -249,6 +250,15 @@ fn tick(state: u64) {
     if !showing() || !fb.ready(state) {
         return
     }
+    animate(state)
+    // The handover may run on another core while this one still paints: the rest of the box then lands in the
+    // finished screen and stays until something damages it. Ask for one more full repaint.
+    if !showing() {
+        put(S_STRAY, 1)
+    }
+}
+
+fn animate(state: u64) {
     let now: u64 = kstate.get(state, ksproc.TICKS)
     // Not the begin tick: the tick counter can still be 0 at the first frame.
     if get(S_SIDE) == 0 {
@@ -295,12 +305,20 @@ fn end(state: u64) {
     put(S_ENDED, kstate.get(state, ksproc.TICKS))
 }
 
-// The window manager calls this before it composes a frame. True means: this frame replaces the splash, so
-// repaint everything. Going straight from the loader picture to the finished frame leaves no black one.
+fn take_stray() -> bool {
+    if get(S_STRAY) == 0 {
+        return false
+    }
+    put(S_STRAY, 0)
+    return true
+}
+
+// The window manager calls this before it composes a frame. True means: this frame replaces the splash, or
+// has to cover a late splash frame, so repaint everything. Going straight from the loader picture to the finished frame leaves no black one.
 fn frame_start(state: u64) -> bool {
     if !showing() {
         retire_surface(state)
-        return false
+        return take_stray()
     }
     if !handover_due(state) {
         return false
