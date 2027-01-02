@@ -1,6 +1,7 @@
 # External monitor on i915: what works and how to test it on the device
 
-State 30.12.2026. Host and QEMU tested only; **not yet run on real hardware**.
+State 02.01.2027. Mirroring ran on the Surface (build 137d1b1c): the monitor showed the live picture, the built-in panel
+froze (panel self refresh stayed on after the mirror commit). The fix is host tested only (gate `kmsclient`).
 
 ## What the code does
 
@@ -27,6 +28,7 @@ With a dark panel, copy it back over ssh or the remote helper and reboot.
    - `gpu firmware table copied` and no `Failed to find VBIOS tables`
    - `lkpi: connector DP-1 connected, edid "...", mode WxH` (the port name may differ)
    - `lkpi: connector DP-1 mirrors the screen, ...`
+   - the built-in panel keeps updating (clock, pointer), with the monitor plugged at boot and after plugging it later
 4. Unplug, plug again; then boot once with the monitor already plugged.
 
 | Log line | Meaning |

@@ -78,8 +78,6 @@ static int light_up(struct kms_client *kms)
 	if (ret)
 		return ret;
 	ret = lkpi_kms_buffer_map(&kms->client, &kms->screen);
-	if (!ret)
-		ret = lkpi_intel_front_writes(&kms->client, kms->screen.client_buffer->gem);
 	if (!ret) {
 		lkpi_kms_paint_card(kms->screen.base, kms->pitch, kms->width, kms->height);
 		lkpi_kms_heads_paint(&kms->client, &kms->heads);
@@ -87,11 +85,17 @@ static int light_up(struct kms_client *kms)
 	return ret;
 }
 
-/* The cursor plane exists on the screen's CRTC only, a mirror would miss the pointer: then the kernel paints it instead. */
-static void mirror_and_point(struct kms_client *kms, const struct drm_mode_set *modeset)
+/*
+ * The last step after show(), at start and on hotplug. i915 turns PSR and FBC back on with every commit that touches the
+ * panel's pipe, and the panel then stays on a stale copy: report the CPU writes after the last commit, and commit nothing later.
+ * The cursor plane exists on the screen's CRTC only, a mirror would miss the pointer: then the kernel paints it instead.
+ * `modeset` is NULL when the outputs were refused and there is nothing to add.
+ */
+static int settle(struct kms_client *kms, const struct drm_mode_set *modeset)
 {
-	if (!lkpi_kms_mirror(&kms->client, modeset, kms->screen.client_buffer->fb))
+	if (modeset && !lkpi_kms_mirror(&kms->client, modeset, kms->screen.client_buffer->fb))
 		lkpi_kms_cursor_attach(&kms->client, kms->crtc);
+	return lkpi_intel_front_writes(&kms->client, kms->screen.client_buffer->gem);
 }
 
 /* Plug and unplug: the screen keeps its buffer and mode, only the other outputs are set up anew. */
@@ -113,10 +117,11 @@ static int kms_client_hotplug(struct drm_client_dev *client)
 	lkpi_kms_cursor_detach();
 	kms->crtc = modeset->crtc;
 	ret = show(kms, modeset);
-	if (!ret) {
+	if (!ret)
 		lkpi_kms_heads_paint(client, &kms->heads);
-		mirror_and_point(kms, modeset);
-	}
+	ret = settle(kms, ret ? NULL : modeset);
+	if (ret)
+		_printk("lkpi: panel may keep a stale picture (%d)\n", ret);
 	lkpi_kms_report(client);
 	return 0;
 }
@@ -168,7 +173,12 @@ static int kms_client_setup(struct drm_device *dev)
 		kms_client_free(kms);
 		return -EBUSY;
 	}
-	mirror_and_point(kms, lkpi_kms_primary(&kms->client));
+	ret = settle(kms, lkpi_kms_primary(&kms->client));
+	if (ret) {
+		_printk("lkpi: modeset failed %d\n", ret);
+		kms_client_free(kms);
+		return ret;
+	}
 	drm_client_register(&kms->client);
 	return 0;
 }
